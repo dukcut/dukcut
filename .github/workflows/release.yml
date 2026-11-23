@@ -61,6 +61,7 @@ jobs:
           mkdir -p "dist/$ARCHIVE"
           cp target/release/dukcut README.md "dist/$ARCHIVE/"
           cp -R /opt/ffmpeg/share/licenses "dist/$ARCHIVE/licenses"
+          cp LICENSE "dist/$ARCHIVE/licenses/dukcut-LICENSE"
           tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
           cd dist && sha256sum "$ARCHIVE.tar.gz" > "$ARCHIVE.tar.gz.sha256"
           ls -l

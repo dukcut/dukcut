@@ -1,5 +1,6 @@
 //! Ties the crates together: load a project from disk and render it.
 
+mod plan;
 mod render;
 
 use std::path::Path;

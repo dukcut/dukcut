@@ -41,6 +41,12 @@ enum Command {
         /// Quality, lower is better (18–28 is the useful range).
         #[arg(long, default_value_t = 23)]
         crf: u8,
+        /// Maximum frames between keyframes.
+        #[arg(long)]
+        keyint: Option<u32>,
+        /// Encode every frame, even those that could be copied from their source.
+        #[arg(long)]
+        reencode: bool,
     },
 }
 
@@ -114,6 +120,8 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             range,
             preset,
             crf,
+            keyint,
+            reencode,
         } => {
             let Some(timeline) = load(project, cli.json) else {
                 return Ok(ExitCode::from(INVALID_PROJECT));
@@ -126,9 +134,11 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 encode: EncodeOptions {
                     preset: preset.clone(),
                     crf: *crf,
+                    keyframe_interval: *keyint,
                     ..Default::default()
                 },
                 frames,
+                reencode_all: *reencode,
             };
             let stats = dukcut_engine::render(&timeline, output, &options)?;
             let seconds = timeline.fps.frame_time(stats.frames).as_secs_f64();
@@ -136,11 +146,15 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             if cli.json {
                 println!(
                     "{}",
-                    json!({"ok": true, "output": output, "frames": stats.frames, "duration": seconds, "elapsed": (elapsed * 1000.0).round() / 1000.0})
+                    json!({"ok": true, "output": output, "frames": stats.frames, "copied_frames": stats.copied, "duration": seconds, "elapsed": (elapsed * 1000.0).round() / 1000.0})
                 );
             } else {
+                let copied = match stats.copied {
+                    0 => String::new(),
+                    copied => format!(" ({copied} copied without re-encoding)"),
+                };
                 println!(
-                    "rendered  {}  {seconds:.3}s, {} frames in {elapsed:.2}s ({:.1}x realtime)",
+                    "rendered  {}  {seconds:.3}s, {} frames{copied} in {elapsed:.2}s ({:.1}x realtime)",
                     output.display(),
                     stats.frames,
                     seconds / elapsed

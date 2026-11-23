@@ -4,20 +4,26 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use dukcut_core::{Clip, Fit, Timeline};
-use dukcut_media::{AudioReader, EncodeOptions, VideoReader, Writer};
+use dukcut_media::{AudioReader, CopySource, EncodeOptions, VideoReader, Writer};
 use dukcut_render::Yuv420;
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
+
+use crate::plan::{self, CopyPlan};
 
 #[derive(Clone, Debug, Default)]
 pub struct RenderOptions {
     pub encode: EncodeOptions,
     /// Output frames to render; the whole timeline when `None`.
     pub frames: Option<Range<i64>>,
+    /// Encode every frame, even those that could be copied from their source.
+    pub reencode_all: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct RenderStats {
     pub frames: i64,
+    /// How many of `frames` were copied from a source without re-encoding.
+    pub copied: i64,
     pub elapsed: Duration,
 }
 
@@ -36,32 +42,73 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         timeline.fps,
         timeline.sample_rate,
     );
+
+    // Mixing copied and encoded video relies on how MP4 stores H.264.
+    let mp4 = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["mp4", "mov", "m4v"].contains(&e.to_lowercase().as_str()));
+    let plan = if mp4 && !options.reencode_all {
+        plan::plan(timeline, &frames)
+    } else {
+        CopyPlan::default()
+    };
+
     let has_audio = timeline
         .tracks
         .iter()
         .flat_map(|track| &track.clips)
         .any(|clip| clip.audio);
-    let mut writer = Writer::create(
+    let audio_rate = has_audio.then_some(rate);
+    let mut writer = Writer::create_for_copy(
         output,
         width,
         height,
         fps,
-        has_audio.then_some(rate),
+        audio_rate,
         &options.encode,
+        &plan.sets,
+        plan.reorder_delay,
     )?;
     let background = cpu::rgb_to_yuv709(timeline.background);
+    let mut mixer = Mixer::new(timeline);
 
     // One decoder per track at a time: clips on a track never overlap.
     let mut pictures: Vec<Option<(PathBuf, VideoReader)>> =
         timeline.tracks.iter().map(|_| None).collect();
-    let mut sounds: Vec<Option<(usize, AudioReader)>> =
-        timeline.tracks.iter().map(|_| None).collect();
-    let (mut mix, mut scratch) = (Vec::new(), Vec::new());
+    let mut segments = plan.segments.iter().peekable();
+    let mut copied = 0;
+    let mut frame = frames.start;
+    while frame < frames.end {
+        if let Some(segment) = segments.next_if(|segment| segment.frames.start == frame) {
+            let mut source =
+                CopySource::open(&segment.path)?.context("copy source is no longer readable")?;
+            let mut packet = Some(source.seek_to_key(segment.key.pts, segment.key.time)?);
+            for _ in segment.frames.clone() {
+                let packet = packet
+                    .take()
+                    .map_or_else(|| source.next_packet(), |first| Ok(Some(first)))?;
+                let packet =
+                    packet.with_context(|| format!("{} ended early", segment.path.display()))?;
+                let shown = segment.frames.start
+                    + (source.info(&packet)?.time - segment.key.time).round_to_frame(fps);
+                anyhow::ensure!(
+                    segment.frames.contains(&shown),
+                    "{} changed during the render",
+                    segment.path.display()
+                );
+                writer.copy_video(packet, shown - frames.start)?;
+                // Keep audio flowing so the two streams stay interleaved.
+                if has_audio {
+                    writer.write_audio(mixer.mix(frame)?)?;
+                }
+                frame += 1;
+            }
+            copied += segment.frames.end - segment.frames.start;
+            continue;
+        }
 
-    for frame in frames.clone() {
         let time = fps.frame_time(frame);
-        let source_time = |clip: &Clip| clip.source_in + (time - fps.frame_time(clip.start_frame));
-
         writer.write_video(|planes, strides| {
             let mut canvas = Yuv420Mut {
                 width,
@@ -79,8 +126,9 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                     *slot = Some((clip.path.clone(), VideoReader::open(&clip.path)?));
                 }
                 let reader = &mut slot.as_mut().unwrap().1;
+                let source_time = clip.source_in + (time - fps.frame_time(clip.start_frame));
                 let picture = reader
-                    .frame_at(source_time(clip))
+                    .frame_at(source_time)
                     .with_context(|| format!("clip {}", clip.id))?;
                 let layer = Yuv420 {
                     width: picture.width(),
@@ -101,49 +149,74 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             }
             Ok(())
         })?;
-
         if has_audio {
-            // Clip edges sit on frame boundaries, so a clip active at this
-            // frame covers all of the frame's samples.
-            let samples =
-                (fps.frame_time(frame + 1).sample_index(rate) - time.sample_index(rate)) as usize;
-            mix.clear();
-            mix.resize(samples * 2, 0.0f32);
-            scratch.resize(samples * 2, 0.0f32);
-            for (track, slot) in timeline.tracks.iter().zip(&mut sounds) {
-                let Some((index, clip)) = track.clip_at(frame).filter(|(_, clip)| clip.audio)
-                else {
-                    continue;
-                };
-                if slot.as_ref().is_none_or(|(open, _)| *open != index) {
-                    *slot = Some((
-                        index,
-                        AudioReader::open(&clip.path, rate, source_time(clip))?,
-                    ));
-                }
-                let reader = &mut slot.as_mut().unwrap().1;
-                let read = reader
-                    .read(&mut scratch)
-                    .with_context(|| format!("clip {}", clip.id))?;
-                for (out, sample) in mix.iter_mut().zip(&scratch[..read * 2]) {
-                    *out += sample * clip.gain;
-                }
-            }
-            for sample in &mut mix {
-                *sample = sample.clamp(-1.0, 1.0);
-            }
-            writer.write_audio(&mix)?;
+            writer.write_audio(mixer.mix(frame)?)?;
         }
+        frame += 1;
     }
     writer.finish()?;
     Ok(RenderStats {
         frames: frames.end - frames.start,
+        copied,
         elapsed: started.elapsed(),
     })
 }
 
+/// Produces the timeline's audio one video frame at a time, in order.
+struct Mixer<'a> {
+    timeline: &'a Timeline,
+    /// The clip being read on each track.
+    sounds: Vec<Option<(usize, AudioReader)>>,
+    mix: Vec<f32>,
+    scratch: Vec<f32>,
+}
+
+impl<'a> Mixer<'a> {
+    fn new(timeline: &'a Timeline) -> Self {
+        Mixer {
+            timeline,
+            sounds: timeline.tracks.iter().map(|_| None).collect(),
+            mix: Vec::new(),
+            scratch: Vec::new(),
+        }
+    }
+
+    /// The interleaved stereo samples that play during `frame`.
+    fn mix(&mut self, frame: i64) -> Result<&[f32]> {
+        let (fps, rate) = (self.timeline.fps, self.timeline.sample_rate);
+        let time = fps.frame_time(frame);
+        // Clip edges sit on frame boundaries, so a clip active at this frame
+        // covers all of the frame's samples.
+        let samples =
+            (fps.frame_time(frame + 1).sample_index(rate) - time.sample_index(rate)) as usize;
+        self.mix.clear();
+        self.mix.resize(samples * 2, 0.0);
+        self.scratch.resize(samples * 2, 0.0);
+        for (track, slot) in self.timeline.tracks.iter().zip(&mut self.sounds) {
+            let Some((index, clip)) = track.clip_at(frame).filter(|(_, clip)| clip.audio) else {
+                continue;
+            };
+            if slot.as_ref().is_none_or(|(open, _)| *open != index) {
+                let source_time = clip.source_in + (time - fps.frame_time(clip.start_frame));
+                *slot = Some((index, AudioReader::open(&clip.path, rate, source_time)?));
+            }
+            let reader = &mut slot.as_mut().unwrap().1;
+            let read = reader
+                .read(&mut self.scratch)
+                .with_context(|| format!("clip {}", clip.id))?;
+            for (out, sample) in self.mix.iter_mut().zip(&self.scratch[..read * 2]) {
+                *out += sample * clip.gain;
+            }
+        }
+        for sample in &mut self.mix {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+        Ok(&self.mix)
+    }
+}
+
 /// Where a clip's picture lands on the canvas.
-fn placement(clip: &Clip, source: (u32, u32), canvas: (u32, u32)) -> Rect {
+pub(crate) fn placement(clip: &Clip, source: (u32, u32), canvas: (u32, u32)) -> Rect {
     let (sw, sh) = (source.0 as f32, source.1 as f32);
     let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
     let (width, height) = match clip.fit {

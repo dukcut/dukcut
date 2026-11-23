@@ -1,11 +1,14 @@
 //! Media I/O on top of the FFmpeg libraries.
 
 mod audio;
+mod copy;
 mod probe;
 mod video;
 mod writer;
 
 pub use audio::AudioReader;
+pub use copy::{CopySource, PacketInfo, ParameterSets};
+pub use ffmpeg_next::Packet;
 pub use ffmpeg_next::frame::Video as VideoFrame;
 pub use probe::probe;
 pub use video::VideoReader;

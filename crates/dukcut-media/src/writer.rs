@@ -7,12 +7,16 @@ use ffmpeg::format::{Pixel, Sample};
 use ffmpeg::{ChannelLayout, Rational, color, frame};
 use ffmpeg_next as ffmpeg;
 
+use crate::copy::{self, ParameterSets};
+
 #[derive(Clone, Debug)]
 pub struct EncodeOptions {
     /// x264 speed/size trade-off (ultrafast … veryslow).
     pub preset: String,
     /// Constant quality, lower is better (18–28 is the useful range).
     pub crf: u8,
+    /// Maximum frames between keyframes; the encoder's default when `None`.
+    pub keyframe_interval: Option<u32>,
     /// AAC bit rate in bits per second.
     pub audio_bitrate: usize,
 }
@@ -22,6 +26,7 @@ impl Default for EncodeOptions {
         EncodeOptions {
             preset: "veryfast".into(),
             crf: 23,
+            keyframe_interval: None,
             audio_bitrate: 192_000,
         }
     }
@@ -29,28 +34,99 @@ impl Default for EncodeOptions {
 
 /// Encodes H.264 video and optional stereo AAC audio into the container
 /// implied by the file name.
+///
+/// Video can alternate between frames to encode ([`write_video`]) and packets
+/// copied from a source ([`copy_video`]). Each stretch of encoded frames gets
+/// a fresh encoder, so it starts on a keyframe and ends with nothing pending.
+///
+/// [`write_video`]: Writer::write_video
+/// [`copy_video`]: Writer::copy_video
 pub struct Writer {
     output: ffmpeg::format::context::Output,
-    video: Lane<ffmpeg::encoder::Video>,
+    video: VideoLane,
     picture: frame::Video,
     audio: Option<AudioLane>,
 }
 
-/// One encoder and the stream it feeds.
-struct Lane<E> {
-    encoder: E,
+struct VideoLane {
+    settings: VideoSettings,
+    /// Open while a stretch of encoded frames is in progress.
+    encoder: Option<ffmpeg::encoder::Video>,
+    route: Route,
+    /// Index of the next output frame.
+    next_frame: i64,
+    /// Packets written so far; decode timestamps are derived from it.
+    packets: i64,
+    /// Largest distance any packet travels between decode and display order.
+    reorder_delay: i64,
+}
+
+struct VideoSettings {
+    width: u32,
+    height: u32,
+    fps: FrameRate,
+    options: EncodeOptions,
+    global_header: bool,
+    /// Id for the encoder's parameter sets when sharing the stream with copied packets.
+    parameter_set_id: Option<u32>,
+}
+
+/// Where an encoder's packets go.
+#[derive(Clone, Copy)]
+struct Route {
     stream: usize,
     encoder_time_base: Rational,
     stream_time_base: Rational,
-    next_pts: i64,
 }
 
 struct AudioLane {
-    lane: Lane<ffmpeg::encoder::Audio>,
+    encoder: ffmpeg::encoder::Audio,
+    route: Route,
     rate: u32,
     frame_size: usize,
+    next_pts: i64,
     /// Interleaved stereo samples waiting to fill a whole encoder frame.
     pending: Vec<f32>,
+}
+
+impl VideoSettings {
+    fn open(&self) -> Result<ffmpeg::encoder::Video> {
+        let codec = ffmpeg::encoder::find_by_name("libx264")
+            .context("this FFmpeg build has no libx264 encoder")?;
+        let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
+            .encoder()
+            .video()?;
+        encoder.set_width(self.width);
+        encoder.set_height(self.height);
+        encoder.set_format(Pixel::YUV420P);
+        encoder.set_time_base(Rational::new(self.fps.den as i32, self.fps.num as i32));
+        encoder.set_frame_rate(Some(Rational::new(
+            self.fps.num as i32,
+            self.fps.den as i32,
+        )));
+        encoder.set_colorspace(color::Space::BT709);
+        encoder.set_color_range(color::Range::MPEG);
+        if let Some(interval) = self.options.keyframe_interval {
+            encoder.set_gop(interval);
+        }
+        // Closed GOPs make every keyframe a clean entry point, which seeking
+        // and later stream copies of this output rely on. Setting flags
+        // replaces the encoder's defaults, so it has to be named here.
+        let mut flags = ffmpeg::codec::Flags::CLOSED_GOP;
+        if self.global_header {
+            flags |= ffmpeg::codec::Flags::GLOBAL_HEADER;
+        }
+        encoder.set_flags(flags);
+        let mut settings = ffmpeg::Dictionary::new();
+        settings.set("preset", &self.options.preset);
+        settings.set("crf", &self.options.crf.to_string());
+        if let Some(id) = self.parameter_set_id {
+            settings.set("x264-params", &format!("sps-id={id}"));
+        }
+        encoder
+            .open_with(settings)
+            .context("could not start the H.264 encoder")
+    }
 }
 
 impl Writer {
@@ -63,6 +139,33 @@ impl Writer {
         audio_rate: Option<u32>,
         options: &EncodeOptions,
     ) -> Result<Self> {
+        Self::create_for_copy(
+            path,
+            width,
+            height,
+            fps,
+            audio_rate,
+            options,
+            &ParameterSets::default(),
+            0,
+        )
+    }
+
+    /// Like [`create`](Self::create), for an output that will also receive
+    /// copied packets. `sources` holds the parameter sets of every stream
+    /// packets will be copied from, and `reorder_delay` the largest number of
+    /// frames any of their packets is decoded ahead of its display position.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_for_copy(
+        path: impl AsRef<Path>,
+        width: u32,
+        height: u32,
+        fps: FrameRate,
+        audio_rate: Option<u32>,
+        options: &EncodeOptions,
+        sources: &ParameterSets,
+        reorder_delay: i64,
+    ) -> Result<Self> {
         crate::init();
         let path = path.as_ref();
         let mut output = ffmpeg::format::output(path)
@@ -72,32 +175,56 @@ impl Writer {
             .flags()
             .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
 
-        let codec = ffmpeg::encoder::find_by_name("libx264")
-            .context("this FFmpeg build has no libx264 encoder")?;
-        let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-            .encoder()
-            .video()?;
-        let video_time_base = Rational::new(fps.den as i32, fps.num as i32);
-        encoder.set_width(width);
-        encoder.set_height(height);
-        encoder.set_format(Pixel::YUV420P);
-        encoder.set_time_base(video_time_base);
-        encoder.set_frame_rate(Some(Rational::new(fps.num as i32, fps.den as i32)));
-        encoder.set_colorspace(color::Space::BT709);
-        encoder.set_color_range(color::Range::MPEG);
-        if global_header {
-            encoder.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
-        }
-        let mut settings = ffmpeg::Dictionary::new();
-        settings.set("preset", &options.preset);
-        settings.set("crf", &options.crf.to_string());
-        let video_encoder = encoder
-            .open_with(settings)
-            .context("could not start the H.264 encoder")?;
+        let copying = !sources.is_empty();
+        anyhow::ensure!(
+            !copying || global_header,
+            "this container cannot mix copied and encoded video"
+        );
+        let settings = VideoSettings {
+            width,
+            height,
+            fps,
+            options: options.clone(),
+            global_header,
+            parameter_set_id: copying
+                .then(|| {
+                    sources
+                        .free_id()
+                        .context("the sources leave no free parameter set id")
+                })
+                .transpose()?,
+        };
+        let encoder = settings.open()?;
+        let codec = ffmpeg::encoder::find_by_name("libx264").unwrap();
         let mut stream = output.add_stream(codec)?;
-        stream.set_parameters(&video_encoder);
+        stream.set_parameters(&encoder);
+        let video_time_base = Rational::new(fps.den as i32, fps.num as i32);
         stream.set_time_base(video_time_base);
         let video_stream = stream.index();
+        if copying {
+            // The stream header must describe both the encoder's parameter
+            // sets and the sources', each under its own id.
+            let mut sets = unsafe {
+                let context = encoder.as_ptr();
+                let header = std::slice::from_raw_parts(
+                    (*context).extradata,
+                    (*context).extradata_size as usize,
+                );
+                ParameterSets::from_annex_b(header).context("unexpected H.264 encoder header")?
+            };
+            let id = settings.parameter_set_id.unwrap();
+            anyhow::ensure!(
+                sets.has_ids(id),
+                "the H.264 encoder ignored the requested parameter set id"
+            );
+            anyhow::ensure!(
+                sets.merge(sources),
+                "source parameter sets clash with the encoder's"
+            );
+            set_extradata(&mut stream, &sets.to_annex_b());
+        }
+        // has_b_frames is the encoder's own reorder delay.
+        let encoder_delay = unsafe { (*encoder.as_ptr()).has_b_frames as i64 };
 
         let audio = audio_rate
             .map(|rate| -> Result<_> {
@@ -126,24 +253,25 @@ impl Writer {
             .transpose()?;
 
         output.write_header()?;
-        let stream_time_base = |index: usize| output.stream(index).unwrap().time_base();
-        let video = Lane {
-            encoder: video_encoder,
-            stream: video_stream,
-            encoder_time_base: video_time_base,
-            stream_time_base: stream_time_base(video_stream),
-            next_pts: 0,
+        let route = |stream: usize, encoder_time_base| Route {
+            stream,
+            encoder_time_base,
+            stream_time_base: output.stream(stream).unwrap().time_base(),
+        };
+        let video = VideoLane {
+            settings,
+            encoder: Some(encoder),
+            route: route(video_stream, video_time_base),
+            next_frame: 0,
+            packets: 0,
+            reorder_delay: reorder_delay.max(encoder_delay),
         };
         let audio = audio.map(|(encoder, stream, time_base)| AudioLane {
             rate: encoder.rate(),
             frame_size: encoder.frame_size() as usize,
-            lane: Lane {
-                encoder,
-                stream,
-                encoder_time_base: time_base,
-                stream_time_base: stream_time_base(stream),
-                next_pts: 0,
-            },
+            route: route(stream, time_base),
+            encoder,
+            next_pts: 0,
             pending: Vec::new(),
         });
 
@@ -183,10 +311,28 @@ impl Writer {
                 .map(|i| std::slice::from_raw_parts_mut((*frame).data[i], strides[i] * rows[i]))
         };
         draw(planes, strides)?;
-        self.picture.set_pts(Some(self.video.next_pts));
-        self.video.next_pts += 1;
-        self.video.encoder.send_frame(&self.picture)?;
-        drain(&mut self.video, &mut self.output)
+
+        let video = &mut self.video;
+        if video.encoder.is_none() {
+            video.encoder = Some(video.settings.open()?);
+        }
+        self.picture.set_pts(Some(video.next_frame));
+        video.next_frame += 1;
+        video.encoder.as_mut().unwrap().send_frame(&self.picture)?;
+        video.drain(&mut self.output)
+    }
+
+    /// Appends a video packet read from a [`CopySource`](crate::CopySource)
+    /// as the picture for output frame `frame`. Packets must arrive in the
+    /// source's decode order, starting at a keyframe, one per output frame,
+    /// and together cover a contiguous run of frames.
+    pub fn copy_video(&mut self, mut packet: ffmpeg::Packet, frame: i64) -> Result<()> {
+        self.video.finish_encoding(&mut self.output)?;
+        copy::to_annex_b(&mut packet)?;
+        packet.set_pts(Some(frame));
+        packet.set_duration(1);
+        self.video.next_frame += 1;
+        self.video.send(packet, &mut self.output)
     }
 
     /// Appends interleaved stereo samples. Requires an audio stream.
@@ -198,76 +344,137 @@ impl Writer {
         audio.pending.extend_from_slice(samples);
         let chunk = audio.frame_size * 2;
         let whole = audio.pending.len() / chunk * chunk;
-        for samples in audio.pending[..whole].chunks_exact(chunk) {
-            encode_audio(&mut audio.lane, audio.rate, samples, &mut self.output)?;
+        let pending = std::mem::take(&mut audio.pending);
+        for samples in pending[..whole].chunks_exact(chunk) {
+            audio.encode(samples, &mut self.output)?;
         }
-        audio.pending.drain(..whole);
+        audio.pending.extend_from_slice(&pending[whole..]);
         Ok(())
     }
 
     /// Flushes the encoders and finalizes the file.
     pub fn finish(mut self) -> Result<()> {
-        self.video.encoder.send_eof()?;
-        drain(&mut self.video, &mut self.output)?;
+        self.video.finish_encoding(&mut self.output)?;
         if let Some(audio) = &mut self.audio {
-            if !audio.pending.is_empty() {
-                encode_audio(
-                    &mut audio.lane,
-                    audio.rate,
-                    &audio.pending,
-                    &mut self.output,
-                )?;
+            let rest = std::mem::take(&mut audio.pending);
+            if !rest.is_empty() {
+                audio.encode(&rest, &mut self.output)?;
             }
-            audio.lane.encoder.send_eof()?;
-            drain(&mut audio.lane, &mut self.output)?;
+            audio.encoder.send_eof()?;
+            audio.drain(&mut self.output)?;
         }
         self.output.write_trailer()?;
         Ok(())
     }
 }
 
-fn encode_audio(
-    lane: &mut Lane<ffmpeg::encoder::Audio>,
-    rate: u32,
-    interleaved: &[f32],
-    output: &mut ffmpeg::format::context::Output,
-) -> Result<()> {
-    let count = interleaved.len() / 2;
-    let mut samples = frame::Audio::new(
-        Sample::F32(SampleType::Planar),
-        count,
-        ChannelLayout::STEREO,
-    );
-    samples.set_rate(rate);
-    for channel in 0..2 {
-        for (out, pair) in samples
-            .plane_mut::<f32>(channel)
-            .iter_mut()
-            .zip(interleaved.as_chunks::<2>().0)
-        {
-            *out = pair[channel];
+impl VideoLane {
+    /// Ends the current stretch of encoded frames, if one is open.
+    fn finish_encoding(&mut self, output: &mut ffmpeg::format::context::Output) -> Result<()> {
+        if let Some(encoder) = &mut self.encoder {
+            encoder.send_eof()?;
+            self.drain(output)?;
+            self.encoder = None;
+        }
+        Ok(())
+    }
+
+    fn drain(&mut self, output: &mut ffmpeg::format::context::Output) -> Result<()> {
+        loop {
+            let mut packet = ffmpeg::Packet::empty();
+            if self
+                .encoder
+                .as_mut()
+                .unwrap()
+                .receive_packet(&mut packet)
+                .is_err()
+            {
+                return Ok(());
+            }
+            // x264 leaves the duration unset; without it the last frame has no length.
+            packet.set_duration(1);
+            self.send(packet, output)?;
         }
     }
-    samples.set_pts(Some(lane.next_pts));
-    lane.next_pts += count as i64;
-    lane.encoder.send_frame(&samples)?;
-    drain(lane, output)
+
+    /// Writes a packet whose pts is its output frame index.
+    ///
+    /// Decode timestamps are assigned here rather than taken from the packet:
+    /// counting packets and stepping back by the reorder delay yields values
+    /// that increase steadily and never exceed any packet's pts, across
+    /// encoded and copied stretches alike.
+    fn send(
+        &mut self,
+        mut packet: ffmpeg::Packet,
+        output: &mut ffmpeg::format::context::Output,
+    ) -> Result<()> {
+        let dts = self.packets - self.reorder_delay;
+        self.packets += 1;
+        anyhow::ensure!(
+            packet.pts().is_some_and(|pts| pts >= dts),
+            "video packet is reordered further than planned"
+        );
+        packet.set_dts(Some(dts));
+        packet.set_stream(self.route.stream);
+        packet.rescale_ts(self.route.encoder_time_base, self.route.stream_time_base);
+        packet.write_interleaved(output)?;
+        Ok(())
+    }
 }
 
-/// Moves every packet the encoder has ready into the file.
-fn drain<E>(lane: &mut Lane<E>, output: &mut ffmpeg::format::context::Output) -> Result<()>
-where
-    E: std::ops::DerefMut<Target: std::ops::DerefMut<Target = ffmpeg::encoder::Encoder>>,
-{
-    let mut packet = ffmpeg::Packet::empty();
-    while lane.encoder.receive_packet(&mut packet).is_ok() {
-        packet.set_stream(lane.stream);
-        if packet.duration() == 0 {
-            // x264 leaves this unset; without it the last frame has no length.
-            packet.set_duration(1);
+impl AudioLane {
+    fn encode(
+        &mut self,
+        interleaved: &[f32],
+        output: &mut ffmpeg::format::context::Output,
+    ) -> Result<()> {
+        let count = interleaved.len() / 2;
+        let mut samples = frame::Audio::new(
+            Sample::F32(SampleType::Planar),
+            count,
+            ChannelLayout::STEREO,
+        );
+        samples.set_rate(self.rate);
+        for channel in 0..2 {
+            for (out, pair) in samples
+                .plane_mut::<f32>(channel)
+                .iter_mut()
+                .zip(interleaved.as_chunks::<2>().0)
+            {
+                *out = pair[channel];
+            }
         }
-        packet.rescale_ts(lane.encoder_time_base, lane.stream_time_base);
-        packet.write_interleaved(output)?;
+        samples.set_pts(Some(self.next_pts));
+        self.next_pts += count as i64;
+        self.encoder.send_frame(&samples)?;
+        self.drain(output)
     }
-    Ok(())
+
+    fn drain(&mut self, output: &mut ffmpeg::format::context::Output) -> Result<()> {
+        let mut packet = ffmpeg::Packet::empty();
+        while self.encoder.receive_packet(&mut packet).is_ok() {
+            packet.set_stream(self.route.stream);
+            packet.rescale_ts(self.route.encoder_time_base, self.route.stream_time_base);
+            packet.write_interleaved(output)?;
+        }
+        Ok(())
+    }
+}
+
+/// Replaces a stream's codec header.
+fn set_extradata(stream: &mut ffmpeg::format::stream::StreamMut, data: &[u8]) {
+    // SAFETY: the old buffer is freed and replaced by a zero-padded
+    // allocation of the size FFmpeg requires; the stream owns it afterwards.
+    unsafe {
+        let parameters = (*stream.as_mut_ptr()).codecpar;
+        ffmpeg::ffi::av_freep(
+            &mut (*parameters).extradata as *mut *mut u8 as *mut std::ffi::c_void,
+        );
+        let padded = data.len() + ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize;
+        let buffer = ffmpeg::ffi::av_mallocz(padded) as *mut u8;
+        assert!(!buffer.is_null(), "out of memory");
+        std::ptr::copy_nonoverlapping(data.as_ptr(), buffer, data.len());
+        (*parameters).extradata = buffer;
+        (*parameters).extradata_size = data.len() as i32;
+    }
 }

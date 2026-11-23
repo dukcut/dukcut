@@ -23,6 +23,7 @@ dukcut probe clip.mp4                       # duration and stream properties
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
+dukcut render project.json -o out.mp4 --reencode   # never copy source video
 ```
 
 Add `--json` to any command for machine-readable output. Exit status is `0` on
@@ -74,6 +75,20 @@ to the project file. Unknown fields are rejected.
 
 Clip edges snap to the nearest output frame. Output is H.264 video with stereo
 AAC audio.
+
+## Stream copy
+
+When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
+would show a source's frames unchanged are copied instead of re-encoded. A
+stretch qualifies when a single clip fills the canvas at full opacity with
+nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
+with the same size and constant frame rate as the output.
+
+Cuts stay frame-accurate: only whole groups of pictures are copied, and the
+frames between a cut and the nearest keyframe are re-encoded. Audio is always
+mixed and encoded. Copied video keeps the source's quality, so `--crf` and
+`--preset` only affect the re-encoded parts. `render` reports how many frames
+were copied; `--reencode` turns copying off.
 
 ## Compositor benchmark
 

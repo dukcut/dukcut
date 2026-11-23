@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use dukcut_core::{FrameRate, Time};
 use dukcut_engine::{EncodeOptions, RenderOptions};
-use dukcut_media::{AudioReader, VideoReader, Writer};
+use dukcut_media::{AudioReader, CopySource, VideoReader, Writer};
 
 const RATE: u32 = 48_000;
 
@@ -29,15 +29,19 @@ fn options() -> EncodeOptions {
 
 /// A clip whose frame `n` has luma `base + step * n`, with a constant tone.
 fn make_source(path: &Path, fps: u32, frames: u32, base: u32, step: u32) {
-    let mut writer = Writer::create(
-        path,
-        320,
-        180,
-        FrameRate::new(fps, 1),
-        Some(RATE),
-        &options(),
-    )
-    .unwrap();
+    make_source_with(path, fps, frames, base, step, &options());
+}
+
+fn make_source_with(
+    path: &Path,
+    fps: u32,
+    frames: u32,
+    base: u32,
+    step: u32,
+    options: &EncodeOptions,
+) {
+    let mut writer =
+        Writer::create(path, 320, 180, FrameRate::new(fps, 1), Some(RATE), options).unwrap();
     let tone: Vec<f32> = (0..RATE / fps)
         .flat_map(|i| {
             let sample = 0.5 * (i as f32 * 2.0 * std::f32::consts::PI * 600.0 / RATE as f32).sin();
@@ -97,6 +101,7 @@ fn cuts_land_on_the_exact_source_frames() {
     let render = |frames| RenderOptions {
         encode: options(),
         frames,
+        ..Default::default()
     };
     let stats = dukcut_engine::render(&timeline, &output, &render(None)).unwrap();
     assert_eq!(stats.frames, 60);
@@ -148,6 +153,126 @@ fn cuts_land_on_the_exact_source_frames() {
     assert!((luma_at(&mut reader, 0) - b(12)).abs() <= 1);
 }
 
+/// Asserts that output frame `frame` of `path` shows source frame `source`
+/// of a clip made with base 20 and step 1, for every pair given.
+fn assert_source_frames(path: &Path, expected: impl IntoIterator<Item = (i64, i64)>) {
+    let mut reader = VideoReader::open(path).unwrap();
+    for (frame, source) in expected {
+        let found = luma_at(&mut reader, frame);
+        assert!(
+            (found - (20 + source as i32)).abs() <= 1,
+            "output frame {frame}: luma {found}, expected source frame {source}"
+        );
+    }
+}
+
+#[test]
+fn whole_groups_of_pictures_are_copied_and_cuts_stay_exact() {
+    let dir = workspace("copy");
+    // B-frames, so packets are stored out of display order.
+    let source = EncodeOptions {
+        preset: "veryfast".into(),
+        crf: 8,
+        keyframe_interval: Some(30),
+        ..Default::default()
+    };
+    make_source_with(&dir.join("a.mp4"), 30, 150, 20, 1, &source);
+    // The expectations below follow from where x264 put the keyframes.
+    let (packets, _) = CopySource::open(dir.join("a.mp4"))
+        .unwrap()
+        .unwrap()
+        .scan(Time::ZERO, Time::from_secs_f64(9.0))
+        .unwrap();
+    let keyframes: Vec<i64> = packets
+        .iter()
+        .filter(|p| p.key)
+        .map(|p| p.time.round_to_frame(FrameRate::new(30, 1)))
+        .collect();
+    assert_eq!(keyframes, [0, 29, 58, 87, 116, 145]);
+    make_source(&dir.join("small.mp4"), 30, 30, 200, 0);
+
+    let project = |overlay: &str| {
+        let json = format!(
+            r#"{{
+                "version": 1,
+                "output": {{"width": 320, "height": 180, "fps": 30}},
+                "assets": {{"a": {{"path": "a.mp4"}}, "small": {{"path": "small.mp4"}}}},
+                "tracks": [
+                    {{"id": "v1", "kind": "video", "clips": [
+                        {{"id": "c1", "asset": "a", "start": 0, "in": 0.5, "duration": 3}},
+                        {{"id": "c2", "asset": "a", "start": 3, "in": 4, "duration": 1}}]}},
+                    {{"id": "v2", "kind": "video", "clips": [{overlay}]}}
+                ]
+            }}"#
+        );
+        std::fs::write(dir.join("project.json"), json).unwrap();
+        dukcut_engine::load(&dir.join("project.json")).unwrap()
+    };
+    // c1 shows source frames 15..105 and c2 frames 120..150.
+    let shown = |frame: i64| if frame < 90 { frame + 15 } else { frame + 30 };
+    let output = dir.join("out.mp4");
+    let options = RenderOptions {
+        encode: options(),
+        ..Default::default()
+    };
+
+    // Groups 29..58 and 58..87 lie whole inside c1, and 145..150 inside c2.
+    let stats = dukcut_engine::render(&project(""), &output, &options).unwrap();
+    assert_eq!((stats.frames, stats.copied), (120, 63));
+    assert_source_frames(&output, (0..120).map(|frame| (frame, shown(frame))));
+    let info = dukcut_media::probe(&output).unwrap();
+    assert!(
+        (info.duration.as_secs_f64() - 4.0).abs() < 0.03,
+        "duration {}",
+        info.duration
+    );
+    assert!(
+        (loudness(&output, 0.2, 3.6) - 0.35).abs() < 0.03,
+        "audio plays through copied stretches"
+    );
+
+    // Copied and re-encoded output hold the same frames.
+    let stats = dukcut_engine::render(
+        &project(""),
+        &output,
+        &RenderOptions {
+            reencode_all: true,
+            ..options.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(stats.copied, 0);
+    assert_source_frames(&output, (0..120).map(|frame| (frame, shown(frame))));
+
+    // A picture drawn over output frames 60..75 (source 75..90) leaves that
+    // stretch, and the group it interrupts, to the compositor.
+    let overlay = r#"{"id": "pip", "asset": "small", "start": 2, "duration": 0.5, "scale": 0.25, "position": [0.7, 0.7], "mute": true}"#;
+    let stats = dukcut_engine::render(&project(overlay), &output, &options).unwrap();
+    assert_eq!(stats.copied, 34);
+    assert_source_frames(&output, (0..120).map(|frame| (frame, shown(frame))));
+    let mut reader = VideoReader::open(&output).unwrap();
+    let picture = reader
+        .frame_at(FrameRate::new(30, 1).frame_time(65))
+        .unwrap();
+    assert!(
+        picture.data(0)[153 * picture.stride(0) + 272] > 190,
+        "the overlay is drawn"
+    );
+
+    // A range that starts and ends mid-group copies only what fits inside it.
+    let stats = dukcut_engine::render(
+        &project(""),
+        &output,
+        &RenderOptions {
+            frames: Some(10..80),
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!((stats.frames, stats.copied), (70, 58));
+    assert_source_frames(&output, (0..70).map(|frame| (frame, shown(frame + 10))));
+}
+
 #[test]
 fn layers_stack_in_track_order() {
     let dir = workspace("layers");
@@ -175,7 +300,7 @@ fn layers_stack_in_track_order() {
         &output,
         &RenderOptions {
             encode: options(),
-            frames: None,
+            ..Default::default()
         },
     )
     .unwrap();

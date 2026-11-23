@@ -1,0 +1,135 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds dukcut for Linux, checks it on several
+# distributions and publishes a GitHub release with the archive. Running the
+# workflow by hand does everything but publish.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ARCHIVE: dukcut-x86_64-unknown-linux-gnu
+
+jobs:
+  build:
+    name: Build Linux x86_64
+    runs-on: ubuntu-24.04
+    # glibc 2.28: the binary runs on Debian 10, Ubuntu 20.04, RHEL 8 and newer.
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: dnf install -y nasm clang zlib-devel
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: /opt/ffmpeg
+          key: ffmpeg-manylinux_2_28-x86_64-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Build FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg.sh /opt/ffmpeg
+
+      - name: Build dukcut
+        env:
+          PKG_CONFIG_PATH: /opt/ffmpeg/lib/pkgconfig
+        run: cargo build --release --locked -p dukcut-cli --features static-ffmpeg
+
+      - name: Check the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(target/release/dukcut --version | cut -d' ' -f2)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Smoke test
+        run: scripts/smoke-test.sh target/release/dukcut
+
+      - name: Package
+        run: |
+          mkdir -p "dist/$ARCHIVE"
+          cp target/release/dukcut README.md "dist/$ARCHIVE/"
+          cp -R /opt/ffmpeg/share/licenses "dist/$ARCHIVE/licenses"
+          tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
+          cd dist && sha256sum "$ARCHIVE.tar.gz" > "$ARCHIVE.tar.gz.sha256"
+          ls -l
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: |
+            dist/${{ env.ARCHIVE }}.tar.gz
+            dist/${{ env.ARCHIVE }}.tar.gz.sha256
+          if-no-files-found: error
+
+  verify:
+    name: Run on ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:10", "almalinux:8", "ubuntu:24.04", "fedora:latest"]
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: dist
+      - name: Smoke test
+        run: |
+          cd dist
+          sha256sum -c "$ARCHIVE.tar.gz.sha256"
+          tar -xzf "$ARCHIVE.tar.gz"
+          cd ..
+          sh scripts/smoke-test.sh "dist/$ARCHIVE/dukcut"
+
+  publish:
+    name: Publish release
+    needs: verify
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A tag with a suffix (v0.2.0-rc.1) is a prerelease, which the
+          # installer skips unless asked for it by name.
+          case $GITHUB_REF_NAME in *-*) prerelease=--prerelease ;; *) prerelease= ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "dukcut ${GITHUB_REF_NAME#v}" \
+            --generate-notes --verify-tag $prerelease
+
+  install:
+    name: Install the release
+    needs: publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install with install.sh
+        env:
+          # Only needed while the repository is private.
+          GITHUB_TOKEN: ${{ github.token }}
+          DUKCUT_INSTALL_DIR: ${{ runner.temp }}/bin
+        run: |
+          ./install.sh --version "$GITHUB_REF_NAME"
+          "$DUKCUT_INSTALL_DIR/dukcut" --version

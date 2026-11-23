@@ -105,6 +105,11 @@ impl FrameRate {
         self.num as f64 / self.den as f64
     }
 
+    /// Whether two fractions denote the same rate (`30/1` and `60/2` do).
+    pub fn is_same_rate(self, other: FrameRate) -> bool {
+        self.num as u64 * other.den as u64 == other.num as u64 * self.den as u64
+    }
+
     /// Interprets a decimal rate, mapping NTSC values such as 29.97 and
     /// 23.976 to their exact 1000/1001 fractions.
     pub fn from_f64(fps: f64) -> Option<Self> {

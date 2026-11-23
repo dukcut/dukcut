@@ -1,11 +1,11 @@
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
-use dukcut_media::{EncodeOptions, VideoFrame, VideoReader, VideoWriter};
-use dukcut_render::cpu::{self, Yuv420Mut};
-use dukcut_render::{Compositor, Placement, Yuv420};
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use dukcut_core::{Issue, Time, Timeline};
+use dukcut_engine::{EncodeOptions, RenderOptions};
+use serde_json::json;
 
 #[derive(Parser)]
 #[command(
@@ -14,185 +14,190 @@ use dukcut_render::{Compositor, Placement, Yuv420};
     about = "AI-native programmatic video engine"
 )]
 struct Cli {
+    /// Print machine-readable JSON instead of text.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
 
-#[derive(Clone, Copy, PartialEq, ValueEnum)]
-enum Backend {
-    /// Planar YUV compositing on all CPU cores.
-    Cpu,
-    /// wgpu (Vulkan/GL), hardware or software.
-    Gpu,
-}
-
 #[derive(Subcommand)]
 enum Command {
-    /// Phase 0 benchmark: decode → GPU composite → encode one clip, with per-stage timings.
-    Spike {
-        input: PathBuf,
+    /// Show a media file's duration and stream properties.
+    Probe { file: PathBuf },
+    /// Check a project without rendering it.
+    Validate { project: PathBuf },
+    /// Render a project to a video file.
+    Render {
+        project: PathBuf,
+        #[arg(short, long)]
         output: PathBuf,
-        /// Output width (defaults to the source width).
-        #[arg(long)]
-        width: Option<u32>,
-        /// Output height (defaults to the source height).
-        #[arg(long)]
-        height: Option<u32>,
-        /// Size of the clip on the canvas, 1.0 = fill.
-        #[arg(long, default_value_t = 0.8)]
-        scale: f32,
-        /// Stop after this many frames.
-        #[arg(long)]
-        frames: Option<u64>,
+        /// Render only START:END, in seconds.
+        #[arg(long, value_parser = parse_range)]
+        range: Option<(f64, f64)>,
+        /// x264 preset, ultrafast … veryslow.
         #[arg(long, default_value = "veryfast")]
         preset: String,
+        /// Quality, lower is better (18–28 is the useful range).
         #[arg(long, default_value_t = 23)]
         crf: u8,
-        #[arg(long, value_enum, default_value = "cpu")]
-        backend: Backend,
     },
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().command {
-        Command::Spike {
-            input,
-            output,
-            width,
-            height,
-            scale,
-            frames,
-            preset,
-            crf,
-            backend,
-        } => spike(
-            input,
-            output,
-            width,
-            height,
-            scale,
-            frames,
-            EncodeOptions { preset, crf },
-            backend,
-        ),
+fn parse_range(text: &str) -> Result<(f64, f64), String> {
+    let parsed = text
+        .split_once(':')
+        .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)));
+    parsed
+        .filter(|(start, end)| 0.0 <= *start && start < end)
+        .ok_or_else(|| "expected START:END in seconds, e.g. 2.5:10".into())
+}
+
+/// Exit status when the project itself is at fault, so callers can tell
+/// "fix the project" from "something else went wrong".
+const INVALID_PROJECT: u8 = 2;
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(&cli) {
+        Ok(code) => code,
+        Err(error) => {
+            if cli.json {
+                println!("{}", json!({"ok": false, "error": format!("{error:#}")}));
+            } else {
+                eprintln!("error: {error:#}");
+            }
+            ExitCode::FAILURE
+        }
     }
 }
 
-fn spike(
-    input: PathBuf,
-    output: PathBuf,
-    width: Option<u32>,
-    height: Option<u32>,
-    scale: f32,
-    limit: Option<u64>,
-    options: EncodeOptions,
-    backend: Backend,
-) -> Result<()> {
-    let started = Instant::now();
-    let mut reader = VideoReader::open(&input)?;
-    let info = reader.info();
-    let (width, height) = (width.unwrap_or(info.width), height.unwrap_or(info.height));
-    let background = [0.05f32, 0.05, 0.08];
-    let mut compositor = match backend {
-        Backend::Gpu => {
-            let mut compositor = Compositor::new(width, height)?;
-            compositor.background = [
-                background[0] as f64,
-                background[1] as f64,
-                background[2] as f64,
-                1.0,
-            ];
-            Some(compositor)
+fn run(cli: &Cli) -> Result<ExitCode> {
+    match &cli.command {
+        Command::Probe { file } => {
+            let info = dukcut_media::probe(file)
+                .with_context(|| format!("cannot read {}", file.display()))?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&info)?);
+            } else {
+                println!("duration  {}", info.duration);
+                if let Some(video) = &info.video {
+                    println!(
+                        "video     {} {}x{} {} fps {}",
+                        video.codec, video.width, video.height, video.fps, video.pixel_format
+                    );
+                }
+                if let Some(audio) = &info.audio {
+                    println!(
+                        "audio     {} {} Hz {} ch",
+                        audio.codec, audio.sample_rate, audio.channels
+                    );
+                }
+            }
         }
-        Backend::Cpu => None,
-    };
-    let background = cpu::rgb_to_yuv709(background);
-    let mut writer = VideoWriter::create(&output, width, height, info.frame_rate, &options)?;
-    let setup = started.elapsed();
-
-    let placement = Placement {
-        scale: [scale, scale],
-        ..Default::default()
-    };
-    let mut frame = VideoFrame::empty();
-    let mut canvas = vec![0u8; (width * height * 4) as usize];
-    let (mut decode, mut composite, mut encode) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
-    let mut count = 0u64;
-    let work = Instant::now();
-    while limit.is_none_or(|limit| count < limit) {
-        let t = Instant::now();
-        if !reader.read(&mut frame)? {
-            break;
+        Command::Validate { project } => {
+            let Some(timeline) = load(project, cli.json) else {
+                return Ok(ExitCode::from(INVALID_PROJECT));
+            };
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok": true, "summary": summary_json(&timeline)})
+                );
+            } else {
+                println!("ok  {}", summary(&timeline));
+            }
         }
-        decode += t.elapsed();
-
-        let t = Instant::now();
-        let picture = Yuv420 {
-            width: frame.width(),
-            height: frame.height(),
-            planes: [frame.data(0), frame.data(1), frame.data(2)],
-            strides: [
-                frame.stride(0) as u32,
-                frame.stride(1) as u32,
-                frame.stride(2) as u32,
-            ],
-        };
-        if let Some(compositor) = &mut compositor {
-            compositor.render(&picture, placement, &mut canvas)?;
-            composite += t.elapsed();
-
-            let t = Instant::now();
-            writer.write_rgba(&canvas)?;
-            encode += t.elapsed();
-        } else {
-            // Compositing happens inside the encoder's own frame, so the two
-            // stages are timed separately through this cell.
-            let mut drawn = Duration::ZERO;
-            writer.write_yuv420(|planes, strides| {
-                let mut target = Yuv420Mut {
-                    width,
-                    height,
-                    planes,
-                    strides: strides.map(|s| s as u32),
-                };
-                cpu::composite(&mut target, background, &picture, placement);
-                drawn = t.elapsed();
-            })?;
-            composite += drawn;
-            encode += t.elapsed() - drawn;
+        Command::Render {
+            project,
+            output,
+            range,
+            preset,
+            crf,
+        } => {
+            let Some(timeline) = load(project, cli.json) else {
+                return Ok(ExitCode::from(INVALID_PROJECT));
+            };
+            let frames = range.map(|(start, end)| {
+                let frame = |seconds| Time::from_secs_f64(seconds).round_to_frame(timeline.fps);
+                frame(start)..frame(end).min(timeline.frames)
+            });
+            let options = RenderOptions {
+                encode: EncodeOptions {
+                    preset: preset.clone(),
+                    crf: *crf,
+                    ..Default::default()
+                },
+                frames,
+            };
+            let stats = dukcut_engine::render(&timeline, output, &options)?;
+            let seconds = timeline.fps.frame_time(stats.frames).as_secs_f64();
+            let elapsed = stats.elapsed.as_secs_f64();
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok": true, "output": output, "frames": stats.frames, "duration": seconds, "elapsed": (elapsed * 1000.0).round() / 1000.0})
+                );
+            } else {
+                println!(
+                    "rendered  {}  {seconds:.3}s, {} frames in {elapsed:.2}s ({:.1}x realtime)",
+                    output.display(),
+                    stats.frames,
+                    seconds / elapsed
+                );
+            }
         }
-        count += 1;
     }
-    let t = Instant::now();
-    writer.finish()?;
-    encode += t.elapsed();
-    let total = work.elapsed();
+    Ok(ExitCode::SUCCESS)
+}
 
-    let per_frame = |d: Duration| d.as_secs_f64() * 1000.0 / count.max(1) as f64;
-    let fps = count as f64 / total.as_secs_f64();
-    let device = match &compositor {
-        Some(compositor) => compositor.adapter(),
-        None => format!(
-            "CPU, {} threads",
-            std::thread::available_parallelism().map_or(1, |n| n.get())
-        ),
-    };
-    println!("device     {device}");
-    println!(
-        "source     {}x{} @ {:.3} fps",
-        info.width,
-        info.height,
-        info.frame_rate.as_f64()
-    );
-    println!("output     {width}x{height}, {count} frames");
-    println!("setup      {:.0} ms", setup.as_secs_f64() * 1000.0);
-    println!("decode     {:.2} ms/frame", per_frame(decode));
-    println!("composite  {:.2} ms/frame", per_frame(composite));
-    println!("encode     {:.2} ms/frame", per_frame(encode));
-    println!(
-        "total      {:.2} s → {fps:.1} fps ({:.2}x realtime)",
-        total.as_secs_f64(),
-        fps / info.frame_rate.as_f64()
-    );
-    Ok(())
+/// Loads a project, printing its problems when it has any.
+fn load(project: &Path, as_json: bool) -> Option<Timeline> {
+    match dukcut_engine::load(project) {
+        Ok(timeline) => Some(timeline),
+        Err(issues) => {
+            if as_json {
+                println!("{}", json!({"ok": false, "issues": issues}));
+            } else {
+                for Issue {
+                    code,
+                    path,
+                    message,
+                    hint,
+                } in &issues
+                {
+                    println!("error  {code}  {path}  {message}");
+                    if let Some(hint) = hint {
+                        println!("       fix: {hint}");
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+fn summary(timeline: &Timeline) -> String {
+    format!(
+        "{} tracks, {} clips, {}, {} frames, {}x{} @ {} fps",
+        timeline.tracks.len(),
+        timeline.clip_count(),
+        timeline.duration(),
+        timeline.frames,
+        timeline.width,
+        timeline.height,
+        timeline.fps
+    )
+}
+
+fn summary_json(timeline: &Timeline) -> serde_json::Value {
+    json!({
+        "tracks": timeline.tracks.len(),
+        "clips": timeline.clip_count(),
+        "duration": timeline.duration(),
+        "frames": timeline.frames,
+        "width": timeline.width,
+        "height": timeline.height,
+        "fps": timeline.fps,
+    })
 }

@@ -8,6 +8,8 @@
 use std::fmt;
 use std::ops::{Add, Sub};
 
+use serde::{Deserialize, Serialize, Serializer};
+
 pub const FLICKS_PER_SECOND: i64 = 705_600_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,6 +32,18 @@ impl Time {
         let n = ts as i128 * num as i128 * FLICKS_PER_SECOND as i128;
         let d = den as i128;
         Time(((n + d / 2).div_euclid(d)) as i64)
+    }
+
+    /// Index of the audio sample playing at this time.
+    pub fn sample_index(self, sample_rate: u32) -> i64 {
+        (self.0 as i128 * sample_rate as i128).div_euclid(FLICKS_PER_SECOND as i128) as i64
+    }
+
+    /// Index of the frame boundary nearest to this time.
+    pub fn round_to_frame(self, rate: FrameRate) -> i64 {
+        let n = self.0 as i128 * rate.num as i128;
+        let d = FLICKS_PER_SECOND as i128 * rate.den as i128;
+        (2 * n + d).div_euclid(2 * d) as i64
     }
 
     /// Index of the frame being displayed at this time.
@@ -60,8 +74,16 @@ impl fmt::Display for Time {
     }
 }
 
+/// Serialized as seconds.
+impl Serialize for Time {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64((self.as_secs_f64() * 1e6).round() / 1e6)
+    }
+}
+
 /// Frames per second as an exact fraction (e.g. 30000/1001).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "FrameRateRepr")]
 pub struct FrameRate {
     pub num: u32,
     pub den: u32,
@@ -82,6 +104,77 @@ impl FrameRate {
     pub fn as_f64(self) -> f64 {
         self.num as f64 / self.den as f64
     }
+
+    /// Interprets a decimal rate, mapping NTSC values such as 29.97 and
+    /// 23.976 to their exact 1000/1001 fractions.
+    pub fn from_f64(fps: f64) -> Option<Self> {
+        if !fps.is_finite() || fps <= 0.0 || fps > 1000.0 {
+            return None;
+        }
+        if fps.fract() == 0.0 {
+            return Some(FrameRate::new(fps as u32, 1));
+        }
+        let ntsc = fps * 1001.0 / 1000.0;
+        if (ntsc - ntsc.round()).abs() < 0.005 {
+            return Some(FrameRate::new(ntsc.round() as u32 * 1000, 1001));
+        }
+        Some(FrameRate::new((fps * 1000.0).round() as u32, 1000))
+    }
+
+    /// Parses `"30"`, `"29.97"` or `"30000/1001"`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.split_once('/') {
+            Some((num, den)) => match (num.trim().parse(), den.trim().parse()) {
+                (Ok(num), Ok(den)) if num > 0 && den > 0 => Some(FrameRate::new(num, den)),
+                _ => None,
+            },
+            None => FrameRate::from_f64(text.trim().parse().ok()?),
+        }
+    }
+}
+
+/// `30` for whole rates, otherwise three decimals (`29.970`).
+impl fmt::Display for FrameRate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.num.is_multiple_of(self.den) {
+            write!(f, "{}", self.num / self.den)
+        } else {
+            write!(f, "{:.3}", self.as_f64())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FrameRateRepr {
+    Number(f64),
+    Text(String),
+}
+
+impl TryFrom<FrameRateRepr> for FrameRate {
+    type Error = String;
+
+    fn try_from(repr: FrameRateRepr) -> Result<Self, String> {
+        let parsed = match &repr {
+            FrameRateRepr::Number(fps) => FrameRate::from_f64(*fps),
+            FrameRateRepr::Text(text) => FrameRate::parse(text),
+        };
+        parsed.ok_or_else(|| {
+            "invalid fps, expected a number like 30 or 29.97, or a fraction like \"30000/1001\""
+                .into()
+        })
+    }
+}
+
+/// A number for whole rates, otherwise the exact `"num/den"` fraction.
+impl Serialize for FrameRate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.num.is_multiple_of(self.den) {
+            serializer.serialize_u32(self.num / self.den)
+        } else {
+            serializer.serialize_str(&format!("{}/{}", self.num, self.den))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -95,6 +188,25 @@ mod tests {
         for index in [0, 1, 2, 1799, 107_892, 1_078_920] {
             assert_eq!(rate.frame_time(index).frame_index(rate), index);
         }
+    }
+
+    #[test]
+    fn decimal_ntsc_rates_become_exact_fractions() {
+        assert_eq!(
+            FrameRate::from_f64(29.97),
+            Some(FrameRate::new(30000, 1001))
+        );
+        assert_eq!(
+            FrameRate::from_f64(23.976),
+            Some(FrameRate::new(24000, 1001))
+        );
+        assert_eq!(FrameRate::from_f64(25.0), Some(FrameRate::new(25, 1)));
+        assert_eq!(FrameRate::from_f64(12.5), Some(FrameRate::new(12500, 1000)));
+        assert_eq!(
+            FrameRate::parse("60000/1001"),
+            Some(FrameRate::new(60000, 1001))
+        );
+        assert_eq!(FrameRate::parse("0"), None);
     }
 
     #[test]

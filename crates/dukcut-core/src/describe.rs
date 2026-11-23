@@ -82,6 +82,10 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
 fn settings(clip: &Clip) -> String {
     let mut out = String::new();
     if clip.shows_picture() {
+        if let Some(crop) = clip.crop {
+            let crop: Vec<String> = crop.iter().map(|v| format!("{v}")).collect();
+            write!(out, " crop {}", crop.join(",")).unwrap();
+        }
         if clip.fit != crate::Fit::Contain {
             write!(out, " fit {}", format!("{:?}", clip.fit).to_lowercase()).unwrap();
         }
@@ -93,6 +97,9 @@ fn settings(clip: &Clip) -> String {
         }
         if clip.opacity != Animated::Fixed(1.0) {
             write!(out, " opacity {}", shown(&clip.opacity)).unwrap();
+        }
+        if clip.radius != 0.0 {
+            write!(out, " radius {}", clip.radius).unwrap();
         }
     }
     if clip.plays_audio() && clip.gain_db != Animated::Fixed(0.0) {

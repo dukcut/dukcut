@@ -29,6 +29,14 @@ export interface Text {
   /** Color of a box behind the text. */
   background?: Color;
   background_opacity?: number;
+  /** Width of a contour around the letters, as a fraction of `size`. */
+  outline?: number;
+  outline_color?: Color;
+  /** A part of `content` drawn in `highlight_color` (default `#ffd400`). */
+  highlight?: string;
+  highlight_color?: Color;
+  /** Distance between lines as a multiple of `size`. */
+  line_height?: number;
 }
 
 export interface Shape {
@@ -66,7 +74,11 @@ export interface Clip extends Placement {
   in?: number;
   /** Seconds. */
   duration: number;
+  /** Part of the asset's picture to show: `[x, y, width, height]` fractions. */
+  crop?: [number, number, number, number];
   fit?: "contain" | "cover" | "stretch";
+  /** Rounds the picture's corners, as a fraction of the canvas height at scale 1. */
+  radius?: number;
   gain_db?: Animated<number>;
   mute?: boolean;
 }

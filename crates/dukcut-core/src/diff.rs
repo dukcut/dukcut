@@ -183,6 +183,8 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
                 frame - clip.start_frame
             };
             let look = (
+                clip.crop,
+                clip.radius,
                 clip.fit,
                 &clip.scale,
                 &clip.position,

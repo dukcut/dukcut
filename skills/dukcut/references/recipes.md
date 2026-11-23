@@ -56,6 +56,37 @@ A band, and a name over it, on two tracks above the footage:
 The image is first fitted to the canvas, then multiplied by `scale`, so
 `0.12` makes it at most 12% of the canvas wide and high.
 
+## Webcam card from a stream recording
+
+When the recording has the webcam inside the gameplay (a stream layout),
+`crop` cuts each part out of the same file. Say the camera sits at
+1826,246 (732×410) in a 2560×1440 recording: crop it to 4:3 around the face
+and round its corners, over a white card one step larger:
+
+```json
+{"id": "ring", "shape": {"size": [0.5685, 0.2417], "color": "#ffffff", "radius": 0.0214}, "start": 0, "duration": 60, "position": [0, -0.6146]}
+{"id": "cam", "asset": "stream", "start": 0, "duration": 60, "crop": [0.7234, 0.1806, 0.1891, 0.2528], "scale": 0.5556, "position": [0, -0.6146], "radius": 0.0319, "mute": true}
+```
+
+The gameplay below it is the same asset with `"crop"` on the game area and
+`"fit": "cover"`, so the camera and any ads beside it are left out.
+
+## Captions, TikTok style
+
+One or two words at a time, white with a thick black contour, the key words
+in yellow:
+
+```json
+{"id": "w12", "start": 8.53, "duration": 0.26, "position": [0, -0.36],
+ "text": {"content": "tengo seguro", "size": 0.04, "font": "fonts/Montserrat-Black.ttf", "outline": 0.1, "color": "#ffd400"}}
+```
+
+A title with one part in another color uses `highlight`:
+
+```json
+"text": {"content": "JEFE, TENGO SEGURO", "highlight": "TENGO SEGURO", "size": 0.0625, "font": "fonts/Anton-Regular.ttf", "outline": 0.045, "line_height": 1}
+```
+
 ## Picture in picture
 
 The small picture goes on a higher track:

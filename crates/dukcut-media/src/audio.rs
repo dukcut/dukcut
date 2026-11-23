@@ -80,7 +80,7 @@ impl AudioReader {
         let mut decoded = frame::Audio::empty();
         loop {
             match self.decoder.receive_frame(&mut decoded) {
-                Ok(()) => return self.push(&decoded),
+                Ok(()) => return self.push(&mut decoded),
                 Err(ffmpeg::Error::Eof) => break,
                 Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {}
                 Err(error) => return Err(error.into()),
@@ -108,7 +108,13 @@ impl AudioReader {
         Ok(())
     }
 
-    fn push(&mut self, decoded: &frame::Audio) -> Result<()> {
+    fn push(&mut self, decoded: &mut frame::Audio) -> Result<()> {
+        // Some files (WAV without a channel mask, for one) leave the layout
+        // unset; the resampler then refuses frames that do not match the
+        // layout it was given, so name the usual one for the channel count.
+        if decoded.channel_layout().is_empty() {
+            decoded.set_channel_layout(ChannelLayout::default(decoded.channels() as i32));
+        }
         if self.skip.is_none() {
             // Seeking lands on a packet boundary before `start`; a stream may
             // also begin after it. Trim or pad so output starts on time.
@@ -121,13 +127,9 @@ impl AudioReader {
             self.skip = Some(offset.max(0) as usize);
         }
         if self.resampler.is_none() {
-            let layout = match decoded.channel_layout() {
-                layout if layout.is_empty() => ChannelLayout::default(decoded.channels() as i32),
-                layout => layout,
-            };
             self.resampler = Some(resampling::Context::get(
                 decoded.format(),
-                layout,
+                decoded.channel_layout(),
                 decoded.rate(),
                 Sample::F32(SampleType::Packed),
                 ChannelLayout::STEREO,
@@ -158,5 +160,53 @@ impl AudioReader {
                 .iter()
                 .map(|b| f32::from_ne_bytes(*b)),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plain 16-bit PCM WAV file: its header names no channel layout.
+    fn plain_wav(path: &Path, rate: u32, samples: &[[i16; 2]]) {
+        let data = samples.len() as u32 * 4;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&2u16.to_le_bytes()); // channels
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 4).to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        for [left, right] in samples {
+            bytes.extend_from_slice(&left.to_le_bytes());
+            bytes.extend_from_slice(&right.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn reads_a_wav_file_that_names_no_channel_layout() {
+        let path = std::env::temp_dir().join("dukcut-plain.wav");
+        let samples: Vec<[i16; 2]> = (0..4800)
+            .map(|i| [if i % 2 == 0 { 8192 } else { -8192 }, 0])
+            .collect();
+        plain_wav(&path, 48_000, &samples);
+        let mut reader = AudioReader::open(&path, 48_000, Time::ZERO).unwrap();
+        let mut out = vec![0f32; 4800 * CHANNELS];
+        let read = reader.read(&mut out).unwrap();
+        assert_eq!(read, 4800);
+        // Left keeps its square wave at a quarter of full scale; right is silent.
+        assert!(
+            (out[2000] - 0.25).abs() < 0.01 || (out[2000] + 0.25).abs() < 0.01,
+            "{}",
+            out[2000]
+        );
+        assert!(out[2001].abs() < 1e-3);
     }
 }

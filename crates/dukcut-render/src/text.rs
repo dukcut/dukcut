@@ -30,6 +30,12 @@ pub struct Style<'a> {
     pub max_width: f32,
     /// A box behind the text: its color and opacity (0–1).
     pub background: Option<([u8; 3], f32)>,
+    /// A contour around the letters: its color and width in pixels.
+    pub outline: Option<([u8; 3], f32)>,
+    /// Part of `content` drawn in another R'G'B' color.
+    pub highlight: Option<(&'a str, [u8; 3])>,
+    /// Distance between lines as a multiple of `size`; the font's own when `None`.
+    pub line_height: Option<f32>,
     /// A font file; a system sans-serif font when `None`.
     pub font: Option<&'a Path>,
 }
@@ -141,7 +147,7 @@ pub fn has_system_font() -> bool {
 /// Draws `style` into a sprite just large enough to hold it.
 pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
     let font = load(style.font)?;
-    let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
+    let mut layout = Layout::<bool>::new(CoordinateSystem::PositiveYDown);
     layout.reset(&LayoutSettings {
         max_width: Some(style.max_width.max(style.size)),
         horizontal_align: match style.align {
@@ -149,12 +155,35 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
             Align::Center => HorizontalAlign::Center,
             Align::Right => HorizontalAlign::Right,
         },
+        line_height: match (style.line_height, font.horizontal_line_metrics(style.size)) {
+            (Some(multiple), Some(metrics)) if metrics.new_line_size > 0.0 => {
+                multiple * style.size / metrics.new_line_size
+            }
+            _ => 1.0,
+        },
         ..Default::default()
     });
-    layout.append(
-        &[font.as_ref()],
-        &TextStyle::new(style.content, style.size, 0),
-    );
+    // The highlighted part is laid out with the rest, marked so its glyphs
+    // can be colored apart.
+    let content = style.content;
+    let marked = style
+        .highlight
+        .and_then(|(part, _)| content.find(part).map(|at| at..at + part.len()))
+        .filter(|range| !range.is_empty());
+    let pieces = match &marked {
+        Some(range) => vec![
+            (&content[..range.start], false),
+            (&content[range.clone()], true),
+            (&content[range.end..], false),
+        ],
+        None => vec![(content, false)],
+    };
+    for (piece, highlighted) in pieces.into_iter().filter(|(piece, _)| !piece.is_empty()) {
+        layout.append(
+            &[font.as_ref()],
+            &TextStyle::with_user_data(piece, style.size, 0, highlighted),
+        );
+    }
 
     // Lines are laid out inside the full wrapping width; keep only the part
     // that has ink, plus room for the background box.
@@ -164,10 +193,12 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
         .map(|glyph| glyph.x + glyph.width as f32)
         .fold(f32::NEG_INFINITY, f32::max);
     anyhow::ensure!(left <= right, "text has nothing to draw");
+    let outline = style.outline.filter(|(_, width)| *width > 0.0);
+    let reach = outline.map_or(0.0, |(_, width)| width.ceil());
     let padding = if style.background.is_some() {
-        (style.size * 0.3).ceil()
+        (style.size * 0.3).ceil().max(reach + 2.0)
     } else {
-        2.0
+        reach + 2.0
     };
     let even = |pixels: f32| (pixels.ceil() as u32).div_ceil(2) * 2;
     let (width, height) = (
@@ -177,6 +208,7 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
     let (w, h) = (width as usize, height as usize);
 
     let mut coverage = vec![0u8; w * h];
+    let mut lit = vec![0u8; if marked.is_some() { w * h } else { 0 }];
     for glyph in inked() {
         let (metrics, bitmap) = font.rasterize_config(glyph.key);
         let (x0, y0) = (
@@ -188,28 +220,51 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
                 let (x, y) = (x0 + column as isize, y0 + row as isize);
                 if (0..w as isize).contains(&x) && (0..h as isize).contains(&y) {
                     let at = y as usize * w + x as usize;
-                    coverage[at] = coverage[at].max(bitmap[row * metrics.width + column]);
+                    let value = bitmap[row * metrics.width + column];
+                    coverage[at] = coverage[at].max(value);
+                    if glyph.user_data {
+                        lit[at] = lit[at].max(value);
+                    }
                 }
             }
         }
     }
 
     let ink = rgb_to_yuv709(style.color).map(f32::from);
+    let accent = style
+        .highlight
+        .map_or(ink, |(_, color)| rgb_to_yuv709(color).map(f32::from));
     let (paper, paper_opacity) = match style.background {
         Some((color, opacity)) => (rgb_to_yuv709(color).map(f32::from), opacity.clamp(0.0, 1.0)),
         None => (ink, 0.0),
     };
-    // Each pixel is ink over paper; its color is their mix and its alpha
-    // what the two let through together.
+    let (line, contour) = match outline {
+        Some((color, width)) => (
+            rgb_to_yuv709(color).map(f32::from),
+            dilate(&coverage, w, h, width),
+        ),
+        None => (ink, Vec::new()),
+    };
+    // Each pixel is ink over the contour over paper; its color is their mix
+    // and its alpha what the three let through together.
     let mut alpha = vec![0u8; w * h];
     let mut color = vec![[0f32; 3]; w * h];
     for (at, &covered) in coverage.iter().enumerate() {
         let ink_share = covered as f32 / 255.0;
-        let paper_share = paper_opacity * (1.0 - ink_share);
-        let total = ink_share + paper_share;
+        // Where highlighted letters cover the pixel, the ink takes their color.
+        let lit_share = match (lit.get(at), covered) {
+            (Some(&value), 1..) => value as f32 / covered as f32,
+            _ => 0.0,
+        };
+        let ink: [f32; 3] = [0, 1, 2].map(|c| ink[c] + (accent[c] - ink[c]) * lit_share);
+        let line_share = contour.get(at).map_or(0.0, |&c| c as f32 / 255.0) * (1.0 - ink_share);
+        let paper_share = paper_opacity * (1.0 - ink_share - line_share);
+        let total = ink_share + line_share + paper_share;
         alpha[at] = (total * 255.0).round() as u8;
         color[at] = match total > 0.0 {
-            true => [0, 1, 2].map(|c| (ink[c] * ink_share + paper[c] * paper_share) / total),
+            true => [0, 1, 2].map(|c| {
+                (ink[c] * ink_share + line[c] * line_share + paper[c] * paper_share) / total
+            }),
             false => ink,
         };
     }
@@ -249,6 +304,62 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
     })
 }
 
+/// Grows the inked area by `radius` pixels in every direction: each pixel
+/// takes the strongest coverage within a disc around it.
+fn dilate(coverage: &[u8], w: usize, h: usize, radius: f32) -> Vec<u8> {
+    let reach = radius.ceil() as isize;
+    // A disc is a stack of rows, each as wide as the circle is at its height.
+    let widths: Vec<usize> = (-reach..=reach)
+        .map(|dy| (radius * radius - (dy * dy) as f32).max(0.0).sqrt().round() as usize)
+        .collect();
+    let mut rows: HashMap<usize, Vec<u8>> = HashMap::new();
+    for &half in &widths {
+        rows.entry(half).or_insert_with(|| {
+            let mut out = vec![0u8; w * h];
+            for y in 0..h {
+                let row = &coverage[y * w..][..w];
+                for (x, slot) in out[y * w..][..w].iter_mut().enumerate() {
+                    let window = &row[x.saturating_sub(half)..(x + half + 1).min(w)];
+                    *slot = window.iter().copied().max().unwrap_or(0);
+                }
+            }
+            out
+        });
+    }
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        for (dy, half) in (-reach..=reach).zip(&widths) {
+            let from = y as isize + dy;
+            if !(0..h as isize).contains(&from) {
+                continue;
+            }
+            let source = &rows[half][from as usize * w..][..w];
+            for (slot, &value) in out[y * w..][..w].iter_mut().zip(source) {
+                *slot = (*slot).max(value);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::*;
+
+    #[test]
+    fn dilating_a_dot_makes_a_disc() {
+        let (w, h) = (21, 21);
+        let mut dot = vec![0u8; w * h];
+        dot[10 * w + 10] = 255;
+        let disc = dilate(&dot, w, h, 5.0);
+        assert_eq!(disc[10 * w + 15], 255);
+        assert_eq!(disc[15 * w + 10], 255);
+        // The corner of the bounding square is outside the disc.
+        assert_eq!(disc[15 * w + 15], 0);
+        assert_eq!(disc[10 * w + 16], 0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +372,9 @@ mod tests {
             align: Align::Center,
             max_width: 600.0,
             background: None,
+            outline: None,
+            highlight: None,
+            line_height: None,
             font: None,
         }
     }
@@ -313,6 +427,64 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn an_outline_surrounds_the_letters_and_a_highlight_recolors_part_of_them() {
+        if !has_system_font() {
+            eprintln!("skipped: no system font installed");
+            return;
+        }
+        let plain = rasterize(&style("HH")).unwrap();
+        let styled = rasterize(&Style {
+            outline: Some(([0, 0, 0], 4.0)),
+            highlight: Some(("H", [255, 0, 0])),
+            ..style("HH")
+        })
+        .unwrap();
+        // The contour makes the sprite wider and adds opaque dark pixels.
+        assert!(
+            styled.width >= plain.width + 6,
+            "{} vs {}",
+            styled.width,
+            plain.width
+        );
+        let pixels = || (0..styled.height).flat_map(|y| (0..styled.width).map(move |x| (x, y)));
+        let luma = |x: u32, y: u32| styled.planes[0][(y * styled.width + x) as usize];
+        let v = |x: u32, y: u32| styled.planes[2][((y / 2) * (styled.width / 2) + x / 2) as usize];
+        let dark = pixels()
+            .filter(|&(x, y)| styled.alpha_at(x, y) == 255 && luma(x, y) < 30)
+            .count();
+        assert!(dark > 200, "{dark} outline pixels");
+        // Only the first H is red: red has a high V, white a neutral one.
+        let half = styled.width / 2;
+        let red = |side: std::ops::Range<u32>| {
+            pixels()
+                .filter(|(x, _)| side.contains(x))
+                .filter(|&(x, y)| styled.alpha_at(x, y) == 255 && v(x, y) > 200)
+                .count()
+        };
+        assert!(red(0..half) > 100, "{}", red(0..half));
+        assert_eq!(red(half..styled.width), 0);
+    }
+
+    #[test]
+    fn line_height_sets_the_distance_between_lines() {
+        if !has_system_font() {
+            eprintln!("skipped: no system font installed");
+            return;
+        }
+        let height = |line_height| {
+            rasterize(&Style {
+                line_height,
+                ..style("A\nA")
+            })
+            .unwrap()
+            .height as f32
+        };
+        // A second line one size further down, then two sizes.
+        let (one, two) = (height(Some(1.0)), height(Some(2.0)));
+        assert!((two - one - 40.0).abs() <= 2.0, "{one} {two}");
     }
 
     #[test]

@@ -71,7 +71,8 @@ test("a built project validates, renders and can be edited", async () => {
   await dukcut.undo(path);
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual(JSON.parse(JSON.stringify(cards())));
   expect(await dukcut.check(path)).toEqual([]);
-});
+  // Rendering takes a few seconds, more on a busy machine.
+}, 60_000);
 
 test("problems come back as issues", async () => {
   const build = cards();

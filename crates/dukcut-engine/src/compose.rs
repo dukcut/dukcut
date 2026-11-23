@@ -22,6 +22,10 @@ pub struct Compositor<'a> {
     pictures: Vec<Option<(PathBuf, VideoReader)>>,
     /// Rendered text and shapes, by track, clip and canvas size.
     sprites: HashMap<(usize, usize, u32, u32), text::Sprite>,
+    /// Rounded-corner masks of pictures, by track, clip and canvas size.
+    corners: HashMap<(usize, usize, u32, u32), Vec<u8>>,
+    /// A picture's own transparency combined with its rounded corners.
+    combined: Vec<u8>,
     /// Threads each decoder may use; 0 for every core.
     decoder_threads: usize,
 }
@@ -33,6 +37,8 @@ impl<'a> Compositor<'a> {
             background: cpu::rgb_to_yuv709(timeline.background),
             pictures: timeline.tracks.iter().map(|_| None).collect(),
             sprites: HashMap::new(),
+            corners: HashMap::new(),
+            combined: Vec::new(),
             decoder_threads: 0,
         }
     }
@@ -85,19 +91,54 @@ impl<'a> Compositor<'a> {
                     let picture = reader
                         .frame_at(clip.source_time(frame, fps))
                         .with_context(|| format!("clip {}", clip.id))?;
-                    let layer = Yuv420 {
-                        width: picture.width(),
-                        height: picture.height(),
-                        planes: [picture.data(0), picture.data(1), picture.data(2)],
-                        strides: [
-                            picture.stride(0) as u32,
-                            picture.stride(1) as u32,
-                            picture.stride(2) as u32,
+                    let (x0, y0, width, height) =
+                        crop_rect(clip.crop, picture.width(), picture.height());
+                    fn offset(plane: &[u8], stride: usize, x: u32, y: u32) -> &[u8] {
+                        &plane[y as usize * stride + x as usize..]
+                    }
+                    let at =
+                        |plane, stride, shift: u32| offset(plane, stride, x0 >> shift, y0 >> shift);
+                    let strides = [0, 1, 2].map(|p| picture.stride(p));
+                    let mut layer = Yuv420 {
+                        width,
+                        height,
+                        planes: [
+                            at(picture.data(0), strides[0], 0),
+                            at(picture.data(1), strides[1], 1),
+                            at(picture.data(2), strides[2], 1),
                         ],
-                        alpha: alpha_plane(picture).map(|(plane, stride)| (plane, stride as u32)),
+                        strides: strides.map(|stride| stride as u32),
+                        alpha: alpha_plane(picture)
+                            .map(|(plane, stride)| (at(plane, stride, 0), stride as u32)),
                     };
-                    let rect =
-                        placement(clip.fit, scale, position, (layer.width, layer.height), size);
+                    let rect = placement(clip.fit, scale, position, (width, height), size);
+                    if clip.radius > 0.0 {
+                        let key = (track_index, clip_index, size.0, size.1);
+                        let corners = self.corners.entry(key).or_insert_with(|| {
+                            // The radius is set at scale 1 and grows with the picture.
+                            let unscaled =
+                                placement(clip.fit, 1.0, position, (width, height), size);
+                            let radius = clip.radius as f32 * size.1 as f32 * height as f32
+                                / unscaled.height;
+                            shape::mask(shape::Kind::Rect, width, height, radius)
+                        });
+                        layer.alpha = Some(match layer.alpha {
+                            None => (corners.as_slice(), width),
+                            Some((own, stride)) => {
+                                self.combined.clear();
+                                for row in 0..height as usize {
+                                    let own = &own[row * stride as usize..][..width as usize];
+                                    let corner = &corners[row * width as usize..][..width as usize];
+                                    self.combined.extend(
+                                        own.iter().zip(corner).map(|(&a, &b)| {
+                                            ((a as u32 * b as u32 + 127) / 255) as u8
+                                        }),
+                                    );
+                                }
+                                (self.combined.as_slice(), width)
+                            }
+                        });
+                    }
                     if !cleared && !(rect == whole && opacity >= 1.0 && layer.alpha.is_none()) {
                         cpu::clear(canvas, self.background);
                     }
@@ -135,6 +176,27 @@ impl<'a> Compositor<'a> {
     }
 }
 
+/// The part of a `width`×`height` picture that `crop` selects, as
+/// `(x, y, width, height)` in pixels. Edges fall on even pixels so the
+/// half-size chroma planes line up.
+pub(crate) fn crop_rect(crop: Option<[f64; 4]>, width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let Some([x, y, w, h]) = crop else {
+        return (0, 0, width, height);
+    };
+    let even = |fraction: f64, size: u32| {
+        (((fraction * size as f64 / 2.0).round() as u32) * 2).min(size & !1)
+    };
+    let (x0, y0) = (
+        even(x, width).min(width.saturating_sub(2)),
+        even(y, height).min(height.saturating_sub(2)),
+    );
+    let (x1, y1) = (
+        even(x + w, width).max(x0 + 2),
+        even(y + h, height).max(y0 + 2),
+    );
+    (x0, y0, x1.min(width) - x0, y1.min(height) - y0)
+}
+
 /// Renders a shape clip for a canvas of the given size.
 fn shape_sprite(shape: &Shape, canvas: (u32, u32)) -> text::Sprite {
     shape::rasterize(
@@ -168,6 +230,15 @@ pub(crate) fn text_sprite(
         background: text
             .background
             .map(|color| (color.0, text.background_opacity as f32)),
+        highlight: text
+            .highlight
+            .as_deref()
+            .map(|part| (part, text.highlight_color.0)),
+        line_height: text.line_height.map(|height| height as f32),
+        outline: (text.outline > 0.0).then_some((
+            text.outline_color.0,
+            (text.outline * text.size * canvas.1 as f64) as f32,
+        )),
         font,
     })
 }

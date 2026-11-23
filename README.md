@@ -148,7 +148,9 @@ to the project file. Unknown fields are rejected.
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset where playback begins, default `0` |
 | `clip.duration` | How long the clip plays |
+| `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half |
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
+| `clip.radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`; a large value makes a square picture round |
 | `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated |
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
@@ -182,6 +184,10 @@ footage.
 | `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
 | `text.background` | Color of a box behind the text |
 | `text.background_opacity` | How opaque that box is, default `0.6` |
+| `text.outline` | Width of a contour around the letters, as a fraction of `size` (`0.1` is thick) |
+| `text.outline_color` | Color of the contour, default black |
+| `text.highlight` | A part of `content` drawn in `text.highlight_color` (default `#ffd400`), e.g. the key word of a title |
+| `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`; the font's own when omitted |
 
 Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
 and animation like any other clip. `dukcut subtitles project.json subs.srt`

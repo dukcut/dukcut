@@ -29,7 +29,9 @@ Clips on one track cannot overlap; use another track to layer.
 | `start` | Where the clip begins on the timeline |
 | `in` | Offset into the asset where playback begins, default `0`. Assets only |
 | `duration` | How long the clip plays |
+| `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets only |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
+| `radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`. Assets only; a large value makes a square picture a circle |
 | `scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `position` | Center offset from the canvas center. Can be animated |
 | `opacity` | `0` to `1`, default `1`. Can be animated |
@@ -72,6 +74,10 @@ footage.
 | `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
 | `text.background` | Color of a box behind the text, for legibility over footage |
 | `text.background_opacity` | How opaque that box is, default `0.6` |
+| `text.outline` | Width of a contour around the letters, as a fraction of `size`: `0.1` is a thick, TikTok-style one |
+| `text.outline_color` | Color of the contour, default black |
+| `text.highlight` | A part of `content` drawn in `text.highlight_color` (default `#ffd400`). Must match exactly |
+| `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`. Display fonts often need `1` |
 
 The whole block of text is centered on `position`, whatever `align` is. Text
 clips go on a `video` track. `dukcut check` reports text that is cut off or

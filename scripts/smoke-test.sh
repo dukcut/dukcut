@@ -1,0 +1,43 @@
+#!/bin/sh
+# Checks that a dukcut binary works on this machine: renders a short project,
+# reads the result back as a source and takes a frame from it. Needs no media
+# and no fonts, so it runs on a bare system.
+#
+#   scripts/smoke-test.sh path/to/dukcut
+set -eu
+
+[ $# -eq 1 ] || {
+  sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+dukcut=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+"$dukcut" --version
+
+cat >cards.json <<'EOF'
+{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+ "tracks": [{"id": "v", "kind": "video", "clips": [
+   {"id": "red", "start": 0, "duration": 1, "shape": {"size": [1, 1], "color": "#ff0000"}},
+   {"id": "dot", "start": 1, "duration": 1, "fade_in": 0.5,
+    "shape": {"kind": "ellipse", "size": [0.3, 0.5], "color": "#ffffff"}}]}]}
+EOF
+"$dukcut" validate cards.json
+"$dukcut" render cards.json -o cards.mp4
+"$dukcut" probe cards.mp4
+"$dukcut" analyze cards.mp4
+
+# The rendered file as a source: decoding, stream copy and a still.
+cat >reuse.json <<'EOF'
+{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+ "assets": {"cards": {"path": "cards.mp4"}},
+ "tracks": [{"id": "v", "kind": "video", "clips": [
+   {"id": "c", "asset": "cards", "start": 0, "in": 0.5, "duration": 1.5}]}]}
+EOF
+"$dukcut" render reuse.json -o reuse.mp4
+"$dukcut" frame reuse.json --at 1 -o frame.png
+[ -s frame.png ]
+
+echo "smoke test passed"

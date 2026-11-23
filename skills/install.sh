@@ -10,7 +10,7 @@
 # agents (the shared .agents/skills directory several agents read).
 set -eu
 
-source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/dukcut
+source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/dukcut
 scope=user
 link=false
 agents=
@@ -57,4 +57,4 @@ for agent in $agents; do
 done
 
 command -v dukcut >/dev/null 2>&1 ||
-  echo "note: dukcut is not on your PATH yet; the skill needs it (see the README's Build section)" >&2
+  echo "note: dukcut is not on your PATH yet; the skill needs it (see the README's Install section)" >&2

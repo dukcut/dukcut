@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # FFmpeg to link against, Vulkan (lavapipe) for the GPU compositor's
+      # test and a font for the text tests.
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev nasm \
+            mesa-vulkan-drivers fonts-dejavu-core \
+            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libavdevice-dev libswscale-dev libswresample-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Smoke test the binary
+        run: scripts/smoke-test.sh target/debug/dukcut
+
+      - uses: oven-sh/setup-bun@v2
+      - name: TypeScript SDK
+        working-directory: sdk/typescript
+        env:
+          DUKCUT_BIN: ${{ github.workspace }}/target/debug/dukcut
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test
+
+  scripts:
+    name: Shell scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck install.sh skills/install.sh scripts/*.sh

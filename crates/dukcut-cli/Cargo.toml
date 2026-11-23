@@ -11,6 +11,10 @@ workspace = true
 name = "dukcut"
 path = "src/main.rs"
 
+[features]
+# Link FFmpeg statically (see scripts/build-ffmpeg.sh), for release binaries.
+static-ffmpeg = ["dukcut-media/static-ffmpeg"]
+
 [dependencies]
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }

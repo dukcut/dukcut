@@ -1,6 +1,33 @@
 # dukcut
 Blazing-fast, AI-native programmatic video rendering engine.
 
+## Install
+
+On Linux x86_64:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
+```
+
+That puts the latest release in `~/.local/bin`. Pass `--version` for another
+release and `--dir` for another place:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+```
+
+While the repository is private, both the script and the release need a
+GitHub token. With the GitHub CLI signed in:
+
+```bash
+gh api -H 'Accept: application/vnd.github.raw' repos/duke3fx/dukcut/contents/install.sh |
+  GITHUB_TOKEN=$(gh auth token) sh
+```
+
+The binary carries its own FFmpeg and needs nothing else, except a font for
+text clips that don't name one (`fonts-dejavu-core` on Debian and Ubuntu). To
+uninstall, delete `~/.local/bin/dukcut`.
+
 ## Build
 
 Requires Rust (stable) and, on Debian/Ubuntu:
@@ -15,6 +42,35 @@ apt-get install -y pkg-config clang libclang-dev nasm mesa-vulkan-drivers \
 cargo build --release
 cargo test
 ```
+
+A build that does not depend on the system's FFmpeg, like the released one:
+
+```bash
+scripts/build-ffmpeg.sh ~/ffmpeg-static     # static FFmpeg and x264
+PKG_CONFIG_PATH=~/ffmpeg-static/lib/pkgconfig \
+  cargo build --release -p dukcut-cli --features static-ffmpeg
+```
+
+## Releases
+
+Set the new `version` in `Cargo.toml` (`[workspace.package]`), merge it to
+`main`, then tag that commit:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The [Release workflow](.github/workflows/release.yml) builds dukcut against
+static FFmpeg and x264 on glibc 2.28, so it runs on Debian 10, Ubuntu 20.04,
+RHEL 8 and anything newer. It renders a test project with the binary on
+several distributions, then publishes the release with
+`dukcut-x86_64-unknown-linux-gnu.tar.gz` and its checksum, and installs it
+with `install.sh` as a last check. A tag with a suffix (`v0.2.0-rc.1`) makes a
+prerelease, which `install.sh` only takes when named. Running the workflow by
+hand from the Actions tab builds and checks without publishing.
+
+FFmpeg and x264 are GPL, so the released binaries are distributed under the
+GPL; the archive's `licenses` folder says which sources they were built from.
 
 ## Usage
 

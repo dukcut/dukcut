@@ -49,12 +49,21 @@ pub fn clear(dst: &mut Yuv420Mut<'_>, color: [u8; 3]) {
 }
 
 /// Draws `layer` stretched over `rect` (bilinear filtering), blended over what
-/// the canvas already holds with `opacity`.
+/// the canvas already holds with `opacity` and the layer's own alpha, if any.
 pub fn draw(dst: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect, opacity: f32) {
     let alpha = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
     if alpha == 0 {
         return;
     }
+    // Chroma planes are half size, so they need the alpha at half size too.
+    let chroma_alpha = layer.alpha.map(|(plane, stride)| {
+        halve(
+            plane,
+            stride as usize,
+            layer.width as usize,
+            layer.height as usize,
+        )
+    });
     for plane in 0..3 {
         let chroma = plane > 0;
         let size = |w: u32, h: u32| {
@@ -66,7 +75,23 @@ pub fn draw(dst: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect, opacity: f3
         };
         let (dw, dh) = size(dst.width, dst.height);
         let (sw, sh) = size(layer.width, layer.height);
+        let (sw, sh) = (sw as usize, sh as usize);
         let shrink = if chroma { 0.5 } else { 1.0 };
+        let mask = match (&layer.alpha, &chroma_alpha) {
+            (Some(_), Some(half)) if chroma => Some(Source {
+                data: half,
+                stride: sw,
+                width: sw,
+                height: sh,
+            }),
+            (Some((plane, stride)), _) => Some(Source {
+                data: plane,
+                stride: *stride as usize,
+                width: sw,
+                height: sh,
+            }),
+            _ => None,
+        };
         draw_plane(
             Plane {
                 data: &mut *dst.planes[plane],
@@ -77,9 +102,10 @@ pub fn draw(dst: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect, opacity: f3
             Source {
                 data: layer.planes[plane],
                 stride: layer.strides[plane] as usize,
-                width: sw as usize,
-                height: sh as usize,
+                width: sw,
+                height: sh,
             },
+            mask,
             Rect {
                 x: rect.x * shrink,
                 y: rect.y * shrink,
@@ -89,6 +115,24 @@ pub fn draw(dst: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect, opacity: f3
             alpha,
         );
     }
+}
+
+/// Averages each 2×2 block of a plane into one sample, rows unpadded.
+fn halve(plane: &[u8], stride: usize, width: usize, height: usize) -> Vec<u8> {
+    let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+    let mut out = Vec::with_capacity(half_width * half_height);
+    for row in 0..half_height {
+        let (upper, lower) = (row * 2, (row * 2 + 1).min(height - 1));
+        for column in 0..half_width {
+            let (left, right) = (column * 2, (column * 2 + 1).min(width - 1));
+            let sum = [upper, lower]
+                .iter()
+                .flat_map(|y| [left, right].map(|x| plane[y * stride + x] as u32))
+                .sum::<u32>();
+            out.push(((sum + 2) / 4) as u8);
+        }
+    }
+    out
 }
 
 struct Plane<'a> {
@@ -118,7 +162,7 @@ fn taps(start: usize, end: usize, origin: f32, extent: f32, source: usize) -> Ve
         .collect()
 }
 
-fn draw_plane(dst: Plane<'_>, src: Source<'_>, rect: Rect, alpha: u32) {
+fn draw_plane(dst: Plane<'_>, src: Source<'_>, mask: Option<Source<'_>>, rect: Rect, alpha: u32) {
     if src.width < 2 || src.height < 2 || rect.width < 1.0 || rect.height < 1.0 {
         return;
     }
@@ -142,6 +186,7 @@ fn draw_plane(dst: Plane<'_>, src: Source<'_>, rect: Rect, alpha: u32) {
         position.fract() == 0.0 && extent == source as f32
     };
     if alpha == 256
+        && mask.is_none()
         && aligned(rect.x, rect.width, src.width)
         && aligned(rect.y, rect.height, src.height)
     {
@@ -158,17 +203,30 @@ fn draw_plane(dst: Plane<'_>, src: Source<'_>, rect: Rect, alpha: u32) {
     let ys = taps(y0, y1, rect.y, rect.height, src.height);
     rows.for_each(|(row, out)| {
         let (sy, wy) = ys[row];
-        let upper = &src.data[sy as usize * src.stride..][..src.width];
-        let lower = &src.data[(sy as usize + 1) * src.stride..][..src.width];
-        for (out, &(sx, wx)) in out[x0..x1].iter_mut().zip(&xs) {
-            let sx = sx as usize;
+        // The two source rows a destination row blends, for the picture and its mask.
+        fn pair<'a>(plane: &Source<'a>, row: usize) -> (&'a [u8], &'a [u8]) {
+            (
+                &plane.data[row * plane.stride..][..plane.width],
+                &plane.data[(row + 1) * plane.stride..][..plane.width],
+            )
+        }
+        let sample = |(upper, lower): (&[u8], &[u8]), sx: usize, wx: u32| {
             let a = upper[sx] as u32 * (256 - wx) + upper[sx + 1] as u32 * wx;
             let b = lower[sx] as u32 * (256 - wx) + lower[sx + 1] as u32 * wx;
-            let sample = (a * (256 - wy) + b * wy + (1 << 15)) >> 16;
+            (a * (256 - wy) + b * wy + (1 << 15)) >> 16
+        };
+        let picture = pair(&src, sy as usize);
+        let mask = mask.as_ref().map(|mask| pair(mask, sy as usize));
+        for (out, &(sx, wx)) in out[x0..x1].iter_mut().zip(&xs) {
+            let value = sample(picture, sx as usize, wx);
+            let alpha = match mask {
+                Some(mask) => (sample(mask, sx as usize, wx) * alpha + 127) / 255,
+                None => alpha,
+            };
             *out = if alpha == 256 {
-                sample as u8
+                value as u8
             } else {
-                ((sample * alpha + *out as u32 * (256 - alpha) + 128) >> 8) as u8
+                ((value * alpha + *out as u32 * (256 - alpha) + 128) >> 8) as u8
             };
         }
     });
@@ -227,6 +285,7 @@ mod tests {
             height: 18,
             planes: [&luma, &chroma, &chroma],
             strides: [32, 16, 16],
+            alpha: None,
         };
         draw(
             &mut canvas.target(),
@@ -269,6 +328,7 @@ mod tests {
             height: 8,
             planes: [&luma, &chroma, &chroma],
             strides: [8, 4, 4],
+            alpha: None,
         };
         draw(
             &mut canvas.target(),
@@ -285,6 +345,55 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_with_alpha_shows_only_where_it_is_opaque() {
+        let mut canvas = Canvas::new(16, 16, [100, 128, 128]);
+        let (luma, chroma) = solid(16, 16, 200, 60);
+        // Opaque left half, transparent right half.
+        let alpha: Vec<u8> = (0..16 * 16)
+            .map(|i| if i % 16 < 8 { 255 } else { 0 })
+            .collect();
+        let layer = Yuv420 {
+            width: 16,
+            height: 16,
+            planes: [&luma, &chroma, &chroma],
+            strides: [16, 8, 8],
+            alpha: Some((&alpha, 16)),
+        };
+        draw(
+            &mut canvas.target(),
+            &layer,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 16.0,
+                height: 16.0,
+            },
+            1.0,
+        );
+        assert_eq!((canvas.luma(2, 8), canvas.luma(13, 8)), (200, 100));
+        assert_eq!(
+            (canvas.planes[1][4 * 8 + 1], canvas.planes[1][4 * 8 + 6]),
+            (60, 128),
+            "chroma follows the mask"
+        );
+
+        // Layer opacity multiplies the mask.
+        let mut canvas = Canvas::new(16, 16, [100, 128, 128]);
+        draw(
+            &mut canvas.target(),
+            &layer,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 16.0,
+                height: 16.0,
+            },
+            0.5,
+        );
+        assert_eq!((canvas.luma(2, 8), canvas.luma(13, 8)), (150, 100));
+    }
+
+    #[test]
     fn clips_a_layer_that_extends_past_the_canvas() {
         let mut canvas = Canvas::new(16, 16, [16, 128, 128]);
         // Left half 50, right half 250; drawn 1:1 but shifted 8 px left and up.
@@ -297,6 +406,7 @@ mod tests {
             height: 16,
             planes: [&luma, &chroma, &chroma],
             strides: [16, 8, 8],
+            alpha: None,
         };
         draw(
             &mut canvas.target(),

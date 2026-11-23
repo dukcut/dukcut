@@ -7,6 +7,8 @@ use crate::{FrameRate, Time};
 #[derive(Clone, Debug, Serialize)]
 pub struct MediaInfo {
     pub duration: Time,
+    /// A single image rather than moving video.
+    pub still: bool,
     pub video: Option<VideoStreamInfo>,
     pub audio: Option<AudioStreamInfo>,
 }

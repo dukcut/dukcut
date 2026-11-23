@@ -5,10 +5,10 @@ use std::ops::Range;
 
 use anyhow::Result;
 use dukcut_core::describe::gaps;
-use dukcut_core::{Timeline, TrackKind};
+use dukcut_core::{Source, Timeline, TrackKind};
 use serde::Serialize;
 
-use crate::compose::{Compositor, Mixer};
+use crate::compose::{Compositor, Mixer, sprite_rect, text_sprite};
 use crate::stills::Canvas;
 
 /// Something in the rendered result that is probably not intended.
@@ -43,6 +43,8 @@ impl Default for CheckOptions {
     }
 }
 
+/// Text closer to an edge than this fraction of the picture may be cut off by a screen.
+const SAFE_MARGIN: f32 = 0.025;
 /// Luma at or below this average counts as a black picture (16 is video black).
 const BLACK_LUMA: u64 = 22;
 /// Mixed audio quieter than this RMS (−60 dB) counts as silence.
@@ -76,6 +78,56 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
                 seconds(gap.start),
                 seconds(gap.end)
             ),
+        });
+    }
+
+    // Text is laid out for the real canvas to see where its edges fall.
+    let canvas = (timeline.width, timeline.height);
+    for clip in timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| frames.start < clip.end_frame && clip.start_frame < frames.end)
+    {
+        let Source::Text { text, font } = &clip.source else {
+            continue;
+        };
+        let sprite = text_sprite(text, font.as_deref(), canvas)?;
+        let largest = clip.scale.values().into_iter().fold(0.0, f64::max) as f32;
+        // How far inside the canvas the text stays, at its worst moment.
+        let inset = clip
+            .position
+            .values()
+            .into_iter()
+            .map(|position| {
+                let rect = sprite_rect(&sprite, largest, position.map(|v| v as f32), canvas);
+                let horizontal =
+                    rect.x.min(canvas.0 as f32 - rect.x - rect.width) / canvas.0 as f32;
+                let vertical = rect.y.min(canvas.1 as f32 - rect.y - rect.height) / canvas.1 as f32;
+                horizontal.min(vertical)
+            })
+            .fold(f32::INFINITY, f32::min);
+        let (code, message, hint) = if inset < 0.0 {
+            (
+                "text_clipped",
+                "extends past the edge of the picture",
+                "move its position toward the center, or lower its size or max_width",
+            )
+        } else if inset < SAFE_MARGIN {
+            (
+                "text_near_edge",
+                "sits closer to the edge than screens reliably show",
+                "keep text at least 2.5% of the picture away from every edge",
+            )
+        } else {
+            continue;
+        };
+        findings.push(Finding {
+            code,
+            start: seconds(clip.start_frame),
+            end: seconds(clip.end_frame),
+            message: format!("text {} {message}", clip.id),
+            hint: hint.into(),
         });
     }
 

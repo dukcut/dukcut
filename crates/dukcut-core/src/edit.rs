@@ -25,7 +25,7 @@ pub enum Op {
     /// Removes a track and its clips.
     RemoveTrack { id: String },
     /// Adds a clip to a track. Without an id, one is assigned.
-    AddClip { track: String, clip: Clip },
+    AddClip { track: String, clip: Box<Clip> },
     /// Removes a clip. With `ripple`, everything after it moves earlier to close the gap.
     RemoveClip {
         clip: String,
@@ -114,7 +114,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
         Op::RemoveAsset { id } => {
             let users: Vec<&str> = project
                 .clips()
-                .filter(|(_, clip)| clip.asset == *id)
+                .filter(|(_, clip)| clip.asset.as_ref() == Some(id))
                 .map(|(_, clip)| clip.id.as_str())
                 .collect();
             if !users.is_empty() {
@@ -154,7 +154,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
             project.tracks.remove(index);
         }
         Op::AddClip { track, clip } => {
-            let mut clip = clip.clone();
+            let mut clip = (**clip).clone();
             if clip.id.is_empty() {
                 clip.id = fresh_id(project, "c");
             } else if project.clips().any(|(_, existing)| existing.id == clip.id) {
@@ -205,6 +205,17 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
             }
             target.source_in = tidy((target.source_in + head).max(0.0));
             target.duration = tidy(duration);
+            // Animations stay where they were on the timeline, and a fade
+            // does not survive losing the edge it was on.
+            target.shift_keys(-head);
+            if *head > 0.0 {
+                target.fade_in = 0.0;
+            }
+            if *tail > 0.0 {
+                target.fade_out = 0.0;
+            }
+            target.fade_in = target.fade_in.min(target.duration);
+            target.fade_out = target.fade_out.min(target.duration - target.fade_in);
             if *ripple {
                 shift_from(project, old_end, -(head + tail));
             } else {
@@ -234,6 +245,12 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
             second.start = tidy(*at);
             second.source_in = tidy(second.source_in + first.duration);
             second.duration = tidy(second.duration - first.duration);
+            // Each half keeps the fade on its outer edge and its share of the animation.
+            second.shift_keys(-first.duration);
+            second.fade_in = 0.0;
+            second.fade_out = second.fade_out.min(second.duration);
+            first.fade_out = 0.0;
+            first.fade_in = first.fade_in.min(first.duration);
             project.tracks[track].clips.insert(index + 1, second);
         }
         Op::Set { clip, fields } => {
@@ -298,14 +315,24 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 rest.start = tidy(from);
                 rest.source_in = tidy(clip.source_in + (to - start));
                 rest.duration = tidy(end - to);
+                rest.shift_keys(-(to - start));
+                rest.fade_in = 0.0;
+                rest.fade_out = rest.fade_out.min(rest.duration);
                 clip.duration = tidy(from - start);
+                clip.fade_out = 0.0;
+                clip.fade_in = clip.fade_in.min(clip.duration);
                 split_off.push((index, clip.id.clone(), rest));
             } else if start < from {
                 clip.duration = tidy(from - start);
+                clip.fade_out = 0.0;
+                clip.fade_in = clip.fade_in.min(clip.duration);
             } else {
                 clip.source_in = tidy(clip.source_in + (to - start));
                 clip.duration = tidy(end - to);
                 clip.start = tidy(from);
+                clip.shift_keys(-(to - start));
+                clip.fade_in = 0.0;
+                clip.fade_out = clip.fade_out.min(clip.duration);
             }
         }
     }
@@ -485,12 +512,36 @@ mod tests {
         .unwrap();
         assert_eq!(layout(&p, "v1"), ["b 0 20 2", "b_2 2 22 4"]);
         assert_eq!(layout(&p, "v2"), ["c 1 0 2", "c5 5 0 1"]);
-        assert_eq!(p.clip_mut("c").unwrap().opacity, 0.5);
+        assert_eq!(
+            p.clip_mut("c").unwrap().opacity,
+            crate::project::Animated::Fixed(0.5)
+        );
         assert_eq!(
             layout(&p, "m"),
             ["song 0 0 12"],
             "a clip that starts before the removed one stays put"
         );
+    }
+
+    #[test]
+    fn splitting_keeps_fades_on_the_outer_edges_and_animations_in_place() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"fade_in": 1, "fade_out": 1,
+                    "opacity": [{"t": 0, "v": 0}, {"t": 6, "v": 1}]}},
+                {"op": "split", "clip": "b", "at": 6}]"#,
+        )
+        .unwrap();
+        let (first, second) = (
+            p.clip_mut("b").unwrap().clone(),
+            p.clip_mut("b_2").unwrap().clone(),
+        );
+        assert_eq!((first.fade_in, first.fade_out), (1.0, 0.0));
+        assert_eq!((second.fade_in, second.fade_out), (0.0, 1.0));
+        // Two seconds into the original clip is the start of the second half.
+        assert_eq!(first.opacity.at(2.0), second.opacity.at(0.0));
+        assert_eq!(second.opacity.at(4.0), Some(1.0));
     }
 
     #[test]

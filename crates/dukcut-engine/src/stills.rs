@@ -80,7 +80,7 @@ fn caption(timeline: &Timeline, frame: i64) -> String {
     let on_top = timeline.tracks.iter().rev().find_map(|track| {
         track
             .clip_at(frame)
-            .filter(|(_, clip)| clip.picture.is_some())
+            .filter(|(_, clip)| clip.shows_picture())
     });
     match on_top {
         Some((_, clip)) => format!("{seconds:.3}s {}", clip.id),
@@ -109,7 +109,7 @@ pub fn cuts(timeline: &Timeline, frames: Range<i64>) -> Vec<Cell> {
         .tracks
         .iter()
         .flat_map(|track| &track.clips)
-        .filter(|clip| clip.picture.is_some())
+        .filter(|clip| clip.shows_picture())
         .flat_map(|clip| [clip.start_frame, clip.end_frame])
         .filter(|edge| frames.start < *edge && *edge < frames.end)
         .collect();

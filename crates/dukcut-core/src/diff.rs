@@ -6,7 +6,7 @@ use std::ops::Range;
 use serde_json::Value;
 
 use crate::project::{Clip, Project};
-use crate::timeline::Timeline;
+use crate::timeline::{Source, Timeline};
 
 /// One line per change, most structural first. Empty when nothing changed.
 pub fn diff(old: &Project, new: &Project) -> Vec<String> {
@@ -82,13 +82,16 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     for (track, clip) in new.clips() {
         let Some((old_track, old_clip)) = before.get(&clip.id) else {
             flush(&mut moved, &mut lines);
+            let what = match (&clip.asset, &clip.text) {
+                (Some(asset), _) => format!("{asset} from {:.3}", clip.source_in),
+                (None, Some(text)) => format!("text {:?}", text.content),
+                (None, None) => "nothing".into(),
+            };
             lines.push(format!(
-                "+ {} ({} {}, {} from {:.3})",
+                "+ {} ({} {}, {what})",
                 clip.id,
                 track.id,
-                span(clip),
-                clip.asset,
-                clip.source_in
+                span(clip)
             ));
             continue;
         };
@@ -166,25 +169,38 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
     edges.sort_unstable();
     edges.dedup();
 
-    // What a timeline plays at a frame: each track's clip settings and the
-    // source time it has reached.
+    // What a timeline plays at a frame: each track's clip, its settings and
+    // the source time it has reached.
     let playing = |timeline: &Timeline, frame: i64| -> Vec<String> {
         let tracks = timeline.tracks.iter().filter_map(|track| {
             let (_, clip) = track.clip_at(frame)?;
-            let source_time = clip.source_in
-                + (timeline.fps.frame_time(frame) - timeline.fps.frame_time(clip.start_frame));
+            let source_time = clip.source_time(frame, timeline.fps);
+            // A clip that fades or animates also depends on how far into it we are.
+            let progress = if clip.is_steady() {
+                0
+            } else {
+                frame - clip.start_frame
+            };
             let look = (
-                clip.picture,
                 clip.fit,
-                clip.scale,
-                clip.position,
-                clip.opacity,
-                clip.audio,
-                clip.gain,
+                &clip.scale,
+                &clip.position,
+                &clip.opacity,
+                &clip.gain_db,
+                clip.fade_in,
+                clip.fade_out,
             );
+            // Where the clip begins in its source is covered by `source_time`.
+            let what = match &clip.source {
+                Source::Media(media) => format!(
+                    "{:?} {:?} {} {}",
+                    media.path, media.picture, media.still, media.audio
+                ),
+                Source::Text { text, font } => format!("{text:?} {font:?}"),
+            };
             Some(format!(
-                "{:?} {:?} {source_time:?} {look:?}",
-                track.kind, clip.path
+                "{:?} {what} {source_time:?} {progress} {look:?}",
+                track.kind
             ))
         });
         tracks.collect()

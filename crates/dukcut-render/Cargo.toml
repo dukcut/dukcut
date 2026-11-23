@@ -10,6 +10,8 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
+fontdb = "0.24"
+fontdue = "0.9"
 pollster = "1"
 rayon = "1"
 wgpu = "30"

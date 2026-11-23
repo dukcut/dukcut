@@ -17,6 +17,7 @@ fn main() -> anyhow::Result<()> {
         height,
         planes: [&luma, &chroma, &chroma],
         strides: [width, width / 2, width / 2],
+        alpha: None,
     };
     let placement = Placement {
         scale: [0.8, 0.8],

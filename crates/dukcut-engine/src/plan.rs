@@ -46,14 +46,21 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
     let mut sources: HashMap<&PathBuf, Option<CopySource>> = HashMap::new();
 
     for (index, track) in timeline.tracks.iter().enumerate() {
-        for clip in track.clips.iter().filter(|clip| fills_canvas(clip, canvas)) {
-            // Stretches of the clip with no picture drawn over it.
-            let mut open = vec![clip.start_frame.max(frames.start)..clip.end_frame.min(frames.end)];
+        for clip in &track.clips {
+            let Some(media) = clip.media().filter(|_| fills_canvas(clip, canvas)) else {
+                continue;
+            };
+            // Stretches of the clip shown untouched: no fade in progress and
+            // no picture drawn over it.
+            let mut open = vec![
+                (clip.start_frame + clip.fade_in).max(frames.start)
+                    ..(clip.end_frame - clip.fade_out).min(frames.end),
+            ];
             for above in timeline.tracks[index + 1..]
                 .iter()
                 .flat_map(|track| &track.clips)
             {
-                if above.picture.is_some() {
+                if above.shows_picture() {
                     open = open
                         .into_iter()
                         .flat_map(|range| subtract(range, above.start_frame..above.end_frame))
@@ -65,28 +72,26 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
                 continue;
             }
 
-            let source = sources.entry(&clip.path).or_insert_with(|| {
-                let source = CopySource::open(&clip.path).ok().flatten()?;
+            let source = sources.entry(&media.path).or_insert_with(|| {
+                let source = CopySource::open(&media.path).ok().flatten()?;
                 let matches = source.size() == canvas && source.fps().is_same_rate(fps);
                 (matches && plan.sets.merge(source.parameter_sets())).then_some(source)
             });
             let Some(source) = source else { continue };
 
-            let shown_at = |frame: i64| {
-                clip.source_in + (fps.frame_time(frame) - fps.frame_time(clip.start_frame))
-            };
             for range in open {
+                let shown_at_start = clip.source_time(range.start, fps);
                 // A source that cannot be scanned is simply not copied.
-                let Ok((packets, ended)) = source.scan(shown_at(range.start), shown_at(range.end))
+                let Ok((packets, ended)) =
+                    source.scan(shown_at_start, clip.source_time(range.end, fps))
                 else {
                     continue;
                 };
-                for run in copyable_runs(&packets, ended, range.clone(), shown_at(range.start), fps)
-                {
+                for run in copyable_runs(&packets, ended, range.clone(), shown_at_start, fps) {
                     plan.reorder_delay = plan.reorder_delay.max(run.reorder_delay);
                     plan.segments.push(CopySegment {
                         frames: run.frames,
-                        path: clip.path.clone(),
+                        path: media.path.clone(),
                         key: run.key,
                     });
                 }
@@ -97,6 +102,7 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
     plan
 }
 
+/// Whether the clip shows its source's pictures exactly as they are.
 fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
     let whole = Rect {
         x: 0.0,
@@ -104,7 +110,22 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
         width: canvas.0 as f32,
         height: canvas.1 as f32,
     };
-    clip.picture == Some(canvas) && clip.opacity >= 1.0 && placement(clip, canvas, canvas) == whole
+    let (Some(media), Some(scale), Some(position), Some(opacity)) = (
+        clip.media(),
+        clip.scale.fixed(),
+        clip.position.fixed(),
+        clip.opacity.fixed(),
+    ) else {
+        return false;
+    };
+    let rect = placement(
+        clip.fit,
+        scale as f32,
+        position.map(|v| v as f32),
+        canvas,
+        canvas,
+    );
+    !media.still && media.picture == Some(canvas) && opacity >= 1.0 && rect == whole
 }
 
 fn subtract(range: Range<i64>, cut: Range<i64>) -> [Range<i64>; 2] {

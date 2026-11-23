@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use dukcut_core::edit::Op;
-use dukcut_core::{Issue, Project, Time, Timeline, describe, diff, edit};
+use dukcut_core::{Issue, Project, Time, Timeline, describe, diff, edit, srt};
 use dukcut_engine::check::CheckOptions;
 use dukcut_engine::{EncodeOptions, RenderOptions, analyze, check, history, stills};
 use serde_json::{Value, json};
@@ -71,6 +71,32 @@ enum Command {
     Edit {
         project: PathBuf,
         ops: String,
+        /// Report what would change without saving.
+        #[arg(long)]
+        dry_run: bool,
+        /// Write a before/after picture of what changed to this PNG file.
+        #[arg(long)]
+        preview: Option<PathBuf>,
+    },
+    /// Add the subtitles of an .srt file as text clips on their own track.
+    Subtitles {
+        project: PathBuf,
+        file: PathBuf,
+        /// Track to put them on; created on top when it does not exist.
+        #[arg(long, default_value = "subs")]
+        track: String,
+        /// Letter height as a fraction of the picture height.
+        #[arg(long, default_value_t = 0.05)]
+        size: f64,
+        /// Vertical position: 0 is the middle, 1 the bottom edge.
+        #[arg(long, default_value_t = 0.8, allow_negative_numbers = true)]
+        y: f64,
+        /// Seconds to shift every subtitle by.
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        offset: f64,
+        /// Leave out the dark box behind the words.
+        #[arg(long)]
+        no_background: bool,
         /// Report what would change without saving.
         #[arg(long)]
         dry_run: bool,
@@ -305,18 +331,6 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             dry_run,
             preview,
         } => {
-            let before_text = std::fs::read_to_string(project)
-                .with_context(|| format!("cannot read {}", project.display()))?;
-            let before = match Project::parse(&before_text) {
-                Ok(project) => project,
-                Err(error) => {
-                    report(
-                        &[Issue::new("invalid_json", "", error.to_string())],
-                        cli.json,
-                    );
-                    return invalid;
-                }
-            };
             let ops = match parse_ops(ops) {
                 Ok(ops) => ops,
                 Err(error) => {
@@ -330,60 +344,47 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     return invalid;
                 }
             };
-            let mut after = before.clone();
-            for (index, op) in ops.iter().enumerate() {
-                if let Err(error) = edit::apply(&mut after, op) {
-                    let issue = Issue {
-                        hint: error.hint,
-                        ..Issue::new("edit_failed", format!("/{index}"), error.message)
-                    };
-                    report(&[issue], cli.json);
-                    return invalid;
-                }
+            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref());
+        }
+        Command::Subtitles {
+            project,
+            file,
+            track,
+            size,
+            y,
+            offset,
+            no_background,
+            dry_run,
+            preview,
+        } => {
+            let text = std::fs::read_to_string(file)
+                .with_context(|| format!("cannot read {}", file.display()))?;
+            let cues = srt::parse(&text)
+                .map_err(|error| anyhow::anyhow!("{}: {error}", file.display()))?;
+            anyhow::ensure!(!cues.is_empty(), "{} has no subtitles", file.display());
+            let existing = dukcut_engine::read(project)
+                .map(|project| project.tracks.iter().any(|existing| existing.id == *track))
+                .unwrap_or(true);
+            let mut ops = Vec::new();
+            if !existing {
+                ops.push(json!({"op": "add_track", "id": track, "kind": "video"}));
             }
-            let timeline = match dukcut_engine::resolve(&after, project) {
-                Ok(timeline) => timeline,
-                Err(issues) => {
-                    report(&issues, cli.json);
-                    return invalid;
+            for (number, cue) in cues.iter().enumerate() {
+                let mut style = json!({"content": cue.text, "size": size});
+                if !no_background {
+                    style["background"] = json!("#000000");
                 }
-            };
-            let changes = diff::diff(&before, &after);
-            if !dry_run && !changes.is_empty() {
-                let after_text = after.to_json();
-                std::fs::write(project, &after_text)
-                    .with_context(|| format!("cannot write {}", project.display()))?;
-                history::record(project, &before_text, &after_text)
-                    .context("cannot record undo history")?;
+                let clip = json!({
+                    "id": format!("{track}_{}", number + 1),
+                    "text": style,
+                    "start": round(cue.start + offset),
+                    "duration": round(cue.end - cue.start),
+                    "position": [0, y],
+                });
+                ops.push(json!({"op": "add_clip", "track": track, "clip": clip}));
             }
-            let pictured = match preview {
-                Some(path) => compare_at(&before, project, &timeline, path)?,
-                None => false,
-            };
-            if cli.json {
-                println!(
-                    "{}",
-                    json!({"ok": true, "saved": !dry_run && !changes.is_empty(), "changes": changes, "preview": pictured.then_some(preview), "summary": summary_json(&timeline)})
-                );
-            } else {
-                changes.iter().for_each(|line| println!("{line}"));
-                if changes.is_empty() {
-                    println!("no change");
-                }
-                if let Some(path) = preview {
-                    match pictured {
-                        true => {
-                            println!("preview  {}  (top: before, bottom: after)", path.display())
-                        }
-                        false => println!("preview  nothing to show: no frame changed"),
-                    }
-                }
-                println!(
-                    "{}  {}",
-                    if *dry_run { "would be" } else { "ok" },
-                    summary(&timeline)
-                );
-            }
+            let ops: Vec<Op> = serde_json::from_value(Value::Array(ops))?;
+            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref());
         }
         Command::Undo { project } | Command::Redo { project } => {
             let (steps, name) = if matches!(cli.command, Command::Undo { .. }) {
@@ -596,6 +597,90 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             };
             println!("{}", serde_json::to_string_pretty(&schema)?);
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Applies edit operations to the project at `path`: all of them, or none
+/// if any fails or leaves the project invalid.
+fn apply_ops(
+    cli: &Cli,
+    path: &Path,
+    ops: &[Op],
+    dry_run: bool,
+    preview: Option<&Path>,
+) -> Result<ExitCode> {
+    let invalid = Ok(ExitCode::from(INVALID));
+    let before_text =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let before = match Project::parse(&before_text) {
+        Ok(project) => project,
+        Err(error) => {
+            report(
+                &[Issue::new("invalid_json", "", error.to_string())],
+                cli.json,
+            );
+            return invalid;
+        }
+    };
+    let mut after = before.clone();
+    for (index, op) in ops.iter().enumerate() {
+        if let Err(error) = edit::apply(&mut after, op) {
+            let issue = Issue {
+                hint: error.hint,
+                ..Issue::new("edit_failed", format!("/{index}"), error.message)
+            };
+            report(&[issue], cli.json);
+            return invalid;
+        }
+    }
+    let timeline = match dukcut_engine::resolve(&after, path) {
+        Ok(timeline) => timeline,
+        Err(issues) => {
+            report(&issues, cli.json);
+            return invalid;
+        }
+    };
+    let changes = diff::diff(&before, &after);
+    let saved = !dry_run && !changes.is_empty();
+    if saved {
+        let after_text = after.to_json();
+        std::fs::write(path, &after_text)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        history::record(path, &before_text, &after_text).context("cannot record undo history")?;
+    }
+    let pictured = match preview {
+        Some(output) => compare_at(&before, path, &timeline, output)?,
+        None => false,
+    };
+    if cli.json {
+        println!(
+            "{}",
+            json!({"ok": true, "saved": saved, "changes": changes, "preview": pictured.then_some(preview), "summary": summary_json(&timeline)})
+        );
+    } else {
+        // A long batch (subtitles, for instance) is summarized past its first lines.
+        changes.iter().take(20).for_each(|line| println!("{line}"));
+        if changes.len() > 20 {
+            println!("... and {} more changes", changes.len() - 20);
+        }
+        if changes.is_empty() {
+            println!("no change");
+        }
+        if let Some(output) = preview {
+            match pictured {
+                true => println!(
+                    "preview  {}  (top: before, bottom: after)",
+                    output.display()
+                ),
+                false => println!("preview  nothing to show: no frame changed"),
+            }
+        }
+        println!(
+            "{}  {}",
+            if dry_run { "would be" } else { "ok" },
+            summary(&timeline)
+        );
     }
     Ok(ExitCode::SUCCESS)
 }

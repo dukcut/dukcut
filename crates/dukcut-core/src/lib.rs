@@ -5,10 +5,11 @@ pub mod diff;
 pub mod edit;
 pub mod media;
 pub mod project;
+pub mod srt;
 pub mod time;
 pub mod timeline;
 
 pub use media::{AudioStreamInfo, MediaInfo, VideoStreamInfo};
 pub use project::{Fit, Project, TrackKind};
 pub use time::{FrameRate, Time};
-pub use timeline::{Clip, Issue, Timeline, Track, resolve};
+pub use timeline::{Clip, Issue, Media, Source, Timeline, Track, resolve};

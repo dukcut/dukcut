@@ -1,12 +1,15 @@
 //! Draws one frame of a timeline, and mixes one frame's worth of its audio.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use dukcut_core::{Clip, Fit, Timeline};
-use dukcut_media::{AudioReader, VideoReader};
-use dukcut_render::Yuv420;
+use dukcut_core::project::{Align, Text};
+use dukcut_core::{Clip, Fit, Source, Timeline};
+use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
+use dukcut_render::{Yuv420, text};
 
 /// Draws frames of a timeline onto a canvas of any size.
 ///
@@ -17,6 +20,8 @@ pub struct Compositor<'a> {
     background: [u8; 3],
     /// One decoder per track at a time: clips on a track never overlap.
     pictures: Vec<Option<(PathBuf, VideoReader)>>,
+    /// Rendered text, by track, clip and canvas size.
+    sprites: HashMap<(usize, usize, u32, u32), text::Sprite>,
 }
 
 impl<'a> Compositor<'a> {
@@ -25,49 +30,137 @@ impl<'a> Compositor<'a> {
             timeline,
             background: cpu::rgb_to_yuv709(timeline.background),
             pictures: timeline.tracks.iter().map(|_| None).collect(),
+            sprites: HashMap::new(),
         }
     }
 
     /// Paints output frame `frame` over the whole of `canvas`.
     pub fn draw(&mut self, frame: i64, canvas: &mut Yuv420Mut<'_>) -> Result<()> {
         let fps = self.timeline.fps;
-        let time = fps.frame_time(frame);
         let size = (canvas.width, canvas.height);
         cpu::clear(canvas, self.background);
-        for (track, slot) in self.timeline.tracks.iter().zip(&mut self.pictures) {
-            let Some((_, clip)) = track.clip_at(frame) else {
+        for (track_index, track) in self.timeline.tracks.iter().enumerate() {
+            let Some((clip_index, clip)) = track.clip_at(frame) else {
                 continue;
             };
-            let Some(source) = clip.picture else { continue };
-            if slot.as_ref().is_none_or(|(path, _)| *path != clip.path) {
-                *slot = Some((clip.path.clone(), VideoReader::open(&clip.path)?));
+            let opacity = clip.opacity_at(frame, fps) as f32;
+            if !clip.shows_picture() || opacity <= 0.0 {
+                continue;
             }
-            let reader = &mut slot.as_mut().unwrap().1;
-            let source_time = clip.source_in + (time - fps.frame_time(clip.start_frame));
-            let picture = reader
-                .frame_at(source_time)
-                .with_context(|| format!("clip {}", clip.id))?;
-            let layer = Yuv420 {
-                width: picture.width(),
-                height: picture.height(),
-                planes: [picture.data(0), picture.data(1), picture.data(2)],
-                strides: [
-                    picture.stride(0) as u32,
-                    picture.stride(1) as u32,
-                    picture.stride(2) as u32,
-                ],
-            };
-            cpu::draw(canvas, &layer, placement(clip, source, size), clip.opacity);
+            let local = clip.local_seconds(frame, fps);
+            let scale = clip.scale.at(local).unwrap_or(1.0) as f32;
+            let position = clip
+                .position
+                .at(local)
+                .unwrap_or([0.0, 0.0])
+                .map(|v| v as f32);
+
+            match &clip.source {
+                Source::Media(media) => {
+                    let slot = &mut self.pictures[track_index];
+                    if slot.as_ref().is_none_or(|(path, _)| *path != media.path) {
+                        *slot = Some((media.path.clone(), VideoReader::open(&media.path)?));
+                    }
+                    let reader = &mut slot.as_mut().unwrap().1;
+                    let picture = reader
+                        .frame_at(clip.source_time(frame, fps))
+                        .with_context(|| format!("clip {}", clip.id))?;
+                    let layer = Yuv420 {
+                        width: picture.width(),
+                        height: picture.height(),
+                        planes: [picture.data(0), picture.data(1), picture.data(2)],
+                        strides: [
+                            picture.stride(0) as u32,
+                            picture.stride(1) as u32,
+                            picture.stride(2) as u32,
+                        ],
+                        alpha: alpha_plane(picture).map(|(plane, stride)| (plane, stride as u32)),
+                    };
+                    let rect =
+                        placement(clip.fit, scale, position, (layer.width, layer.height), size);
+                    cpu::draw(canvas, &layer, rect, opacity);
+                }
+                Source::Text { text, font } => {
+                    let key = (track_index, clip_index, size.0, size.1);
+                    if let Entry::Vacant(slot) = self.sprites.entry(key) {
+                        slot.insert(
+                            text_sprite(text, font.as_deref(), size)
+                                .with_context(|| format!("clip {}", clip.id))?,
+                        );
+                    }
+                    let sprite = &self.sprites[&key];
+                    cpu::draw(
+                        canvas,
+                        &sprite.layer(),
+                        sprite_rect(sprite, scale, position, size),
+                        opacity,
+                    );
+                }
+            }
         }
         Ok(())
     }
 }
 
-/// Where a clip's picture lands on the canvas.
-pub(crate) fn placement(clip: &Clip, source: (u32, u32), canvas: (u32, u32)) -> Rect {
+/// Renders a text clip for a canvas of the given size.
+pub(crate) fn text_sprite(
+    text: &Text,
+    font: Option<&Path>,
+    canvas: (u32, u32),
+) -> Result<text::Sprite> {
+    text::rasterize(&text::Style {
+        content: &text.content,
+        size: (text.size * canvas.1 as f64) as f32,
+        color: text.color.0,
+        align: match text.align {
+            Align::Left => text::Align::Left,
+            Align::Center => text::Align::Center,
+            Align::Right => text::Align::Right,
+        },
+        max_width: (text.max_width * canvas.0 as f64) as f32,
+        background: text
+            .background
+            .map(|color| (color.0, text.background_opacity as f32)),
+        font,
+    })
+}
+
+/// Where a text sprite lands: centered on `position`, at its own size times `scale`.
+pub(crate) fn sprite_rect(
+    sprite: &text::Sprite,
+    scale: f32,
+    position: [f32; 2],
+    canvas: (u32, u32),
+) -> Rect {
+    centered(
+        sprite.width as f32 * scale,
+        sprite.height as f32 * scale,
+        position,
+        canvas,
+    )
+}
+
+fn centered(width: f32, height: f32, position: [f32; 2], canvas: (u32, u32)) -> Rect {
+    let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
+    Rect {
+        x: (1.0 + position[0]) * cw / 2.0 - width / 2.0,
+        y: (1.0 + position[1]) * ch / 2.0 - height / 2.0,
+        width,
+        height,
+    }
+}
+
+/// Where a picture lands on the canvas.
+pub(crate) fn placement(
+    fit: Fit,
+    scale: f32,
+    position: [f32; 2],
+    source: (u32, u32),
+    canvas: (u32, u32),
+) -> Rect {
     let (sw, sh) = (source.0 as f32, source.1 as f32);
     let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
-    let (width, height) = match clip.fit {
+    let (width, height) = match fit {
         Fit::Contain => {
             let k = (cw / sw).min(ch / sh);
             (sw * k, sh * k)
@@ -78,13 +171,7 @@ pub(crate) fn placement(clip: &Clip, source: (u32, u32), canvas: (u32, u32)) -> 
         }
         Fit::Stretch => (cw, ch),
     };
-    let (width, height) = (width * clip.scale, height * clip.scale);
-    Rect {
-        x: (1.0 + clip.position[0]) * cw / 2.0 - width / 2.0,
-        y: (1.0 + clip.position[1]) * ch / 2.0 - height / 2.0,
-        width,
-        height,
-    }
+    centered(width * scale, height * scale, position, canvas)
 }
 
 /// Produces the timeline's audio one video frame at a time, in order.
@@ -115,7 +202,7 @@ impl<'a> Mixer<'a> {
             .tracks
             .iter()
             .flat_map(|track| &track.clips)
-            .any(|clip| clip.audio)
+            .any(Clip::plays_audio)
     }
 
     /// The interleaved stereo samples that play during `frame`.
@@ -130,19 +217,40 @@ impl<'a> Mixer<'a> {
         self.mix.resize(samples * 2, 0.0);
         self.scratch.resize(samples * 2, 0.0);
         for (track, slot) in self.timeline.tracks.iter().zip(&mut self.sounds) {
-            let Some((index, clip)) = track.clip_at(frame).filter(|(_, clip)| clip.audio) else {
+            let Some((index, clip)) = track.clip_at(frame).filter(|(_, clip)| clip.plays_audio())
+            else {
                 continue;
             };
+            let media = clip.media().expect("only media clips play audio");
             if slot.as_ref().is_none_or(|(open, _)| *open != index) {
-                let source_time = clip.source_in + (time - fps.frame_time(clip.start_frame));
-                *slot = Some((index, AudioReader::open(&clip.path, rate, source_time)?));
+                *slot = Some((
+                    index,
+                    AudioReader::open(&media.path, rate, clip.source_time(frame, fps))?,
+                ));
             }
             let reader = &mut slot.as_mut().unwrap().1;
             let read = reader
                 .read(&mut self.scratch)
                 .with_context(|| format!("clip {}", clip.id))?;
-            for (out, sample) in self.mix.iter_mut().zip(&self.scratch[..read * 2]) {
-                *out += sample * clip.gain;
+            // Gain is ramped across the frame so fades and animated volume
+            // change smoothly rather than in steps.
+            let position = (frame - clip.start_frame) as f64;
+            let (from, to) = (
+                clip.gain_at(position, fps) as f32,
+                clip.gain_at(position + 1.0, fps) as f32,
+            );
+            let step = (to - from) / samples.max(1) as f32;
+            for (n, (out, heard)) in self
+                .mix
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(self.scratch[..read * 2].as_chunks::<2>().0)
+                .enumerate()
+            {
+                let gain = from + step * n as f32;
+                out[0] += heard[0] * gain;
+                out[1] += heard[1] * gain;
             }
         }
         self.peak = self

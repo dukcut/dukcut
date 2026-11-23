@@ -1,0 +1,61 @@
+//! Compositor-only throughput: `cargo run --release -p dukcut-render --example bench [width height]`.
+
+use std::time::Instant;
+
+use dukcut_render::cpu::{self, Yuv420Mut};
+use dukcut_render::{Compositor, Placement, Yuv420};
+
+fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1).map(|a| a.parse::<u32>());
+    let width = args.next().transpose()?.unwrap_or(1920);
+    let height = args.next().transpose()?.unwrap_or(1080);
+
+    let luma: Vec<u8> = (0..width * height).map(|i| (i % 251) as u8).collect();
+    let chroma = vec![128u8; (width / 2 * height / 2) as usize];
+    let frame = Yuv420 {
+        width,
+        height,
+        planes: [&luma, &chroma, &chroma],
+        strides: [width, width / 2, width / 2],
+    };
+    let placement = Placement {
+        scale: [0.8, 0.8],
+        ..Default::default()
+    };
+    let frames = 200;
+    let (mut y, mut u, mut v) = (luma.clone(), chroma.clone(), chroma.clone());
+    let started = Instant::now();
+    for _ in 0..frames {
+        let mut target = Yuv420Mut {
+            width,
+            height,
+            planes: [&mut y, &mut u, &mut v],
+            strides: [width, width / 2, width / 2],
+        };
+        cpu::composite(&mut target, [16, 128, 128], &frame, placement);
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    println!("CPU, {} threads", rayon::current_num_threads());
+    println!(
+        "{width}x{height}: {ms:.2} ms/frame ({:.0} fps) composite",
+        1000.0 / ms
+    );
+
+    let mut compositor = Compositor::new(width, height)?;
+    let mut out = vec![0u8; (width * height * 4) as usize];
+
+    for _ in 0..10 {
+        compositor.render(&frame, placement, &mut out)?;
+    }
+    let started = Instant::now();
+    for _ in 0..frames {
+        compositor.render(&frame, placement, &mut out)?;
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    println!("{}", compositor.adapter());
+    println!(
+        "{width}x{height}: {ms:.2} ms/frame ({:.0} fps) upload + composite + readback",
+        1000.0 / ms
+    );
+    Ok(())
+}

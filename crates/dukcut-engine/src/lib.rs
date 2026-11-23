@@ -5,6 +5,7 @@ pub mod check;
 mod compose;
 pub mod history;
 pub mod image;
+mod pieces;
 mod plan;
 mod render;
 pub mod stills;

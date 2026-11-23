@@ -193,6 +193,25 @@ mixed and encoded. Copied video keeps the source's quality, so `--crf` and
 `--preset` only affect the re-encoded parts. `render` reports how many frames
 were copied; `--reencode` turns copying off.
 
+## Fast re-renders
+
+Rendering to `.mp4`, `.mov` or `.m4v` works in pieces of at most two seconds,
+each starting at a keyframe. Pieces are encoded in parallel, one per core, and
+kept in `.dukcut/cache` next to the project.
+
+A piece is identified by what it shows (sources, settings, encoder options),
+not by where it sits on the timeline. After an edit, the next render encodes
+only the pieces whose content changed; an edit that just shifts later clips
+leaves their pieces valid. `render` reports where the frames came from:
+
+```
+rendered  out.mp4  10.000s, 300 frames (30 encoded, 270 from cache) in 2.78s
+```
+
+The cache is trimmed to 2 GB after each render, least recently used first.
+`--no-cache` renders without reading or keeping it, and `--workers N` limits
+how many pieces are encoded at once.
+
 ## Compositor benchmark
 
 ```bash

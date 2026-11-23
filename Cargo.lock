@@ -389,6 +389,7 @@ dependencies = [
  "dukcut-media",
  "dukcut-render",
  "png",
+ "rayon",
  "serde",
  "serde_json",
 ]

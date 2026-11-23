@@ -181,6 +181,12 @@ enum Command {
         /// Encode every frame, even those that could be copied from their source.
         #[arg(long)]
         reencode: bool,
+        /// Do not reuse or keep encoded pieces in `.dukcut/cache`.
+        #[arg(long)]
+        no_cache: bool,
+        /// Pieces to encode at once; one per core by default.
+        #[arg(long)]
+        workers: Option<usize>,
     },
     /// Print the JSON Schema of the project format.
     Schema {
@@ -554,10 +560,17 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             crf,
             keyint,
             reencode,
+            no_cache,
+            workers,
         } => {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
+            let cache = project
+                .parent()
+                .unwrap_or(Path::new(""))
+                .join(".dukcut")
+                .join("cache");
             let options = RenderOptions {
                 encode: EncodeOptions {
                     preset: preset.clone(),
@@ -567,22 +580,36 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 },
                 frames: range.map(|range| frames(&timeline, range)),
                 reencode_all: *reencode,
+                cache: (!no_cache).then_some(cache),
+                workers: *workers,
+                ..Default::default()
             };
             let stats = dukcut_engine::render(&timeline, output, &options)?;
             let seconds = timeline.fps.frame_time(stats.frames).as_secs_f64();
             let elapsed = stats.elapsed.as_secs_f64();
+            let encoded = stats.frames - stats.copied - stats.cached;
             if cli.json {
                 println!(
                     "{}",
-                    json!({"ok": true, "output": output, "frames": stats.frames, "copied_frames": stats.copied, "duration": seconds, "elapsed": round(elapsed)})
+                    json!({"ok": true, "output": output, "frames": stats.frames, "encoded_frames": encoded, "copied_frames": stats.copied,
+                        "cached_frames": stats.cached, "duration": seconds, "elapsed": round(elapsed)})
                 );
             } else {
-                let copied = match stats.copied {
-                    0 => String::new(),
-                    copied => format!(" ({copied} copied without re-encoding)"),
+                // Say where the frames came from only when it is not the obvious answer.
+                let mut origin = vec![format!("{encoded} encoded")];
+                if stats.copied > 0 {
+                    origin.push(format!("{} copied from source", stats.copied));
+                }
+                if stats.cached > 0 {
+                    origin.push(format!("{} from cache", stats.cached));
+                }
+                let origin = if origin.len() > 1 {
+                    format!(" ({})", origin.join(", "))
+                } else {
+                    String::new()
                 };
                 println!(
-                    "rendered  {}  {seconds:.3}s, {} frames{copied} in {elapsed:.2}s ({:.1}x realtime)",
+                    "rendered  {}  {seconds:.3}s, {} frames{origin} in {elapsed:.2}s ({:.1}x realtime)",
                     output.display(),
                     stats.frames,
                     seconds / elapsed

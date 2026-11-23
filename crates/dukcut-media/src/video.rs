@@ -36,6 +36,12 @@ pub struct VideoReader {
 
 impl VideoReader {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_threads(path, 0)
+    }
+
+    /// Like [`open`](Self::open), limiting the decoder to `threads` threads
+    /// (0 lets it use every core). Lower counts suit many readers at once.
+    pub fn open_with_threads(path: impl AsRef<Path>, threads: usize) -> Result<Self> {
         crate::init();
         let path = path.as_ref();
         let input = ffmpeg::format::input(path)
@@ -50,7 +56,7 @@ impl VideoReader {
         let mut context = ffmpeg::codec::Context::from_parameters(stream.parameters())?;
         context.set_threading(ffmpeg::threading::Config {
             kind: ffmpeg::threading::Type::Frame,
-            count: 0,
+            count: threads,
         });
         let decoder = context.decoder().video()?;
         // Sources with transparency (PNG logos, for instance) keep it.

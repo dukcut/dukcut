@@ -17,6 +17,8 @@ pub struct EncodeOptions {
     pub crf: u8,
     /// Maximum frames between keyframes; the encoder's default when `None`.
     pub keyframe_interval: Option<u32>,
+    /// Threads the video encoder may use; as many as it likes when `None`.
+    pub threads: Option<u32>,
     /// AAC bit rate in bits per second.
     pub audio_bitrate: usize,
 }
@@ -27,6 +29,7 @@ impl Default for EncodeOptions {
             preset: "veryfast".into(),
             crf: 23,
             keyframe_interval: None,
+            threads: None,
             audio_bitrate: 192_000,
         }
     }
@@ -123,6 +126,9 @@ impl VideoSettings {
         if let Some(id) = self.parameter_set_id {
             settings.set("x264-params", &format!("sps-id={id}"));
         }
+        if let Some(threads) = self.options.threads {
+            settings.set("threads", &threads.to_string());
+        }
         encoder
             .open_with(settings)
             .context("could not start the H.264 encoder")
@@ -139,14 +145,15 @@ impl Writer {
         audio_rate: Option<u32>,
         options: &EncodeOptions,
     ) -> Result<Self> {
-        Self::create_for_copy(
-            path,
+        Self::open(
+            path.as_ref(),
             width,
             height,
             fps,
             audio_rate,
             options,
             &ParameterSets::default(),
+            None,
             0,
         )
     }
@@ -166,8 +173,68 @@ impl Writer {
         sources: &ParameterSets,
         reorder_delay: i64,
     ) -> Result<Self> {
+        let id = Self::parameter_set_id(sources)?;
+        Self::open(
+            path.as_ref(),
+            width,
+            height,
+            fps,
+            audio_rate,
+            options,
+            sources,
+            id,
+            reorder_delay,
+        )
+    }
+
+    /// A video-only file encoded with the given parameter set id, meant to be
+    /// copied into a [`create_for_copy`](Self::create_for_copy) output later.
+    pub fn create_piece(
+        path: impl AsRef<Path>,
+        width: u32,
+        height: u32,
+        fps: FrameRate,
+        options: &EncodeOptions,
+        parameter_set_id: Option<u32>,
+    ) -> Result<Self> {
+        Self::open(
+            path.as_ref(),
+            width,
+            height,
+            fps,
+            None,
+            options,
+            &ParameterSets::default(),
+            parameter_set_id,
+            0,
+        )
+    }
+
+    /// The id encoded video must use to share a stream with packets copied
+    /// from `sources`; `None` when there are none to share with.
+    pub fn parameter_set_id(sources: &ParameterSets) -> Result<Option<u32>> {
+        match sources.is_empty() {
+            true => Ok(None),
+            false => sources
+                .free_id()
+                .map(Some)
+                .context("the sources leave no free parameter set id"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: FrameRate,
+        audio_rate: Option<u32>,
+        options: &EncodeOptions,
+        sources: &ParameterSets,
+        parameter_set_id: Option<u32>,
+        reorder_delay: i64,
+    ) -> Result<Self> {
         crate::init();
-        let path = path.as_ref();
         let mut output = ffmpeg::format::output(path)
             .with_context(|| format!("cannot create {}", path.display()))?;
         let global_header = output
@@ -186,13 +253,7 @@ impl Writer {
             fps,
             options: options.clone(),
             global_header,
-            parameter_set_id: copying
-                .then(|| {
-                    sources
-                        .free_id()
-                        .context("the sources leave no free parameter set id")
-                })
-                .transpose()?,
+            parameter_set_id,
         };
         let encoder = settings.open()?;
         let codec = ffmpeg::encoder::find_by_name("libx264").unwrap();
@@ -212,11 +273,12 @@ impl Writer {
                 );
                 ParameterSets::from_annex_b(header).context("unexpected H.264 encoder header")?
             };
-            let id = settings.parameter_set_id.unwrap();
-            anyhow::ensure!(
-                sets.has_ids(id),
-                "the H.264 encoder ignored the requested parameter set id"
-            );
+            if let Some(id) = settings.parameter_set_id {
+                anyhow::ensure!(
+                    sets.has_ids(id),
+                    "the H.264 encoder ignored the requested parameter set id"
+                );
+            }
             anyhow::ensure!(
                 sets.merge(sources),
                 "source parameter sets clash with the encoder's"

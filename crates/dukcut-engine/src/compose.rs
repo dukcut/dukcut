@@ -22,6 +22,8 @@ pub struct Compositor<'a> {
     pictures: Vec<Option<(PathBuf, VideoReader)>>,
     /// Rendered text, by track, clip and canvas size.
     sprites: HashMap<(usize, usize, u32, u32), text::Sprite>,
+    /// Threads each decoder may use; 0 for every core.
+    decoder_threads: usize,
 }
 
 impl<'a> Compositor<'a> {
@@ -31,14 +33,29 @@ impl<'a> Compositor<'a> {
             background: cpu::rgb_to_yuv709(timeline.background),
             pictures: timeline.tracks.iter().map(|_| None).collect(),
             sprites: HashMap::new(),
+            decoder_threads: 0,
         }
+    }
+
+    /// Limits each decoder to `threads` threads, for when several
+    /// compositors work side by side.
+    pub fn with_decoder_threads(mut self, threads: usize) -> Self {
+        self.decoder_threads = threads;
+        self
     }
 
     /// Paints output frame `frame` over the whole of `canvas`.
     pub fn draw(&mut self, frame: i64, canvas: &mut Yuv420Mut<'_>) -> Result<()> {
         let fps = self.timeline.fps;
         let size = (canvas.width, canvas.height);
-        cpu::clear(canvas, self.background);
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: size.0 as f32,
+            height: size.1 as f32,
+        };
+        // Filling the canvas is wasted work when the first layer covers it all.
+        let mut cleared = false;
         for (track_index, track) in self.timeline.tracks.iter().enumerate() {
             let Some((clip_index, clip)) = track.clip_at(frame) else {
                 continue;
@@ -59,7 +76,10 @@ impl<'a> Compositor<'a> {
                 Source::Media(media) => {
                     let slot = &mut self.pictures[track_index];
                     if slot.as_ref().is_none_or(|(path, _)| *path != media.path) {
-                        *slot = Some((media.path.clone(), VideoReader::open(&media.path)?));
+                        *slot = Some((
+                            media.path.clone(),
+                            VideoReader::open_with_threads(&media.path, self.decoder_threads)?,
+                        ));
                     }
                     let reader = &mut slot.as_mut().unwrap().1;
                     let picture = reader
@@ -78,6 +98,10 @@ impl<'a> Compositor<'a> {
                     };
                     let rect =
                         placement(clip.fit, scale, position, (layer.width, layer.height), size);
+                    if !cleared && !(rect == whole && opacity >= 1.0 && layer.alpha.is_none()) {
+                        cpu::clear(canvas, self.background);
+                    }
+                    cleared = true;
                     cpu::draw(canvas, &layer, rect, opacity);
                 }
                 Source::Text { text, font } => {
@@ -89,6 +113,10 @@ impl<'a> Compositor<'a> {
                         );
                     }
                     let sprite = &self.sprites[&key];
+                    if !cleared {
+                        cpu::clear(canvas, self.background);
+                        cleared = true;
+                    }
                     cpu::draw(
                         canvas,
                         &sprite.layer(),
@@ -97,6 +125,9 @@ impl<'a> Compositor<'a> {
                     );
                 }
             }
+        }
+        if !cleared {
+            cpu::clear(canvas, self.background);
         }
         Ok(())
     }

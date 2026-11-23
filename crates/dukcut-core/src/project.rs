@@ -171,9 +171,19 @@ pub struct Clip {
     pub source_in: f64,
     /// How long the clip plays, in seconds.
     pub duration: f64,
+    /// The part of the asset's picture to show, as `[x, y, width, height]`
+    /// fractions of it: `[0.5, 0, 0.5, 1]` is its right half. The whole
+    /// picture when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[f64; 4]>,
     /// How the picture is sized onto the canvas before `scale` applies.
     #[serde(default, skip_serializing_if = "is_default")]
     pub fit: Fit,
+    /// Rounds the corners of the asset's picture, as a fraction of the canvas
+    /// height at scale 1. Past half the picture's shorter side the corners
+    /// meet, so a large value turns a square picture into a circle.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radius: f64,
     /// Size multiplier applied after `fit`. Can be animated.
     #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
     pub scale: Animated<f64>,
@@ -422,6 +432,38 @@ pub struct Text {
         skip_serializing_if = "is_default_background_opacity"
     )]
     pub background_opacity: f64,
+    /// Width of a contour around the letters, as a fraction of the letter
+    /// height: `0.15` is a thick one. None when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub outline: f64,
+    #[serde(default = "black", skip_serializing_if = "is_black")]
+    pub outline_color: Color,
+    /// A part of `content` drawn in `highlight_color`, such as the key word
+    /// of a title. Matched exactly, at its first occurrence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
+    #[serde(default = "yellow", skip_serializing_if = "is_yellow")]
+    pub highlight_color: Color,
+    /// Distance from one line to the next as a multiple of `size`, like CSS
+    /// `line-height`. The font's own spacing when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
+}
+
+fn yellow() -> Color {
+    Color([0xff, 0xd4, 0x00])
+}
+
+fn is_yellow(color: &Color) -> bool {
+    *color == yellow()
+}
+
+fn black() -> Color {
+    Color([0, 0, 0])
+}
+
+fn is_black(color: &Color) -> bool {
+    *color == black()
 }
 
 fn default_text_size() -> f64 {

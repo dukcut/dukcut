@@ -41,22 +41,28 @@ fn coverage(kind: Kind, width: f32, height: f32, radius: f32, x: f32, y: f32) ->
 pub fn rasterize(kind: Kind, width: f32, height: f32, radius: f32, color: [u8; 3]) -> Sprite {
     let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
     let (w, h) = (even(width), even(height));
-    let radius = radius.clamp(0.0, w.min(h) as f32 / 2.0);
-    let alpha = (0..h)
-        .flat_map(|row| (0..w).map(move |column| (column, row)))
+    Sprite::solid(w, h, color, mask(kind, w, h, radius))
+}
+
+/// The opacity of each pixel of a `width`×`height` shape, row by row, from
+/// 0 to 255. `radius` rounds the corners of a rectangle; it is clamped to
+/// half the shorter side.
+pub fn mask(kind: Kind, width: u32, height: u32, radius: f32) -> Vec<u8> {
+    let radius = radius.clamp(0.0, width.min(height) as f32 / 2.0);
+    (0..height)
+        .flat_map(|row| (0..width).map(move |column| (column, row)))
         .map(|(column, row)| {
             let share = coverage(
                 kind,
-                w as f32,
-                h as f32,
+                width as f32,
+                height as f32,
                 radius,
                 column as f32 + 0.5,
                 row as f32 + 0.5,
             );
             (share * 255.0).round() as u8
         })
-        .collect();
-    Sprite::solid(w, h, color, alpha)
+        .collect()
 }
 
 #[cfg(test)]

@@ -125,6 +125,8 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
             ),
         };
         let look = (
+            clip.crop,
+            clip.radius,
             clip.fit,
             &clip.scale,
             &clip.position,

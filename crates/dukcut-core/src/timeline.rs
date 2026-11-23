@@ -87,7 +87,11 @@ pub struct Clip {
     /// One past the last output frame the clip covers.
     pub end_frame: i64,
     pub source: Source,
+    /// Part of the source picture shown: `[x, y, width, height]` fractions.
+    pub crop: Option<[f64; 4]>,
     pub fit: Fit,
+    /// Corner rounding as a fraction of the canvas height at scale 1.
+    pub radius: f64,
     pub scale: Animated<f64>,
     pub position: Animated<[f64; 2]>,
     pub opacity: Animated<f64>,
@@ -381,7 +385,9 @@ pub fn resolve(
                 start_frame,
                 end_frame,
                 source,
+                crop: clip.crop,
                 fit: clip.fit,
+                radius: clip.radius,
                 scale: clip.scale.clone(),
                 position: clip.position.clone(),
                 opacity: clip.opacity.clone(),
@@ -399,6 +405,54 @@ pub fn resolve(
                     .hint(format!("use a duration of at least {one_frame:.3}")),
                 );
             };
+
+            if let Some(crop) = clip.crop {
+                let [x, y, w, h] = crop;
+                let inside = crop.iter().all(|v| v.is_finite())
+                    && x >= 0.0
+                    && y >= 0.0
+                    && w > 0.0
+                    && h > 0.0
+                    && x + w <= 1.0 + 1e-9
+                    && y + h <= 1.0 + 1e-9;
+                if !inside {
+                    issues.push(
+                        Issue::new(
+                            "invalid_value",
+                            format!("{path}/crop"),
+                            format!("clip {}: crop {crop:?} is not inside the picture", clip.id),
+                        )
+                        .hint("[x, y, width, height] as fractions from 0 to 1, with x + width and y + height at most 1"),
+                    );
+                }
+            }
+            if !(0.0..=4.0).contains(&clip.radius) {
+                issues.push(Issue::new(
+                    "invalid_value",
+                    format!("{path}/radius"),
+                    format!("clip {}: radius must be between 0 and 4", clip.id),
+                ));
+            }
+            if clip.asset.is_none() {
+                for (name, set) in [
+                    ("crop", clip.crop.is_some()),
+                    ("radius", clip.radius != 0.0),
+                ] {
+                    if set {
+                        issues.push(
+                            Issue::new(
+                                "invalid_value",
+                                format!("{path}/{name}"),
+                                format!(
+                                    "clip {}: {name} applies only to clips that play an asset",
+                                    clip.id
+                                ),
+                            )
+                            .hint("a shape has its own shape.radius"),
+                        );
+                    }
+                }
+            }
 
             let asset_id = match (&clip.asset, &clip.text, &clip.shape) {
                 (Some(asset), None, None) => asset,
@@ -467,6 +521,40 @@ pub fn resolve(
                                 format!("clip {}: text {name} is {value}, must be above 0 and at most {limit}", clip.id),
                             ));
                         }
+                    }
+                    if let Some(part) = text
+                        .highlight
+                        .as_ref()
+                        .filter(|part| !text.content.contains(part.as_str()))
+                    {
+                        issues.push(
+                            Issue::new(
+                                "invalid_value",
+                                format!("{path}/text/highlight"),
+                                format!(
+                                    "clip {}: highlight {part:?} is not part of the text",
+                                    clip.id
+                                ),
+                            )
+                            .hint("it must match the content exactly, including case and accents"),
+                        );
+                    }
+                    if let Some(height) = text.line_height.filter(|h| !(*h > 0.0 && *h <= 4.0)) {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/text/line_height"),
+                            format!(
+                                "clip {}: line_height is {height}, must be above 0 and at most 4",
+                                clip.id
+                            ),
+                        ));
+                    }
+                    if !(0.0..=0.5).contains(&text.outline) {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/text/outline"),
+                            format!("clip {}: text outline must be between 0 and 0.5", clip.id),
+                        ));
                     }
                     if !(0.0..=1.0).contains(&text.background_opacity) {
                         issues.push(Issue::new(

@@ -330,3 +330,58 @@ fn shapes_are_drawn_where_they_are_placed() {
     let codes: Vec<&str> = problems.iter().map(|issue| issue.code).collect();
     assert_eq!(codes, ["invalid_value", "invalid_clip"]);
 }
+
+#[test]
+fn crop_shows_part_of_a_picture_and_radius_rounds_its_corners() {
+    let dir = workspace("crop");
+    // A 64×64 opaque picture: white left half, black right half.
+    let file = std::fs::File::create(dir.join("halves.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, 64, 64);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let pixels: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| if i % 64 < 32 { [255; 3] } else { [0; 3] })
+        .collect();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+    let json = r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30, "background": "#808080"},
+        "assets": {"halves": {"path": "halves.png"}}, "tracks": [{"id": "v", "kind": "video", "clips": [
+            {"id": "left", "asset": "halves", "start": 0, "duration": 1, "crop": [0, 0, 0.5, 1], "fit": "stretch"},
+            {"id": "right", "asset": "halves", "start": 1, "duration": 1, "crop": [0.5, 0, 0.5, 1], "fit": "stretch"},
+            {"id": "round", "asset": "halves", "start": 2, "duration": 1, "crop": [0, 0, 0.5, 1], "radius": 0.25}]}]}"##;
+    std::fs::write(dir.join("project.json"), json).unwrap();
+    let timeline = dukcut_engine::load(&dir.join("project.json")).unwrap();
+    let red = |frame: i64, x: u32, y: u32| {
+        stills::frame(&timeline, frame, None).unwrap().pixel(x, y)[0] as i32
+    };
+
+    // Each half, stretched over the whole canvas.
+    assert!(red(10, 5, 5) > 245 && red(10, 315, 175) > 245);
+    assert!(red(40, 5, 5) < 10 && red(40, 315, 175) < 10);
+
+    // The left half, 32×64, contain-fits to 90×180 at x 115..205, with
+    // corners rounded 45 px: its corner shows the background.
+    let round = stills::frame(&timeline, 70, None).unwrap();
+    let at = |x: u32, y: u32| round.pixel(x, y)[0] as i32;
+    assert!(at(160, 90) > 245, "middle {}", at(160, 90));
+    assert!(at(160, 2) > 245, "top edge {}", at(160, 2));
+    assert!((at(117, 2) - 128).abs() < 8, "corner {}", at(117, 2));
+    assert!((at(100, 90) - 128).abs() < 8, "outside {}", at(100, 90));
+
+    let problems = {
+        let json = r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30}, "assets": {"halves": {"path": "halves.png"}},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "past", "asset": "halves", "start": 0, "duration": 1, "crop": [0.6, 0, 0.5, 1]},
+                {"id": "shaped", "shape": {"size": [1, 1]}, "start": 1, "duration": 1, "radius": 0.1}]}]}"#;
+        std::fs::write(dir.join("bad.json"), json).unwrap();
+        dukcut_engine::load(&dir.join("bad.json")).unwrap_err()
+    };
+    let paths: Vec<&str> = problems.iter().map(|issue| issue.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["/tracks/0/clips/0/crop", "/tracks/0/clips/1/radius"]
+    );
+}

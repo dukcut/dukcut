@@ -125,7 +125,12 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
         canvas,
         canvas,
     );
-    !media.still && media.picture == Some(canvas) && opacity >= 1.0 && rect == whole
+    !media.still
+        && media.picture == Some(canvas)
+        && clip.crop.is_none()
+        && clip.radius == 0.0
+        && opacity >= 1.0
+        && rect == whole
 }
 
 fn subtract(range: Range<i64>, cut: Range<i64>) -> [Range<i64>; 2] {

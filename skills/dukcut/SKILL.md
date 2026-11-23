@@ -1,0 +1,124 @@
+---
+name: dukcut
+description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, add titles, captions, subtitles, logos, lower thirds or fades, remove silences, make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
+---
+
+# dukcut
+
+dukcut renders a video from a JSON project file: assets, tracks and clips.
+You edit the project with small operations, look at stills instead of
+rendering, and render at the end.
+
+Check it is installed with `dukcut --version`. If it is not, say so and point
+to the build steps in the dukcut repository; do not fall back to raw ffmpeg
+without asking.
+
+## Rules
+
+- Times are decimal seconds. Asset paths are relative to the project file.
+- Change an existing project with `dukcut edit`, not by rewriting the file:
+  the edit is validated, applied all or nothing, and can be undone.
+- After a change, look before rendering: `frame` and `sheet` take about a
+  second; a render takes much longer.
+- Read stills you produce (they are PNG files) to see the result yourself.
+- Exit code 2 means your project or edit is wrong: each problem comes with a
+  code, the JSON pointer of the offending value and a fix. Correct and retry.
+  Exit code 1 is any other failure.
+- Add `--json` when you will parse the answer; the plain text is shorter to
+  read.
+
+## Workflow
+
+1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
+   frame rate. `dukcut analyze file.mp4` lists silences and shot changes,
+   which is where to cut.
+2. **Start the project.** Write the JSON file (format below), then
+   `dukcut validate project.json`.
+3. **Edit.** `dukcut edit project.json '<op or array of ops>'`. The answer
+   lists only what changed.
+4. **Look.** `dukcut sheet project.json -o cuts.png --cuts` shows the frame
+   before and after every cut. `dukcut frame project.json --at 12.5 -o f.png`
+   shows one moment.
+5. **Lint.** `dukcut check project.json` reports gaps, black pictures,
+   clipped audio, long silences and text running off the picture.
+6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
+   a small edit only encodes what changed.
+
+To find your place in a long project without reading the file, use
+`dukcut describe project.json` (compact, one line per clip), or narrow it
+with `--at 12.5`, `--clip c3` or `--range 10:20`.
+
+## A minimal project
+
+```json
+{
+  "version": 1,
+  "output": {"width": 1920, "height": 1080, "fps": 30},
+  "assets": {
+    "talk": {"path": "media/talk.mp4"},
+    "music": {"path": "media/music.mp3"}
+  },
+  "tracks": [
+    {"id": "v1", "kind": "video", "clips": [
+      {"id": "c1", "asset": "talk", "start": 0, "in": 5, "duration": 4},
+      {"id": "c2", "asset": "talk", "start": 4, "in": 15, "duration": 3}
+    ]},
+    {"id": "titles", "kind": "video", "clips": [
+      {"id": "title", "text": {"content": "Hello"}, "start": 0.5, "duration": 2, "fade_in": 0.3}
+    ]},
+    {"id": "m", "kind": "audio", "clips": [
+      {"id": "song", "asset": "music", "start": 0, "duration": 7, "gain_db": -12}
+    ]}
+  ]
+}
+```
+
+- `start` is where the clip sits on the timeline, `in` where it begins in its
+  source, `duration` how long it plays.
+- Tracks are listed bottom to top: later video tracks draw over earlier
+  ones. Clips on one track cannot overlap.
+- A clip shows exactly one of `asset`, `text` and `shape`.
+- Every clip needs an id that is unique in the project. Ids never change, so
+  later edits can name the clip.
+
+## Common edits
+
+```sh
+# Shorten a clip by 0.4 s at its end and pull everything after it earlier
+dukcut edit project.json '{"op":"trim","clip":"c3","tail":0.4,"ripple":true}'
+
+# Delete a time range from every track and close the gap
+dukcut edit project.json '{"op":"cut","start":12,"end":14.5}'
+
+# Several at once, with a before/after picture of what changed
+dukcut edit project.json '[{"op":"split","clip":"c1","at":2.5},{"op":"set","clip":"c2","fields":{"fade_in":0.5}}]' --preview change.png
+
+# Try it without saving
+dukcut edit project.json '{"op":"remove_clip","clip":"c2","ripple":true}' --dry-run
+
+dukcut undo project.json
+```
+
+When cutting several ranges, send them in one array ordered from the last
+to the first: each `cut` moves everything after it. `cut` removes the range
+from every track, so cut first and add music, titles and logos afterwards.
+
+## Read these when you need them
+
+- [references/project-format.md](references/project-format.md): every field;
+  text, images, shapes, fades, keyframe animation, placement.
+- [references/commands.md](references/commands.md): every command and flag,
+  every edit operation, what the answers look like.
+- [references/recipes.md](references/recipes.md): removing silences,
+  subtitles, lower thirds, picture in picture, dissolves, vertical video,
+  many videos from a template, building projects in TypeScript.
+
+`dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
+project format and of the edit operations.
+
+## Limits
+
+- Output is H.264 video with stereo AAC audio, in an `.mp4` file.
+- No speech transcription: subtitles come from an `.srt` file you are given.
+- No color correction, filters, speed changes or rotation.
+- The only transition is a fade; a dissolve is two overlapping tracks.

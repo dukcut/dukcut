@@ -1,0 +1,146 @@
+# Commands
+
+Every command takes `--json` for a machine-readable answer. Exit code `0` is
+success, `2` means the project or the edit is invalid, `1` is anything else.
+Ranges are written `START:END` in seconds, e.g. `--range 2.5:10`.
+
+## Media
+
+| Command | Answer |
+|---|---|
+| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams |
+| `dukcut analyze FILE` | One line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
+
+`analyze` options: `--silence-db -35` (level below which sound is silence),
+`--min-silence 0.5` (shortest silence reported), `--scene-threshold 0.3`
+(lower finds more shot changes), `--no-silence`, `--no-scenes`. Shot
+detection decodes the whole video; pass `--no-scenes` when you only want
+silences.
+
+## Reading a project
+
+| Command | Answer |
+|---|---|
+| `dukcut validate PROJECT` | `ok` and a summary, or every problem |
+| `dukcut describe PROJECT` | One line per clip: `id  start-end  what it plays  settings` |
+| `dukcut describe PROJECT --at 12.5` | What is on screen and audible at that time, track by track |
+| `dukcut describe PROJECT --clip c3` | One clip in full: timeline and source range, spare footage before and after, neighbours |
+| `dukcut describe PROJECT --range 10:20` | Only clips touching that range |
+| `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
+
+A problem looks like this, and as an object with the same four fields under
+`issues` with `--json`:
+
+```
+error  unknown_asset  /tracks/0/clips/1/asset  clip c2: no asset named "intro"
+       fix: known assets: music, talk
+```
+
+## Editing
+
+```sh
+dukcut edit PROJECT '<one operation, or an array>' [--dry-run] [--preview out.png]
+dukcut edit PROJECT - < ops.json        # read the operations from standard input
+dukcut undo PROJECT
+dukcut redo PROJECT
+```
+
+All operations of one call are applied, or none. The answer lists what
+changed, one line each, then the new summary. `--preview` writes a picture
+with the state before the edit on the top row and after it below.
+
+| Operation | Fields | Effect |
+|---|---|---|
+| `add_asset` | `id`, `path` | Registers a media file |
+| `remove_asset` | `id` | Drops one no clip uses |
+| `add_track` | `id`, `kind`, `index`? | Adds a track on top, or at `index` (0 is the bottom) |
+| `remove_track` | `id` | Removes a track and its clips |
+| `add_clip` | `track`, `clip` | Adds a clip object; an id is made up when it has none |
+| `remove_clip` | `clip`, `ripple`? | Removes a clip; `ripple` closes the gap on its track |
+| `move_clip` | `clip`, `start`?, `track`? | Moves a clip in time and/or to another track |
+| `trim` | `clip`, `head`?, `tail`?, `ripple`? | Removes that many seconds from the start/end; negative extends. `ripple` keeps what follows adjacent |
+| `split` | `clip`, `at`, `new_id`? | Splits in two at a timeline time; the second half gets `new_id` |
+| `set` | `clip`, `fields` | Sets any clip fields except `id`; `null` resets one to its default |
+| `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` |
+| `cut` | `start`, `end` | Deletes that time range from every track and closes the gap |
+
+Each is written `{"op": "<name>", ...fields}`. Examples:
+
+```json
+{"op": "add_clip", "track": "titles", "clip": {"id": "t2", "text": {"content": "Part two"}, "start": 30, "duration": 2}}
+{"op": "move_clip", "clip": "logo", "start": 4.5, "track": "overlay"}
+{"op": "trim", "clip": "c3", "head": 0.5}
+{"op": "set", "clip": "song", "fields": {"gain_db": -18, "fade_out": 2}}
+```
+
+`trim` with `head` keeps the rest of the clip where it was on the timeline
+unless `ripple` is set. Edits keep keyframe animations in place on the
+timeline.
+
+Undo history is kept in `.dukcut/` beside the project. It also captures
+changes made to the file by hand, so `undo` works after those too.
+
+## Looking
+
+| Command | Result |
+|---|---|
+| `dukcut frame PROJECT --at 12.5 -o f.png` | One frame. `--width 640` scales it down |
+| `dukcut sheet PROJECT -o sheet.png` | 12 frames spread evenly, each labelled with its time and topmost clip |
+| `dukcut sheet PROJECT -o cuts.png --cuts` | The frame before and after every cut |
+
+`sheet` options: `--count 12`, `--range START:END`, `--columns 4`,
+`--width 480` (of each frame). Use `--range` with `--count` to look closely
+at one stretch, such as an animation.
+
+## Checking
+
+`dukcut check PROJECT` prints one finding per line, or `ok  nothing found`:
+
+| Code | Meaning |
+|---|---|
+| `gap` | A stretch where no clip shows a picture |
+| `black` | The picture is black |
+| `clipping` | The mixed sound exceeds full scale; lower a `gain_db` |
+| `silence` | A long stretch without sound |
+| `text_clipped` | Text extends past the edge of the picture |
+| `text_near_edge` | Text sits closer to the edge than 2.5% |
+
+Options: `--range START:END`, `--no-pictures` (skips the slowest check),
+`--no-audio`. A finding is something to look at, not always a mistake: a
+deliberate black pause is reported too.
+
+## Rendering
+
+```sh
+dukcut render PROJECT -o out.mp4
+dukcut render PROJECT -o part.mp4 --range 2.5:10
+```
+
+| Option | Meaning |
+|---|---|
+| `--preset veryfast` | x264 preset, `ultrafast` … `veryslow`: slower is smaller at the same quality |
+| `--crf 23` | Quality, lower is better; 18–28 is the useful range |
+| `--keyint N` | Most frames between keyframes |
+| `--reencode` | Encode every frame, even those that could be copied from their source |
+| `--no-cache` | Do not reuse or keep encoded pieces in `.dukcut/cache` |
+| `--workers N` | Pieces encoded at once; one per core by default |
+
+Where the output shows a source's frames unchanged (one clip filling the
+canvas, same size and frame rate, H.264 source), its video is copied instead
+of re-encoded. That is much faster and loses no quality, so match
+`output` to the main source's size and frame rate when the job is mostly
+cutting.
+
+## Generating
+
+| Command | Result |
+|---|---|
+| `dukcut subtitles PROJECT FILE.srt` | One text clip per subtitle on track `subs` |
+| `dukcut template TEMPLATE --list` | The variables a template takes |
+| `dukcut template TEMPLATE --set name=Ana -o out.json` | One project |
+| `dukcut template TEMPLATE --vars rows.json -o '{{index}}.json'` | One project per row |
+| `dukcut schema` / `dukcut schema --ops` | JSON Schema of the project format / of the operations |
+
+`subtitles` options: `--track subs`, `--size 0.05`, `--y 0.8` (0 is the
+middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
+`--dry-run`, `--preview out.png`.

@@ -96,8 +96,9 @@ fi
   fail "the download does not match its checksum"
 tar -xzf "$work/$archive.tar.gz" -C "$work"
 
-mkdir -p "$dir" 2>/dev/null && [ -w "$dir" ] ||
+if ! mkdir -p "$dir" 2>/dev/null || [ ! -w "$dir" ]; then
   fail "cannot write to $dir; pick another place with --dir, or run as a user who can"
+fi
 # Copy then rename, so a dukcut that is running keeps working.
 cp "$work/$archive/dukcut" "$dir/.dukcut.new"
 chmod 755 "$dir/.dukcut.new"

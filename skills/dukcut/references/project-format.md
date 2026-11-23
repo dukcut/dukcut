@@ -1,0 +1,115 @@
+# Project format
+
+A project is one JSON file. Times are decimal seconds, asset paths are
+relative to the project file, and unknown fields are rejected.
+`dukcut schema` prints the exact JSON Schema.
+
+## Top level
+
+| Field | Meaning |
+|---|---|
+| `version` | Always `1` |
+| `output.width`, `output.height` | Even numbers of pixels |
+| `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
+| `output.sample_rate` | Audio sample rate, default `48000` |
+| `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
+| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}` |
+| `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips` |
+
+A `video` track's clips show their picture and play their own sound. An
+`audio` track's clips only contribute sound; put music and voice-over there.
+Clips on one track cannot overlap; use another track to layer.
+
+## Clip
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique among all clips of the project |
+| `asset` / `text` / `shape` | What it shows. Exactly one of the three |
+| `start` | Where the clip begins on the timeline |
+| `in` | Offset into the asset where playback begins, default `0`. Assets only |
+| `duration` | How long the clip plays |
+| `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
+| `scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
+| `position` | Center offset from the canvas center. Can be animated |
+| `opacity` | `0` to `1`, default `1`. Can be animated |
+| `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
+| `gain_db` | Volume change in decibels, default `0`. Can be animated |
+| `mute` | `true` silences the clip's own sound |
+
+Clip edges snap to the nearest output frame. `in + duration` cannot run past
+the end of the asset.
+
+### Position
+
+`[0, 0]` is the center of the canvas. `[1, 1]` puts the clip's center on the
+bottom-right corner, `[-1, -1]` on the top-left. So `[0, 0.8]` is centered
+near the bottom, and `[0.75, -0.75]` is toward the top-right.
+
+A picture scaled to `0.25` and placed at `[0.7, 0.7]` is a small window in
+the bottom-right corner.
+
+## Images
+
+An asset can be an image (PNG, JPEG, …). It shows for as long as the clip
+lasts; `in` does not apply. Transparency is kept, so a PNG logo can sit over
+footage.
+
+## Text
+
+```json
+{"id": "title", "start": 1, "duration": 3, "position": [0, -0.1], "fade_in": 0.5,
+ "text": {"content": "Hello", "size": 0.12, "color": "#ffe066"}}
+```
+
+| Field | Meaning |
+|---|---|
+| `text.content` | The words. `\n` breaks a line; long lines wrap |
+| `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
+| `text.color` | `"#rrggbb"`, default white |
+| `text.font` | A `.ttf` or `.otf` file relative to the project. A system sans-serif font when omitted |
+| `text.align` | `left`, `center` (default) or `right`: how lines line up with each other |
+| `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
+| `text.background` | Color of a box behind the text, for legibility over footage |
+| `text.background_opacity` | How opaque that box is, default `0.6` |
+
+The whole block of text is centered on `position`, whatever `align` is. Text
+clips go on a `video` track. `dukcut check` reports text that is cut off or
+closer than 2.5% to an edge.
+
+## Shapes
+
+```json
+{"id": "band", "start": 1, "duration": 3, "position": [0, 0.7], "opacity": 0.85,
+ "shape": {"size": [0.5, 0.16], "color": "#101418", "radius": 0.03}}
+```
+
+| Field | Meaning |
+|---|---|
+| `shape.kind` | `rect` (default) or `ellipse` |
+| `shape.size` | Width and height as fractions of the canvas width and height. Required |
+| `shape.color` | `"#rrggbb"`, default white |
+| `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+
+A shape is one solid color, centered on `position`. `[1, 1]` covers the
+canvas. For a circle, the two sizes must account for the canvas shape: on a
+16:9 canvas `[0.1, 0.1778]` is round.
+
+## Animation
+
+`scale`, `position`, `opacity` and `gain_db` take either one value or a list
+of keyframes:
+
+```json
+"position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],
+"opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}]
+```
+
+- `t` is seconds from the start of the clip, in increasing order.
+- `ease` shapes the move from that key to the next: `linear` (default), `in`
+  (starts slowly), `out` (ends slowly), `in_out`, or `hold` (stays, then
+  jumps).
+- Before the first key and after the last, the value holds.
+
+For a plain fade use `fade_in` / `fade_out` rather than opacity keyframes:
+they also fade the sound and are kept correct by edits.

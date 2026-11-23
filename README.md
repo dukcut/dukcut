@@ -32,6 +32,29 @@ success, `2` when the project or an edit is invalid (each problem is printed
 with a stable code, a JSON pointer to the offending value and a suggested fix)
 and `1` for any other failure.
 
+## Agent skill
+
+[`skills/dukcut`](skills/dukcut) teaches a coding agent to use dukcut: a
+short `SKILL.md` with the workflow, and three reference files the agent
+reads only when it needs them (project format, commands, recipes).
+
+```bash
+skills/install.sh                  # Claude Code, Codex and OpenCode, for your user
+skills/install.sh claude           # only one of them
+skills/install.sh --project        # into the project in the current directory
+skills/install.sh --link           # link to this checkout, so updates follow it
+```
+
+| Agent | For your user | In a project |
+|---|---|---|
+| Claude Code | `~/.claude/skills/dukcut` | `.claude/skills/dukcut` |
+| Codex | `~/.agents/skills/dukcut` | `.agents/skills/dukcut` |
+| OpenCode | `~/.config/opencode/skills/dukcut` | `.opencode/skills/dukcut` |
+
+Any other agent that follows the Agent Skills format works by copying the
+`skills/dukcut` folder into its skills directory, or with
+`npx skills add duke3fx/dukcut`. The skill needs `dukcut` on the `PATH`.
+
 ## Iterating on a project
 
 These commands let an agent edit, look and correct without re-reading the
@@ -121,7 +144,7 @@ to the project file. Unknown fields are rejected.
 | `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
-| `clip.asset` / `clip.text` | What the clip plays: an asset id, or text (see below). Exactly one of the two |
+| `clip.asset` / `clip.text` / `clip.shape` | What the clip plays: an asset id, text or a shape (see below). Exactly one of the three |
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset where playback begins, default `0` |
 | `clip.duration` | How long the clip plays |
@@ -185,11 +208,11 @@ fades and animation. A clip has exactly one of `asset`, `text` and `shape`.
 ### Animation
 
 `scale`, `position`, `opacity` and `gain_db` accept keyframes instead of a
-single value. `t` is in seconds from the start of the clip; `ease` shapes the
-move to the next key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
+single value. `t` is in seconds from the start of the clip; a key's `ease`
+shapes the move from it to the next key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
 
 ```json
-"position": [{"t": 0, "v": [-1.3, 0]}, {"t": 0.8, "v": [0, 0], "ease": "out"}],
+"position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],
 "opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}]
 ```
 

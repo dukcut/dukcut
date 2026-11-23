@@ -6,7 +6,7 @@
 
 use rayon::prelude::*;
 
-use crate::{Placement, Yuv420};
+use crate::Yuv420;
 
 /// A mutable 8-bit planar YUV 4:2:0 picture to composite into.
 pub struct Yuv420Mut<'a> {
@@ -16,9 +16,18 @@ pub struct Yuv420Mut<'a> {
     pub strides: [u32; 3],
 }
 
-/// Converts a normalized R'G'B' color to BT.709 limited-range Y'CbCr.
-pub fn rgb_to_yuv709(rgb: [f32; 3]) -> [u8; 3] {
-    let [r, g, b] = rgb;
+/// A rectangle in canvas pixels; it may extend past the canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Converts an 8-bit R'G'B' color to BT.709 limited-range Y'CbCr.
+pub fn rgb_to_yuv709(rgb: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = rgb.map(|c| c as f32 / 255.0);
     let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     let cb = (b - y) / 1.8556;
     let cr = (r - y) / 1.5748;
@@ -30,15 +39,22 @@ pub fn rgb_to_yuv709(rgb: [f32; 3]) -> [u8; 3] {
     ]
 }
 
-/// Fills `dst` with `background`, then draws `layer` scaled and positioned by
-/// `placement` (bilinear filtering).
-pub fn composite(
-    dst: &mut Yuv420Mut<'_>,
-    background: [u8; 3],
-    layer: &Yuv420<'_>,
-    placement: Placement,
-) {
-    let alpha = (placement.opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+/// Fills the whole canvas with one Y'CbCr color.
+pub fn clear(dst: &mut Yuv420Mut<'_>, color: [u8; 3]) {
+    for (plane, value) in dst.planes.iter_mut().zip(color) {
+        plane
+            .par_chunks_mut(64 * 1024)
+            .for_each(|chunk| chunk.fill(value));
+    }
+}
+
+/// Draws `layer` stretched over `rect` (bilinear filtering), blended over what
+/// the canvas already holds with `opacity`.
+pub fn draw(dst: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect, opacity: f32) {
+    let alpha = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+    if alpha == 0 {
+        return;
+    }
     for plane in 0..3 {
         let chroma = plane > 0;
         let size = |w: u32, h: u32| {
@@ -50,6 +66,7 @@ pub fn composite(
         };
         let (dw, dh) = size(dst.width, dst.height);
         let (sw, sh) = size(layer.width, layer.height);
+        let shrink = if chroma { 0.5 } else { 1.0 };
         draw_plane(
             Plane {
                 data: &mut *dst.planes[plane],
@@ -57,14 +74,18 @@ pub fn composite(
                 width: dw as usize,
                 height: dh as usize,
             },
-            background[plane],
             Source {
                 data: layer.planes[plane],
                 stride: layer.strides[plane] as usize,
                 width: sw as usize,
                 height: sh as usize,
             },
-            placement,
+            Rect {
+                x: rect.x * shrink,
+                y: rect.y * shrink,
+                width: rect.width * shrink,
+                height: rect.height * shrink,
+            },
             alpha,
         );
     }
@@ -91,132 +112,208 @@ fn taps(start: usize, end: usize, origin: f32, extent: f32, source: usize) -> Ve
     (start..end)
         .map(|d| {
             let s = ((d as f32 + 0.5 - origin) * step - 0.5).clamp(0.0, (source - 1) as f32);
-            let i = (s as usize).min(source.saturating_sub(2));
+            let i = (s as usize).min(source - 2);
             (i as u32, ((s - i as f32) * 256.0).round() as u32)
         })
         .collect()
 }
 
-fn draw_plane(dst: Plane<'_>, background: u8, src: Source<'_>, placement: Placement, alpha: u32) {
-    // Layer rectangle in destination pixels.
+fn draw_plane(dst: Plane<'_>, src: Source<'_>, rect: Rect, alpha: u32) {
+    if src.width < 2 || src.height < 2 || rect.width < 1.0 || rect.height < 1.0 {
+        return;
+    }
     let (w, h) = (dst.width as f32, dst.height as f32);
-    let (lw, lh) = (placement.scale[0] * w, placement.scale[1] * h);
-    let left = (placement.offset[0] + 1.0) * 0.5 * w - lw * 0.5;
-    let top = (placement.offset[1] + 1.0) * 0.5 * h - lh * 0.5;
-    let x0 = left.round().clamp(0.0, w) as usize;
-    let x1 = (left + lw).round().clamp(0.0, w) as usize;
-    let y0 = top.round().clamp(0.0, h) as usize;
-    let y1 = (top + lh).round().clamp(0.0, h) as usize;
-    let drawable = alpha > 0 && src.width > 1 && src.height > 1 && lw >= 1.0 && lh >= 1.0;
-    let xs = if drawable {
-        taps(x0, x1, left, lw, src.width)
-    } else {
-        Vec::new()
-    };
-    let ys = if drawable {
-        taps(y0, y1, top, lh, src.height)
-    } else {
-        Vec::new()
-    };
-
-    dst.data
+    let x0 = rect.x.round().clamp(0.0, w) as usize;
+    let x1 = (rect.x + rect.width).round().clamp(0.0, w) as usize;
+    let y0 = rect.y.round().clamp(0.0, h) as usize;
+    let y1 = (rect.y + rect.height).round().clamp(0.0, h) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let rows = dst
+        .data
         .par_chunks_mut(dst.stride)
-        .take(dst.height)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let row = &mut row[..dst.width];
-            if !drawable || y < y0 || y >= y1 {
-                row.fill(background);
-                return;
-            }
-            row[..x0].fill(background);
-            row[x1..].fill(background);
-            let (sy, wy) = ys[y - y0];
-            let upper = &src.data[sy as usize * src.stride..][..src.width];
-            let lower = &src.data[(sy as usize + 1) * src.stride..][..src.width];
-            for (out, &(sx, wx)) in row[x0..x1].iter_mut().zip(&xs) {
-                let sx = sx as usize;
-                let a = upper[sx] as u32 * (256 - wx) + upper[sx + 1] as u32 * wx;
-                let b = lower[sx] as u32 * (256 - wx) + lower[sx + 1] as u32 * wx;
-                let sample = (a * (256 - wy) + b * wy + (1 << 15)) >> 16;
-                *out = if alpha == 256 {
-                    sample as u8
-                } else {
-                    ((sample * alpha + background as u32 * (256 - alpha) + 128) >> 8) as u8
-                };
-            }
+        .take(y1)
+        .skip(y0)
+        .enumerate();
+
+    // Same size on whole pixels and fully opaque: nothing to filter or blend.
+    let aligned = |position: f32, extent: f32, source: usize| {
+        position.fract() == 0.0 && extent == source as f32
+    };
+    if alpha == 256
+        && aligned(rect.x, rect.width, src.width)
+        && aligned(rect.y, rect.height, src.height)
+    {
+        let (left, top) = (rect.x as isize, rect.y as isize);
+        rows.for_each(|(row, out)| {
+            let sy = ((y0 + row) as isize - top) as usize;
+            let sx = (x0 as isize - left) as usize;
+            out[x0..x1].copy_from_slice(&src.data[sy * src.stride + sx..][..x1 - x0]);
         });
+        return;
+    }
+
+    let xs = taps(x0, x1, rect.x, rect.width, src.width);
+    let ys = taps(y0, y1, rect.y, rect.height, src.height);
+    rows.for_each(|(row, out)| {
+        let (sy, wy) = ys[row];
+        let upper = &src.data[sy as usize * src.stride..][..src.width];
+        let lower = &src.data[(sy as usize + 1) * src.stride..][..src.width];
+        for (out, &(sx, wx)) in out[x0..x1].iter_mut().zip(&xs) {
+            let sx = sx as usize;
+            let a = upper[sx] as u32 * (256 - wx) + upper[sx + 1] as u32 * wx;
+            let b = lower[sx] as u32 * (256 - wx) + lower[sx + 1] as u32 * wx;
+            let sample = (a * (256 - wy) + b * wy + (1 << 15)) >> 16;
+            *out = if alpha == 256 {
+                sample as u8
+            } else {
+                ((sample * alpha + *out as u32 * (256 - alpha) + 128) >> 8) as u8
+            };
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    struct Canvas {
+        width: u32,
+        height: u32,
+        planes: [Vec<u8>; 3],
+    }
+
+    impl Canvas {
+        fn new(width: u32, height: u32, color: [u8; 3]) -> Self {
+            let (w, h) = (width as usize, height as usize);
+            let mut canvas = Canvas {
+                width,
+                height,
+                planes: [vec![0; w * h], vec![0; w * h / 4], vec![0; w * h / 4]],
+            };
+            clear(&mut canvas.target(), color);
+            canvas
+        }
+
+        fn target(&mut self) -> Yuv420Mut<'_> {
+            let [y, u, v] = &mut self.planes;
+            Yuv420Mut {
+                width: self.width,
+                height: self.height,
+                planes: [y, u, v],
+                strides: [self.width, self.width / 2, self.width / 2],
+            }
+        }
+
+        fn luma(&self, x: u32, y: u32) -> u8 {
+            self.planes[0][(y * self.width + x) as usize]
+        }
+    }
+
+    fn solid(width: u32, height: u32, luma: u8, chroma: u8) -> (Vec<u8>, Vec<u8>) {
+        (
+            vec![luma; (width * height) as usize],
+            vec![chroma; (width * height / 4) as usize],
+        )
+    }
+
     #[test]
-    fn draws_the_layer_centered_over_the_background() {
-        let (w, h) = (64usize, 36usize);
-        let mut y = vec![0u8; w * h];
-        let mut u = vec![0u8; w * h / 4];
-        let mut v = vec![0u8; w * h / 4];
-        let mut dst = Yuv420Mut {
-            width: w as u32,
-            height: h as u32,
-            planes: [&mut y, &mut u, &mut v],
-            strides: [w as u32, w as u32 / 2, w as u32 / 2],
-        };
-        let luma = vec![200u8; 32 * 18];
-        let chroma = vec![90u8; 16 * 9];
+    fn scales_a_layer_into_its_rectangle() {
+        let mut canvas = Canvas::new(64, 36, [16, 128, 128]);
+        let (luma, chroma) = solid(32, 18, 200, 90);
         let layer = Yuv420 {
             width: 32,
             height: 18,
             planes: [&luma, &chroma, &chroma],
             strides: [32, 16, 16],
         };
-        composite(
-            &mut dst,
-            [16, 128, 128],
+        draw(
+            &mut canvas.target(),
             &layer,
-            Placement {
-                scale: [0.5, 0.5],
-                ..Default::default()
+            Rect {
+                x: 16.0,
+                y: 9.0,
+                width: 32.0,
+                height: 18.0,
             },
+            1.0,
         );
 
-        assert_eq!(y[0], 16, "corner is background");
-        assert_eq!(y[(h / 2) * w + w / 2], 200, "center is the layer");
-        assert_eq!(y[9 * w + 16], 200, "layer starts at its top-left corner");
-        assert_eq!(y[8 * w + 16], 16, "row above the layer is background");
-        assert_eq!(u[(h / 4) * (w / 2) + w / 4], 90);
-        assert_eq!(u[0], 128);
+        assert_eq!(canvas.luma(0, 0), 16, "outside the rectangle is untouched");
+        assert_eq!(canvas.luma(32, 18), 200);
+        assert_eq!(
+            (canvas.luma(16, 9), canvas.luma(15, 9), canvas.luma(16, 8)),
+            (200, 16, 16),
+            "top-left edge"
+        );
+        assert_eq!(
+            (
+                canvas.luma(47, 26),
+                canvas.luma(48, 26),
+                canvas.luma(47, 27)
+            ),
+            (200, 16, 16),
+            "bottom-right edge"
+        );
+        assert_eq!(canvas.planes[1][9 * 32 + 16], 90);
+        assert_eq!(canvas.planes[1][0], 128);
     }
 
     #[test]
-    fn half_opacity_blends_with_the_background() {
-        let mut planes = [vec![0u8; 16 * 16], vec![0u8; 64], vec![0u8; 64]];
-        let [y, u, v] = &mut planes;
-        let mut dst = Yuv420Mut {
-            width: 16,
-            height: 16,
-            planes: [y, u, v],
-            strides: [16, 8, 8],
-        };
-        let luma = vec![200u8; 64];
-        let chroma = vec![128u8; 16];
+    fn blends_over_what_is_already_there() {
+        let mut canvas = Canvas::new(16, 16, [100, 128, 128]);
+        let (luma, chroma) = solid(8, 8, 200, 128);
         let layer = Yuv420 {
             width: 8,
             height: 8,
             planes: [&luma, &chroma, &chroma],
             strides: [8, 4, 4],
         };
-        composite(
-            &mut dst,
-            [100, 128, 128],
+        draw(
+            &mut canvas.target(),
             &layer,
-            Placement {
-                opacity: 0.5,
-                ..Default::default()
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 16.0,
+                height: 16.0,
             },
+            0.5,
         );
-        assert_eq!(planes[0][8 * 16 + 8], 150);
+        assert_eq!(canvas.luma(8, 8), 150);
+    }
+
+    #[test]
+    fn clips_a_layer_that_extends_past_the_canvas() {
+        let mut canvas = Canvas::new(16, 16, [16, 128, 128]);
+        // Left half 50, right half 250; drawn 1:1 but shifted 8 px left and up.
+        let luma: Vec<u8> = (0..16 * 16)
+            .map(|i| if i % 16 < 8 { 50 } else { 250 })
+            .collect();
+        let chroma = vec![128u8; 64];
+        let layer = Yuv420 {
+            width: 16,
+            height: 16,
+            planes: [&luma, &chroma, &chroma],
+            strides: [16, 8, 8],
+        };
+        draw(
+            &mut canvas.target(),
+            &layer,
+            Rect {
+                x: -8.0,
+                y: -8.0,
+                width: 16.0,
+                height: 16.0,
+            },
+            1.0,
+        );
+        assert_eq!(
+            (canvas.luma(0, 0), canvas.luma(7, 7)),
+            (250, 250),
+            "shows the layer's right half"
+        );
+        assert_eq!((canvas.luma(8, 0), canvas.luma(0, 8)), (16, 16));
     }
 }

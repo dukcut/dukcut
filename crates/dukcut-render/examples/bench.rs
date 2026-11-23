@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use dukcut_render::cpu::{self, Yuv420Mut};
+use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::{Compositor, Placement, Yuv420};
 
 fn main() -> anyhow::Result<()> {
@@ -24,6 +24,12 @@ fn main() -> anyhow::Result<()> {
     };
     let frames = 200;
     let (mut y, mut u, mut v) = (luma.clone(), chroma.clone(), chroma.clone());
+    let rect = Rect {
+        x: width as f32 * 0.1,
+        y: height as f32 * 0.1,
+        width: width as f32 * 0.8,
+        height: height as f32 * 0.8,
+    };
     let started = Instant::now();
     for _ in 0..frames {
         let mut target = Yuv420Mut {
@@ -32,7 +38,8 @@ fn main() -> anyhow::Result<()> {
             planes: [&mut y, &mut u, &mut v],
             strides: [width, width / 2, width / 2],
         };
-        cpu::composite(&mut target, [16, 128, 128], &frame, placement);
+        cpu::clear(&mut target, [16, 128, 128]);
+        cpu::draw(&mut target, &frame, rect, 1.0);
     }
     let ms = started.elapsed().as_secs_f64() * 1000.0 / frames as f64;
     println!("CPU, {} threads", rayon::current_num_threads());

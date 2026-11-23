@@ -11,6 +11,7 @@ license = "MIT"
 dukcut-core = { path = "crates/dukcut-core" }
 dukcut-media = { path = "crates/dukcut-media" }
 dukcut-render = { path = "crates/dukcut-render" }
+dukcut-engine = { path = "crates/dukcut-engine" }
 anyhow = "1"
 
 [profile.release]

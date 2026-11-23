@@ -4,9 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
 dukcut-core.workspace = true
 dukcut-media.workspace = true
 dukcut-render.workspace = true
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"

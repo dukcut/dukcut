@@ -20,6 +20,7 @@ cargo test
 
 ```bash
 dukcut probe clip.mp4                       # duration and stream properties
+dukcut analyze clip.mp4                     # silences and shot changes
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
@@ -27,9 +28,66 @@ dukcut render project.json -o out.mp4 --reencode   # never copy source video
 ```
 
 Add `--json` to any command for machine-readable output. Exit status is `0` on
-success, `2` when the project is invalid (each problem is printed with a stable
-code, a JSON pointer to the offending value and a suggested fix) and `1` for
-any other failure.
+success, `2` when the project or an edit is invalid (each problem is printed
+with a stable code, a JSON pointer to the offending value and a suggested fix)
+and `1` for any other failure.
+
+## Iterating on a project
+
+These commands let an agent edit, look and correct without re-reading the
+project or rendering it.
+
+```bash
+# Edit: one operation or an array, applied all or nothing
+dukcut edit project.json '{"op":"trim","clip":"c3","tail":0.4,"ripple":true}'
+dukcut edit project.json '[{"op":"cut","start":12,"end":14.5}]' --preview cut.png
+dukcut undo project.json
+dukcut redo project.json
+
+# Read only the part that matters
+dukcut describe project.json                # whole timeline, compact
+dukcut describe project.json --at 12.5      # what plays at an instant
+dukcut describe project.json --clip c3      # one clip, with its spare source
+dukcut describe project.json --range 10:20
+dukcut diff old.json new.json --image cmp.png
+
+# Look
+dukcut frame project.json --at 12.5 -o f.png --width 640
+dukcut sheet project.json -o sheet.png --count 12       # frames spread evenly
+dukcut sheet project.json -o cuts.png --cuts            # before/after each cut
+
+# Lint: gaps, black pictures, audio clipping, long silences
+dukcut check project.json
+```
+
+`edit` validates the result before saving; if anything is wrong, nothing is
+written. Its reply lists only what changed:
+
+```
+~ c1 duration 4.0 -> 3.0
+~ c2..c3 (2 clips) moved -1.000s
+ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
+```
+
+| Operation | Effect |
+|---|---|
+| `add_asset`, `remove_asset` | Register or drop a media file |
+| `add_track`, `remove_track` | Add a track (on top, or at `index`) or remove one with its clips |
+| `add_clip` | Add a clip to a track; an id is assigned when omitted |
+| `remove_clip` | Remove a clip; `ripple` closes the gap |
+| `move_clip` | Change a clip's `start` and/or `track` |
+| `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
+| `split` | Split a clip in two at a timeline time |
+| `set` | Set any clip fields; `null` resets one to its default |
+| `set_output` | Set output fields |
+| `cut` | Delete a time range from every track and close the gap |
+
+`dukcut schema` prints the JSON Schema of the project format and
+`dukcut schema --ops` that of the operations. Undo history lives in `.dukcut/`
+next to the project and also captures changes made to the file by hand.
+
+Pictures carry their own labels (time and topmost clip), and `--preview` /
+`--image` put the state before an edit on the top row and after it below.
 
 ## Project format
 

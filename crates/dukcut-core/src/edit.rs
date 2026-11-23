@@ -1,0 +1,533 @@
+//! Semantic edits: small operations that change a project without the caller
+//! rewriting its JSON.
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use crate::project::{Asset, Clip, Project, Track, TrackKind};
+
+/// One edit. Times are timeline seconds.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    /// Registers a media file under an id.
+    AddAsset { id: String, path: String },
+    /// Removes an asset no clip uses.
+    RemoveAsset { id: String },
+    /// Adds an empty track on top, or at `index` (0 is the bottom).
+    AddTrack {
+        id: String,
+        kind: TrackKind,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Removes a track and its clips.
+    RemoveTrack { id: String },
+    /// Adds a clip to a track. Without an id, one is assigned.
+    AddClip { track: String, clip: Clip },
+    /// Removes a clip. With `ripple`, everything after it moves earlier to close the gap.
+    RemoveClip {
+        clip: String,
+        #[serde(default)]
+        ripple: bool,
+    },
+    /// Moves a clip to a new start time and/or another track.
+    MoveClip {
+        clip: String,
+        #[serde(default)]
+        start: Option<f64>,
+        #[serde(default)]
+        track: Option<String>,
+    },
+    /// Removes `head` seconds from the clip's beginning and `tail` from its
+    /// end (negative values extend it). With `ripple`, the clip keeps its
+    /// start and everything after it moves to stay adjacent.
+    Trim {
+        clip: String,
+        #[serde(default)]
+        head: f64,
+        #[serde(default)]
+        tail: f64,
+        #[serde(default)]
+        ripple: bool,
+    },
+    /// Splits a clip in two at a timeline time. The second half gets `new_id`.
+    Split {
+        clip: String,
+        at: f64,
+        #[serde(default)]
+        new_id: Option<String>,
+    },
+    /// Sets clip fields, e.g. `{"opacity": 0.5, "mute": true}`. `null` resets a field to its default.
+    Set {
+        clip: String,
+        fields: Map<String, Value>,
+    },
+    /// Sets output fields, e.g. `{"width": 1080, "height": 1920}`.
+    SetOutput { fields: Map<String, Value> },
+    /// Deletes the time range `start..end` from every track and closes the gap.
+    Cut { start: f64, end: f64 },
+}
+
+/// Why an edit could not be applied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditError {
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl EditError {
+    fn new(message: impl Into<String>) -> Self {
+        EditError {
+            message: message.into(),
+            hint: None,
+        }
+    }
+
+    fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+}
+
+/// Keeps computed times free of floating-point noise such as 4.199999999.
+fn tidy(seconds: f64) -> f64 {
+    (seconds * 1e6).round() / 1e6
+}
+
+const EPSILON: f64 = 1e-9;
+
+/// Applies one edit. On error the project may be partly changed; apply to a
+/// copy when that matters.
+pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
+    match op {
+        Op::AddAsset { id, path } => {
+            if project.assets.contains_key(id) {
+                return Err(EditError::new(format!("asset {id:?} already exists"))
+                    .hint("pick another id, or remove_asset first"));
+            }
+            project
+                .assets
+                .insert(id.clone(), Asset { path: path.clone() });
+        }
+        Op::RemoveAsset { id } => {
+            let users: Vec<&str> = project
+                .clips()
+                .filter(|(_, clip)| clip.asset == *id)
+                .map(|(_, clip)| clip.id.as_str())
+                .collect();
+            if !users.is_empty() {
+                return Err(EditError::new(format!(
+                    "asset {id:?} is used by {}",
+                    users.join(", ")
+                ))
+                .hint("remove those clips first"));
+            }
+            project
+                .assets
+                .remove(id)
+                .ok_or_else(|| unknown_asset(project, id))?;
+        }
+        Op::AddTrack { id, kind, index } => {
+            if project.tracks.iter().any(|track| track.id == *id) {
+                return Err(EditError::new(format!("track {id:?} already exists")));
+            }
+            let index = index
+                .unwrap_or(project.tracks.len())
+                .min(project.tracks.len());
+            project.tracks.insert(
+                index,
+                Track {
+                    id: id.clone(),
+                    kind: *kind,
+                    clips: Vec::new(),
+                },
+            );
+        }
+        Op::RemoveTrack { id } => {
+            let index = project
+                .tracks
+                .iter()
+                .position(|track| track.id == *id)
+                .ok_or_else(|| unknown_track(project, id))?;
+            project.tracks.remove(index);
+        }
+        Op::AddClip { track, clip } => {
+            let mut clip = clip.clone();
+            if clip.id.is_empty() {
+                clip.id = fresh_id(project, "c");
+            } else if project.clips().any(|(_, existing)| existing.id == clip.id) {
+                return Err(EditError::new(format!("clip {:?} already exists", clip.id))
+                    .hint("omit the id to have one assigned"));
+            }
+            track_mut(project, track)?.clips.push(clip);
+        }
+        Op::RemoveClip { clip, ripple } => {
+            let removed = take_clip(project, clip)?.1;
+            if *ripple {
+                shift_from(project, removed.end(), -removed.duration);
+            }
+        }
+        Op::MoveClip { clip, start, track } => {
+            if let Some(track) = track {
+                track_mut(project, track)?;
+                let (_, moved) = take_clip(project, clip)?;
+                track_mut(project, track)?.clips.push(moved);
+            }
+            let target = clip_mut(project, clip)?;
+            if let Some(start) = start {
+                target.start = tidy(*start);
+            }
+        }
+        Op::Trim {
+            clip,
+            head,
+            tail,
+            ripple,
+        } => {
+            let target = clip_mut(project, clip)?;
+            let (old_end, duration) = (target.end(), target.duration - head - tail);
+            if duration <= EPSILON {
+                return Err(EditError::new(format!(
+                    "trimming {:.3}s leaves nothing of clip {clip} ({:.3}s long)",
+                    head + tail,
+                    target.duration
+                ))
+                .hint("use remove_clip to delete it"));
+            }
+            if target.source_in + head < -EPSILON {
+                return Err(EditError::new(format!(
+                    "clip {clip} has only {:.3}s of source before its start",
+                    target.source_in
+                ))
+                .hint(format!("use head of at least {:.3}", -target.source_in)));
+            }
+            target.source_in = tidy((target.source_in + head).max(0.0));
+            target.duration = tidy(duration);
+            if *ripple {
+                shift_from(project, old_end, -(head + tail));
+            } else {
+                target.start = tidy(target.start + head);
+            }
+        }
+        Op::Split { clip, at, new_id } => {
+            let new_id = match new_id {
+                Some(id) if project.clips().any(|(_, existing)| existing.id == *id) => {
+                    return Err(EditError::new(format!("clip {id:?} already exists")));
+                }
+                Some(id) => id.clone(),
+                None => fresh_id(project, &format!("{clip}_")),
+            };
+            let (track, index) = locate(project, clip)?;
+            let first = &mut project.tracks[track].clips[index];
+            if *at <= first.start + EPSILON || *at >= first.end() - EPSILON {
+                return Err(EditError::new(format!(
+                    "{at:.3} is not inside clip {clip} ({:.3}-{:.3})",
+                    first.start,
+                    first.end()
+                )));
+            }
+            let mut second = first.clone();
+            first.duration = tidy(at - first.start);
+            second.id = new_id;
+            second.start = tidy(*at);
+            second.source_in = tidy(second.source_in + first.duration);
+            second.duration = tidy(second.duration - first.duration);
+            project.tracks[track].clips.insert(index + 1, second);
+        }
+        Op::Set { clip, fields } => {
+            if fields.contains_key("id") {
+                return Err(EditError::new("clip ids cannot be changed")
+                    .hint("ids are how later edits find the clip"));
+            }
+            let target = clip_mut(project, clip)?;
+            *target = merged(&*target, fields)
+                .map_err(|error| EditError::new(format!("clip {clip}: {error}")))?;
+        }
+        Op::SetOutput { fields } => {
+            project.output = merged(&project.output, fields)
+                .map_err(|error| EditError::new(format!("output: {error}")))?;
+        }
+        Op::Cut { start, end } => {
+            if !(0.0 <= *start && start < end) {
+                return Err(EditError::new(format!(
+                    "cut range {start}..{end} is empty or negative"
+                )));
+            }
+            cut(project, *start, *end);
+        }
+    }
+    Ok(())
+}
+
+/// Overlays `fields` on a value's own JSON and reads the result back, so any
+/// field can be set and unknown ones are rejected by the type itself.
+fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(
+    value: &T,
+    fields: &Map<String, Value>,
+) -> Result<T, serde_json::Error> {
+    let Value::Object(mut json) = serde_json::to_value(value)? else {
+        unreachable!("structs serialize to objects")
+    };
+    for (name, field) in fields {
+        match field {
+            Value::Null => json.remove(name),
+            field => json.insert(name.clone(), field.clone()),
+        };
+    }
+    serde_json::from_value(Value::Object(json))
+}
+
+fn cut(project: &mut Project, from: f64, to: f64) {
+    let removed = to - from;
+    let mut split_off = Vec::new();
+    for (index, track) in project.tracks.iter_mut().enumerate() {
+        track
+            .clips
+            .retain(|clip| !(clip.start >= from - EPSILON && clip.end() <= to + EPSILON));
+        for clip in &mut track.clips {
+            let (start, end) = (clip.start, clip.end());
+            if end <= from + EPSILON {
+                continue;
+            } else if start >= to - EPSILON {
+                clip.start = tidy(start - removed);
+            } else if start < from && end > to {
+                // The cut falls inside the clip: keep both sides.
+                let mut rest = clip.clone();
+                rest.start = tidy(from);
+                rest.source_in = tidy(clip.source_in + (to - start));
+                rest.duration = tidy(end - to);
+                clip.duration = tidy(from - start);
+                split_off.push((index, clip.id.clone(), rest));
+            } else if start < from {
+                clip.duration = tidy(from - start);
+            } else {
+                clip.source_in = tidy(clip.source_in + (to - start));
+                clip.duration = tidy(end - to);
+                clip.start = tidy(from);
+            }
+        }
+    }
+    for (index, original, mut rest) in split_off {
+        rest.id = fresh_id(project, &format!("{original}_"));
+        let clips = &mut project.tracks[index].clips;
+        let after = clips.iter().position(|clip| clip.id == original).unwrap() + 1;
+        clips.insert(after, rest);
+    }
+}
+
+/// Moves every clip that starts at or after `time` by `delta` seconds.
+fn shift_from(project: &mut Project, time: f64, delta: f64) {
+    for clip in project.tracks.iter_mut().flat_map(|track| &mut track.clips) {
+        if clip.start >= time - EPSILON {
+            clip.start = tidy(clip.start + delta);
+        }
+    }
+}
+
+/// `prefix2`, `prefix3`, … whichever is not taken yet.
+fn fresh_id(project: &Project, prefix: &str) -> String {
+    let first = if prefix == "c" {
+        project.clips().count() + 1
+    } else {
+        2
+    };
+    (first..)
+        .map(|n| format!("{prefix}{n}"))
+        .find(|id| project.clips().all(|(_, clip)| clip.id != *id))
+        .unwrap()
+}
+
+fn locate(project: &Project, id: &str) -> Result<(usize, usize), EditError> {
+    project
+        .tracks
+        .iter()
+        .enumerate()
+        .find_map(|(t, track)| {
+            track
+                .clips
+                .iter()
+                .position(|clip| clip.id == id)
+                .map(|c| (t, c))
+        })
+        .ok_or_else(|| {
+            let known: Vec<&str> = project.clips().map(|(_, clip)| clip.id.as_str()).collect();
+            EditError::new(format!("no clip named {id:?}")).hint(format!("clips: {}", list(&known)))
+        })
+}
+
+fn clip_mut<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut Clip, EditError> {
+    let (track, index) = locate(project, id)?;
+    Ok(&mut project.tracks[track].clips[index])
+}
+
+fn take_clip(project: &mut Project, id: &str) -> Result<(usize, Clip), EditError> {
+    let (track, index) = locate(project, id)?;
+    Ok((track, project.tracks[track].clips.remove(index)))
+}
+
+fn track_mut<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut Track, EditError> {
+    match project.tracks.iter().position(|track| track.id == id) {
+        Some(index) => Ok(&mut project.tracks[index]),
+        None => Err(unknown_track(project, id)),
+    }
+}
+
+fn unknown_track(project: &Project, id: &str) -> EditError {
+    let known: Vec<&str> = project
+        .tracks
+        .iter()
+        .map(|track| track.id.as_str())
+        .collect();
+    EditError::new(format!("no track named {id:?}")).hint(format!("tracks: {}", list(&known)))
+}
+
+fn unknown_asset(project: &Project, id: &str) -> EditError {
+    let known: Vec<&str> = project.assets.keys().map(String::as_str).collect();
+    EditError::new(format!("no asset named {id:?}")).hint(format!("assets: {}", list(&known)))
+}
+
+fn list(names: &[&str]) -> String {
+    if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Track v1 holds a (0-4), b (4-10) and c (10-12); track m holds song (0-12).
+    fn project() -> Project {
+        Project::parse(
+            r#"{"version": 1, "output": {"width": 1920, "height": 1080, "fps": 30},
+                "assets": {"x": {"path": "x.mp4"}, "music": {"path": "m.mp3"}},
+                "tracks": [
+                    {"id": "v1", "kind": "video", "clips": [
+                        {"id": "a", "asset": "x", "start": 0, "in": 10, "duration": 4},
+                        {"id": "b", "asset": "x", "start": 4, "in": 20, "duration": 6},
+                        {"id": "c", "asset": "x", "start": 10, "in": 40, "duration": 2}]},
+                    {"id": "m", "kind": "audio", "clips": [{"id": "song", "asset": "music", "start": 0, "duration": 12}]}
+                ]}"#,
+        )
+        .unwrap()
+    }
+
+    fn edit(project: &mut Project, ops: &str) -> Result<(), EditError> {
+        let ops: Vec<Op> = serde_json::from_str(ops).unwrap();
+        ops.iter().try_for_each(|op| apply(project, op))
+    }
+
+    /// Each clip as `id start in duration`.
+    fn layout(project: &Project, track: &str) -> Vec<String> {
+        let track = project.tracks.iter().find(|t| t.id == track).unwrap();
+        track
+            .clips
+            .iter()
+            .map(|c| format!("{} {} {} {}", c.id, c.start, c.source_in, c.duration))
+            .collect()
+    }
+
+    #[test]
+    fn trim_removes_material_and_ripple_closes_the_gap() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "trim", "clip": "b", "head": 1, "tail": 0.5}]"#,
+        )
+        .unwrap();
+        assert_eq!(layout(&p, "v1"), ["a 0 10 4", "b 5 21 4.5", "c 10 40 2"]);
+
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "trim", "clip": "b", "head": 1, "tail": 0.5, "ripple": true}]"#,
+        )
+        .unwrap();
+        assert_eq!(layout(&p, "v1"), ["a 0 10 4", "b 4 21 4.5", "c 8.5 40 2"]);
+
+        let error = edit(&mut p, r#"[{"op": "trim", "clip": "c", "tail": 2}]"#).unwrap_err();
+        assert_eq!(error.hint.as_deref(), Some("use remove_clip to delete it"));
+    }
+
+    #[test]
+    fn cut_removes_a_time_range_from_every_track() {
+        let mut p = project();
+        // Takes the end of a, all of b's first second, and splits song.
+        edit(&mut p, r#"[{"op": "cut", "start": 3, "end": 5}]"#).unwrap();
+        assert_eq!(layout(&p, "v1"), ["a 0 10 3", "b 3 21 5", "c 8 40 2"]);
+        assert_eq!(layout(&p, "m"), ["song 0 0 3", "song_2 3 5 7"]);
+
+        let mut p = project();
+        edit(&mut p, r#"[{"op": "cut", "start": 4, "end": 10}]"#).unwrap();
+        assert_eq!(
+            layout(&p, "v1"),
+            ["a 0 10 4", "c 4 40 2"],
+            "a clip inside the range disappears"
+        );
+    }
+
+    #[test]
+    fn split_remove_move_and_set() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "split", "clip": "b", "at": 6},
+                {"op": "remove_clip", "clip": "a", "ripple": true},
+                {"op": "add_track", "id": "v2", "kind": "video"},
+                {"op": "move_clip", "clip": "c", "track": "v2", "start": 1},
+                {"op": "set", "clip": "c", "fields": {"opacity": 0.5, "in": null}},
+                {"op": "add_clip", "track": "v2", "clip": {"asset": "x", "start": 5, "duration": 1}}]"#,
+        )
+        .unwrap();
+        assert_eq!(layout(&p, "v1"), ["b 0 20 2", "b_2 2 22 4"]);
+        assert_eq!(layout(&p, "v2"), ["c 1 0 2", "c5 5 0 1"]);
+        assert_eq!(p.clip_mut("c").unwrap().opacity, 0.5);
+        assert_eq!(
+            layout(&p, "m"),
+            ["song 0 0 12"],
+            "a clip that starts before the removed one stays put"
+        );
+    }
+
+    #[test]
+    fn errors_name_what_exists() {
+        let mut p = project();
+        let error = edit(&mut p, r#"[{"op": "remove_clip", "clip": "zz"}]"#).unwrap_err();
+        assert_eq!(
+            (error.message.as_str(), error.hint.as_deref()),
+            ("no clip named \"zz\"", Some("clips: a, b, c, song"))
+        );
+        let error = edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "a", "fields": {"opacty": 1}}]"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("unknown field `opacty`"),
+            "{}",
+            error.message
+        );
+        let error = edit(&mut p, r#"[{"op": "remove_asset", "id": "music"}]"#).unwrap_err();
+        assert_eq!(error.message, "asset \"music\" is used by song");
+        assert!(
+            serde_json::from_str::<Op>(r#"{"op": "trim", "clip": "a", "hed": 1}"#).is_err(),
+            "unknown op fields are rejected"
+        );
+    }
+
+    #[test]
+    fn saving_keeps_only_what_differs_from_the_defaults() {
+        let text = project().to_json();
+        assert!(
+            !text.contains("opacity")
+                && !text.contains("sample_rate")
+                && !text.contains("\"in\": 0"),
+            "{text}"
+        );
+        assert_eq!(Project::parse(&text).unwrap(), project());
+    }
+}

@@ -112,6 +112,21 @@ impl VideoReader {
         Ok(&self.current)
     }
 
+    /// The next frame in display order with its time, or `None` at the end of
+    /// the stream. Continues from wherever the reader is.
+    pub fn next_frame(&mut self) -> Result<Option<(Time, &ffmpeg::frame::Video)>> {
+        if self.next_time.is_none() && !self.ended {
+            self.next_time = self.decode_next()?;
+            self.ended = self.next_time.is_none();
+        }
+        let Some(time) = self.next_time.take() else {
+            return Ok(None);
+        };
+        std::mem::swap(&mut self.current, &mut self.next);
+        self.current_time = Some(time);
+        Ok(Some((time, &self.current)))
+    }
+
     /// Decodes one frame into `self.next` and returns its time, or `None` at
     /// the end of the stream.
     fn decode_next(&mut self) -> Result<Option<Time>> {

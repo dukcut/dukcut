@@ -8,9 +8,6 @@
 //! keyframe and decode without any other packet — so cuts stay frame-accurate:
 //! the partial groups at each edge are re-encoded.
 
-// Lists of frame ranges here often hold a single range, on purpose.
-#![allow(clippy::single_range_in_vec_init)]
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -19,7 +16,7 @@ use dukcut_core::{Clip, FrameRate, Time, Timeline};
 use dukcut_media::{CopySource, PacketInfo, ParameterSets};
 use dukcut_render::cpu::Rect;
 
-use crate::render::placement;
+use crate::compose::placement;
 
 /// Absorbs timestamp rounding when comparing frame times (about 1.4 µs).
 const TOLERANCE: Time = Time(1000);

@@ -82,7 +82,11 @@ impl Track {
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub id: String,
+    /// Id of the asset the clip plays.
+    pub asset: String,
     pub path: PathBuf,
+    /// Total length of the asset.
+    pub source_duration: Time,
     /// First output frame the clip covers.
     pub start_frame: i64,
     /// One past the last output frame the clip covers.
@@ -330,7 +334,9 @@ pub fn resolve(
                 c,
                 Clip {
                     id: clip.id.clone(),
+                    asset: clip.asset.clone(),
                     path: asset_path,
+                    source_duration: info.duration,
                     start_frame,
                     end_frame,
                     source_in: Time::from_secs_f64(clip.source_in),

@@ -1,0 +1,262 @@
+//! What changed between two versions of a project, in timeline terms.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use serde_json::Value;
+
+use crate::project::{Clip, Project};
+use crate::timeline::Timeline;
+
+/// One line per change, most structural first. Empty when nothing changed.
+pub fn diff(old: &Project, new: &Project) -> Vec<String> {
+    let mut lines = Vec::new();
+
+    for (name, before, after) in changed_fields(&old.output, &new.output) {
+        lines.push(format!("~ output {name} {before} -> {after}"));
+    }
+    for (id, asset) in &new.assets {
+        match old.assets.get(id) {
+            None => lines.push(format!("+ asset {id} {}", asset.path)),
+            Some(before) if before != asset => {
+                lines.push(format!("~ asset {id} {} -> {}", before.path, asset.path))
+            }
+            _ => {}
+        }
+    }
+    for id in old.assets.keys().filter(|id| !new.assets.contains_key(*id)) {
+        lines.push(format!("- asset {id}"));
+    }
+
+    let track_ids = |project: &Project| {
+        project
+            .tracks
+            .iter()
+            .map(|track| track.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let (old_tracks, new_tracks) = (track_ids(old), track_ids(new));
+    for track in new
+        .tracks
+        .iter()
+        .filter(|track| !old_tracks.contains(&track.id))
+    {
+        lines.push(format!("+ track {} ({:?})", track.id, track.kind).to_lowercase());
+    }
+    for id in old_tracks.iter().filter(|id| !new_tracks.contains(id)) {
+        lines.push(format!("- track {id}"));
+    }
+    let surviving = |ids: &[String], other: &[String]| {
+        ids.iter()
+            .filter(|id| other.contains(id))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if surviving(&old_tracks, &new_tracks) != surviving(&new_tracks, &old_tracks) {
+        lines.push(format!("~ track order {}", new_tracks.join(", ")));
+    }
+
+    let index = |project: &'_ Project| -> BTreeMap<String, (String, Clip)> {
+        project
+            .clips()
+            .map(|(track, clip)| (clip.id.clone(), (track.id.clone(), clip.clone())))
+            .collect()
+    };
+    let (before, after) = (index(old), index(new));
+    for (id, (track, clip)) in before.iter().filter(|(id, _)| !after.contains_key(*id)) {
+        lines.push(format!("- {id} ({track} {})", span(clip)));
+    }
+
+    // Report in timeline order of the new project; group clips that only moved by the same amount.
+    let mut moved: Vec<(String, f64)> = Vec::new();
+    let flush = |moved: &mut Vec<(String, f64)>, lines: &mut Vec<String>| {
+        if let (Some((first, delta)), Some((last, _))) = (moved.first(), moved.last()) {
+            let who = match moved.len() {
+                1 => first.clone(),
+                count => format!("{first}..{last} ({count} clips)"),
+            };
+            lines.push(format!("~ {who} moved {delta:+.3}s"));
+        }
+        moved.clear();
+    };
+    for (track, clip) in new.clips() {
+        let Some((old_track, old_clip)) = before.get(&clip.id) else {
+            flush(&mut moved, &mut lines);
+            lines.push(format!(
+                "+ {} ({} {}, {} from {:.3})",
+                clip.id,
+                track.id,
+                span(clip),
+                clip.asset,
+                clip.source_in
+            ));
+            continue;
+        };
+        let mut changes = changed_fields(old_clip, clip);
+        if *old_track != track.id {
+            changes.insert(0, ("track".into(), old_track.clone(), track.id.clone()));
+        }
+        match changes.as_slice() {
+            [] => {}
+            [(name, _, _)] if name == "start" => {
+                let delta = clip.start - old_clip.start;
+                if moved
+                    .last()
+                    .is_some_and(|(_, previous)| (previous - delta).abs() > 1e-9)
+                {
+                    flush(&mut moved, &mut lines);
+                }
+                moved.push((clip.id.clone(), delta));
+            }
+            changes => {
+                flush(&mut moved, &mut lines);
+                let list: Vec<String> = changes
+                    .iter()
+                    .map(|(name, before, after)| format!("{name} {before} -> {after}"))
+                    .collect();
+                lines.push(format!("~ {} {}", clip.id, list.join(", ")));
+            }
+        }
+    }
+    flush(&mut moved, &mut lines);
+    lines
+}
+
+fn span(clip: &Clip) -> String {
+    format!("{:.3}-{:.3}", clip.start, clip.end())
+}
+
+/// Fields whose JSON differs, as `(name, before, after)`. A field at its
+/// default is absent from the JSON and shown as `default`.
+fn changed_fields<T: serde::Serialize>(old: &T, new: &T) -> Vec<(String, String, String)> {
+    let object = |value: &T| match serde_json::to_value(value) {
+        Ok(Value::Object(map)) => map,
+        _ => unreachable!("structs serialize to objects"),
+    };
+    let (old, new) = (object(old), object(new));
+    let show = |value: Option<&Value>| value.map_or("default".to_string(), Value::to_string);
+    // Keep the struct's own field order, then fields only the old value had.
+    let mut names: Vec<&String> = new.keys().collect();
+    names.extend(old.keys().filter(|name| !new.contains_key(*name)));
+    names
+        .into_iter()
+        .filter(|name| old.get(*name) != new.get(*name))
+        .map(|name| (name.clone(), show(old.get(name)), show(new.get(name))))
+        .collect()
+}
+
+/// Output frames whose picture or sound differs between two timelines,
+/// as sorted, merged ranges.
+pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
+    let total = old.frames.max(new.frames);
+    let format_differs = (old.width, old.height, old.background)
+        != (new.width, new.height, new.background)
+        || !old.fps.is_same_rate(new.fps);
+    if format_differs {
+        return vec![0..total];
+    }
+    // Between two consecutive clip edges neither timeline changes what it
+    // plays, so comparing the start of each such stretch is enough.
+    let mut edges: Vec<i64> = [old, new]
+        .iter()
+        .flat_map(|timeline| timeline.tracks.iter().flat_map(|track| &track.clips))
+        .flat_map(|clip| [clip.start_frame, clip.end_frame])
+        .chain([0, old.frames, new.frames])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+
+    // What a timeline plays at a frame: each track's clip settings and the
+    // source time it has reached.
+    let playing = |timeline: &Timeline, frame: i64| -> Vec<String> {
+        let tracks = timeline.tracks.iter().filter_map(|track| {
+            let (_, clip) = track.clip_at(frame)?;
+            let source_time = clip.source_in
+                + (timeline.fps.frame_time(frame) - timeline.fps.frame_time(clip.start_frame));
+            let look = (
+                clip.picture,
+                clip.fit,
+                clip.scale,
+                clip.position,
+                clip.opacity,
+                clip.audio,
+                clip.gain,
+            );
+            Some(format!(
+                "{:?} {:?} {source_time:?} {look:?}",
+                track.kind, clip.path
+            ))
+        });
+        tracks.collect()
+    };
+    let mut ranges: Vec<Range<i64>> = Vec::new();
+    for pair in edges.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if playing(old, start) != playing(new, start) {
+            match ranges.last_mut() {
+                Some(last) if last.end == start => last.end = end,
+                _ => ranges.push(start..end),
+            }
+        }
+    }
+    ranges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::{Op, apply};
+
+    fn project() -> Project {
+        Project::parse(
+            r#"{"version": 1, "output": {"width": 1920, "height": 1080, "fps": 30},
+                "assets": {"x": {"path": "x.mp4"}},
+                "tracks": [{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "x", "start": 0, "duration": 4},
+                    {"id": "b", "asset": "x", "start": 4, "in": 20, "duration": 6},
+                    {"id": "c", "asset": "x", "start": 10, "in": 40, "duration": 2},
+                    {"id": "d", "asset": "x", "start": 12, "in": 50, "duration": 2}]}]}"#,
+        )
+        .unwrap()
+    }
+
+    fn after(ops: &str) -> Vec<String> {
+        let mut edited = project();
+        for op in serde_json::from_str::<Vec<Op>>(ops).unwrap() {
+            apply(&mut edited, &op).unwrap();
+        }
+        diff(&project(), &edited)
+    }
+
+    #[test]
+    fn describes_edits_in_timeline_terms() {
+        assert_eq!(diff(&project(), &project()), Vec::<String>::new());
+        assert_eq!(
+            after(r#"[{"op": "trim", "clip": "b", "tail": 0.4, "ripple": true}]"#),
+            ["~ b duration 6.0 -> 5.6", "~ c..d (2 clips) moved -0.400s"]
+        );
+        assert_eq!(
+            after(
+                r#"[{"op": "remove_clip", "clip": "a"}, {"op": "set", "clip": "c", "fields": {"opacity": 0.5, "in": 41}}]"#
+            ),
+            [
+                "- a (v1 0.000-4.000)",
+                "~ c in 40.0 -> 41.0, opacity default -> 0.5"
+            ]
+        );
+        assert_eq!(
+            after(
+                r#"[{"op": "add_asset", "id": "y", "path": "y.mp4"}, {"op": "add_track", "id": "v2", "kind": "video"},
+                    {"op": "add_clip", "track": "v2", "clip": {"id": "top", "asset": "y", "start": 1, "duration": 2}},
+                    {"op": "move_clip", "clip": "d", "track": "v2"}, {"op": "set_output", "fields": {"fps": 25}}]"#
+            ),
+            [
+                "~ output fps 30 -> 25",
+                "+ asset y y.mp4",
+                "+ track v2 (video)",
+                "+ top (v2 1.000-3.000, y from 0.000)",
+                "~ d track v1 -> v2"
+            ]
+        );
+    }
+}

@@ -1,11 +1,15 @@
+use std::io::Read;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use dukcut_core::{Issue, Time, Timeline};
-use dukcut_engine::{EncodeOptions, RenderOptions};
-use serde_json::json;
+use dukcut_core::edit::Op;
+use dukcut_core::{Issue, Project, Time, Timeline, describe, diff, edit};
+use dukcut_engine::check::CheckOptions;
+use dukcut_engine::{EncodeOptions, RenderOptions, analyze, check, history, stills};
+use serde_json::{Value, json};
 
 #[derive(Parser)]
 #[command(
@@ -25,8 +29,112 @@ struct Cli {
 enum Command {
     /// Show a media file's duration and stream properties.
     Probe { file: PathBuf },
+    /// Find silences and shot changes in a media file.
+    Analyze {
+        file: PathBuf,
+        /// Audio below this level, in dB relative to full scale, is silence.
+        #[arg(long, default_value_t = -35.0, allow_negative_numbers = true)]
+        silence_db: f64,
+        /// Shortest silence to report, in seconds.
+        #[arg(long, default_value_t = 0.5)]
+        min_silence: f64,
+        /// How different consecutive frames must be to count as a new shot (0–1).
+        #[arg(long, default_value_t = 0.3)]
+        scene_threshold: f64,
+        /// Skip silence detection.
+        #[arg(long)]
+        no_silence: bool,
+        /// Skip shot detection, which decodes the whole video.
+        #[arg(long)]
+        no_scenes: bool,
+    },
     /// Check a project without rendering it.
     Validate { project: PathBuf },
+    /// Summarize a project's timeline, or one part of it.
+    Describe {
+        project: PathBuf,
+        /// What plays at this time, in seconds.
+        #[arg(long)]
+        at: Option<f64>,
+        /// Everything about one clip.
+        #[arg(long)]
+        clip: Option<String>,
+        /// Only clips touching START:END, in seconds.
+        #[arg(long, value_parser = parse_range)]
+        range: Option<(f64, f64)>,
+    },
+    /// Apply edit operations to a project, all or nothing.
+    ///
+    /// OPS is one JSON operation or an array of them, e.g.
+    /// '{"op":"trim","clip":"c3","tail":0.4,"ripple":true}'. Use - to read
+    /// them from standard input, and `dukcut schema --ops` to list them.
+    Edit {
+        project: PathBuf,
+        ops: String,
+        /// Report what would change without saving.
+        #[arg(long)]
+        dry_run: bool,
+        /// Write a before/after picture of what changed to this PNG file.
+        #[arg(long)]
+        preview: Option<PathBuf>,
+    },
+    /// Revert a project to its state before the last change.
+    Undo { project: PathBuf },
+    /// Reapply the change the last undo reverted.
+    Redo { project: PathBuf },
+    /// List what changed between two versions of a project.
+    Diff {
+        old: PathBuf,
+        new: PathBuf,
+        /// Write a before/after picture of what changed to this PNG file.
+        #[arg(long)]
+        image: Option<PathBuf>,
+    },
+    /// Render one frame to a PNG file.
+    Frame {
+        project: PathBuf,
+        /// Time of the frame, in seconds.
+        #[arg(long)]
+        at: f64,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Scale the picture down to this width.
+        #[arg(long)]
+        width: Option<u32>,
+    },
+    /// Render a contact sheet: many labelled frames in one PNG file.
+    Sheet {
+        project: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Only frames within START:END, in seconds.
+        #[arg(long, value_parser = parse_range)]
+        range: Option<(f64, f64)>,
+        /// How many frames to show, spread evenly.
+        #[arg(long, default_value_t = 12)]
+        count: usize,
+        /// Show the frame before and after every cut instead.
+        #[arg(long)]
+        cuts: bool,
+        #[arg(long, default_value_t = 4)]
+        columns: usize,
+        /// Width of each frame in the sheet.
+        #[arg(long, default_value_t = 480)]
+        width: u32,
+    },
+    /// Look for likely mistakes: gaps, black pictures, clipping, silence.
+    Check {
+        project: PathBuf,
+        /// Only inspect START:END, in seconds.
+        #[arg(long, value_parser = parse_range)]
+        range: Option<(f64, f64)>,
+        /// Skip looking for black pictures, the slowest check.
+        #[arg(long)]
+        no_pictures: bool,
+        /// Skip looking for clipping and silence.
+        #[arg(long)]
+        no_audio: bool,
+    },
     /// Render a project to a video file.
     Render {
         project: PathBuf,
@@ -48,6 +156,12 @@ enum Command {
         #[arg(long)]
         reencode: bool,
     },
+    /// Print the JSON Schema of the project format.
+    Schema {
+        /// Print the schema of edit operations instead.
+        #[arg(long)]
+        ops: bool,
+    },
 }
 
 fn parse_range(text: &str) -> Result<(f64, f64), String> {
@@ -59,9 +173,9 @@ fn parse_range(text: &str) -> Result<(f64, f64), String> {
         .ok_or_else(|| "expected START:END in seconds, e.g. 2.5:10".into())
 }
 
-/// Exit status when the project itself is at fault, so callers can tell
-/// "fix the project" from "something else went wrong".
-const INVALID_PROJECT: u8 = 2;
+/// Exit status when the project or the requested edit is at fault, so callers
+/// can tell "fix your input" from "something else went wrong".
+const INVALID: u8 = 2;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -79,6 +193,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> Result<ExitCode> {
+    let invalid = Ok(ExitCode::from(INVALID));
     match &cli.command {
         Command::Probe { file } => {
             let info = dukcut_media::probe(file)
@@ -101,9 +216,50 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
             }
         }
+        Command::Analyze {
+            file,
+            silence_db,
+            min_silence,
+            scene_threshold,
+            no_silence,
+            no_scenes,
+        } => {
+            let info = dukcut_media::probe(file)
+                .with_context(|| format!("cannot read {}", file.display()))?;
+            let silences = match info.audio.is_some() && !no_silence {
+                true => analyze::silences(file, *silence_db, *min_silence)?,
+                false => Vec::new(),
+            };
+            let scenes = match info.video.is_some() && !no_scenes {
+                true => analyze::scenes(file, *scene_threshold)?,
+                false => Vec::new(),
+            };
+            if cli.json {
+                let silences: Vec<Value> = silences
+                    .iter()
+                    .map(|(start, end)| json!({"start": round(*start), "end": round(*end)}))
+                    .collect();
+                let scenes: Vec<f64> = scenes.iter().map(|time| round(*time)).collect();
+                println!(
+                    "{}",
+                    json!({"duration": info.duration, "silences": silences, "scenes": scenes})
+                );
+            } else {
+                println!("duration  {}", info.duration);
+                for (start, end) in &silences {
+                    println!("silence   {start:.3}-{end:.3}  {:.3}s", end - start);
+                }
+                for time in &scenes {
+                    println!("scene     {time:.3}");
+                }
+                if silences.is_empty() && scenes.is_empty() {
+                    println!("nothing found");
+                }
+            }
+        }
         Command::Validate { project } => {
             let Some(timeline) = load(project, cli.json) else {
-                return Ok(ExitCode::from(INVALID_PROJECT));
+                return invalid;
             };
             if cli.json {
                 println!(
@@ -112,6 +268,281 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 );
             } else {
                 println!("ok  {}", summary(&timeline));
+            }
+        }
+        Command::Describe {
+            project,
+            at,
+            clip,
+            range,
+        } => {
+            let Some(timeline) = load(project, cli.json) else {
+                return invalid;
+            };
+            let text = if let Some(at) = at {
+                describe::at(&timeline, frame_at(&timeline, *at))
+            } else if let Some(id) = clip {
+                let known: Vec<&str> = timeline
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.clips)
+                    .map(|clip| clip.id.as_str())
+                    .collect();
+                describe::clip(&timeline, id)
+                    .with_context(|| format!("no clip named {id:?}; clips: {}", known.join(", ")))?
+            } else {
+                describe::overview(&timeline, range.map(|range| frames(&timeline, range)))
+            };
+            if cli.json {
+                println!("{}", json!({"ok": true, "text": text}));
+            } else {
+                print!("{text}");
+            }
+        }
+        Command::Edit {
+            project,
+            ops,
+            dry_run,
+            preview,
+        } => {
+            let before_text = std::fs::read_to_string(project)
+                .with_context(|| format!("cannot read {}", project.display()))?;
+            let before = match Project::parse(&before_text) {
+                Ok(project) => project,
+                Err(error) => {
+                    report(
+                        &[Issue::new("invalid_json", "", error.to_string())],
+                        cli.json,
+                    );
+                    return invalid;
+                }
+            };
+            let ops = match parse_ops(ops) {
+                Ok(ops) => ops,
+                Err(error) => {
+                    let issue = Issue {
+                        hint: Some(
+                            "run `dukcut schema --ops` for the operations and their fields".into(),
+                        ),
+                        ..Issue::new("invalid_ops", "", error)
+                    };
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
+            };
+            let mut after = before.clone();
+            for (index, op) in ops.iter().enumerate() {
+                if let Err(error) = edit::apply(&mut after, op) {
+                    let issue = Issue {
+                        hint: error.hint,
+                        ..Issue::new("edit_failed", format!("/{index}"), error.message)
+                    };
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
+            }
+            let timeline = match dukcut_engine::resolve(&after, project) {
+                Ok(timeline) => timeline,
+                Err(issues) => {
+                    report(&issues, cli.json);
+                    return invalid;
+                }
+            };
+            let changes = diff::diff(&before, &after);
+            if !dry_run && !changes.is_empty() {
+                let after_text = after.to_json();
+                std::fs::write(project, &after_text)
+                    .with_context(|| format!("cannot write {}", project.display()))?;
+                history::record(project, &before_text, &after_text)
+                    .context("cannot record undo history")?;
+            }
+            let pictured = match preview {
+                Some(path) => compare_at(&before, project, &timeline, path)?,
+                None => false,
+            };
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok": true, "saved": !dry_run && !changes.is_empty(), "changes": changes, "preview": pictured.then_some(preview), "summary": summary_json(&timeline)})
+                );
+            } else {
+                changes.iter().for_each(|line| println!("{line}"));
+                if changes.is_empty() {
+                    println!("no change");
+                }
+                if let Some(path) = preview {
+                    match pictured {
+                        true => {
+                            println!("preview  {}  (top: before, bottom: after)", path.display())
+                        }
+                        false => println!("preview  nothing to show: no frame changed"),
+                    }
+                }
+                println!(
+                    "{}  {}",
+                    if *dry_run { "would be" } else { "ok" },
+                    summary(&timeline)
+                );
+            }
+        }
+        Command::Undo { project } | Command::Redo { project } => {
+            let (steps, name) = if matches!(cli.command, Command::Undo { .. }) {
+                (-1, "undo")
+            } else {
+                (1, "redo")
+            };
+            let moved = history::step(project, steps)
+                .with_context(|| format!("cannot {name} {}", project.display()))?;
+            let changes =
+                moved.as_ref().map(
+                    |(from, to)| match (Project::parse(from), Project::parse(to)) {
+                        (Ok(from), Ok(to)) => diff::diff(&from, &to),
+                        _ => vec!["~ project text changed".to_string()],
+                    },
+                );
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok": true, "moved": moved.is_some(), "changes": changes.unwrap_or_default()})
+                );
+            } else {
+                match changes {
+                    Some(changes) => {
+                        changes.iter().for_each(|line| println!("{line}"));
+                        println!("ok  {name} applied");
+                    }
+                    None => println!("nothing to {name}"),
+                }
+            }
+        }
+        Command::Diff { old, new, image } => {
+            let read =
+                |path: &Path| dukcut_engine::read(path).map_err(|issues| report(&issues, cli.json));
+            let (Ok(before), Ok(after)) = (read(old), read(new)) else {
+                return invalid;
+            };
+            let changes = diff::diff(&before, &after);
+            let pictured = match image {
+                Some(path) => {
+                    let Some(timeline) = load(new, cli.json) else {
+                        return invalid;
+                    };
+                    compare_at(&before, old, &timeline, path)?
+                }
+                None => false,
+            };
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok": true, "changes": changes, "image": pictured.then_some(image)})
+                );
+            } else {
+                changes.iter().for_each(|line| println!("{line}"));
+                if changes.is_empty() {
+                    println!("no change");
+                }
+                if let Some(path) = image {
+                    match pictured {
+                        true => println!("image  {}  (top: before, bottom: after)", path.display()),
+                        false => println!("image  nothing to show: no frame changed"),
+                    }
+                }
+            }
+        }
+        Command::Frame {
+            project,
+            at,
+            output,
+            width,
+        } => {
+            let Some(timeline) = load(project, cli.json) else {
+                return invalid;
+            };
+            let frame = frame_at(&timeline, *at);
+            let image = stills::frame(&timeline, frame, *width)?;
+            image.save_png(output)?;
+            let seconds = timeline.fps.frame_time(frame).as_secs_f64();
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok": true, "output": output, "time": seconds, "frame": frame, "width": image.width, "height": image.height})
+                );
+            } else {
+                println!(
+                    "frame  {}  {seconds:.3}s (frame {frame}), {}x{}",
+                    output.display(),
+                    image.width,
+                    image.height
+                );
+            }
+        }
+        Command::Sheet {
+            project,
+            output,
+            range,
+            count,
+            cuts,
+            columns,
+            width,
+        } => {
+            let Some(timeline) = load(project, cli.json) else {
+                return invalid;
+            };
+            let within = range.map_or(0..timeline.frames, |range| frames(&timeline, range));
+            let cells = match cuts {
+                true => stills::cuts(&timeline, within),
+                false => stills::spread(&timeline, within, *count),
+            };
+            anyhow::ensure!(!cells.is_empty(), "there are no cuts in that range");
+            // Pairs of before/after frames read best side by side.
+            let columns = if *cuts { columns / 2 * 2 } else { *columns }.max(1);
+            let image = stills::sheet(&timeline, &cells, columns, *width)?;
+            image.save_png(output)?;
+            let labels: Vec<&str> = cells.iter().map(|cell| cell.label.as_str()).collect();
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok": true, "output": output, "columns": columns, "cells": labels, "width": image.width, "height": image.height})
+                );
+            } else {
+                println!(
+                    "sheet  {}  {} frames in {columns} columns, {}x{}",
+                    output.display(),
+                    cells.len(),
+                    image.width,
+                    image.height
+                );
+                println!("cells  {}", labels.join(" | "));
+            }
+        }
+        Command::Check {
+            project,
+            range,
+            no_pictures,
+            no_audio,
+        } => {
+            let Some(timeline) = load(project, cli.json) else {
+                return invalid;
+            };
+            let options = CheckOptions {
+                frames: range.map(|range| frames(&timeline, range)),
+                pictures: !no_pictures,
+                audio: !no_audio,
+            };
+            let findings = check::check(&timeline, &options)?;
+            if cli.json {
+                println!("{}", json!({"ok": true, "findings": findings}));
+            } else {
+                for finding in &findings {
+                    println!(
+                        "warn  {}  {:.3}-{:.3}  {}",
+                        finding.code, finding.start, finding.end, finding.message
+                    );
+                    println!("      fix: {}", finding.hint);
+                }
+                if findings.is_empty() {
+                    println!("ok  nothing found");
+                }
             }
         }
         Command::Render {
@@ -124,12 +555,8 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             reencode,
         } => {
             let Some(timeline) = load(project, cli.json) else {
-                return Ok(ExitCode::from(INVALID_PROJECT));
+                return invalid;
             };
-            let frames = range.map(|(start, end)| {
-                let frame = |seconds| Time::from_secs_f64(seconds).round_to_frame(timeline.fps);
-                frame(start)..frame(end).min(timeline.frames)
-            });
             let options = RenderOptions {
                 encode: EncodeOptions {
                     preset: preset.clone(),
@@ -137,7 +564,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     keyframe_interval: *keyint,
                     ..Default::default()
                 },
-                frames,
+                frames: range.map(|range| frames(&timeline, range)),
                 reencode_all: *reencode,
             };
             let stats = dukcut_engine::render(&timeline, output, &options)?;
@@ -146,7 +573,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             if cli.json {
                 println!(
                     "{}",
-                    json!({"ok": true, "output": output, "frames": stats.frames, "copied_frames": stats.copied, "duration": seconds, "elapsed": (elapsed * 1000.0).round() / 1000.0})
+                    json!({"ok": true, "output": output, "frames": stats.frames, "copied_frames": stats.copied, "duration": seconds, "elapsed": round(elapsed)})
                 );
             } else {
                 let copied = match stats.copied {
@@ -161,34 +588,112 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 );
             }
         }
+        Command::Schema { ops } => {
+            let schema = if *ops {
+                schemars::schema_for!(Vec<Op>)
+            } else {
+                schemars::schema_for!(Project)
+            };
+            println!("{}", serde_json::to_string_pretty(&schema)?);
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// Loads a project, printing its problems when it has any.
-fn load(project: &Path, as_json: bool) -> Option<Timeline> {
-    match dukcut_engine::load(project) {
-        Ok(timeline) => Some(timeline),
-        Err(issues) => {
-            if as_json {
-                println!("{}", json!({"ok": false, "issues": issues}));
+fn round(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// The output frame on screen at `seconds`, kept inside the timeline.
+fn frame_at(timeline: &Timeline, seconds: f64) -> i64 {
+    Time::from_secs_f64(seconds)
+        .frame_index(timeline.fps)
+        .clamp(0, timeline.frames - 1)
+}
+
+fn frames(timeline: &Timeline, (start, end): (f64, f64)) -> Range<i64> {
+    let frame = |seconds| {
+        Time::from_secs_f64(seconds)
+            .round_to_frame(timeline.fps)
+            .min(timeline.frames)
+    };
+    frame(start)..frame(end)
+}
+
+/// Reads edit operations: one JSON object or an array of them, or `-` for stdin.
+fn parse_ops(text: &str) -> Result<Vec<Op>, String> {
+    let mut input = String::new();
+    let text = match text {
+        "-" => {
+            std::io::stdin()
+                .read_to_string(&mut input)
+                .map_err(|error| error.to_string())?;
+            input.as_str()
+        }
+        text => text,
+    };
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| format!("operations are not valid JSON: {error}"))?;
+    let list = match value {
+        Value::Array(list) => list,
+        single => vec![single],
+    };
+    list.into_iter()
+        .enumerate()
+        .map(|(index, op)| {
+            serde_json::from_value(op).map_err(|error| format!("operation {index}: {error}"))
+        })
+        .collect()
+}
+
+/// Writes a before/after picture of what differs between a project and its
+/// edited timeline. Returns whether there was anything to show.
+fn compare_at(
+    before: &Project,
+    before_path: &Path,
+    after: &Timeline,
+    output: &Path,
+) -> Result<bool> {
+    // A project that was invalid before the edit has no "before" to show.
+    let Ok(before) = dukcut_engine::resolve(before, before_path) else {
+        return Ok(false);
+    };
+    match stills::compare(&before, after, 4, 480)? {
+        Some(image) => image.save_png(output).map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// Prints a project's problems.
+fn report(issues: &[Issue], as_json: bool) {
+    if as_json {
+        println!("{}", json!({"ok": false, "issues": issues}));
+    } else {
+        for Issue {
+            code,
+            path,
+            message,
+            hint,
+        } in issues
+        {
+            let location = if path.is_empty() {
+                String::new()
             } else {
-                for Issue {
-                    code,
-                    path,
-                    message,
-                    hint,
-                } in &issues
-                {
-                    println!("error  {code}  {path}  {message}");
-                    if let Some(hint) = hint {
-                        println!("       fix: {hint}");
-                    }
-                }
+                format!("{path}  ")
+            };
+            println!("error  {code}  {location}{message}");
+            if let Some(hint) = hint {
+                println!("       fix: {hint}");
             }
-            None
         }
     }
+}
+
+/// Loads a project, printing its problems when it has any.
+fn load(project: &Path, as_json: bool) -> Option<Timeline> {
+    dukcut_engine::load(project)
+        .map_err(|issues| report(&issues, as_json))
+        .ok()
 }
 
 fn summary(timeline: &Timeline) -> String {
@@ -204,7 +709,7 @@ fn summary(timeline: &Timeline) -> String {
     )
 }
 
-fn summary_json(timeline: &Timeline) -> serde_json::Value {
+fn summary_json(timeline: &Timeline) -> Value {
     json!({
         "tracks": timeline.tracks.len(),
         "clips": timeline.clip_count(),

@@ -5,11 +5,11 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use dukcut_core::project::{Align, Text};
+use dukcut_core::project::{Align, Shape, ShapeKind, Text};
 use dukcut_core::{Clip, Fit, Source, Timeline};
 use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
-use dukcut_render::{Yuv420, text};
+use dukcut_render::{Yuv420, shape, text};
 
 /// Draws frames of a timeline onto a canvas of any size.
 ///
@@ -20,7 +20,7 @@ pub struct Compositor<'a> {
     background: [u8; 3],
     /// One decoder per track at a time: clips on a track never overlap.
     pictures: Vec<Option<(PathBuf, VideoReader)>>,
-    /// Rendered text, by track, clip and canvas size.
+    /// Rendered text and shapes, by track, clip and canvas size.
     sprites: HashMap<(usize, usize, u32, u32), text::Sprite>,
     /// Threads each decoder may use; 0 for every core.
     decoder_threads: usize,
@@ -104,13 +104,15 @@ impl<'a> Compositor<'a> {
                     cleared = true;
                     cpu::draw(canvas, &layer, rect, opacity);
                 }
-                Source::Text { text, font } => {
+                Source::Text { .. } | Source::Shape(_) => {
                     let key = (track_index, clip_index, size.0, size.1);
                     if let Entry::Vacant(slot) = self.sprites.entry(key) {
-                        slot.insert(
-                            text_sprite(text, font.as_deref(), size)
+                        slot.insert(match &clip.source {
+                            Source::Text { text, font } => text_sprite(text, font.as_deref(), size)
                                 .with_context(|| format!("clip {}", clip.id))?,
-                        );
+                            Source::Shape(shape) => shape_sprite(shape, size),
+                            Source::Media(_) => unreachable!(),
+                        });
                     }
                     let sprite = &self.sprites[&key];
                     if !cleared {
@@ -131,6 +133,20 @@ impl<'a> Compositor<'a> {
         }
         Ok(())
     }
+}
+
+/// Renders a shape clip for a canvas of the given size.
+fn shape_sprite(shape: &Shape, canvas: (u32, u32)) -> text::Sprite {
+    shape::rasterize(
+        match shape.kind {
+            ShapeKind::Rect => shape::Kind::Rect,
+            ShapeKind::Ellipse => shape::Kind::Ellipse,
+        },
+        (shape.size[0] * canvas.0 as f64) as f32,
+        (shape.size[1] * canvas.1 as f64) as f32,
+        (shape.radius * canvas.1 as f64) as f32,
+        shape.color.0,
+    )
 }
 
 /// Renders a text clip for a canvas of the given size.
@@ -156,7 +172,7 @@ pub(crate) fn text_sprite(
     })
 }
 
-/// Where a text sprite lands: centered on `position`, at its own size times `scale`.
+/// Where a text or shape sprite lands: centered on `position`, at its own size times `scale`.
 pub(crate) fn sprite_rect(
     sprite: &text::Sprite,
     scale: f32,

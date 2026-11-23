@@ -6,10 +6,10 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use dukcut_core::edit::Op;
-use dukcut_core::{Issue, Project, Time, Timeline, describe, diff, edit, srt};
+use dukcut_core::{Issue, Project, Time, Timeline, describe, diff, edit, srt, template};
 use dukcut_engine::check::CheckOptions;
 use dukcut_engine::{EncodeOptions, RenderOptions, analyze, check, history, stills};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 #[derive(Parser)]
 #[command(
@@ -187,6 +187,27 @@ enum Command {
         /// Pieces to encode at once; one per core by default.
         #[arg(long)]
         workers: Option<usize>,
+    },
+    /// Make a project from a template by filling in its `{{placeholders}}`.
+    ///
+    /// The template is a project file whose strings may hold placeholders;
+    /// see the README. With a list of value sets, one project is made per set.
+    Template {
+        template: PathBuf,
+        /// JSON file with the values: an object, or a list of objects to
+        /// make one project from each.
+        #[arg(long)]
+        vars: Option<PathBuf>,
+        /// One value as NAME=VALUE; VALUE is JSON, or plain text. Repeatable.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Where to save the project. May hold placeholders, and `{{index}}`
+        /// (from 1) when making several. Printed when omitted.
+        #[arg(short, long)]
+        output: Option<String>,
+        /// Show the variables the template declares instead.
+        #[arg(long)]
+        list: bool,
     },
     /// Print the JSON Schema of the project format.
     Schema {
@@ -616,6 +637,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 );
             }
         }
+        Command::Template {
+            template: path,
+            vars,
+            set,
+            output,
+            list,
+        } => return fill_template(cli, path, vars.as_deref(), set, output.as_deref(), *list),
         Command::Schema { ops } => {
             let schema = if *ops {
                 schemars::schema_for!(Vec<Op>)
@@ -708,6 +736,180 @@ fn apply_ops(
             if dry_run { "would be" } else { "ok" },
             summary(&timeline)
         );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn read_json(path: &Path) -> Result<Value> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("{} is not valid JSON", path.display()))
+}
+
+/// Makes one project per set of values from the template at `path`: all of
+/// them, or none if any is invalid.
+fn fill_template(
+    cli: &Cli,
+    path: &Path,
+    vars: Option<&Path>,
+    set: &[String],
+    output: Option<&str>,
+    list: bool,
+) -> Result<ExitCode> {
+    let invalid = Ok(ExitCode::from(INVALID));
+    let fail = |code: &'static str, problems: Vec<String>| {
+        let issues: Vec<Issue> = problems
+            .into_iter()
+            .map(|problem| Issue::new(code, "", problem))
+            .collect();
+        report(&issues, cli.json);
+    };
+    let source = read_json(path)?;
+    if list {
+        let variables = match template::variables(&source) {
+            Ok(variables) => variables,
+            Err(problem) => {
+                fail("invalid_template", vec![problem]);
+                return invalid;
+            }
+        };
+        if cli.json {
+            let variables: Vec<Value> = variables
+                .iter()
+                .map(|v| json!({"name": v.name, "description": v.description, "default": v.default, "required": v.default.is_none()}))
+                .collect();
+            println!("{}", json!({"ok": true, "variables": variables}));
+        } else if variables.is_empty() {
+            println!("the template declares no variables");
+        } else {
+            for variable in variables {
+                let default = match &variable.default {
+                    Some(default) => format!("default {default}"),
+                    None => "required".into(),
+                };
+                let description = variable.description.unwrap_or_default();
+                println!("{:<16}{default:<20}{description}", variable.name);
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut sets: Vec<Map<String, Value>> = match vars.map(read_json).transpose()? {
+        None => vec![Map::new()],
+        Some(Value::Object(values)) => vec![values],
+        Some(Value::Array(rows)) if rows.iter().all(Value::is_object) && !rows.is_empty() => rows
+            .into_iter()
+            .filter_map(|row| row.as_object().cloned())
+            .collect(),
+        Some(_) => anyhow::bail!("--vars must hold a JSON object, or a list of objects"),
+    };
+    for pair in set {
+        let (name, value) = pair
+            .split_once('=')
+            .with_context(|| format!("--set expects NAME=VALUE, got {pair:?}"))?;
+        let value = serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.into()));
+        for values in &mut sets {
+            values.insert(name.to_owned(), value.clone());
+        }
+    }
+    anyhow::ensure!(
+        sets.len() == 1 || output.is_some(),
+        "making several projects needs --output with a placeholder, e.g. -o 'out-{{{{index}}}}.json'"
+    );
+
+    // Everything is checked before anything is written.
+    let mut made: Vec<(Option<PathBuf>, String, Timeline)> = Vec::new();
+    for (index, values) in sets.iter().enumerate() {
+        let which = match sets.len() {
+            1 => String::new(),
+            _ => format!("set {}: ", index + 1),
+        };
+        let filled = match template::expand(&source, values) {
+            Ok(filled) => filled,
+            Err(problems) => {
+                fail(
+                    "template_failed",
+                    problems
+                        .into_iter()
+                        .map(|p| format!("{which}{p}"))
+                        .collect(),
+                );
+                return invalid;
+            }
+        };
+        let target = match output {
+            Some(pattern) => {
+                let mut scope = values.clone();
+                scope.insert("index".into(), json!(index + 1));
+                match template::expand_text(pattern, &scope) {
+                    Ok(target) => Some(PathBuf::from(target)),
+                    Err(problems) => {
+                        fail(
+                            "template_failed",
+                            problems
+                                .into_iter()
+                                .map(|p| format!("{which}--output{p}"))
+                                .collect(),
+                        );
+                        return invalid;
+                    }
+                }
+            }
+            None => None,
+        };
+        if let Some(repeated) = target
+            .as_ref()
+            .filter(|t| made.iter().any(|(m, ..)| m.as_ref() == Some(*t)))
+        {
+            anyhow::bail!(
+                "two sets of values would be saved to {}; put a placeholder such as {{{{index}}}} in --output",
+                repeated.display()
+            );
+        }
+        let project = match Project::parse(&filled.to_string()) {
+            Ok(project) => project,
+            Err(error) => {
+                fail("invalid_project", vec![format!("{which}{error}")]);
+                return invalid;
+            }
+        };
+        // Asset paths are relative to where the project will live.
+        let home = target.as_deref().unwrap_or(path);
+        match dukcut_engine::resolve(&project, home) {
+            Ok(timeline) => made.push((target, project.to_json(), timeline)),
+            Err(mut issues) => {
+                issues
+                    .iter_mut()
+                    .for_each(|issue| issue.message = format!("{which}{}", issue.message));
+                report(&issues, cli.json);
+                return invalid;
+            }
+        }
+    }
+
+    let mut projects = Vec::new();
+    for (target, text, timeline) in &made {
+        match target {
+            Some(target) => {
+                if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(parent)
+                        .with_context(|| format!("cannot create {}", parent.display()))?;
+                }
+                std::fs::write(target, text)
+                    .with_context(|| format!("cannot write {}", target.display()))?;
+                if !cli.json {
+                    println!("ok  {}  {}", target.display(), summary(timeline));
+                }
+                projects.push(json!({"path": target, "summary": summary_json(timeline)}));
+            }
+            None if cli.json => {
+                projects.push(json!({"project": serde_json::from_str::<Value>(text)?, "summary": summary_json(timeline)}))
+            }
+            None => println!("{text}"),
+        }
+    }
+    if cli.json {
+        println!("{}", json!({"ok": true, "projects": projects}));
     }
     Ok(ExitCode::SUCCESS)
 }

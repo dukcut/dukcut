@@ -34,7 +34,7 @@ pub struct Style<'a> {
     pub font: Option<&'a Path>,
 }
 
-/// A rendered piece of text: YUV 4:2:0 planes plus per-pixel opacity.
+/// A rendered piece of text or a shape: YUV 4:2:0 planes plus per-pixel opacity.
 pub struct Sprite {
     pub width: u32,
     pub height: u32,
@@ -43,6 +43,19 @@ pub struct Sprite {
 }
 
 impl Sprite {
+    /// A sprite of one color whose shape is given by `alpha`, one value per pixel.
+    pub(crate) fn solid(width: u32, height: u32, color: [u8; 3], alpha: Vec<u8>) -> Sprite {
+        let [y, u, v] = rgb_to_yuv709(color);
+        let (pixels, quarter) = ((width * height) as usize, (width * height / 4) as usize);
+        debug_assert_eq!(alpha.len(), pixels);
+        Sprite {
+            width,
+            height,
+            planes: [vec![y; pixels], vec![u; quarter], vec![v; quarter]],
+            alpha,
+        }
+    }
+
     pub fn layer(&self) -> Yuv420<'_> {
         let [y, u, v] = &self.planes;
         Yuv420 {

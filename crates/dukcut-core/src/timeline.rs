@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::project::{self, Animated, Blend, Project, Text};
+use crate::project::{self, Animated, Blend, Project, Shape, Text};
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
 /// A problem in a project, addressed so an agent can fix it without guessing.
@@ -106,6 +106,7 @@ pub enum Source {
         /// The font file to use; a system font when `None`.
         font: Option<PathBuf>,
     },
+    Shape(Shape),
 }
 
 #[derive(Clone, Debug)]
@@ -129,7 +130,7 @@ impl Clip {
     pub fn media(&self) -> Option<&Media> {
         match &self.source {
             Source::Media(media) => Some(media),
-            Source::Text { .. } => None,
+            Source::Text { .. } | Source::Shape(_) => None,
         }
     }
 
@@ -399,9 +400,46 @@ pub fn resolve(
                 );
             };
 
-            let asset_id = match (&clip.asset, &clip.text) {
-                (Some(asset), None) => asset,
-                (None, Some(text)) => {
+            let asset_id = match (&clip.asset, &clip.text, &clip.shape) {
+                (Some(asset), None, None) => asset,
+                (None, None, Some(shape)) => {
+                    if track.kind != TrackKind::Video {
+                        issues.push(
+                            Issue::new(
+                                "missing_stream",
+                                format!("{path}/shape"),
+                                format!("clip {} is a shape on an audio track", clip.id),
+                            )
+                            .hint("move it to a video track"),
+                        );
+                    }
+                    if !shape.size.iter().all(|side| *side > 0.0 && *side <= 4.0) {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/shape/size"),
+                            format!(
+                                "clip {}: shape size is {:?}, each side must be above 0 and at most 4",
+                                clip.id, shape.size
+                            ),
+                        ));
+                    }
+                    if !(0.0..=4.0).contains(&shape.radius) {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/shape/radius"),
+                            format!("clip {}: shape radius must be between 0 and 4", clip.id),
+                        ));
+                    }
+                    if issues.len() == before {
+                        if end_frame <= start_frame {
+                            too_short(&mut issues);
+                        } else {
+                            clips.push((c, resolved(Source::Shape(shape.clone()))));
+                        }
+                    }
+                    continue;
+                }
+                (None, Some(text), None) => {
                     if track.kind != TrackKind::Video {
                         issues.push(
                             Issue::new(
@@ -467,9 +505,9 @@ pub fn resolve(
                         Issue::new(
                             "invalid_clip",
                             path.clone(),
-                            format!("clip {} needs exactly one of asset or text", clip.id),
+                            format!("clip {} needs exactly one of asset, text or shape", clip.id),
                         )
-                        .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}"#),
+                        .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}"#),
                     );
                     continue;
                 }

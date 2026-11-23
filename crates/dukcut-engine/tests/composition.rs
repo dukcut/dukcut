@@ -294,3 +294,39 @@ fn text_is_drawn_and_checked_against_the_edges() {
         ["text_clipped"]
     );
 }
+
+#[test]
+fn shapes_are_drawn_where_they_are_placed() {
+    let dir = workspace("shapes");
+    let timeline = project(
+        &dir,
+        "",
+        r##"{"id": "back", "kind": "video", "clips": [
+               {"id": "band", "shape": {"size": [1, 0.5], "color": "#ffffff"}, "start": 0, "duration": 1, "position": [0, 0.5]}]},
+           {"id": "front", "kind": "video", "clips": [
+               {"id": "disc", "shape": {"kind": "ellipse", "size": [0.25, 0.4444], "color": "#000000"}, "start": 0, "duration": 1,
+                "position": [0, 0.5], "opacity": 0.5}]}"##,
+    );
+    let picture = stills::frame(&timeline, 0, None).unwrap();
+    let red = |x: u32, y: u32| picture.pixel(x, y)[0] as i32;
+    // Top half: background. Bottom half: the white band, with a half-opaque
+    // black disc 80 pixels across in its middle.
+    assert!(red(160, 40) < 8, "{}", red(160, 40));
+    assert!(red(20, 135) > 247, "{}", red(20, 135));
+    assert!((red(160, 135) - 128).abs() < 8, "{}", red(160, 135));
+    assert!((red(190, 135) - 128).abs() < 8, "{}", red(190, 135));
+    assert!(red(210, 135) > 247, "{}", red(210, 135));
+    // The disc is round: its corner of the bounding box stays white.
+    assert!(red(125, 100) > 247, "{}", red(125, 100));
+
+    let problems = {
+        let json = r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30}, "assets": {},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "flat", "shape": {"size": [0, 1]}, "start": 0, "duration": 1},
+                {"id": "both", "shape": {"size": [1, 1]}, "text": {"content": "x"}, "start": 1, "duration": 1}]}]}"#;
+        std::fs::write(dir.join("bad.json"), json).unwrap();
+        dukcut_engine::load(&dir.join("bad.json")).unwrap_err()
+    };
+    let codes: Vec<&str> = problems.iter().map(|issue| issue.code).collect();
+    assert_eq!(codes, ["invalid_value", "invalid_clip"]);
+}

@@ -82,10 +82,11 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     for (track, clip) in new.clips() {
         let Some((old_track, old_clip)) = before.get(&clip.id) else {
             flush(&mut moved, &mut lines);
-            let what = match (&clip.asset, &clip.text) {
-                (Some(asset), _) => format!("{asset} from {:.3}", clip.source_in),
-                (None, Some(text)) => format!("text {:?}", text.content),
-                (None, None) => "nothing".into(),
+            let what = match (&clip.asset, &clip.text, &clip.shape) {
+                (Some(asset), _, _) => format!("{asset} from {:.3}", clip.source_in),
+                (None, Some(text), _) => format!("text {:?}", text.content),
+                (None, None, Some(_)) => "a shape".into(),
+                (None, None, None) => "nothing".into(),
             };
             lines.push(format!(
                 "+ {} ({} {}, {what})",
@@ -197,6 +198,7 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
                     media.path, media.picture, media.still, media.audio
                 ),
                 Source::Text { text, font } => format!("{text:?} {font:?}"),
+                Source::Shape(shape) => format!("{shape:?}"),
             };
             Some(format!(
                 "{:?} {what} {source_time:?} {progress} {look:?}",

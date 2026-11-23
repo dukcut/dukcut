@@ -6,6 +6,7 @@ pub mod edit;
 pub mod media;
 pub mod project;
 pub mod srt;
+pub mod template;
 pub mod time;
 pub mod timeline;
 

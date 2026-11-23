@@ -164,6 +164,24 @@ Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
 and animation like any other clip. `dukcut subtitles project.json subs.srt`
 turns an `.srt` file into one text clip per subtitle on its own track.
 
+### Shapes
+
+```json
+{"id": "band", "start": 1, "duration": 3, "position": [0, 0.7], "opacity": 0.85,
+ "shape": {"size": [0.5, 0.16], "color": "#101418", "radius": 0.03}}
+```
+
+| Field | Meaning |
+|---|---|
+| `shape.kind` | `rect` (default) or `ellipse` |
+| `shape.size` | Width and height as fractions of the canvas width and height |
+| `shape.color` | `"#rrggbb"`, default white |
+| `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+
+A shape is a solid color: a band behind a caption, a full-canvas card, a
+dot. Like text it is centered on `position` and takes `scale`, `opacity`,
+fades and animation. A clip has exactly one of `asset`, `text` and `shape`.
+
 ### Animation
 
 `scale`, `position`, `opacity` and `gain_db` accept keyframes instead of a
@@ -178,6 +196,81 @@ move to the next key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
 A dissolve between two clips is two clips on different tracks that overlap,
 the upper one with a `fade_in`. Edits keep animations in place on the
 timeline: trimming or splitting a clip shifts its keyframes to match.
+
+## Generating projects
+
+Two ways to make projects from data instead of writing each one out.
+
+### Templates
+
+A template is a project file whose strings may hold `{{placeholders}}`:
+
+```json
+{
+  "$vars": {
+    "name": {"description": "Shown in the lower third"},
+    "role": {"default": "Guest"},
+    "hold": {"default": 3}
+  },
+  "version": 1,
+  "output": {"width": 1280, "height": 720, "fps": 30},
+  "assets": {"a": {"path": "a.mp4"}},
+  "tracks": [
+    {"id": "v", "kind": "video", "clips": [
+      {"id": "main", "asset": "a", "start": 0, "duration": "{{hold}}"}]},
+    {"id": "words", "kind": "video", "clips": [
+      {"id": "name", "text": {"content": "{{name}}\n{{role}}"}, "start": 0.5, "duration": 2}]}
+  ]
+}
+```
+
+```sh
+dukcut template card.json --list                             # the variables it takes
+dukcut template card.json --set name=Ana -o ana.json         # one project
+dukcut template card.json --vars people.json -o '{{index}}-{{name}}.json'   # one per row
+```
+
+- A string that is only a placeholder takes the value as it is, so
+  `"{{hold}}"` becomes the number `3`. Inside longer text the value is
+  written out. `{{person.name}}` and `{{rows.0}}` reach into objects and lists.
+- `$vars` is optional. With it, a variable that is not declared is an error,
+  and one without a `default` must be given.
+- `--vars` takes a JSON object, or a list of objects to make one project from
+  each; `--set` values apply to all of them. `--output` may use the variables,
+  plus `{{index}}` counting from 1.
+- Every project is validated before any is written: all or nothing. Asset
+  paths are relative to where each project is saved.
+
+Templates only substitute. For anything that needs arithmetic or a loop (a
+clip per row, each starting where the last one ended), use the SDK.
+
+### TypeScript SDK
+
+[`sdk/typescript`](sdk/typescript) has the types of the project format, a
+builder, and a wrapper that runs `dukcut --json` and returns its answers.
+It has no dependencies and runs under Bun or Node.
+
+```ts
+import { Dukcut, project } from "dukcut";
+
+const build = project({ width: 1280, height: 720, fps: 30 });
+build.asset("a", "a.mp4");
+const video = build.track("v");
+const words = build.track("words");
+for (const [index, line] of ["First", "Second", "Third"].entries()) {
+  video.media("a", { in: index * 5, duration: 2 });        // follows the previous clip
+  words.text(line, { start: index * 2 + 0.2, duration: 1.6, position: [0, 0.7], fade_in: 0.2 });
+}
+
+const dukcut = new Dukcut();                                // $DUKCUT_BIN, or dukcut on the PATH
+const path = await build.save("project.json");
+await dukcut.validate(path);                                // throws DukcutError with .issues
+await dukcut.edit(path, { op: "trim", clip: "c1", tail: 0.5, ripple: true });
+await dukcut.render(path, "out.mp4");
+```
+
+`cd sdk/typescript && bun install && bun test` runs its tests against
+`target/release/dukcut`.
 
 ## Stream copy
 

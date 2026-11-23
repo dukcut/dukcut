@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::ops::Range;
 
-use crate::project::{Animated, Blend};
+use crate::project::{Animated, Blend, Shape, ShapeKind};
 use crate::timeline::{Clip, Source, Timeline, Track};
 use crate::{Time, TrackKind};
 
@@ -30,6 +30,20 @@ fn shown<T: Blend>(value: &Animated<T>) -> String {
             .join(","),
         None => "animated".into(),
     }
+}
+
+/// `rect 1x0.2 #000000`.
+fn shape_summary(shape: &Shape) -> String {
+    let kind = match shape.kind {
+        ShapeKind::Rect => "rect",
+        ShapeKind::Ellipse => "ellipse",
+    };
+    format!(
+        "{kind} {}x{} {}",
+        shape.size[0],
+        shape.size[1],
+        String::from(shape.color)
+    )
 }
 
 /// What a clip plays: `long 3.700-15.700`, `logo (still)` or `text "Hello"`.
@@ -60,6 +74,7 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
                 false => format!("text {line:?}"),
             }
         }
+        Source::Shape(shape) => shape_summary(shape),
     }
 }
 
@@ -294,6 +309,7 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
         Source::Text { text, .. } => {
             writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap()
         }
+        Source::Shape(shape) => writeln!(out, "shape     {}", shape_summary(shape)).unwrap(),
     }
     match clip.media().and_then(|media| media.picture) {
         Some((width, height)) => {

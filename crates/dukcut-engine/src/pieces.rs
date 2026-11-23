@@ -112,6 +112,7 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
             Source::Text { text, font } => {
                 format!("{text:?} {:?}", font.as_deref().map(identity).transpose()?)
             }
+            Source::Shape(shape) => format!("{shape:?}"),
         };
         // Only a clip that fades or moves looks different depending on how
         // far into it the piece starts.

@@ -148,19 +148,22 @@ pub enum TrackKind {
     Audio,
 }
 
-/// Something placed on the timeline: a stretch of an asset, or a piece of text.
+/// Something placed on the timeline: a stretch of an asset, a piece of text, or a shape.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
     /// Unique among all clips. Stays the same across edits.
     #[serde(default)]
     pub id: String,
-    /// Id of the asset to play. A clip has either `asset` or `text`.
+    /// Id of the asset to play. A clip has exactly one of `asset`, `text` and `shape`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
-    /// Text to draw. A clip has either `asset` or `text`.
+    /// Text to draw. A clip has exactly one of `asset`, `text` and `shape`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
+    /// A solid shape to draw. A clip has exactly one of `asset`, `text` and `shape`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Shape>,
     /// Where the clip begins on the timeline, in seconds.
     pub start: f64,
     /// Offset into the asset where playback begins, in seconds.
@@ -451,6 +454,30 @@ fn white() -> Color {
 
 fn is_white(color: &Color) -> bool {
     *color == white()
+}
+
+/// A solid rectangle or ellipse, centered on the clip's `position`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Shape {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub kind: ShapeKind,
+    /// Width and height as fractions of the canvas width and height:
+    /// `[1, 0.2]` is a band across the whole picture.
+    pub size: [f64; 2],
+    #[serde(default = "white", skip_serializing_if = "is_white")]
+    pub color: Color,
+    /// Corner rounding of a rectangle, as a fraction of the canvas height.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radius: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeKind {
+    #[default]
+    Rect,
+    Ellipse,
 }
 
 /// How lines of text line up with each other.

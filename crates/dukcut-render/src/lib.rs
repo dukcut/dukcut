@@ -2,6 +2,8 @@
 //! GPU ([`Compositor`]) or on the CPU ([`cpu`]).
 
 pub mod cpu;
+pub mod shape;
+pub mod text;
 
 use anyhow::{Context, Result};
 
@@ -11,6 +13,8 @@ pub struct Yuv420<'a> {
     pub height: u32,
     pub planes: [&'a [u8]; 3],
     pub strides: [u32; 3],
+    /// Per-pixel opacity at full resolution, with its stride. Opaque when `None`.
+    pub alpha: Option<(&'a [u8], u32)>,
 }
 
 /// Where a layer lands on the canvas, in canvas fractions.
@@ -387,6 +391,7 @@ mod tests {
             height: 18,
             planes: [&luma, &chroma, &chroma],
             strides: [32, 16, 16],
+            alpha: None,
         };
         let mut out = vec![0u8; (w * h * 4) as usize];
         compositor

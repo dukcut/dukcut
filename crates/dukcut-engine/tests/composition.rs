@@ -1,0 +1,332 @@
+//! End-to-end checks of what clips can look and sound like: fades,
+//! animation, still images with transparency, and text.
+
+mod common;
+
+use std::path::Path;
+
+use common::{RATE, make_clip, make_source, options, workspace};
+use dukcut_core::{FrameRate, Time};
+use dukcut_engine::check::{CheckOptions, check};
+use dukcut_engine::{RenderOptions, stills};
+use dukcut_media::{AudioReader, VideoReader};
+
+const FPS: FrameRate = FrameRate { num: 30, den: 1 };
+
+fn project(dir: &Path, assets: &str, tracks: &str) -> dukcut_core::Timeline {
+    let json = format!(
+        r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": "#000000"}},
+            "assets": {{{assets}}}, "tracks": [{tracks}]}}"##
+    );
+    std::fs::write(dir.join("project.json"), json).unwrap();
+    dukcut_engine::load(&dir.join("project.json")).unwrap()
+}
+
+/// Luma of the rendered file at a pixel of one output frame.
+fn luma(reader: &mut VideoReader, frame: i64, x: usize, y: usize) -> i32 {
+    let picture = reader.frame_at(FPS.frame_time(frame)).unwrap();
+    picture.data(0)[y * picture.stride(0) + x] as i32
+}
+
+fn loudness(path: &Path, from: f64, seconds: f64) -> f32 {
+    let mut reader = AudioReader::open(path, RATE, Time::from_secs_f64(from)).unwrap();
+    let mut samples = vec![0f32; (seconds * RATE as f64) as usize * 2];
+    reader.read(&mut samples).unwrap();
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+#[test]
+fn fades_and_animation_shape_picture_and_sound() {
+    let dir = workspace("fades");
+    // A flat bright picture (luma 216 = 200 above black) with a steady tone.
+    make_clip(&dir.join("a.mp4"), 30, 120, &options(), |_| 216, |_| 0.5);
+    let timeline = project(
+        &dir,
+        r#""a": {"path": "a.mp4"}"#,
+        r#"{"id": "v1", "kind": "video", "clips": [
+               {"id": "faded", "asset": "a", "start": 0, "duration": 2, "fade_in": 1, "fade_out": 0.5},
+               {"id": "moving", "asset": "a", "start": 2, "duration": 2, "scale": 0.25, "mute": true,
+                "position": [{"t": 0, "v": [-0.5, 0], "ease": "hold"}, {"t": 1, "v": [0.5, 0]}, {"t": 1.5, "v": [0.5, 0.5]}],
+                "opacity": [{"t": 0, "v": 1}, {"t": 2, "v": 0.5}]}]}"#,
+    );
+    let output = dir.join("out.mp4");
+    let stats = dukcut_engine::render(
+        &timeline,
+        &output,
+        &RenderOptions {
+            encode: options(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Nothing is steady here except the middle of the faded clip, a single
+    // group of pictures cut at both ends: no frame can be copied.
+    assert_eq!(stats.copied, 0);
+
+    let mut reader = VideoReader::open(&output).unwrap();
+    let near = |found: i32, expected: f64| (found as f64 - expected).abs() <= 3.0;
+    // Over black (16), a picture 200 above it at opacity k shows 16 + 200k.
+    let fade_in = |frame: i64| 16.0 + 200.0 * (frame as f64 + 0.5) / 30.0;
+    for frame in [0, 7, 15, 29] {
+        let found = luma(&mut reader, frame, 160, 90);
+        assert!(
+            near(found, fade_in(frame)),
+            "fade in, frame {frame}: {found} vs {}",
+            fade_in(frame)
+        );
+    }
+    assert!(
+        near(luma(&mut reader, 40, 160, 90), 216.0),
+        "fully visible between the fades"
+    );
+    assert!(
+        near(luma(&mut reader, 52, 160, 90), 16.0 + 200.0 * 7.5 / 15.0),
+        "halfway through the fade out"
+    );
+
+    // The small moving picture: 80×45, centered at x=80 then jumping to x=240
+    // when the held key ends, then sliding down.
+    assert!(
+        near(luma(&mut reader, 60, 80, 90), 216.0) && near(luma(&mut reader, 60, 240, 90), 16.0),
+        "starts on the left"
+    );
+    assert!(
+        near(
+            luma(&mut reader, 89, 80, 90),
+            16.0 + 200.0 * (1.0 - 0.5 * 29.0 / 60.0)
+        ),
+        "held in place while its opacity drops"
+    );
+    assert!(
+        near(luma(&mut reader, 90, 240, 90), 16.0 + 200.0 * 0.75)
+            && near(luma(&mut reader, 90, 80, 90), 16.0),
+        "jumps to the right"
+    );
+    assert!(
+        near(
+            luma(&mut reader, 119, 240, 135),
+            16.0 + 200.0 * (1.0 - 0.5 * 59.0 / 60.0)
+        ),
+        "ends lower down"
+    );
+    assert!(
+        near(luma(&mut reader, 119, 240, 60), 16.0),
+        "having left where it was"
+    );
+
+    // Sound follows the fades: silent start, full level in the middle.
+    let full = loudness(&output, 1.1, 0.3);
+    assert!((full - 0.35).abs() < 0.03, "full level {full}");
+    let early = loudness(&output, 0.2, 0.2);
+    assert!(
+        (early / full - 0.3).abs() < 0.08,
+        "0.3 s into a 1 s fade in: {}",
+        early / full
+    );
+    assert!(
+        loudness(&output, 2.2, 0.5) < 0.01,
+        "the muted clip is silent"
+    );
+}
+
+#[test]
+fn a_steady_clip_is_still_copied_outside_its_fades() {
+    let dir = workspace("fade_copy");
+    // Keyframes every 10 frames give whole groups between the fades.
+    let source = dukcut_engine::EncodeOptions {
+        keyframe_interval: Some(10),
+        ..options()
+    };
+    make_clip(
+        &dir.join("a.mp4"),
+        30,
+        90,
+        &source,
+        |n| (40 + n) as u8,
+        |_| 0.5,
+    );
+    let timeline = project(
+        &dir,
+        r#""a": {"path": "a.mp4"}"#,
+        r#"{"id": "v1", "kind": "video", "clips": [{"id": "c", "asset": "a", "start": 0, "duration": 3, "fade_in": 0.5, "fade_out": 0.5}]}"#,
+    );
+    let output = dir.join("out.mp4");
+    let stats = dukcut_engine::render(
+        &timeline,
+        &output,
+        &RenderOptions {
+            encode: options(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        stats.copied, 50,
+        "frames 20 to 70: the groups that avoid both fades"
+    );
+    let mut reader = VideoReader::open(&output).unwrap();
+    assert!(
+        (luma(&mut reader, 45, 160, 90) - 85).abs() <= 1,
+        "a copied frame"
+    );
+    assert!(
+        luma(&mut reader, 2, 160, 90) < 25,
+        "the fade in is still rendered"
+    );
+}
+
+#[test]
+fn stills_keep_their_transparency() {
+    let dir = workspace("stills_alpha");
+    make_source(&dir.join("a.mp4"), 30, 30, 40, 0);
+    // A 64×64 picture: opaque white left half, fully transparent right half.
+    let file = std::fs::File::create(dir.join("logo.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, 64, 64);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let pixels: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| {
+            if i % 64 < 32 {
+                [255, 255, 255, 255]
+            } else {
+                [255, 0, 0, 0]
+            }
+        })
+        .collect();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+
+    let timeline = project(
+        &dir,
+        r#""a": {"path": "a.mp4"}, "logo": {"path": "logo.png"}"#,
+        r#"{"id": "v1", "kind": "video", "clips": [{"id": "base", "asset": "a", "start": 0, "duration": 1, "mute": true}]},
+           {"id": "v2", "kind": "video", "clips": [{"id": "logo", "asset": "logo", "start": 0, "duration": 1, "in": 0.5}]}"#,
+    );
+    // The clip outlasts the image's nominal duration: stills have none.
+    let logo = timeline.tracks[1].clips[0].media().unwrap();
+    assert!(logo.still && logo.picture == Some((64, 64)));
+
+    // Contain-fit makes the square 180 px tall, spanning x 70..250.
+    let picture = stills::frame(&timeline, 20, None).unwrap();
+    assert!(
+        picture.pixel(110, 90).iter().all(|&c| c > 245),
+        "opaque half is white: {:?}",
+        picture.pixel(110, 90)
+    );
+    let through = picture.pixel(210, 90);
+    assert!(
+        through.iter().all(|&c| (c as i32 - 28).abs() <= 4),
+        "transparent half shows the clip below: {through:?}"
+    );
+    assert_eq!(
+        picture.pixel(20, 90),
+        through,
+        "as does the area outside the image"
+    );
+}
+
+#[test]
+fn text_is_drawn_and_checked_against_the_edges() {
+    if !dukcut_render::text::has_system_font() {
+        eprintln!("skipped: no system font installed");
+        return;
+    }
+    let dir = workspace("text");
+    let timeline = |position: &str| {
+        project(
+            &dir,
+            "",
+            &format!(
+                r##"{{"id": "v1", "kind": "video", "clips": [
+                       {{"id": "title", "text": {{"content": "HELLO", "size": 0.3, "background": "#ff0000", "background_opacity": 1}},
+                        "start": 0, "duration": 1, "position": {position}, "fade_in": 0.5}}]}}"##
+            ),
+        )
+    };
+    let centered = timeline("[0, 0]");
+    let picture = stills::frame(&centered, 20, None).unwrap();
+    let count = |wanted: fn([u8; 3]) -> bool| {
+        (0..180)
+            .flat_map(|y| (0..320).map(move |x| (x, y)))
+            .filter(|&(x, y)| wanted(picture.pixel(x, y)))
+            .count()
+    };
+    let white = count(|[r, g, b]| r > 200 && g > 200 && b > 200);
+    let red = count(|[r, g, b]| r > 200 && g < 60 && b < 60);
+    assert!(white > 800, "letters are drawn in white: {white} pixels");
+    assert!(red > white, "on their red box: {red} pixels");
+    assert_eq!(
+        picture.pixel(5, 5),
+        [0, 0, 0],
+        "and nothing else is touched"
+    );
+    // Half way through the fade the box is half as bright.
+    let fading = stills::frame(&centered, 7, None).unwrap();
+    let [r, _, _] = fading.pixel(160, 50);
+    assert!((100..160).contains(&r), "box at half opacity: red {r}");
+
+    let quick = CheckOptions {
+        pictures: false,
+        audio: false,
+        frames: None,
+    };
+    assert_eq!(check(&centered, &quick).unwrap(), []);
+    let codes = |position: &str| {
+        check(&timeline(position), &quick)
+            .unwrap()
+            .iter()
+            .map(|finding| finding.code)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(codes("[0.9, 0]"), ["text_clipped"]);
+    // Sliding the text down, it is first fine, then too close to the edge, then cut off.
+    let mut seen: Vec<Vec<&str>> = (0..100)
+        .map(|step| codes(&format!("[0, {}]", step as f64 / 100.0)))
+        .collect();
+    seen.dedup();
+    assert_eq!(seen, [vec![], vec!["text_near_edge"], vec!["text_clipped"]]);
+    // An animated position is judged at its worst keyframe.
+    assert_eq!(
+        codes(r#"[{"t": 0, "v": [0, 0]}, {"t": 1, "v": [0, 0.99]}]"#),
+        ["text_clipped"]
+    );
+}
+
+#[test]
+fn shapes_are_drawn_where_they_are_placed() {
+    let dir = workspace("shapes");
+    let timeline = project(
+        &dir,
+        "",
+        r##"{"id": "back", "kind": "video", "clips": [
+               {"id": "band", "shape": {"size": [1, 0.5], "color": "#ffffff"}, "start": 0, "duration": 1, "position": [0, 0.5]}]},
+           {"id": "front", "kind": "video", "clips": [
+               {"id": "disc", "shape": {"kind": "ellipse", "size": [0.25, 0.4444], "color": "#000000"}, "start": 0, "duration": 1,
+                "position": [0, 0.5], "opacity": 0.5}]}"##,
+    );
+    let picture = stills::frame(&timeline, 0, None).unwrap();
+    let red = |x: u32, y: u32| picture.pixel(x, y)[0] as i32;
+    // Top half: background. Bottom half: the white band, with a half-opaque
+    // black disc 80 pixels across in its middle.
+    assert!(red(160, 40) < 8, "{}", red(160, 40));
+    assert!(red(20, 135) > 247, "{}", red(20, 135));
+    assert!((red(160, 135) - 128).abs() < 8, "{}", red(160, 135));
+    assert!((red(190, 135) - 128).abs() < 8, "{}", red(190, 135));
+    assert!(red(210, 135) > 247, "{}", red(210, 135));
+    // The disc is round: its corner of the bounding box stays white.
+    assert!(red(125, 100) > 247, "{}", red(125, 100));
+
+    let problems = {
+        let json = r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30}, "assets": {},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "flat", "shape": {"size": [0, 1]}, "start": 0, "duration": 1},
+                {"id": "both", "shape": {"size": [1, 1]}, "text": {"content": "x"}, "start": 1, "duration": 1}]}]}"#;
+        std::fs::write(dir.join("bad.json"), json).unwrap();
+        dukcut_engine::load(&dir.join("bad.json")).unwrap_err()
+    };
+    let codes: Vec<&str> = problems.iter().map(|issue| issue.code).collect();
+    assert_eq!(codes, ["invalid_value", "invalid_clip"]);
+}

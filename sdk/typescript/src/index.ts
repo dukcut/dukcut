@@ -1,0 +1,257 @@
+// Builds dukcut projects in code and runs the `dukcut` command on them.
+//
+// The builder does the arithmetic a template cannot: laying clips end to
+// end, looping over data. Everything else is the command itself, asked for
+// JSON, so this file stays a thin layer over it.
+
+import { execFile } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+
+import type { Clip, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackKind } from "./types.ts";
+
+export type * from "./types.ts";
+
+/** When a clip plays. Without `start` it follows the last clip on its track. */
+export interface Timing {
+  start?: number;
+  duration: number;
+}
+
+export class TrackBuilder {
+  /** Where the next clip goes when a gap was asked for. */
+  private cursor: number | undefined;
+
+  constructor(
+    private readonly track: Track,
+    /** Makes up an id no clip of the project has yet. */
+    private readonly freshId: () => string,
+  ) {}
+
+  /** Where the last clip on the track ends, in seconds. */
+  get end(): number {
+    return this.track.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0);
+  }
+
+  /** Adds a clip as written, except that `start` defaults to the end of the track and `id` to `c1`, `c2`, …. */
+  clip(clip: Omit<Clip, "start"> & { start?: number }): this {
+    // Sums of decimal durations drift (0.1 + 0.2); the format keeps microseconds.
+    const start = Math.round((clip.start ?? this.cursor ?? this.end) * 1e6) / 1e6;
+    this.cursor = undefined;
+    this.track.clips.push({ ...clip, id: clip.id ?? this.freshId(), start });
+    return this;
+  }
+
+  /** Plays part of an asset. */
+  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "fit" | "gain_db" | "mute">): this {
+    return this.clip({ asset, ...options });
+  }
+
+  text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
+    const { id, start, duration, scale, position, opacity, fade_in, fade_out, ...style } = options;
+    return this.clip(defined({ id, start, duration, scale, position, opacity, fade_in, fade_out, text: { content, ...style } }));
+  }
+
+  shape(shape: Shape, options: Timing & Placement): this {
+    return this.clip({ shape, ...options });
+  }
+
+  /** Leaves `seconds` empty before the next clip added without a `start`. */
+  gap(seconds: number): this {
+    this.cursor = (this.cursor ?? this.end) + seconds;
+    return this;
+  }
+}
+
+/** Drops keys whose value is `undefined`, which JSON would otherwise carry as noise. */
+function defined<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
+}
+
+export class ProjectBuilder {
+  readonly project: Project;
+
+  constructor(output: Output) {
+    this.project = { version: 1, output, assets: {}, tracks: [] };
+  }
+
+  /** Registers a media file. `path` is relative to where the project is saved. */
+  asset(id: string, path: string): this {
+    this.project.assets[id] = { path };
+    return this;
+  }
+
+  /** Adds a track above the existing ones, or returns the one with this id. */
+  track(id: string, kind: TrackKind = "video"): TrackBuilder {
+    let track = this.project.tracks.find((existing) => existing.id === id);
+    if (!track) {
+      track = { id, kind, clips: [] };
+      this.project.tracks.push(track);
+    }
+    return new TrackBuilder(track, () => {
+      const taken = new Set(this.project.tracks.flatMap((each) => each.clips.map((clip) => clip.id)));
+      for (let n = taken.size + 1; ; n++) {
+        if (!taken.has(`c${n}`)) return `c${n}`;
+      }
+    });
+  }
+
+  toJSON(): Project {
+    return this.project;
+  }
+
+  /** Writes the project file. */
+  async save(path: string): Promise<string> {
+    await writeFile(path, JSON.stringify(this.project, null, 2) + "\n");
+    return path;
+  }
+}
+
+/** Starts a project. */
+export function project(output: Output): ProjectBuilder {
+  return new ProjectBuilder(output);
+}
+
+/** The command refused the project or the edit, or could not run. */
+export class DukcutError extends Error {
+  constructor(
+    message: string,
+    /** What is wrong, when the input is at fault. */
+    readonly issues: Issue[] = [],
+  ) {
+    super(message);
+    this.name = "DukcutError";
+  }
+}
+
+export interface RenderOptions {
+  /** `[start, end]` in seconds. */
+  range?: [number, number];
+  preset?: string;
+  crf?: number;
+  keyint?: number;
+  reencode?: boolean;
+  noCache?: boolean;
+  workers?: number;
+}
+
+export interface RenderResult {
+  output: string;
+  duration: number;
+  frames: number;
+  encoded_frames: number;
+  copied_frames: number;
+  cached_frames: number;
+  elapsed: number;
+}
+
+export interface EditResult {
+  saved: boolean;
+  /** One line per change. */
+  changes: string[];
+  preview: string | null;
+  summary: Summary;
+}
+
+export interface Finding {
+  code: string;
+  start: number;
+  end: number;
+  message: string;
+  hint: string;
+}
+
+type Answer = Record<string, any>;
+
+/** Runs the `dukcut` command. */
+export class Dukcut {
+  /** `bin` defaults to `$DUKCUT_BIN`, then to `dukcut` on the PATH. */
+  constructor(private readonly bin: string = process.env.DUKCUT_BIN ?? "dukcut") {}
+
+  /** Runs any subcommand with `--json` and returns its answer. */
+  run(args: (string | number)[]): Promise<Answer> {
+    return new Promise((resolve, reject) => {
+      const all = ["--json", ...args.map(String)];
+      execFile(this.bin, all, { maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
+        let answer: Answer | undefined;
+        try {
+          answer = JSON.parse(stdout);
+        } catch {
+          // Reported below.
+        }
+        // Not every answer is an object with `ok`: `probe` answers with the bare facts.
+        if (!error && answer !== undefined && answer.ok !== false) {
+          return resolve(answer);
+        }
+        const issues: Issue[] = answer?.issues ?? [];
+        const said = issues.map((issue) => issue.message).join("; ");
+        reject(new DukcutError(said || answer?.error || stderr.trim() || error?.message || "dukcut gave no answer", issues));
+      });
+    });
+  }
+
+  probe(file: string): Promise<Answer> {
+    return this.run(["probe", file]);
+  }
+
+  /** Silences and shot changes in a media file. */
+  analyze(file: string): Promise<Answer> {
+    return this.run(["analyze", file]);
+  }
+
+  async validate(project: string): Promise<Summary> {
+    return (await this.run(["validate", project])).summary;
+  }
+
+  /** The timeline as compact text, for reading rather than parsing. */
+  async describe(project: string, options: { at?: number; clip?: string } = {}): Promise<string> {
+    const extra = options.clip !== undefined ? ["--clip", options.clip] : options.at !== undefined ? ["--at", options.at] : [];
+    return (await this.run(["describe", project, ...extra])).text;
+  }
+
+  /** Applies all the operations, or none. */
+  edit(project: string, ops: Op | Op[], options: { dryRun?: boolean; preview?: string } = {}): Promise<EditResult> {
+    const flags = [...(options.dryRun ? ["--dry-run"] : []), ...(options.preview ? ["--preview", options.preview] : [])];
+    return this.run(["edit", project, JSON.stringify(ops), ...flags]) as Promise<EditResult>;
+  }
+
+  undo(project: string): Promise<Answer> {
+    return this.run(["undo", project]);
+  }
+
+  redo(project: string): Promise<Answer> {
+    return this.run(["redo", project]);
+  }
+
+  /** Renders the frame at `at` seconds to a PNG file. */
+  frame(project: string, at: number, output: string, options: { width?: number } = {}): Promise<Answer> {
+    return this.run(["frame", project, "--at", at, "-o", output, ...(options.width ? ["--width", options.width] : [])]);
+  }
+
+  /** Renders a contact sheet: many labelled frames in one PNG file. */
+  sheet(project: string, output: string, options: { count?: number; cuts?: boolean; range?: [number, number] } = {}): Promise<Answer> {
+    const flags = [
+      ...(options.count ? ["--count", options.count] : []),
+      ...(options.cuts ? ["--cuts"] : []),
+      ...(options.range ? ["--range", options.range.join(":")] : []),
+    ];
+    return this.run(["sheet", project, "-o", output, ...flags]);
+  }
+
+  /** Looks for likely mistakes: gaps, black pictures, clipping, text off the edge. */
+  async check(project: string): Promise<Finding[]> {
+    return (await this.run(["check", project])).findings;
+  }
+
+  render(project: string, output: string, options: RenderOptions = {}): Promise<RenderResult> {
+    const flags = [
+      ...(options.range ? ["--range", options.range.join(":")] : []),
+      ...(options.preset ? ["--preset", options.preset] : []),
+      ...(options.crf !== undefined ? ["--crf", options.crf] : []),
+      ...(options.keyint ? ["--keyint", options.keyint] : []),
+      ...(options.reencode ? ["--reencode"] : []),
+      ...(options.noCache ? ["--no-cache"] : []),
+      ...(options.workers ? ["--workers", options.workers] : []),
+    ];
+    return this.run(["render", project, "-o", output, ...flags]) as Promise<RenderResult>;
+  }
+}

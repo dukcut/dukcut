@@ -11,7 +11,7 @@ pub use copy::{CopySource, PacketInfo, ParameterSets};
 pub use ffmpeg_next::Packet;
 pub use ffmpeg_next::frame::Video as VideoFrame;
 pub use probe::probe;
-pub use video::VideoReader;
+pub use video::{VideoReader, alpha_plane};
 pub use writer::{EncodeOptions, Writer};
 
 use dukcut_core::Time;

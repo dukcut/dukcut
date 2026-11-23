@@ -1,0 +1,87 @@
+// Needs the dukcut binary: `cargo build --release`, or point DUKCUT_BIN at one.
+
+// @ts-ignore: provided by bun, which runs these tests.
+import { beforeAll, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Dukcut, DukcutError, project } from "../src/index.ts";
+
+const bin = process.env.DUKCUT_BIN ?? join(import.meta.dirname, "../../../target/release/dukcut");
+const dukcut = new Dukcut(bin);
+let dir: string;
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), "dukcut-sdk-"));
+});
+
+/** Three colored cards, one second each, with a caption over all of them. */
+function cards() {
+  const build = project({ width: 320, height: 180, fps: 30 });
+  const back = build.track("back");
+  for (const color of ["#ff0000", "#00ff00", "#0000ff"]) {
+    back.shape({ size: [1, 1], color }, { id: `card-${color.slice(1)}`, duration: 1 });
+  }
+  build.track("front").shape({ kind: "ellipse", size: [0.2, 0.3556], color: "#ffffff" }, { id: "dot", start: 0, duration: back.end, fade_in: 0.2 });
+  return build;
+}
+
+test("the builder lays clips end to end", () => {
+  const build = cards();
+  const [back, front] = build.project.tracks;
+  expect(back!.clips.map((clip) => clip.start)).toEqual([0, 1, 2]);
+  expect(front!.clips[0]).toEqual({ shape: { kind: "ellipse", size: [0.2, 0.3556], color: "#ffffff" }, id: "dot", start: 0, duration: 3, fade_in: 0.2 });
+
+  const track = project({ width: 320, height: 180, fps: 30 }).track("t");
+  track.text("one", { duration: 0.1, size: 0.1 }).gap(0.2).text("two", { duration: 0.5, color: "#ff0000" });
+  expect(track.end).toBe(0.8);
+  build.track("back").shape({ size: [1, 1] }, { duration: 1 });
+  const made = build.project.tracks.flatMap((each) => each.clips.map((clip) => clip.id));
+  expect(made).toEqual(["card-ff0000", "card-00ff00", "card-0000ff", "c5", "dot"]);
+  // Asking for the same track twice reaches the same one.
+  expect(build.track("back").end).toBe(4);
+});
+
+test("a built project validates, renders and can be edited", async () => {
+  const path = await cards().save(join(dir, "cards.json"));
+  const summary = await dukcut.validate(path);
+  expect(summary).toMatchObject({ tracks: 2, clips: 4, frames: 90, width: 320 });
+  expect(await dukcut.describe(path)).toContain("card-00ff00  1.000-2.000  rect 1x1 #00ff00");
+
+  const frame = await dukcut.frame(path, 1.5, join(dir, "frame.png"));
+  expect(frame.frame).toBe(45);
+  expect(existsSync(join(dir, "frame.png"))).toBe(true);
+
+  const first = await dukcut.render(path, join(dir, "cards.mp4"));
+  expect(first.frames).toBe(90);
+  const probe = await dukcut.probe(join(dir, "cards.mp4"));
+  expect(probe.video).toMatchObject({ codec: "h264", width: 320, height: 180 });
+  // Rendering again takes every piece from the cache.
+  const second = await dukcut.render(path, join(dir, "again.mp4"));
+  expect(second.cached_frames).toBe(90);
+
+  const edit = await dukcut.edit(path, [
+    { op: "remove_clip", clip: "card-00ff00", ripple: true },
+    { op: "trim", clip: "dot", tail: 1 },
+  ]);
+  expect(edit.saved).toBe(true);
+  expect(edit.summary.frames).toBe(60);
+  await dukcut.undo(path);
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual(JSON.parse(JSON.stringify(cards())));
+  expect(await dukcut.check(path)).toEqual([]);
+});
+
+test("problems come back as issues", async () => {
+  const build = cards();
+  build.track("back").clip({ asset: "missing", start: 0.5, duration: 1 });
+  const path = await build.save(join(dir, "broken.json"));
+  const error = await dukcut.validate(path).catch((caught) => caught);
+  expect(error).toBeInstanceOf(DukcutError);
+  expect(error.issues.length).toBeGreaterThan(0);
+  expect(error.issues[0].path).toStartWith("/tracks/0/clips/3");
+
+  const refused = await dukcut.edit(await cards().save(join(dir, "ok.json")), { op: "trim", clip: "nobody", tail: 1 }).catch((caught) => caught);
+  expect(refused.issues[0].code).toBe("edit_failed");
+});

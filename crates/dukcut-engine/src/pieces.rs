@@ -1,0 +1,264 @@
+//! Splits a render into pieces that can be encoded independently, in
+//! parallel, and reused from a cache when nothing in them changed.
+//!
+//! A piece is a short run of frames during which the same clips are on
+//! screen. Its cache key describes what those frames show, not where they
+//! sit on the timeline, so pieces after an edit that only shifts things
+//! (a ripple trim, a cut) are found in the cache unchanged.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result};
+use dukcut_core::{Clip, Source, Timeline};
+
+use crate::plan::CopySegment;
+
+/// Bump when encoded pieces from older versions must not be reused.
+const FORMAT: u32 = 1;
+/// Longest piece, in seconds. Shorter pieces mean finer reuse and more
+/// parallelism, at the cost of a keyframe at the start of each.
+const PIECE_SECONDS: f64 = 2.0;
+
+pub(crate) enum Piece<'a> {
+    /// Packets taken from a source file.
+    Copy(&'a CopySegment),
+    /// Frames to composite and encode, or fetch from the cache.
+    Encode { frames: Range<i64>, key: String },
+}
+
+/// Divides `frames` into pieces around the stretches in `copies`.
+/// `settings` describes everything outside the timeline that shapes the
+/// encoded bytes (codec options and the like).
+pub(crate) fn split<'a>(
+    timeline: &Timeline,
+    frames: &Range<i64>,
+    copies: &'a [CopySegment],
+    settings: &str,
+) -> Result<Vec<Piece<'a>>> {
+    let length = ((timeline.fps.as_f64() * PIECE_SECONDS).round() as i64).max(1);
+    // Wherever a picture starts or ends, what is on screen changes.
+    let mut edges: Vec<i64> = timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| clip.shows_picture())
+        .flat_map(|clip| [clip.start_frame, clip.end_frame])
+        .chain([0, timeline.frames])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    // Boundaries are counted from each edge, never from the start of the
+    // timeline, so they move along with the clips when an edit shifts them.
+    let boundaries: Vec<i64> = edges
+        .windows(2)
+        .flat_map(|pair| (pair[0]..pair[1]).step_by(length as usize))
+        .chain([timeline.frames])
+        .collect();
+
+    let common = format!(
+        "{FORMAT} {settings} {}x{} {:?} {:?}",
+        timeline.width, timeline.height, timeline.fps, timeline.background
+    );
+    let mut pieces = Vec::new();
+    let mut copies = copies.iter().peekable();
+    let mut at = frames.start;
+    while at < frames.end {
+        if let Some(copy) = copies.next_if(|copy| copy.frames.start == at) {
+            at = copy.frames.end;
+            pieces.push(Piece::Copy(copy));
+            continue;
+        }
+        let next_boundary = boundaries[boundaries.partition_point(|boundary| *boundary <= at)];
+        let next_copy = copies.peek().map_or(frames.end, |copy| copy.frames.start);
+        let end = next_boundary.min(next_copy).min(frames.end);
+        let key = hash(&format!(
+            "{common} {} {}",
+            end - at,
+            on_screen(timeline, at)?
+        ));
+        pieces.push(Piece::Encode {
+            frames: at..end,
+            key,
+        });
+        at = end;
+    }
+    Ok(pieces)
+}
+
+/// Everything that determines the pictures of a piece starting at `frame`.
+fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
+    let mut out = String::new();
+    for track in &timeline.tracks {
+        let Some((_, clip)) = track
+            .clip_at(frame)
+            .filter(|(_, clip)| clip.shows_picture())
+        else {
+            continue;
+        };
+        let what = match &clip.source {
+            Source::Media(media) => {
+                format!(
+                    "{} {:?} {} {:?}",
+                    identity(&media.path)?,
+                    media.picture,
+                    media.still,
+                    clip.source_time(frame, timeline.fps)
+                )
+            }
+            Source::Text { text, font } => {
+                format!("{text:?} {:?}", font.as_deref().map(identity).transpose()?)
+            }
+            Source::Shape(shape) => format!("{shape:?}"),
+        };
+        // Only a clip that fades or moves looks different depending on how
+        // far into it the piece starts.
+        let progress = match looks_steady(clip) {
+            true => String::new(),
+            false => format!(
+                "{} of {}",
+                frame - clip.start_frame,
+                clip.end_frame - clip.start_frame
+            ),
+        };
+        let look = (
+            clip.fit,
+            &clip.scale,
+            &clip.position,
+            &clip.opacity,
+            clip.fade_in,
+            clip.fade_out,
+        );
+        out.push_str(&format!("[{what} {look:?} {progress}]"));
+    }
+    Ok(out)
+}
+
+fn looks_steady(clip: &Clip) -> bool {
+    clip.fade_in == 0
+        && clip.fade_out == 0
+        && clip.scale.fixed().is_some()
+        && clip.position.fixed().is_some()
+        && clip.opacity.fixed().is_some()
+}
+
+/// A file's path, size and modification time: enough to notice it changed.
+fn identity(path: &Path) -> Result<String> {
+    let metadata =
+        std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    Ok(format!("{} {} {modified}", path.display(), metadata.len()))
+}
+
+/// A 128-bit digest as 32 hex digits.
+fn hash(text: &str) -> String {
+    let digest = |salt: u8| {
+        let mut hasher = DefaultHasher::new();
+        (salt, text).hash(&mut hasher);
+        hasher.finish()
+    };
+    format!("{:016x}{:016x}", digest(0), digest(1))
+}
+
+/// Encoded pieces on disk, by key.
+pub(crate) struct Cache {
+    directory: PathBuf,
+    /// Deleted with everything in it once the render is over.
+    temporary: bool,
+}
+
+impl Cache {
+    /// A cache that persists in `directory`.
+    pub fn persistent(directory: &Path) -> Result<Self> {
+        std::fs::create_dir_all(directory)
+            .with_context(|| format!("cannot create {}", directory.display()))?;
+        Ok(Cache {
+            directory: directory.to_path_buf(),
+            temporary: false,
+        })
+    }
+
+    /// A scratch area next to `output` that lasts for one render.
+    pub fn temporary(output: &Path) -> Result<Self> {
+        let name = format!(
+            ".{}.{}.parts",
+            output.file_name().unwrap_or_default().to_string_lossy(),
+            std::process::id()
+        );
+        let directory = output.parent().unwrap_or(Path::new("")).join(name);
+        std::fs::create_dir_all(&directory)
+            .with_context(|| format!("cannot create {}", directory.display()))?;
+        Ok(Cache {
+            directory,
+            temporary: true,
+        })
+    }
+
+    pub fn path(&self, key: &str) -> PathBuf {
+        self.directory.join(format!("{key}.mp4"))
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.path(key).is_file()
+    }
+
+    /// Where to write a piece before it is complete. Only finished pieces
+    /// ever carry their final name.
+    pub fn draft(&self, key: &str) -> PathBuf {
+        self.directory
+            .join(format!("{key}.{}.part.mp4", std::process::id()))
+    }
+
+    pub fn publish(&self, key: &str) -> Result<()> {
+        std::fs::rename(self.draft(key), self.path(key)).context("cannot store an encoded piece")
+    }
+
+    /// Marks pieces as just used, then deletes the least recently used ones
+    /// until the cache fits in `limit` bytes.
+    pub fn prune(&self, used: &[&str], limit: u64) {
+        if self.temporary {
+            return;
+        }
+        let now = SystemTime::now();
+        for key in used {
+            if let Ok(file) = std::fs::File::options().write(true).open(self.path(key)) {
+                let _ = file.set_modified(now);
+            }
+        }
+        let Ok(entries) = std::fs::read_dir(&self.directory) else {
+            return;
+        };
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                Some((metadata.modified().ok()?, metadata.len(), entry.path()))
+            })
+            .collect();
+        files.sort();
+        let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+        for (_, size, path) in files {
+            if total <= limit {
+                break;
+            }
+            if std::fs::remove_file(path).is_ok() {
+                total -= size;
+            }
+        }
+    }
+}
+
+impl Drop for Cache {
+    fn drop(&mut self) {
+        if self.temporary {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+}

@@ -65,8 +65,12 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
         "no video or audio stream"
     );
     let duration = Time::from_timebase(input.duration().max(0), 1, ffmpeg::ffi::AV_TIME_BASE);
+    // Image files are read through FFmpeg's single-picture demuxers.
+    let format = input.format().name().to_string();
+    let still = audio.is_none() && (format == "image2" || format.ends_with("_pipe"));
     Ok(MediaInfo {
         duration,
+        still,
         video,
         audio,
     })

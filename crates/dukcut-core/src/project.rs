@@ -5,15 +5,18 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::FrameRate;
 
 pub const VERSION: u32 = 1;
 
-#[derive(Clone, Debug, Deserialize)]
+/// A dukcut project: a timeline of clips rendered to one video file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
+    /// Format version. Always 1.
     pub version: u32,
     pub output: Output,
     /// Media files by id. Paths are relative to the project file.
@@ -24,17 +27,48 @@ pub struct Project {
     pub tracks: Vec<Track>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+impl Project {
+    pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    /// The canonical text of the project file.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("projects always serialize") + "\n"
+    }
+
+    pub fn clips(&self) -> impl Iterator<Item = (&Track, &Clip)> {
+        self.tracks
+            .iter()
+            .flat_map(|track| track.clips.iter().map(move |clip| (track, clip)))
+    }
+
+    pub fn clip_mut(&mut self, id: &str) -> Option<&mut Clip> {
+        self.tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.clips)
+            .find(|clip| clip.id == id)
+    }
+}
+
+/// The rendered video's format.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Output {
+    /// Even number of pixels.
     pub width: u32,
+    /// Even number of pixels.
     pub height: u32,
     /// A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`).
     pub fps: FrameRate,
-    #[serde(default = "default_sample_rate")]
+    /// Audio sample rate in Hz.
+    #[serde(
+        default = "default_sample_rate",
+        skip_serializing_if = "is_default_sample_rate"
+    )]
     pub sample_rate: u32,
     /// `"#rrggbb"`, shown wherever no clip covers the canvas.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub background: Color,
 }
 
@@ -42,8 +76,17 @@ fn default_sample_rate() -> u32 {
     48_000
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
+fn is_default_sample_rate(rate: &u32) -> bool {
+    *rate == default_sample_rate()
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// An opaque color written as `"#rrggbb"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Color(pub [u8; 3]);
 
 impl TryFrom<String> for Color {
@@ -61,22 +104,42 @@ impl TryFrom<String> for Color {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+impl From<Color> for String {
+    fn from(Color([r, g, b]): Color) -> String {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+}
+
+impl JsonSchema for Color {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Color".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "An opaque color written as \"#rrggbb\"."})
+    }
+}
+
+/// A media file the project uses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Asset {
+    /// Relative to the project file.
     pub path: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// A lane of clips that never overlap each other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Track {
+    /// Unique among tracks.
     pub id: String,
     pub kind: TrackKind,
     #[serde(default)]
     pub clips: Vec<Clip>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TrackKind {
     /// Clips show their picture and play their own audio (unless muted).
@@ -85,39 +148,350 @@ pub enum TrackKind {
     Audio,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// Something placed on the timeline: a stretch of an asset, a piece of text, or a shape.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
+    /// Unique among all clips. Stays the same across edits.
+    #[serde(default)]
     pub id: String,
-    pub asset: String,
-    /// Where the clip begins on the timeline.
+    /// Id of the asset to play. A clip has exactly one of `asset`, `text` and `shape`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    /// Text to draw. A clip has exactly one of `asset`, `text` and `shape`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<Text>,
+    /// A solid shape to draw. A clip has exactly one of `asset`, `text` and `shape`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Shape>,
+    /// Where the clip begins on the timeline, in seconds.
     pub start: f64,
-    /// Offset into the asset where playback begins.
-    #[serde(rename = "in", default)]
+    /// Offset into the asset where playback begins, in seconds.
+    #[serde(rename = "in", default, skip_serializing_if = "is_zero")]
     pub source_in: f64,
+    /// How long the clip plays, in seconds.
     pub duration: f64,
-    #[serde(default)]
+    /// How the picture is sized onto the canvas before `scale` applies.
+    #[serde(default, skip_serializing_if = "is_default")]
     pub fit: Fit,
-    /// Size multiplier applied after `fit`.
-    #[serde(default = "one")]
-    pub scale: f64,
-    /// Center offset from the canvas center: `[1, 1]` is the bottom-right corner.
-    #[serde(default)]
-    pub position: [f64; 2],
-    #[serde(default = "one")]
-    pub opacity: f64,
-    #[serde(default)]
-    pub gain_db: f64,
-    #[serde(default)]
+    /// Size multiplier applied after `fit`. Can be animated.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub scale: Animated<f64>,
+    /// Center offset from the canvas center: `[1, 1]` is the bottom-right corner. Can be animated.
+    #[serde(default = "fixed_origin", skip_serializing_if = "is_fixed_origin")]
+    pub position: Animated<[f64; 2]>,
+    /// From 0 (invisible) to 1 (opaque). Can be animated.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub opacity: Animated<f64>,
+    /// Seconds over which picture and sound fade in at the start of the clip.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_in: f64,
+    /// Seconds over which picture and sound fade out at the end of the clip.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_out: f64,
+    /// Volume change in decibels. Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub gain_db: Animated<f64>,
+    /// Silences the clip's own audio.
+    #[serde(default, skip_serializing_if = "is_default")]
     pub mute: bool,
 }
 
-fn one() -> f64 {
-    1.0
+impl Clip {
+    /// Where the clip ends on the timeline.
+    pub fn end(&self) -> f64 {
+        self.start + self.duration
+    }
+
+    /// Moves every animation key by `seconds`, keeping animations in place
+    /// on the timeline when the clip's start moves the other way.
+    pub fn shift_keys(&mut self, seconds: f64) {
+        self.scale.shift(seconds);
+        self.position.shift(seconds);
+        self.opacity.shift(seconds);
+        self.gain_db.shift(seconds);
+    }
+}
+
+fn fixed_one() -> Animated<f64> {
+    Animated::Fixed(1.0)
+}
+
+fn fixed_zero() -> Animated<f64> {
+    Animated::Fixed(0.0)
+}
+
+fn fixed_origin() -> Animated<[f64; 2]> {
+    Animated::Fixed([0.0, 0.0])
+}
+
+fn is_fixed_one(value: &Animated<f64>) -> bool {
+    *value == fixed_one()
+}
+
+fn is_fixed_zero(value: &Animated<f64>) -> bool {
+    *value == fixed_zero()
+}
+
+fn is_fixed_origin(value: &Animated<[f64; 2]>) -> bool {
+    *value == fixed_origin()
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+/// A value that either stays fixed or moves through keyframes:
+/// `0.5`, or `[{"t": 0, "v": 0}, {"t": 1, "v": 1, "ease": "out"}]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Animated<T> {
+    Fixed(T),
+    /// Keyframes in increasing time order.
+    Keys(Vec<Key<T>>),
+}
+
+/// The value an animated property has at one moment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Key<T> {
+    /// Seconds from the start of the clip. May be negative.
+    pub t: f64,
+    /// The value at that moment.
+    pub v: T,
+    /// How the value moves from this key to the next.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub ease: Ease,
+}
+
+/// The pace of the change between two keyframes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Ease {
+    /// Constant speed.
+    #[default]
+    Linear,
+    /// Starts slowly.
+    In,
+    /// Ends slowly.
+    Out,
+    /// Starts and ends slowly.
+    InOut,
+    /// Stays at this key's value, then jumps at the next key.
+    Hold,
+}
+
+impl Ease {
+    /// Maps progress between two keys (0–1) to how far the value has moved.
+    fn apply(self, progress: f64) -> f64 {
+        let u = progress.clamp(0.0, 1.0);
+        match self {
+            Ease::Linear => u,
+            Ease::In => u * u * u,
+            Ease::Out => 1.0 - (1.0 - u).powi(3),
+            Ease::InOut if u < 0.5 => 4.0 * u * u * u,
+            Ease::InOut => 1.0 - (-2.0 * u + 2.0).powi(3) / 2.0,
+            Ease::Hold => 0.0,
+        }
+    }
+}
+
+/// Values that can be interpolated.
+pub trait Blend: Copy {
+    fn blend(self, other: Self, amount: f64) -> Self;
+    /// The numbers that make up the value.
+    fn components(&self) -> &[f64];
+}
+
+impl Blend for f64 {
+    fn blend(self, other: f64, amount: f64) -> f64 {
+        self + (other - self) * amount
+    }
+
+    fn components(&self) -> &[f64] {
+        std::slice::from_ref(self)
+    }
+}
+
+impl Blend for [f64; 2] {
+    fn blend(self, other: [f64; 2], amount: f64) -> [f64; 2] {
+        [
+            self[0].blend(other[0], amount),
+            self[1].blend(other[1], amount),
+        ]
+    }
+
+    fn components(&self) -> &[f64] {
+        self
+    }
+}
+
+impl<T: Blend> Animated<T> {
+    /// The value `seconds` after the start of the clip. Before the first key
+    /// and after the last, the value holds. `None` only without any key.
+    pub fn at(&self, seconds: f64) -> Option<T> {
+        let keys = match self {
+            Animated::Fixed(value) => return Some(*value),
+            Animated::Keys(keys) => keys,
+        };
+        let next = keys.partition_point(|key| key.t <= seconds);
+        match (
+            next.checked_sub(1).map(|index| &keys[index]),
+            keys.get(next),
+        ) {
+            (Some(from), Some(to)) => Some(
+                from.v
+                    .blend(to.v, from.ease.apply((seconds - from.t) / (to.t - from.t))),
+            ),
+            (Some(only), None) | (None, Some(only)) => Some(only.v),
+            (None, None) => None,
+        }
+    }
+
+    /// The value, when it never changes.
+    pub fn fixed(&self) -> Option<T> {
+        match self {
+            Animated::Fixed(value) => Some(*value),
+            Animated::Keys(_) => None,
+        }
+    }
+
+    /// Every value the property is set to.
+    pub fn values(&self) -> Vec<T> {
+        match self {
+            Animated::Fixed(value) => vec![*value],
+            Animated::Keys(keys) => keys.iter().map(|key| key.v).collect(),
+        }
+    }
+
+    /// Why the animation is unusable, if it is.
+    pub fn problem(&self) -> Option<&'static str> {
+        let Animated::Keys(keys) = self else {
+            return None;
+        };
+        if keys.is_empty() {
+            Some("needs at least one keyframe")
+        } else if keys.iter().any(|key| !key.t.is_finite()) {
+            Some("has a keyframe without a finite time")
+        } else if keys.windows(2).any(|pair| pair[1].t <= pair[0].t) {
+            Some("keyframes must be in increasing time order")
+        } else {
+            None
+        }
+    }
+
+    fn shift(&mut self, seconds: f64) {
+        if let Animated::Keys(keys) = self {
+            keys.iter_mut()
+                .for_each(|key| key.t = ((key.t + seconds) * 1e6).round() / 1e6);
+        }
+    }
+}
+
+/// Text drawn on the canvas, centered on the clip's `position`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Text {
+    /// The words to show. Line breaks are kept; long lines wrap.
+    pub content: String,
+    /// Letter height as a fraction of the canvas height.
+    #[serde(
+        default = "default_text_size",
+        skip_serializing_if = "is_default_text_size"
+    )]
+    pub size: f64,
+    #[serde(default = "white", skip_serializing_if = "is_white")]
+    pub color: Color,
+    /// A .ttf or .otf file, relative to the project file. A system sans-serif font when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub align: Align,
+    /// Widest a line may be before wrapping, as a fraction of the canvas width.
+    #[serde(
+        default = "default_max_width",
+        skip_serializing_if = "is_default_max_width"
+    )]
+    pub max_width: f64,
+    /// Color of a box drawn behind the text, for legibility over footage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Color>,
+    /// How opaque that box is, from 0 to 1.
+    #[serde(
+        default = "default_background_opacity",
+        skip_serializing_if = "is_default_background_opacity"
+    )]
+    pub background_opacity: f64,
+}
+
+fn default_text_size() -> f64 {
+    0.06
+}
+
+fn is_default_text_size(size: &f64) -> bool {
+    *size == default_text_size()
+}
+
+fn default_max_width() -> f64 {
+    0.9
+}
+
+fn is_default_max_width(width: &f64) -> bool {
+    *width == default_max_width()
+}
+
+fn default_background_opacity() -> f64 {
+    0.6
+}
+
+fn is_default_background_opacity(opacity: &f64) -> bool {
+    *opacity == default_background_opacity()
+}
+
+fn white() -> Color {
+    Color([255, 255, 255])
+}
+
+fn is_white(color: &Color) -> bool {
+    *color == white()
+}
+
+/// A solid rectangle or ellipse, centered on the clip's `position`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Shape {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub kind: ShapeKind,
+    /// Width and height as fractions of the canvas width and height:
+    /// `[1, 0.2]` is a band across the whole picture.
+    pub size: [f64; 2],
+    #[serde(default = "white", skip_serializing_if = "is_white")]
+    pub color: Color,
+    /// Corner rounding of a rectangle, as a fraction of the canvas height.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radius: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeKind {
+    #[default]
+    Rect,
+    Ellipse,
+}
+
+/// How lines of text line up with each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    Left,
+    #[default]
+    Center,
+    Right,
 }
 
 /// How a picture is sized onto the canvas before `scale` applies.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Fit {
     /// Largest size that fits entirely, keeping aspect ratio.

@@ -171,6 +171,19 @@ impl TryFrom<FrameRateRepr> for FrameRate {
     }
 }
 
+impl schemars::JsonSchema for FrameRate {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "FrameRate".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Frames per second: a number (30, 29.97) or an exact fraction (\"30000/1001\").",
+            "anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "string", "pattern": "^[0-9]+/[0-9]+$"}]
+        })
+    }
+}
+
 /// A number for whole rates, otherwise the exact `"num/den"` fraction.
 impl Serialize for FrameRate {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

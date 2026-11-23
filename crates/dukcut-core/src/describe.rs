@@ -1,0 +1,328 @@
+//! Compact summaries of a timeline, so an agent can look at just the part it
+//! is working on.
+
+use std::fmt::Write;
+use std::ops::Range;
+
+use crate::project::{Animated, Blend, Shape, ShapeKind};
+use crate::timeline::{Clip, Source, Timeline, Track};
+use crate::{Time, TrackKind};
+
+fn seconds(timeline: &Timeline, frame: i64) -> f64 {
+    timeline.fps.frame_time(frame).as_secs_f64()
+}
+
+fn kind(track: &Track) -> &'static str {
+    match track.kind {
+        TrackKind::Video => "video",
+        TrackKind::Audio => "audio",
+    }
+}
+
+/// A property's value, or `animated` when it has keyframes.
+fn shown<T: Blend>(value: &Animated<T>) -> String {
+    match value.fixed() {
+        Some(value) => value
+            .components()
+            .iter()
+            .map(f64::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        None => "animated".into(),
+    }
+}
+
+/// `rect 1x0.2 #000000`.
+fn shape_summary(shape: &Shape) -> String {
+    let kind = match shape.kind {
+        ShapeKind::Rect => "rect",
+        ShapeKind::Ellipse => "ellipse",
+    };
+    format!(
+        "{kind} {}x{} {}",
+        shape.size[0],
+        shape.size[1],
+        String::from(shape.color)
+    )
+}
+
+/// What a clip plays: `long 3.700-15.700`, `logo (still)` or `text "Hello"`.
+fn source(timeline: &Timeline, clip: &Clip) -> String {
+    match &clip.source {
+        Source::Media(media) if media.still => format!("{} (still)", media.asset),
+        Source::Media(media) => {
+            let length =
+                timeline.fps.frame_time(clip.end_frame) - timeline.fps.frame_time(clip.start_frame);
+            format!(
+                "{} {:.3}-{:.3}",
+                media.asset,
+                media.source_in.as_secs_f64(),
+                (media.source_in + length).as_secs_f64()
+            )
+        }
+        Source::Text { text, .. } => {
+            let line: String = text
+                .content
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            match line.chars().count() > 40 {
+                true => format!(
+                    "text {:?}",
+                    line.chars().take(37).collect::<String>() + "..."
+                ),
+                false => format!("text {line:?}"),
+            }
+        }
+        Source::Shape(shape) => shape_summary(shape),
+    }
+}
+
+/// Settings that differ from the defaults, e.g. ` scale 0.3 opacity 0.9`.
+fn settings(clip: &Clip) -> String {
+    let mut out = String::new();
+    if clip.shows_picture() {
+        if clip.fit != crate::Fit::Contain {
+            write!(out, " fit {}", format!("{:?}", clip.fit).to_lowercase()).unwrap();
+        }
+        if clip.scale != Animated::Fixed(1.0) {
+            write!(out, " scale {}", shown(&clip.scale)).unwrap();
+        }
+        if clip.position != Animated::Fixed([0.0, 0.0]) {
+            write!(out, " position {}", shown(&clip.position)).unwrap();
+        }
+        if clip.opacity != Animated::Fixed(1.0) {
+            write!(out, " opacity {}", shown(&clip.opacity)).unwrap();
+        }
+    }
+    if clip.plays_audio() && clip.gain_db != Animated::Fixed(0.0) {
+        match clip.gain_db.fixed() {
+            Some(gain) => write!(out, " gain {gain:+.1}dB").unwrap(),
+            None => out.push_str(" gain animated"),
+        }
+    }
+    if clip.fade_in > 0 || clip.fade_out > 0 {
+        write!(out, " fade {}/{} frames", clip.fade_in, clip.fade_out).unwrap();
+    }
+    if clip
+        .media()
+        .is_some_and(|media| media.picture.is_some() && !media.audio && !media.still)
+    {
+        out.push_str(" silent");
+    }
+    out
+}
+
+/// Stretches of `frames` where no video clip shows a picture.
+pub fn gaps(timeline: &Timeline, frames: Range<i64>) -> Vec<Range<i64>> {
+    let mut covered: Vec<Range<i64>> = timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| clip.shows_picture())
+        .map(|clip| clip.start_frame..clip.end_frame)
+        .collect();
+    covered.sort_by_key(|range| range.start);
+    let mut gaps = Vec::new();
+    let mut at = frames.start;
+    for range in covered {
+        if range.start > at {
+            gaps.push(at..range.start.min(frames.end));
+        }
+        at = at.max(range.end);
+        if at >= frames.end {
+            break;
+        }
+    }
+    if at < frames.end {
+        gaps.push(at..frames.end);
+    }
+    gaps.retain(|gap| gap.start < gap.end);
+    gaps
+}
+
+/// The whole timeline, or only the clips that touch `frames`.
+pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
+    let within = frames.clone().unwrap_or(0..timeline.frames);
+    let mut out = format!(
+        "{}x{} @ {} fps, {:.3}s ({} frames), {} tracks, {} clips\n",
+        timeline.width,
+        timeline.height,
+        timeline.fps,
+        seconds(timeline, timeline.frames),
+        timeline.frames,
+        timeline.tracks.len(),
+        timeline.clip_count()
+    );
+    if frames.is_some() {
+        writeln!(
+            out,
+            "showing {:.3}-{:.3}",
+            seconds(timeline, within.start),
+            seconds(timeline, within.end)
+        )
+        .unwrap();
+    }
+    for track in &timeline.tracks {
+        writeln!(out, "{} {}", track.id, kind(track)).unwrap();
+        for clip in track
+            .clips
+            .iter()
+            .filter(|clip| clip.start_frame < within.end && clip.end_frame > within.start)
+        {
+            let (start, end) = (
+                seconds(timeline, clip.start_frame),
+                seconds(timeline, clip.end_frame),
+            );
+            writeln!(
+                out,
+                "  {}  {start:.3}-{end:.3}  {}{}",
+                clip.id,
+                source(timeline, clip),
+                settings(clip)
+            )
+            .unwrap();
+        }
+    }
+    if timeline
+        .tracks
+        .iter()
+        .any(|track| track.kind == TrackKind::Video)
+    {
+        for gap in gaps(timeline, within) {
+            writeln!(
+                out,
+                "gap  {:.3}-{:.3}  no picture",
+                seconds(timeline, gap.start),
+                seconds(timeline, gap.end)
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
+/// What plays at one instant.
+pub fn at(timeline: &Timeline, frame: i64) -> String {
+    let fps = timeline.fps;
+    let mut out = format!(
+        "at {:.3}s (frame {frame} of {})\n",
+        seconds(timeline, frame),
+        timeline.frames
+    );
+    let mut any = false;
+    for track in &timeline.tracks {
+        let Some((_, clip)) = track.clip_at(frame) else {
+            continue;
+        };
+        let playing = match &clip.source {
+            Source::Media(media) if !media.still => format!(
+                "{} @ {:.3}s",
+                media.asset,
+                clip.source_time(frame, fps).as_secs_f64()
+            ),
+            _ => source(timeline, clip),
+        };
+        // Animated settings are also reported as they are at this instant.
+        let mut now = String::new();
+        let local = clip.local_seconds(frame, fps);
+        if clip.shows_picture() {
+            if let (None, Some(scale)) = (clip.scale.fixed(), clip.scale.at(local)) {
+                write!(now, " scale={scale:.3}").unwrap();
+            }
+            if let (None, Some([x, y])) = (clip.position.fixed(), clip.position.at(local)) {
+                write!(now, " position={x:.3},{y:.3}").unwrap();
+            }
+            if clip.opacity.fixed().is_none() || clip.fade_in > 0 || clip.fade_out > 0 {
+                write!(now, " opacity={:.3}", clip.opacity_at(frame, fps)).unwrap();
+            }
+        }
+        writeln!(
+            out,
+            "{}  {}  {playing}{}{now}",
+            track.id,
+            clip.id,
+            settings(clip)
+        )
+        .unwrap();
+        any = true;
+    }
+    if !any {
+        out.push_str("nothing plays here\n");
+    }
+    out
+}
+
+/// Everything about one clip, including how far it could be extended.
+pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
+    let (track, clip) = timeline.tracks.iter().find_map(|track| {
+        track
+            .clips
+            .iter()
+            .find(|clip| clip.id == id)
+            .map(|clip| (track, clip))
+    })?;
+    let fps = timeline.fps;
+    let length = fps.frame_time(clip.end_frame) - fps.frame_time(clip.start_frame);
+    let neighbours =
+        |found: Option<&Clip>| found.map_or("none".to_string(), |clip| clip.id.clone());
+    let index = track.clips.iter().position(|other| other.id == id).unwrap();
+    let (start, end) = (
+        seconds(timeline, clip.start_frame),
+        seconds(timeline, clip.end_frame),
+    );
+    let mut out = String::new();
+    writeln!(out, "{}  on {} ({})", clip.id, track.id, kind(track)).unwrap();
+    writeln!(
+        out,
+        "timeline  {start:.3}-{end:.3}  ({:.3}s, frames {}-{})",
+        length.as_secs_f64(),
+        clip.start_frame,
+        clip.end_frame
+    )
+    .unwrap();
+    match &clip.source {
+        Source::Media(media) if media.still => {
+            writeln!(out, "source    {} (still image)", media.asset).unwrap()
+        }
+        Source::Media(media) => {
+            let source_out = media.source_in + length;
+            let after = Time((media.source_duration - source_out).0.max(0));
+            let (from, to, total) = (
+                media.source_in.as_secs_f64(),
+                source_out.as_secs_f64(),
+                media.source_duration.as_secs_f64(),
+            );
+            writeln!(
+                out,
+                "source    {} {from:.3}-{to:.3} of {total:.3}s",
+                media.asset
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "handles   {from:.3}s before, {:.3}s after",
+                after.as_secs_f64()
+            )
+            .unwrap();
+        }
+        Source::Text { text, .. } => {
+            writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap()
+        }
+        Source::Shape(shape) => writeln!(out, "shape     {}", shape_summary(shape)).unwrap(),
+    }
+    match clip.media().and_then(|media| media.picture) {
+        Some((width, height)) => {
+            writeln!(out, "picture   {width}x{height}{}", settings(clip)).unwrap()
+        }
+        None => writeln!(out, "settings {}", settings(clip)).unwrap(),
+    }
+    let previous = neighbours(index.checked_sub(1).and_then(|i| track.clips.get(i)));
+    writeln!(
+        out,
+        "previous  {previous}, next {}",
+        neighbours(track.clips.get(index + 1))
+    )
+    .unwrap();
+    Some(out)
+}

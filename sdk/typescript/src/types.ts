@@ -1,0 +1,131 @@
+// The project file format. `dukcut schema` prints the authoritative version.
+
+/** `"#rrggbb"`. */
+export type Color = string;
+
+/** How a value moves from one keyframe to the next. */
+export type Ease = "linear" | "in" | "out" | "in_out" | "hold";
+
+export interface Key<T> {
+  /** Seconds from the start of the clip. */
+  t: number;
+  v: T;
+  ease?: Ease;
+}
+
+/** A fixed value, or keyframes in increasing time order. */
+export type Animated<T> = T | Key<T>[];
+
+export interface Text {
+  content: string;
+  /** Letter height as a fraction of the canvas height. Default 0.06. */
+  size?: number;
+  color?: Color;
+  /** A .ttf or .otf file, relative to the project file. */
+  font?: string;
+  align?: "left" | "center" | "right";
+  /** Widest a line may be, as a fraction of the canvas width. Default 0.9. */
+  max_width?: number;
+  /** Color of a box behind the text. */
+  background?: Color;
+  background_opacity?: number;
+}
+
+export interface Shape {
+  kind?: "rect" | "ellipse";
+  /** Width and height as fractions of the canvas width and height. */
+  size: [number, number];
+  color?: Color;
+  /** Corner rounding of a rectangle, as a fraction of the canvas height. */
+  radius?: number;
+}
+
+/** What every clip can set, whatever it shows. */
+export interface Placement {
+  /** Unique among all clips. Made up when omitted. */
+  id?: string;
+  /** Size multiplier. */
+  scale?: Animated<number>;
+  /** Center offset from the canvas center: `[1, 1]` is the bottom-right corner. */
+  position?: Animated<[number, number]>;
+  opacity?: Animated<number>;
+  /** Seconds. */
+  fade_in?: number;
+  /** Seconds. */
+  fade_out?: number;
+}
+
+export interface Clip extends Placement {
+  /** Id of the asset to play. A clip has exactly one of `asset`, `text` and `shape`. */
+  asset?: string;
+  text?: Text;
+  shape?: Shape;
+  /** Where the clip begins on the timeline, in seconds. */
+  start: number;
+  /** Offset into the asset where playback begins, in seconds. */
+  in?: number;
+  /** Seconds. */
+  duration: number;
+  fit?: "contain" | "cover" | "stretch";
+  gain_db?: Animated<number>;
+  mute?: boolean;
+}
+
+export type TrackKind = "video" | "audio";
+
+export interface Track {
+  id: string;
+  kind: TrackKind;
+  clips: Clip[];
+}
+
+export interface Output {
+  width: number;
+  height: number;
+  /** A number, or an exact fraction such as `"30000/1001"`. */
+  fps: number | string;
+  sample_rate?: number;
+  background?: Color;
+}
+
+export interface Project {
+  version: 1;
+  output: Output;
+  assets: Record<string, { path: string }>;
+  /** Bottom to top: later video tracks draw over earlier ones. */
+  tracks: Track[];
+}
+
+/** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. */
+export type Op =
+  | { op: "add_asset"; id: string; path: string }
+  | { op: "remove_asset"; id: string }
+  | { op: "add_track"; id: string; kind: TrackKind; index?: number }
+  | { op: "remove_track"; id: string }
+  | { op: "add_clip"; track: string; clip: Clip }
+  | { op: "remove_clip"; clip: string; ripple?: boolean }
+  | { op: "move_clip"; clip: string; start?: number; track?: string }
+  | { op: "trim"; clip: string; head?: number; tail?: number; ripple?: boolean }
+  | { op: "split"; clip: string; at: number; new_id?: string }
+  | { op: "set"; clip: string; fields: Partial<Clip> }
+  | { op: "set_output"; fields: Partial<Output> }
+  | { op: "cut"; start: number; end: number };
+
+/** Something wrong with a project or an edit, and often how to fix it. */
+export interface Issue {
+  code: string;
+  /** JSON pointer into the project, when the problem has a place. */
+  path: string;
+  message: string;
+  hint?: string;
+}
+
+export interface Summary {
+  tracks: number;
+  clips: number;
+  duration: number;
+  frames: number;
+  width: number;
+  height: number;
+  fps: number | string;
+}

@@ -4,63 +4,15 @@
 //! number, so reading a pixel of the output tells exactly which source frame
 //! landed there.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use dukcut_core::{FrameRate, Time};
 use dukcut_engine::{EncodeOptions, RenderOptions};
-use dukcut_media::{AudioReader, CopySource, VideoReader, Writer};
+use dukcut_media::{AudioReader, CopySource, VideoReader};
 
-const RATE: u32 = 48_000;
+mod common;
 
-fn workspace(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-fn options() -> EncodeOptions {
-    EncodeOptions {
-        preset: "ultrafast".into(),
-        crf: 8,
-        ..Default::default()
-    }
-}
-
-/// A clip whose frame `n` has luma `base + step * n`, with a constant tone.
-fn make_source(path: &Path, fps: u32, frames: u32, base: u32, step: u32) {
-    make_source_with(path, fps, frames, base, step, &options());
-}
-
-fn make_source_with(
-    path: &Path,
-    fps: u32,
-    frames: u32,
-    base: u32,
-    step: u32,
-    options: &EncodeOptions,
-) {
-    let mut writer =
-        Writer::create(path, 320, 180, FrameRate::new(fps, 1), Some(RATE), options).unwrap();
-    let tone: Vec<f32> = (0..RATE / fps)
-        .flat_map(|i| {
-            let sample = 0.5 * (i as f32 * 2.0 * std::f32::consts::PI * 600.0 / RATE as f32).sin();
-            [sample, sample]
-        })
-        .collect();
-    for n in 0..frames {
-        writer
-            .write_video(|[y, u, v], _| {
-                y.fill((base + step * n) as u8);
-                u.fill(128);
-                v.fill(128);
-                Ok(())
-            })
-            .unwrap();
-        writer.write_audio(&tone).unwrap();
-    }
-    writer.finish().unwrap();
-}
+use common::{RATE, make_clip, make_source, options, workspace};
 
 fn luma_at(reader: &mut VideoReader, frame: i64) -> i32 {
     let picture = reader
@@ -176,7 +128,14 @@ fn whole_groups_of_pictures_are_copied_and_cuts_stay_exact() {
         keyframe_interval: Some(30),
         ..Default::default()
     };
-    make_source_with(&dir.join("a.mp4"), 30, 150, 20, 1, &source);
+    make_clip(
+        &dir.join("a.mp4"),
+        30,
+        150,
+        &source,
+        |n| (20 + n) as u8,
+        |_| 0.5,
+    );
     // The expectations below follow from where x264 put the keyframes.
     let (packets, _) = CopySource::open(dir.join("a.mp4"))
         .unwrap()

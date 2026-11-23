@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::project::{self, Project};
+use crate::project::{self, Animated, Blend, Project, Shape, Text};
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
 /// A problem in a project, addressed so an agent can fix it without guessing.
@@ -82,23 +82,127 @@ impl Track {
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub id: String,
-    pub path: PathBuf,
     /// First output frame the clip covers.
     pub start_frame: i64,
     /// One past the last output frame the clip covers.
     pub end_frame: i64,
-    /// Source time shown at `start_frame`.
+    pub source: Source,
+    pub fit: Fit,
+    pub scale: Animated<f64>,
+    pub position: Animated<[f64; 2]>,
+    pub opacity: Animated<f64>,
+    /// Frames over which the clip fades in and out.
+    pub fade_in: i64,
+    pub fade_out: i64,
+    pub gain_db: Animated<f64>,
+}
+
+/// What a clip plays.
+#[derive(Clone, Debug)]
+pub enum Source {
+    Media(Media),
+    Text {
+        text: Text,
+        /// The font file to use; a system font when `None`.
+        font: Option<PathBuf>,
+    },
+    Shape(Shape),
+}
+
+#[derive(Clone, Debug)]
+pub struct Media {
+    /// Id of the asset.
+    pub asset: String,
+    pub path: PathBuf,
+    /// Source time shown at the clip's first frame.
     pub source_in: Time,
+    /// Total length of the asset.
+    pub source_duration: Time,
     /// Source picture size, when the clip is drawn.
     pub picture: Option<(u32, u32)>,
+    /// A single image rather than moving video.
+    pub still: bool,
     /// Whether the clip contributes sound.
     pub audio: bool,
-    pub fit: Fit,
-    pub scale: f32,
-    pub position: [f32; 2],
-    pub opacity: f32,
-    /// Linear gain.
-    pub gain: f32,
+}
+
+impl Clip {
+    pub fn media(&self) -> Option<&Media> {
+        match &self.source {
+            Source::Media(media) => Some(media),
+            Source::Text { .. } | Source::Shape(_) => None,
+        }
+    }
+
+    /// Whether the clip draws something on the canvas.
+    pub fn shows_picture(&self) -> bool {
+        self.media().is_none_or(|media| media.picture.is_some())
+    }
+
+    /// Whether the clip contributes sound.
+    pub fn plays_audio(&self) -> bool {
+        self.media().is_some_and(|media| media.audio)
+    }
+
+    /// Seconds from the start of the clip to the start of `frame`.
+    pub fn local_seconds(&self, frame: i64, fps: FrameRate) -> f64 {
+        (fps.frame_time(frame) - fps.frame_time(self.start_frame)).as_secs_f64()
+    }
+
+    /// The source time on screen at `frame`. A still stays on its one picture.
+    pub fn source_time(&self, frame: i64, fps: FrameRate) -> Time {
+        match self.media() {
+            Some(media) if !media.still => {
+                media.source_in + (fps.frame_time(frame) - fps.frame_time(self.start_frame))
+            }
+            _ => Time::ZERO,
+        }
+    }
+
+    /// How far the fades let the clip through at `position` frames from its
+    /// start (fractions allowed), from 0 to 1.
+    pub fn fade(&self, position: f64) -> f64 {
+        let length = (self.end_frame - self.start_frame) as f64;
+        let rise = if self.fade_in > 0 {
+            position / self.fade_in as f64
+        } else {
+            1.0
+        };
+        let fall = if self.fade_out > 0 {
+            (length - position) / self.fade_out as f64
+        } else {
+            1.0
+        };
+        rise.min(fall).clamp(0.0, 1.0)
+    }
+
+    /// Opacity at `frame`, fades included.
+    pub fn opacity_at(&self, frame: i64, fps: FrameRate) -> f64 {
+        // Sampled mid-frame so the first frame of a fade-in is not fully transparent.
+        let fade = self.fade((frame - self.start_frame) as f64 + 0.5);
+        self.opacity
+            .at(self.local_seconds(frame, fps))
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0)
+            * fade
+    }
+
+    /// Linear audio gain at `position` frames from the clip's start, fades included.
+    pub fn gain_at(&self, position: f64, fps: FrameRate) -> f64 {
+        let seconds = position * fps.den as f64 / fps.num as f64;
+        10f64.powf(self.gain_db.at(seconds).unwrap_or(0.0) / 20.0) * self.fade(position)
+    }
+
+    /// Whether the clip looks the same on every frame it covers, apart from
+    /// its source moving forward.
+    pub fn is_steady(&self) -> bool {
+        self.fade_in == 0
+            && self.fade_out == 0
+            && self.scale.fixed().is_some()
+            && self.position.fixed().is_some()
+            && self.opacity.fixed().is_some()
+            && self.gain_db.fixed().is_some()
+    }
 }
 
 /// Validates `project` and resolves it against its media.
@@ -199,41 +303,223 @@ pub fn resolve(
                     ));
                 }
             }
-            if !(0.0..=1.0).contains(&clip.opacity) {
-                issues.push(Issue::new(
-                    "invalid_value",
-                    format!("{path}/opacity"),
-                    format!(
-                        "clip {}: opacity is {}, must be between 0 and 1",
-                        clip.id, clip.opacity
-                    ),
-                ));
+            let mut animated = |name: &str,
+                                problem: Option<&'static str>,
+                                in_range: bool,
+                                range: &str| {
+                if let Some(problem) = problem {
+                    issues.push(
+                        Issue::new("invalid_animation", format!("{path}/{name}"), format!("clip {}: {name} {problem}", clip.id))
+                            .hint(r#"use a number, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
+                    );
+                } else if !in_range {
+                    issues.push(Issue::new(
+                        "invalid_value",
+                        format!("{path}/{name}"),
+                        format!("clip {}: {name} must be {range}", clip.id),
+                    ));
+                }
+            };
+            let all = |values: Vec<f64>, ok: fn(f64) -> bool| {
+                values
+                    .into_iter()
+                    .all(|value| value.is_finite() && ok(value))
+            };
+            animated(
+                "opacity",
+                clip.opacity.problem(),
+                all(clip.opacity.values(), |v| (0.0..=1.0).contains(&v)),
+                "between 0 and 1",
+            );
+            animated(
+                "scale",
+                clip.scale.problem(),
+                all(clip.scale.values(), |v| v > 0.0),
+                "greater than 0",
+            );
+            animated(
+                "gain_db",
+                clip.gain_db.problem(),
+                all(clip.gain_db.values(), |_| true),
+                "finite",
+            );
+            let position_ok = clip
+                .position
+                .values()
+                .iter()
+                .all(|value| value.components().iter().all(|v| v.is_finite()));
+            animated("position", clip.position.problem(), position_ok, "finite");
+            for (name, value) in [("fade_in", clip.fade_in), ("fade_out", clip.fade_out)] {
+                if !value.is_finite() || value < 0.0 {
+                    issues.push(Issue::new(
+                        "invalid_time",
+                        format!("{path}/{name}"),
+                        format!("clip {}: {name} is {value}, must be 0 or greater", clip.id),
+                    ));
+                }
             }
-            if !clip.scale.is_finite() || clip.scale <= 0.0 {
-                issues.push(Issue::new(
-                    "invalid_value",
-                    format!("{path}/scale"),
-                    format!(
-                        "clip {}: scale is {}, must be greater than 0",
-                        clip.id, clip.scale
-                    ),
-                ));
-            }
-            if !clip.gain_db.is_finite() || !clip.position.iter().all(|v| v.is_finite()) {
-                issues.push(Issue::new(
-                    "invalid_value",
-                    path.clone(),
-                    format!("clip {}: gain_db and position must be finite", clip.id),
-                ));
+            if clip.duration > 0.0 && clip.fade_in + clip.fade_out > clip.duration + 1e-9 {
+                issues.push(
+                    Issue::new(
+                        "invalid_time",
+                        format!("{path}/fade_out"),
+                        format!("clip {}: fades add up to more than its duration", clip.id),
+                    )
+                    .hint(format!(
+                        "keep fade_in + fade_out at or below {:.3}",
+                        clip.duration
+                    )),
+                );
             }
 
-            let Some(asset) = project.assets.get(&clip.asset) else {
+            let start_frame = Time::from_secs_f64(clip.start).round_to_frame(output.fps);
+            let end_frame =
+                Time::from_secs_f64(clip.start + clip.duration).round_to_frame(output.fps);
+            let frames_of = |seconds: f64| Time::from_secs_f64(seconds).round_to_frame(output.fps);
+            let resolved = |source: Source| Clip {
+                id: clip.id.clone(),
+                start_frame,
+                end_frame,
+                source,
+                fit: clip.fit,
+                scale: clip.scale.clone(),
+                position: clip.position.clone(),
+                opacity: clip.opacity.clone(),
+                fade_in: frames_of(clip.fade_in),
+                fade_out: frames_of(clip.fade_out),
+                gain_db: clip.gain_db.clone(),
+            };
+            let too_short = |issues: &mut Vec<Issue>| {
+                issues.push(
+                    Issue::new(
+                        "too_short",
+                        format!("{path}/duration"),
+                        format!("clip {} is shorter than one output frame", clip.id),
+                    )
+                    .hint(format!("use a duration of at least {one_frame:.3}")),
+                );
+            };
+
+            let asset_id = match (&clip.asset, &clip.text, &clip.shape) {
+                (Some(asset), None, None) => asset,
+                (None, None, Some(shape)) => {
+                    if track.kind != TrackKind::Video {
+                        issues.push(
+                            Issue::new(
+                                "missing_stream",
+                                format!("{path}/shape"),
+                                format!("clip {} is a shape on an audio track", clip.id),
+                            )
+                            .hint("move it to a video track"),
+                        );
+                    }
+                    if !shape.size.iter().all(|side| *side > 0.0 && *side <= 4.0) {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/shape/size"),
+                            format!(
+                                "clip {}: shape size is {:?}, each side must be above 0 and at most 4",
+                                clip.id, shape.size
+                            ),
+                        ));
+                    }
+                    if !(0.0..=4.0).contains(&shape.radius) {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/shape/radius"),
+                            format!("clip {}: shape radius must be between 0 and 4", clip.id),
+                        ));
+                    }
+                    if issues.len() == before {
+                        if end_frame <= start_frame {
+                            too_short(&mut issues);
+                        } else {
+                            clips.push((c, resolved(Source::Shape(shape.clone()))));
+                        }
+                    }
+                    continue;
+                }
+                (None, Some(text), None) => {
+                    if track.kind != TrackKind::Video {
+                        issues.push(
+                            Issue::new(
+                                "missing_stream",
+                                format!("{path}/text"),
+                                format!("clip {} is text on an audio track", clip.id),
+                            )
+                            .hint("move it to a video track"),
+                        );
+                    }
+                    if text.content.trim().is_empty() {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/text/content"),
+                            format!("clip {}: text is empty", clip.id),
+                        ));
+                    }
+                    for (name, value, limit) in
+                        [("size", text.size, 1.0), ("max_width", text.max_width, 4.0)]
+                    {
+                        if !(value > 0.0 && value <= limit) {
+                            issues.push(Issue::new(
+                                "invalid_value",
+                                format!("{path}/text/{name}"),
+                                format!("clip {}: text {name} is {value}, must be above 0 and at most {limit}", clip.id),
+                            ));
+                        }
+                    }
+                    if !(0.0..=1.0).contains(&text.background_opacity) {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/text/background_opacity"),
+                            format!(
+                                "clip {}: background_opacity must be between 0 and 1",
+                                clip.id
+                            ),
+                        ));
+                    }
+                    let font = text.font.as_ref().map(|font| base.join(font));
+                    if let Some(missing) = font.as_ref().filter(|font| !font.is_file()) {
+                        issues.push(
+                            Issue::new("font_unreadable", format!("{path}/text/font"), format!("clip {}: no font file at {}", clip.id, missing.display()))
+                                .hint("paths are relative to the project file; omit font to use a system font"),
+                        );
+                    }
+                    if issues.len() == before {
+                        if end_frame <= start_frame {
+                            too_short(&mut issues);
+                        } else {
+                            clips.push((
+                                c,
+                                resolved(Source::Text {
+                                    text: text.clone(),
+                                    font,
+                                }),
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                _ => {
+                    issues.push(
+                        Issue::new(
+                            "invalid_clip",
+                            path.clone(),
+                            format!("clip {} needs exactly one of asset, text or shape", clip.id),
+                        )
+                        .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}"#),
+                    );
+                    continue;
+                }
+            };
+
+            let Some(asset) = project.assets.get(asset_id) else {
                 let known: Vec<&str> = project.assets.keys().map(String::as_str).collect();
                 issues.push(
                     Issue::new(
                         "unknown_asset",
                         format!("{path}/asset"),
-                        format!("clip {}: no asset named {:?}", clip.id, clip.asset),
+                        format!("clip {}: no asset named {asset_id:?}", clip.id),
                     )
                     .hint(format!(
                         "known assets: {}",
@@ -247,23 +533,22 @@ pub fn resolve(
                 continue;
             };
             let asset_path = base.join(&asset.path);
-            let info =
-                media
-                    .entry(clip.asset.as_str())
-                    .or_insert_with(|| match probe(&asset_path) {
-                        Ok(info) => Some(info),
-                        Err(error) => {
-                            issues.push(
-                                Issue::new(
-                                    "asset_unreadable",
-                                    format!("/assets/{}/path", clip.asset),
-                                    format!("cannot read {}: {error}", asset.path),
-                                )
-                                .hint("paths are relative to the project file"),
-                            );
-                            None
-                        }
-                    });
+            let info = media
+                .entry(asset_id.as_str())
+                .or_insert_with(|| match probe(&asset_path) {
+                    Ok(info) => Some(info),
+                    Err(error) => {
+                        issues.push(
+                            Issue::new(
+                                "asset_unreadable",
+                                format!("/assets/{asset_id}/path"),
+                                format!("cannot read {}: {error}", asset.path),
+                            )
+                            .hint("paths are relative to the project file"),
+                        );
+                        None
+                    }
+                });
             let Some(info) = info else { continue };
 
             let (wanted, present) = match track.kind {
@@ -276,8 +561,8 @@ pub fn resolve(
                         "missing_stream",
                         format!("{path}/asset"),
                         format!(
-                            "clip {} is on a {wanted} track but asset {} has no {wanted}",
-                            clip.id, clip.asset
+                            "clip {} is on a {wanted} track but asset {asset_id} has no {wanted}",
+                            clip.id
                         ),
                     )
                     .hint(format!(
@@ -289,8 +574,9 @@ pub fn resolve(
                 continue;
             }
 
+            // A still image lasts as long as the clip wants it to.
             let available = info.duration.as_secs_f64();
-            if clip.source_in + clip.duration > available + one_frame {
+            if !info.still && clip.source_in + clip.duration > available + one_frame {
                 let fix = if clip.source_in < available {
                     format!("set duration to at most {:.3}", available - clip.source_in)
                 } else {
@@ -301,9 +587,8 @@ pub fn resolve(
                         "source_overrun",
                         format!("{path}/duration"),
                         format!(
-                            "clip {} reads asset {} up to {:.3}s but it lasts {available:.3}s",
+                            "clip {} reads asset {asset_id} up to {:.3}s but it lasts {available:.3}s",
                             clip.id,
-                            clip.asset,
                             clip.source_in + clip.duration
                         ),
                     )
@@ -311,41 +596,25 @@ pub fn resolve(
                 );
                 continue;
             }
-
-            let start_frame = Time::from_secs_f64(clip.start).round_to_frame(output.fps);
-            let end_frame =
-                Time::from_secs_f64(clip.start + clip.duration).round_to_frame(output.fps);
             if end_frame <= start_frame {
-                issues.push(
-                    Issue::new(
-                        "too_short",
-                        format!("{path}/duration"),
-                        format!("clip {} is shorter than one output frame", clip.id),
-                    )
-                    .hint(format!("use a duration of at least {one_frame:.3}")),
-                );
+                too_short(&mut issues);
                 continue;
             }
             clips.push((
                 c,
-                Clip {
-                    id: clip.id.clone(),
+                resolved(Source::Media(Media {
+                    asset: asset_id.clone(),
                     path: asset_path,
-                    start_frame,
-                    end_frame,
                     source_in: Time::from_secs_f64(clip.source_in),
+                    source_duration: info.duration,
                     picture: info
                         .video
                         .as_ref()
                         .filter(|_| track.kind == TrackKind::Video)
                         .map(|v| (v.width, v.height)),
+                    still: info.still,
                     audio: info.audio.is_some() && !clip.mute,
-                    fit: clip.fit,
-                    scale: clip.scale as f32,
-                    position: [clip.position[0] as f32, clip.position[1] as f32],
-                    opacity: clip.opacity as f32,
-                    gain: 10f32.powf(clip.gain_db as f32 / 20.0),
-                },
+                })),
             ));
         }
 
@@ -410,6 +679,7 @@ mod tests {
     fn media(seconds: f64, video: bool, audio: bool) -> MediaInfo {
         MediaInfo {
             duration: Time::from_secs_f64(seconds),
+            still: false,
             video: video.then(|| VideoStreamInfo {
                 codec: "h264".into(),
                 width: 1280,
@@ -480,16 +750,17 @@ mod tests {
             (video.clips[1].start_frame, video.clips[1].end_frame),
             (75, 165)
         );
-        assert_eq!(video.clips[1].path, Path::new("/proj/a.mp4"));
-        assert_eq!(video.clips[1].picture, Some((1280, 720)));
-        assert!(!video.clips[0].audio && video.clips[1].audio);
+        let shown = video.clips[1].media().unwrap();
+        assert_eq!(shown.path, Path::new("/proj/a.mp4"));
+        assert_eq!(shown.picture, Some((1280, 720)));
+        assert!(!video.clips[0].plays_audio() && video.clips[1].plays_audio());
         assert_eq!(video.clip_at(74).unwrap().1.id, "c1");
         assert_eq!(video.clip_at(75).unwrap().1.id, "c2");
         assert!(video.clip_at(165).is_none());
 
         let music = &timeline.tracks[1].clips[0];
-        assert_eq!(music.picture, None);
-        assert!((music.gain - 0.501).abs() < 0.001);
+        assert!(!music.shows_picture());
+        assert!((music.gain_at(0.0, timeline.fps) - 0.501).abs() < 0.001);
     }
 
     #[test]
@@ -514,6 +785,50 @@ mod tests {
                 ("invalid_value", "/tracks/0/clips/5/opacity".to_string()),
                 ("asset_unreadable", "/assets/gone/path".to_string()),
                 ("overlap", "/tracks/0/clips/1/start".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn text_fades_and_animation_resolve_and_are_validated() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "title", "text": {"content": "Hello"}, "start": 0, "duration": 2, "fade_in": 0.5, "fade_out": 1,
+                     "opacity": [{"t": 0, "v": 0.5, "ease": "hold"}, {"t": 2, "v": 1}],
+                     "position": [{"t": 0, "v": [0, 0]}, {"t": 1, "v": [1, 0.5]}]}]}]"#,
+        )
+        .unwrap();
+        let title = &timeline.tracks[0].clips[0];
+        assert!(title.shows_picture() && !title.plays_audio() && !title.is_steady());
+        assert_eq!((title.fade_in, title.fade_out), (15, 30));
+        assert_eq!(title.position.at(0.5), Some([0.5, 0.25]));
+        // Mid-clip no fade is active and the held opacity key applies.
+        assert_eq!(title.opacity_at(20, timeline.fps), 0.5);
+        // The first frame of the fade-in is sampled at its middle.
+        assert!((title.opacity_at(0, timeline.fps) - 0.5 * 0.5 / 15.0).abs() < 1e-9);
+        assert_eq!(title.fade(59.5), 0.5 / 30.0);
+
+        let found = codes(check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "both", "asset": "a", "text": {"content": "x"}, "start": 0, "duration": 1},
+                    {"id": "keys", "asset": "a", "start": 1, "duration": 1, "opacity": [{"t": 1, "v": 1}, {"t": 0, "v": 2}], "scale": []},
+                    {"id": "fades", "asset": "a", "start": 2, "duration": 1, "fade_in": 0.8, "fade_out": 0.8},
+                    {"id": "blank", "text": {"content": " ", "size": 0}, "start": 3, "duration": 1}]},
+                {"id": "m", "kind": "audio", "clips": [{"id": "words", "text": {"content": "x"}, "start": 0, "duration": 1}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [
+                ("invalid_clip", "/tracks/0/clips/0".to_string()),
+                ("invalid_animation", "/tracks/0/clips/1/opacity".to_string()),
+                ("invalid_animation", "/tracks/0/clips/1/scale".to_string()),
+                ("invalid_time", "/tracks/0/clips/2/fade_out".to_string()),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/3/text/content".to_string()
+                ),
+                ("invalid_value", "/tracks/0/clips/3/text/size".to_string()),
+                ("missing_stream", "/tracks/1/clips/0/text".to_string()),
             ]
         );
     }

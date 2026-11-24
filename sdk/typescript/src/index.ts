@@ -127,9 +127,19 @@ export class DukcutError extends Error {
 export interface RenderOptions {
   /** `[start, end]` in seconds. */
   range?: [number, number];
+  /** Video codec; by default the output's extension decides. */
+  codec?: "h264" | "hevc" | "prores" | "vp9" | "av1" | "gif";
+  /** `ultrafast` … `veryslow`, mapped onto each encoder's speed setting. */
   preset?: string;
+  /** Quality on the codec's own scale, lower is better. */
   crf?: number;
   keyint?: number;
+  /** ProRes only. */
+  profile?: "proxy" | "lt" | "standard" | "hq";
+  /** GIF only: width in pixels. */
+  width?: number;
+  /** GIF only: frames per second. */
+  fps?: number;
   reencode?: boolean;
   noCache?: boolean;
   workers?: number;
@@ -246,9 +256,13 @@ export class Dukcut {
   render(project: string, output: string, options: RenderOptions = {}): Promise<RenderResult> {
     const flags = [
       ...(options.range ? ["--range", options.range.join(":")] : []),
+      ...(options.codec ? ["--codec", options.codec] : []),
       ...(options.preset ? ["--preset", options.preset] : []),
       ...(options.crf !== undefined ? ["--crf", options.crf] : []),
       ...(options.keyint ? ["--keyint", options.keyint] : []),
+      ...(options.profile ? ["--profile", options.profile] : []),
+      ...(options.width ? ["--width", options.width] : []),
+      ...(options.fps ? ["--fps", options.fps] : []),
       ...(options.reencode ? ["--reencode"] : []),
       ...(options.noCache ? ["--no-cache"] : []),
       ...(options.workers ? ["--workers", options.workers] : []),

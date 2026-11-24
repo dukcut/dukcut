@@ -27,6 +27,9 @@ EOF
 "$dukcut" validate cards.json
 "$dukcut" render cards.json -o cards.mp4
 "$dukcut" probe cards.mp4
+# Formats that need only FFmpeg's own encoders.
+"$dukcut" render cards.json -o cards.mov --codec prores
+"$dukcut" render cards.json -o cards.gif --width 160
 "$dukcut" analyze cards.mp4
 
 # The rendered file as a source: decoding, stream copy and a still.

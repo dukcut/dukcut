@@ -20,8 +20,8 @@ pub fn workspace(name: &str) -> PathBuf {
 /// Near-lossless and fast, so decoded pixels match what was written.
 pub fn options() -> EncodeOptions {
     EncodeOptions {
-        preset: "ultrafast".into(),
-        crf: 8,
+        preset: Some("ultrafast".into()),
+        crf: Some(8),
         ..Default::default()
     }
 }

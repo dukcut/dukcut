@@ -6,9 +6,11 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use dukcut_core::edit::Op;
-use dukcut_core::{Issue, Project, Time, Timeline, describe, diff, edit, srt, template};
+use dukcut_core::{FrameRate, Issue, Project, Time, Timeline, describe, diff, edit, srt, template};
 use dukcut_engine::check::CheckOptions;
-use dukcut_engine::{EncodeOptions, RenderOptions, analyze, check, history, stills};
+use dukcut_engine::{
+    EncodeOptions, ProresProfile, RenderOptions, VideoCodec, analyze, check, history, stills,
+};
 use serde_json::{Map, Value, json};
 
 #[derive(Parser)]
@@ -164,7 +166,10 @@ enum Command {
         #[arg(long)]
         no_audio: bool,
     },
-    /// Render a project to a video file.
+    /// Render a project to a video, GIF or audio file.
+    ///
+    /// The extension picks the format: .mp4, .mov, .mkv, .webm, .gif, or
+    /// .wav, .flac, .m4a, .mp3, .opus, .ogg for the sound alone.
     Render {
         project: PathBuf,
         #[arg(short, long)]
@@ -172,15 +177,31 @@ enum Command {
         /// Render only START:END, in seconds.
         #[arg(long, value_parser = parse_range)]
         range: Option<(f64, f64)>,
-        /// x264 preset, ultrafast … veryslow.
-        #[arg(long, default_value = "veryfast")]
-        preset: String,
-        /// Quality, lower is better (18–28 is the useful range).
-        #[arg(long, default_value_t = 23)]
-        crf: u8,
+        /// Video codec: h264, hevc, prores, vp9, av1 or gif; by default
+        /// h264, or vp9 for .webm and gif for .gif.
+        #[arg(long, value_parser = parse_codec)]
+        codec: Option<VideoCodec>,
+        /// Speed/size trade-off, ultrafast … veryslow (default veryfast),
+        /// mapped onto each encoder's own scale.
+        #[arg(long)]
+        preset: Option<String>,
+        /// Quality on the codec's own scale, lower is better; by default 23
+        /// for h264, 28 for hevc, 33 for vp9, 35 for av1.
+        #[arg(long)]
+        crf: Option<u8>,
         /// Maximum frames between keyframes.
         #[arg(long)]
         keyint: Option<u32>,
+        /// ProRes profile: proxy, lt, standard or hq (default).
+        #[arg(long, value_parser = parse_profile)]
+        profile: Option<ProresProfile>,
+        /// GIF width in pixels, the height following; default 480 or the
+        /// project's width if smaller.
+        #[arg(long)]
+        width: Option<u32>,
+        /// GIF frames per second; default 15 or the project's rate if lower.
+        #[arg(long, value_parser = parse_fps)]
+        fps: Option<FrameRate>,
         /// Encode every frame, even those that could be copied from their source.
         #[arg(long)]
         reencode: bool,
@@ -220,6 +241,20 @@ enum Command {
     },
 }
 
+fn parse_codec(text: &str) -> Result<VideoCodec, String> {
+    VideoCodec::parse(text).ok_or_else(|| "expected h264, hevc, prores, vp9, av1 or gif".into())
+}
+
+fn parse_profile(text: &str) -> Result<ProresProfile, String> {
+    ProresProfile::parse(text).ok_or_else(|| "expected proxy, lt, standard or hq".into())
+}
+
+fn parse_fps(text: &str) -> Result<FrameRate, String> {
+    FrameRate::parse(text)
+        .or_else(|| text.parse().ok().and_then(FrameRate::from_f64))
+        .ok_or_else(|| "expected frames per second, e.g. 12 or 25/2".into())
+}
+
 fn parse_range(text: &str) -> Result<(f64, f64), String> {
     let parsed = text
         .split_once(':')
@@ -234,6 +269,11 @@ fn parse_range(text: &str) -> Result<(f64, f64), String> {
 const INVALID: u8 = 2;
 
 fn main() -> ExitCode {
+    // SVT-AV1 prints a banner to stderr unless told to keep to warnings.
+    if std::env::var_os("SVT_LOG").is_none() {
+        // SAFETY: no other thread exists yet to read the environment.
+        unsafe { std::env::set_var("SVT_LOG", "2") };
+    }
     let cli = Cli::parse();
     match run(&cli) {
         Ok(code) => code,
@@ -608,13 +648,29 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             project,
             output,
             range,
+            codec,
             preset,
             crf,
             keyint,
+            profile,
+            width,
+            fps,
             reencode,
             no_cache,
             workers,
         } => {
+            let encode = EncodeOptions {
+                codec: *codec,
+                preset: preset.clone(),
+                crf: *crf,
+                keyframe_interval: *keyint,
+                profile: *profile,
+                width: *width,
+                fps: *fps,
+                ..Default::default()
+            };
+            // A format this build cannot write fails before the project is read.
+            dukcut_engine::output_format(output, &encode)?;
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
@@ -624,12 +680,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 .join(".dukcut")
                 .join("cache");
             let options = RenderOptions {
-                encode: EncodeOptions {
-                    preset: preset.clone(),
-                    crf: *crf,
-                    keyframe_interval: *keyint,
-                    ..Default::default()
-                },
+                encode,
                 frames: range.map(|range| frames(&timeline, range)),
                 reencode_all: *reencode,
                 cache: (!no_cache).then_some(cache),

@@ -121,20 +121,33 @@ deliberate black pause is reported too.
 ```sh
 dukcut render PROJECT -o out.mp4
 dukcut render PROJECT -o part.mp4 --range 2.5:10
+dukcut render PROJECT -o out.mov --codec prores   # for an editor
+dukcut render PROJECT -o mix.wav                  # only the sound
+dukcut render PROJECT -o clip.gif --width 400 --fps 12
 ```
+
+The extension picks the format: `.mp4` (H.264, or `--codec hevc`/`av1`),
+`.mov` (H.264, `hevc`, `prores`), `.mkv` (any), `.webm` (VP9 or `av1`, Opus
+sound), `.gif`, and for the sound alone `.wav`, `.flac`, `.m4a`, `.mp3`,
+`.opus`, `.ogg`. An audio file is exactly the mix of a video render. HEVC,
+VP9, AV1, MP3, Opus and Vorbis depend on the FFmpeg build; when one is
+missing the error lists what this build can write.
 
 | Option | Meaning |
 |---|---|
-| `--preset veryfast` | x264 preset, `ultrafast` … `veryslow`: slower is smaller at the same quality |
-| `--crf 23` | Quality, lower is better; 18–28 is the useful range |
+| `--codec C` | `h264`, `hevc`, `prores`, `vp9`, `av1` or `gif` |
+| `--preset veryfast` | `ultrafast` … `veryslow`: slower is smaller at the same quality |
+| `--crf N` | Quality on the codec's scale, lower is better; default 23 (h264), 28 (hevc), 33 (vp9), 35 (av1) |
+| `--profile hq` | ProRes only: `proxy`, `lt`, `standard`, `hq` |
+| `--width N`, `--fps N` | GIF only; default 480 wide (at most the project's width) at 15 fps |
 | `--keyint N` | Most frames between keyframes |
 | `--reencode` | Encode every frame, even those that could be copied from their source |
 | `--no-cache` | Do not reuse or keep encoded pieces in `.dukcut/cache` |
 | `--workers N` | Pieces encoded at once; one per core by default |
 
 Where the output shows a source's frames unchanged (one clip filling the
-canvas, same size and frame rate, H.264 source), its video is copied instead
-of re-encoded. That is much faster and loses no quality, so match
+canvas, same size and frame rate, H.264 source and H.264 output in
+`.mp4`/`.mov`), its video is copied instead of re-encoded. That is much faster and loses no quality, so match
 `output` to the main source's size and frame rate when the job is mostly
 cutting.
 

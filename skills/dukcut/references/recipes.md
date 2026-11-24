@@ -124,13 +124,42 @@ Music on an `audio` track, well below the voice, fading out at the end:
 {"id": "song", "asset": "music", "start": 0, "duration": 60, "gain_db": -18, "fade_in": 1, "fade_out": 3}
 ```
 
-To duck it only while someone speaks, animate `gain_db`:
+To lower it only while someone speaks, duck the music track under the
+voice track:
+
+```json
+{"id": "music", "kind": "audio", "duck": {"under": ["voice"], "amount_db": -10}, "clips": [...]}
+```
+
+Then the music can sit at a comfortable level (`gain_db` around `-8`) and
+drops by 10 dB whenever the voice has sound, going down just before it
+starts. Raise `hold` if it comes back up between sentences, lower
+`threshold_db` if a soft voice does not trigger it. On a project that
+exists already:
+
+```sh
+dukcut edit project.json '{"op":"set_track","track":"music","fields":{"duck":{"under":["voice"]}}}'
+```
+
+For a dip at one moment that has nothing to do with speech, animate
+`gain_db` instead:
 
 ```json
 "gain_db": [{"t": 0, "v": -8}, {"t": 4.5, "v": -8}, {"t": 5, "v": -20}, {"t": 30, "v": -20}, {"t": 31, "v": -8}]
 ```
 
-`dukcut check` reports `clipping` when the mix is too loud.
+## Finishing the sound
+
+Set a loudness target, which also turns the limiter on:
+
+```sh
+dukcut edit project.json '{"op":"set_output","fields":{"loudness":-14}}'
+dukcut check project.json --no-pictures    # audio  -14.0 LUFS, peak -1.0 dBFS
+```
+
+The whole mix gets one gain to reach `-14` LUFS and peaks are held at
+`-1` dBFS, so there is no need to lower clips by hand when `check` reports
+`clipping`. Without a target, `{"limiter": {}}` alone only stops clipping.
 
 ## Vertical video from horizontal footage
 

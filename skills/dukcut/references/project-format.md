@@ -13,12 +13,47 @@ relative to the project file, and unknown fields are rejected.
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
 | `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
+| `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
+| `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}` |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips` |
 
 A `video` track's clips show their picture and play their own sound. An
 `audio` track's clips only contribute sound; put music and voice-over there.
 Clips on one track cannot overlap; use another track to layer.
+
+## Mixing
+
+The sound of all tracks is added together. Three settings shape the result,
+in this order:
+
+1. `duck` on a track lowers it while other tracks play:
+
+   ```json
+   {"id": "music", "kind": "audio", "duck": {"under": ["voice"], "amount_db": -12}, "clips": [...]}
+   ```
+
+   | Field | Meaning |
+   |---|---|
+   | `duck.under` | Ids of the tracks whose sound lowers this one. Required |
+   | `duck.amount_db` | How much lower, default `-12`. Negative |
+   | `duck.threshold_db` | Level (RMS, dBFS) above which those tracks count as playing, default `-40` |
+   | `duck.attack` | Seconds to go down, default `0.1`. It starts early, so it is fully down when they begin |
+   | `duck.hold` | Seconds it stays down after they stop, default `0.25`, so pauses between words do not let it up |
+   | `duck.release` | Seconds to come back up after the hold, default `0.5` |
+
+   It follows the actual sound of those tracks, not where their clips sit:
+   silence inside a voice clip lets the music back up.
+
+2. `output.loudness` measures the whole mix (ITU-R BS.1770 / EBU R128) and
+   applies one gain so it reaches the target. Quiet and loud parts keep their
+   difference.
+
+3. `output.limiter` lowers peaks that would pass its ceiling, a few
+   milliseconds ahead of them. `loudness` always comes with it, using the
+   defaults when `limiter` is not set.
+
+`dukcut check` reports the loudness and peak of the mix as it will be rendered.
 
 ## Clip
 

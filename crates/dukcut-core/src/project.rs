@@ -70,6 +70,58 @@ pub struct Output {
     /// `"#rrggbb"`, shown wherever no clip covers the canvas.
     #[serde(default, skip_serializing_if = "is_default")]
     pub background: Color,
+    /// A look-ahead peak limiter on the final mix, so the sound never goes
+    /// above its ceiling. Off when omitted, unless `loudness` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<Limiter>,
+    /// Integrated loudness to bring the whole mix to, in LUFS (ITU-R
+    /// BS.1770): `-14` suits most online video, `-23` is EBU R128 broadcast.
+    /// One gain applies to the whole programme, and the limiter follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<f64>,
+}
+
+/// Keeps the final mix at or below a ceiling without audible clipping.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Limiter {
+    /// Highest sample level allowed, in dB relative to full scale. 0 or below.
+    #[serde(
+        default = "default_ceiling_db",
+        skip_serializing_if = "is_default_ceiling_db"
+    )]
+    pub ceiling_db: f64,
+    /// Seconds the gain takes to recover after a peak.
+    #[serde(
+        default = "default_limiter_release",
+        skip_serializing_if = "is_default_limiter_release"
+    )]
+    pub release: f64,
+}
+
+impl Default for Limiter {
+    fn default() -> Self {
+        Limiter {
+            ceiling_db: default_ceiling_db(),
+            release: default_limiter_release(),
+        }
+    }
+}
+
+fn default_ceiling_db() -> f64 {
+    -1.0
+}
+
+fn is_default_ceiling_db(value: &f64) -> bool {
+    *value == default_ceiling_db()
+}
+
+fn default_limiter_release() -> f64 {
+    0.1
+}
+
+fn is_default_limiter_release(value: &f64) -> bool {
+    *value == default_limiter_release()
 }
 
 fn default_sample_rate() -> u32 {
@@ -135,8 +187,93 @@ pub struct Track {
     /// Unique among tracks.
     pub id: String,
     pub kind: TrackKind,
+    /// Lowers this track's sound while other tracks have sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<Duck>,
     #[serde(default)]
     pub clips: Vec<Clip>,
+}
+
+/// Lowers a track while the tracks in `under` play something louder than
+/// `threshold_db`, such as music under a voice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Duck {
+    /// Ids of the tracks whose sound lowers this one.
+    pub under: Vec<String>,
+    /// How much to lower it, in decibels. Negative.
+    #[serde(
+        default = "default_duck_amount",
+        skip_serializing_if = "is_default_duck_amount"
+    )]
+    pub amount_db: f64,
+    /// Level of those tracks, RMS in dB relative to full scale, above which
+    /// they count as playing.
+    #[serde(
+        default = "default_duck_threshold",
+        skip_serializing_if = "is_default_duck_threshold"
+    )]
+    pub threshold_db: f64,
+    /// Seconds over which the sound goes down. It starts this long before
+    /// those tracks do, so it is fully down when they begin.
+    #[serde(
+        default = "default_duck_attack",
+        skip_serializing_if = "is_default_duck_attack"
+    )]
+    pub attack: f64,
+    /// Seconds it stays down after they fall quiet, so pauses between words
+    /// do not let it back up.
+    #[serde(
+        default = "default_duck_hold",
+        skip_serializing_if = "is_default_duck_hold"
+    )]
+    pub hold: f64,
+    /// Seconds over which it comes back up after the hold.
+    #[serde(
+        default = "default_duck_release",
+        skip_serializing_if = "is_default_duck_release"
+    )]
+    pub release: f64,
+}
+
+fn default_duck_amount() -> f64 {
+    -12.0
+}
+
+fn is_default_duck_amount(value: &f64) -> bool {
+    *value == default_duck_amount()
+}
+
+fn default_duck_threshold() -> f64 {
+    -40.0
+}
+
+fn is_default_duck_threshold(value: &f64) -> bool {
+    *value == default_duck_threshold()
+}
+
+fn default_duck_attack() -> f64 {
+    0.1
+}
+
+fn is_default_duck_attack(value: &f64) -> bool {
+    *value == default_duck_attack()
+}
+
+fn default_duck_hold() -> f64 {
+    0.25
+}
+
+fn is_default_duck_hold(value: &f64) -> bool {
+    *value == default_duck_hold()
+}
+
+fn default_duck_release() -> f64 {
+    0.5
+}
+
+fn is_default_duck_release(value: &f64) -> bool {
+    *value == default_duck_release()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

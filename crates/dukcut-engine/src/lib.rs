@@ -3,8 +3,10 @@
 pub mod analyze;
 pub mod check;
 mod compose;
+mod dynamics;
 pub mod history;
 pub mod image;
+pub mod mix;
 mod pieces;
 mod plan;
 mod render;

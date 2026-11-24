@@ -76,7 +76,7 @@ GPL; the archive's `licenses` folder says which sources they were built from.
 
 ```bash
 dukcut probe clip.mp4                       # duration and stream properties
-dukcut analyze clip.mp4                     # silences and shot changes
+dukcut analyze clip.mp4                     # loudness, silences and shot changes
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
@@ -135,7 +135,8 @@ dukcut frame project.json --at 12.5 -o f.png --width 640
 dukcut sheet project.json -o sheet.png --count 12       # frames spread evenly
 dukcut sheet project.json -o cuts.png --cuts            # before/after each cut
 
-# Lint: gaps, black pictures, audio clipping, long silences, text off the picture
+# Lint: gaps, black pictures, audio clipping, long silences, text off the picture;
+# also prints the loudness and peak of the mix as it will be rendered
 dukcut check project.json
 ```
 
@@ -158,6 +159,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
 | `split` | Split a clip in two at a timeline time |
 | `set` | Set any clip fields; `null` resets one to its default |
+| `set_track` | Set track fields, such as `duck` |
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track and close the gap |
 
@@ -198,8 +200,11 @@ to the project file. Unknown fields are rejected.
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
 | `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
+| `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](#sound)) |
+| `output.limiter` | A peak limiter on the mix, off by default (see [Sound](#sound)) |
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
+| `track.duck` | Lowers the track while other tracks have sound (see [Sound](#sound)) |
 | `clip.asset` / `clip.text` / `clip.shape` | What the clip plays: an asset id, text or a shape (see below). Exactly one of the three |
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset where playback begins, default `0` |
@@ -281,6 +286,57 @@ shapes the move from it to the next key (`linear`, `in`, `out`, `in_out`, or `ho
 A dissolve between two clips is two clips on different tracks that overlap,
 the upper one with a `fade_in`. Edits keep animations in place on the
 timeline: trimming or splitting a clip shifts its keyframes to match.
+
+### Sound
+
+The tracks' sound is added together, then shaped in three steps.
+
+```json
+"output": {"width": 1080, "height": 1920, "fps": 30, "loudness": -14, "limiter": {"ceiling_db": -1}},
+"tracks": [
+  {"id": "voice", "kind": "audio", "clips": [...]},
+  {"id": "music", "kind": "audio", "duck": {"under": ["voice"], "amount_db": -12}, "clips": [...]}
+]
+```
+
+**Ducking.** A track with `duck` is lowered by `amount_db` while the tracks
+in `under` play louder than `threshold_db`. It follows their actual level, so
+the music also comes back up in a long pause inside a voice clip.
+
+| Field | Meaning |
+|---|---|
+| `duck.under` | Ids of the tracks whose sound lowers this one |
+| `duck.amount_db` | How much lower, default `-12` |
+| `duck.threshold_db` | RMS level in dBFS (over about 10 ms) above which they count as playing, default `-40` |
+| `duck.attack` | Seconds to go down, default `0.1`. It starts this early, so it is fully down when they begin |
+| `duck.hold` | Seconds it stays down after they fall below the threshold, default `0.25` |
+| `duck.release` | Seconds to come back up after that, default `0.5` |
+
+Triggers are heard before their own ducking, so two tracks may duck under
+each other.
+
+**Loudness.** `output.loudness` is a target in LUFS (ITU-R BS.1770, EBU
+R128 gating), for example `-14` for online video or `-23` for broadcast. The
+whole mix is measured first, ducking included, and one gain applied to all
+of it, so quiet and loud parts keep their difference. It also turns the
+limiter on, so the gain cannot clip; when the limiter has to work hard the
+result can end slightly under the target.
+
+**Limiter.** `output.limiter` keeps every sample at or below `ceiling_db`
+(default `-1`), with both channels lowered alike. It looks 5 ms ahead so the
+gain goes down smoothly before a peak, and recovers over `release` seconds
+(default `0.1`). It is off by default, so a project without it sounds as it
+did before; `"limiter": {}` turns it on with the defaults.
+
+`dukcut check` reports the integrated loudness and peak of the mix as it will
+be rendered, and reports `clipping` only where the output would still clip.
+`dukcut analyze` reports the loudness of a media file.
+
+With ducking or the limiter, `render --range` mixes the sound from the start
+of the timeline so that the range sounds exactly as it does in a full render;
+the loudness gain is always that of the whole timeline. Mixing sound is fast
+next to encoding video, but a range near the end of a long timeline waits
+for the mix to get there.
 
 ## Generating projects
 

@@ -85,10 +85,35 @@ export interface Clip extends Placement {
 
 export type TrackKind = "video" | "audio";
 
+/** Lowers a track while other tracks have sound, e.g. music under a voice. */
+export interface Duck {
+  /** Ids of the tracks whose sound lowers this one. */
+  under: string[];
+  /** How much lower, in dB. Negative; default -12. */
+  amount_db?: number;
+  /** RMS level in dBFS above which those tracks count as playing. Default -40. */
+  threshold_db?: number;
+  /** Seconds to go down, ending as they begin. Default 0.1. */
+  attack?: number;
+  /** Seconds it stays down after they fall quiet. Default 0.25. */
+  hold?: number;
+  /** Seconds to come back up after the hold. Default 0.5. */
+  release?: number;
+}
+
 export interface Track {
   id: string;
   kind: TrackKind;
+  duck?: Duck;
   clips: Clip[];
+}
+
+/** Keeps every sample of the mix at or below a ceiling. */
+export interface Limiter {
+  /** dBFS, 0 or below. Default -1. */
+  ceiling_db?: number;
+  /** Seconds the gain takes to recover after a peak. Default 0.1. */
+  release?: number;
 }
 
 export interface Output {
@@ -98,6 +123,10 @@ export interface Output {
   fps: number | string;
   sample_rate?: number;
   background?: Color;
+  /** Off when omitted, unless `loudness` is set. `{}` uses the defaults. */
+  limiter?: Limiter;
+  /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */
+  loudness?: number;
 }
 
 export interface Project {
@@ -120,7 +149,8 @@ export type Op =
   | { op: "trim"; clip: string; head?: number; tail?: number; ripple?: boolean }
   | { op: "split"; clip: string; at: number; new_id?: string }
   | { op: "set"; clip: string; fields: Partial<Clip> }
-  | { op: "set_output"; fields: Partial<Output> }
+  | { op: "set_track"; track: string; fields: { [K in keyof Omit<Track, "id" | "clips">]?: Track[K] | null } }
+  | { op: "set_output"; fields: { [K in keyof Output]?: Output[K] | null } }
   | { op: "cut"; start: number; end: number };
 
 /** Something wrong with a project or an edit, and often how to fix it. */

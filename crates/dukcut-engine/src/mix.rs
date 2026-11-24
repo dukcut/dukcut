@@ -1,0 +1,288 @@
+//! The timeline's sound as it is heard: tracks mixed and ducked, brought to
+//! the loudness target, then limited.
+//!
+//! Ducking and the limiter have memory, and both look ahead. So that a
+//! stretch of the timeline sounds the same whether it is rendered on its own
+//! or as part of the whole, the mix always starts from the beginning of the
+//! timeline when either is used, and plays on past the end of what is asked
+//! for. Without them, it starts at the frame asked for, as it always has.
+
+use std::collections::VecDeque;
+use std::ops::Range;
+
+use anyhow::Result;
+use dukcut_core::Timeline;
+
+use crate::compose::Mixer;
+use crate::dynamics::{Ducker, Limiter, LoudnessMeter, amplitude};
+
+/// The tracks mixed and ducked, frame after frame.
+struct Chain<'a> {
+    mixer: Mixer<'a>,
+    /// The next frame to mix.
+    frame: i64,
+    /// For each track, its ducker and the tracks that drive it.
+    duckers: Vec<Option<(Ducker, &'a [usize])>>,
+    /// How many samples the mix runs behind the trigger tracks, so ducking
+    /// can start before they do: the longest attack.
+    lead: usize,
+    /// Each track's last `lead` samples, when anything ducks.
+    delayed: Vec<VecDeque<[f32; 2]>>,
+}
+
+impl<'a> Chain<'a> {
+    fn new(timeline: &'a Timeline, frame: i64) -> Self {
+        let rate = timeline.sample_rate;
+        let lead = timeline
+            .tracks
+            .iter()
+            .filter_map(|track| track.duck.as_ref())
+            .map(|duck| (duck.attack * rate as f64).round() as usize)
+            .max();
+        let ducks = lead.is_some();
+        let lead = lead.unwrap_or(0);
+        Chain {
+            mixer: Mixer::new(timeline),
+            frame,
+            duckers: timeline
+                .tracks
+                .iter()
+                .map(|track| {
+                    let duck = track.duck.as_ref()?;
+                    Some((Ducker::new(rate, duck, lead), duck.under.as_slice()))
+                })
+                .collect(),
+            lead,
+            delayed: match ducks {
+                true => timeline
+                    .tracks
+                    .iter()
+                    .map(|_| VecDeque::from(vec![[0.0; 2]; lead]))
+                    .collect(),
+                false => Vec::new(),
+            },
+        }
+    }
+
+    /// Mixes the next frame and appends it to `out`. With ducking it comes
+    /// out `lead` samples late, the first ones standing for silence.
+    fn next(&mut self, out: &mut Vec<f32>) -> Result<()> {
+        let buses = self.mixer.tracks(self.frame)?;
+        self.frame += 1;
+        let count = buses.first().map_or(0, |bus| bus.len() / 2);
+        let start = out.len();
+        out.resize(start + count * 2, 0.0);
+        let mix = out[start..].as_chunks_mut::<2>().0;
+        if self.delayed.is_empty() {
+            for bus in buses {
+                for (out, heard) in mix.iter_mut().zip(bus.as_chunks::<2>().0) {
+                    out[0] += heard[0];
+                    out[1] += heard[1];
+                }
+            }
+            return Ok(());
+        }
+        let sample = |track: usize, n: usize| [buses[track][2 * n], buses[track][2 * n + 1]];
+        for (n, out) in mix.iter_mut().enumerate() {
+            for (track, (ducker, delayed)) in
+                self.duckers.iter_mut().zip(&mut self.delayed).enumerate()
+            {
+                // Triggers are heard before their own ducking, so tracks
+                // can duck under each other without feeding back.
+                let gain = match ducker {
+                    Some((ducker, under)) => ducker.step(under.iter().fold([0.0; 2], |sum, &u| {
+                        let [left, right] = sample(u, n);
+                        [sum[0] + left, sum[1] + right]
+                    })),
+                    None => 1.0,
+                };
+                delayed.push_back(sample(track, n));
+                let [left, right] = delayed.pop_front().unwrap_or_default();
+                out[0] += left * gain;
+                out[1] += right * gain;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Samples in the timeline from its start to the start of `frame`.
+fn frame_start(timeline: &Timeline, frame: i64) -> i64 {
+    timeline
+        .fps
+        .frame_time(frame)
+        .sample_index(timeline.sample_rate)
+}
+
+/// Integrated loudness of the timeline's mix, ducking included but before
+/// any normalization or limiting, in LUFS. `None` when it is silent.
+pub fn measure(timeline: &Timeline) -> Result<Option<f64>> {
+    let mut chain = Chain::new(timeline, 0);
+    let mut meter = LoudnessMeter::new(timeline.sample_rate);
+    let mut skip = chain.lead * 2;
+    let mut left = frame_start(timeline, timeline.frames) as usize * 2;
+    let mut buffer = Vec::new();
+    while left > 0 {
+        buffer.clear();
+        chain.next(&mut buffer)?;
+        let dropped = skip.min(buffer.len());
+        skip -= dropped;
+        let heard = &buffer[dropped..];
+        let heard = &heard[..left.min(heard.len())];
+        left -= heard.len();
+        meter.push(heard);
+    }
+    Ok(meter.integrated())
+}
+
+/// Produces the final mix of a timeline, in any stretches asked for.
+pub struct Master<'a> {
+    timeline: &'a Timeline,
+    /// Whether anything in the mix depends on what came before.
+    remembers: bool,
+    /// The loudness normalization.
+    gain: f32,
+    chain: Chain<'a>,
+    limiter: Option<Limiter>,
+    /// Samples the chain and the limiter still owe for their delay.
+    owed: usize,
+    /// Mixed samples not handed out yet; the first is at sample `position`.
+    ready: VecDeque<f32>,
+    position: Option<i64>,
+    buffer: Vec<f32>,
+    limited: Vec<f32>,
+    out: Vec<f32>,
+    /// Loudest sample of the last stretch before it was limited to full scale.
+    pub peak: f32,
+    /// Integrated loudness before normalization, when the timeline has a
+    /// loudness target.
+    pub measured: Option<f64>,
+}
+
+impl<'a> Master<'a> {
+    /// Prepares the mix. With a loudness target this measures the whole
+    /// timeline first.
+    pub fn new(timeline: &'a Timeline) -> Result<Self> {
+        let measured = match timeline.loudness.is_some() && Mixer::has_audio(timeline) {
+            true => measure(timeline)?,
+            false => None,
+        };
+        Ok(Master::measured(timeline, measured))
+    }
+
+    /// Prepares the mix with the loudness `measure` found, so that it can be
+    /// measured on another thread.
+    pub fn measured(timeline: &'a Timeline, measured: Option<f64>) -> Self {
+        let gain = match (timeline.loudness, measured) {
+            (Some(target), Some(found)) => amplitude(target - found) as f32,
+            _ => 1.0,
+        };
+        Master {
+            timeline,
+            remembers: timeline.limiter.is_some()
+                || timeline.tracks.iter().any(|track| track.duck.is_some()),
+            gain,
+            chain: Chain::new(timeline, 0),
+            limiter: None,
+            owed: 0,
+            ready: VecDeque::new(),
+            position: None,
+            buffer: Vec::new(),
+            limited: Vec::new(),
+            out: Vec::new(),
+            peak: 0.0,
+            measured,
+        }
+    }
+
+    /// The interleaved stereo samples that play during `frame`.
+    pub fn mix(&mut self, frame: i64) -> Result<&[f32]> {
+        let samples = frame_start(self.timeline, frame)..frame_start(self.timeline, frame + 1);
+        self.samples(samples)
+    }
+
+    /// The interleaved stereo samples `samples` (counted from the start of
+    /// the timeline). Asking for the stretch right after the last one is
+    /// cheap; anything else starts the mix over.
+    pub fn samples(&mut self, samples: Range<i64>) -> Result<&[f32]> {
+        if self.position != Some(samples.start) {
+            self.restart(samples.start)?;
+        }
+        let wanted = (samples.end - samples.start).max(0) as usize * 2;
+        while self.ready.len() < wanted {
+            self.produce()?;
+        }
+        self.out.clear();
+        self.out.extend(self.ready.drain(..wanted));
+        self.position = Some(samples.end.max(samples.start));
+        self.peak = self
+            .out
+            .iter()
+            .fold(0.0, |peak, sample| peak.max(sample.abs()));
+        for sample in &mut self.out {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+        Ok(&self.out)
+    }
+
+    /// Starts the mix over so that the next sample out is `sample`.
+    fn restart(&mut self, sample: i64) -> Result<()> {
+        let timeline = self.timeline;
+        let mut frame = 0;
+        if !self.remembers {
+            // Start at the frame that holds the sample.
+            let rate = timeline.sample_rate as f64;
+            frame = (sample as f64 / rate * timeline.fps.as_f64()).floor() as i64;
+            while frame > 0 && frame_start(timeline, frame) > sample {
+                frame -= 1;
+            }
+            while frame_start(timeline, frame + 1) <= sample {
+                frame += 1;
+            }
+        }
+        self.chain = Chain::new(timeline, frame);
+        self.limiter = timeline.limiter.as_ref().map(|limiter| {
+            Limiter::new(
+                timeline.sample_rate,
+                amplitude(limiter.ceiling_db),
+                limiter.release,
+            )
+        });
+        self.owed = self.chain.lead + self.limiter.as_ref().map_or(0, Limiter::latency);
+        self.ready.clear();
+        let mut at = frame_start(timeline, frame);
+        while at < sample {
+            if self.ready.is_empty() {
+                self.produce()?;
+            }
+            let dropped = (self.ready.len() / 2).min((sample - at) as usize);
+            self.ready.drain(..dropped * 2);
+            at += dropped as i64;
+        }
+        self.position = Some(sample);
+        Ok(())
+    }
+
+    /// Mixes one more frame onto the end of `ready`.
+    fn produce(&mut self) -> Result<()> {
+        self.buffer.clear();
+        self.chain.next(&mut self.buffer)?;
+        if self.gain != 1.0 {
+            self.buffer
+                .iter_mut()
+                .for_each(|sample| *sample *= self.gain);
+        }
+        let made = match &mut self.limiter {
+            Some(limiter) => {
+                self.limited.clear();
+                limiter.process(&self.buffer, &mut self.limited);
+                &self.limited
+            }
+            None => &self.buffer,
+        };
+        let owed = (self.owed * 2).min(made.len());
+        self.owed -= owed / 2;
+        self.ready.extend(&made[owed..]);
+        Ok(())
+    }
+}

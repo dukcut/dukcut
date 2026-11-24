@@ -74,6 +74,29 @@ test("a built project validates, renders and can be edited", async () => {
   // Rendering takes a few seconds, more on a busy machine.
 }, 60_000);
 
+test("tracks duck and the output sets a loudness target", async () => {
+  const build = cards();
+  build.project.output.loudness = -14;
+  build.track("music", "audio", { duck: { under: ["back"], amount_db: -9 } });
+  const path = await build.save(join(dir, "mix.json"));
+  await dukcut.validate(path);
+  const text = await dukcut.describe(path);
+  expect(text).toContain("mix loudness -14 LUFS, limiter -1dB");
+  expect(text).toContain("music audio duck under back -9dB");
+  const edit = await dukcut.edit(path, [
+    { op: "set_track", track: "music", fields: { duck: null } },
+    { op: "set_output", fields: { loudness: null, limiter: { ceiling_db: -2 } } },
+  ]);
+  expect(edit.changes).toEqual([
+    '~ output limiter default -> {"ceiling_db":-2.0}',
+    "~ output loudness -14.0 -> default",
+    '~ track music duck {"amount_db":-9.0,"under":["back"]} -> default',
+  ]);
+  const error = await dukcut.edit(path, { op: "set_track", track: "music", fields: { duck: { under: ["music"] } } }).catch((e) => e);
+  expect(error).toBeInstanceOf(DukcutError);
+  expect(error.issues[0]).toMatchObject({ code: "duck_under_itself", path: "/tracks/2/duck/under/0" });
+});
+
 test("problems come back as issues", async () => {
   const build = cards();
   build.track("back").clip({ asset: "missing", start: 0.5, duration: 1 });

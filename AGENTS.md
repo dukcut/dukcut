@@ -1,0 +1,68 @@
+# AGENTS.md
+
+This file provides guidance to coding agents when working with code in this repository.
+
+## What this is
+
+dukcut is a programmatic video renderer driven by a JSON project file, built to be operated by coding agents. A Rust workspace (`crates/*`) produces one binary, `dukcut`; `sdk/typescript` wraps it; `skills/dukcut` is the agent skill that documents it for users. `README.md` is the user-facing reference for the project format and every command.
+
+## Commands
+
+System libraries are needed to build (FFmpeg dev headers, clang, nasm, a Vulkan driver, a font for the text tests) — the `apt-get` line is in `README.md` and `.github/workflows/ci.yml`.
+
+```bash
+cargo build --release
+cargo test --workspace --locked                       # everything
+cargo test -p dukcut-engine --test transitions        # one integration test file
+cargo test -p dukcut-engine --test transitions NAME   # one test in it
+cargo test -p dukcut-core timeline::                  # unit tests of one module
+
+# What CI runs, in order (all must pass):
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+scripts/smoke-test.sh target/debug/dukcut
+shellcheck install.sh skills/install.sh scripts/*.sh
+
+# TypeScript SDK (needs a built binary; defaults to target/release/dukcut)
+cd sdk/typescript && bun install --frozen-lockfile
+DUKCUT_BIN=$PWD/../../target/debug/dukcut bun test
+bun run typecheck
+
+cargo run --release -p dukcut-render --example bench  # compositor benchmark
+```
+
+`[profile.dev.package."*"]` builds dependencies at `opt-level = 3`, but the workspace crates' own pixel loops are unoptimized in dev builds, so engine tests are much slower than under `--release`.
+
+## Architecture
+
+Crates, from the bottom up. Each depends only on those above it in this list:
+
+- **`dukcut-core`** — pure data, no I/O on media and no FFmpeg. `project.rs` is the serde model of the project file (`deny_unknown_fields`; its `schemars` derive is what `dukcut schema` prints). `timeline.rs` `resolve()` turns a `Project` into a validated, frame-aligned `Timeline`, or a list of `Issue`s (stable `code`, JSON pointer, `hint`). It takes media probing as a callback so the crate stays FFmpeg-free. `edit.rs` holds the edit operations (`Op`), `describe.rs`/`diff.rs` the compact text views, `template.rs` placeholder substitution. `time.rs`: all time is an integer count of flicks (1/705 600 000 s), which divides evenly by common frame and sample rates — don't do timeline arithmetic in `f64`.
+- **`dukcut-media`** — the only crate that touches FFmpeg (`ffmpeg-next`): probing, `VideoReader`/`AudioReader`, `Writer`, GIF, H.264 packet copying (`copy.rs`), output format selection from extension and `--codec` (`format.rs`). `color.rs` converts every source into the single working space — BT.709, limited range, 8-bit SDR, planar YUV 4:2:0 — including HDR tone mapping. `testing.rs` writes synthetic sources for tests.
+- **`dukcut-render`** — compositing primitives. `cpu.rs` blends directly on planar YUV (no RGB round trip) and is what the engine uses. `text.rs` and `shape.rs` rasterize into sprites with alpha. The wgpu `Compositor` in `lib.rs` is an early GPU path that the engine does not use; the engine's own `Compositor` is in `dukcut-engine/src/compose.rs`.
+- **`dukcut-engine`** — ties them together. `lib.rs` `read`/`resolve`/`load` go from a path to a `Timeline`. `compose.rs` draws one frame and mixes one frame's audio; `mix.rs` + `dynamics.rs` do ducking, loudness and limiting; `stills.rs`/`image.rs` make frames and contact sheets; `check.rs` is the linter; `history.rs` is undo/redo (whole numbered copies under `.dukcut/history/`).
+- **`dukcut-cli`** — a single `main.rs`: clap commands, `--json` output, exit codes (`0` ok, `2` invalid project or edit, `1` anything else).
+
+### The render path (`dukcut-engine/src/render.rs`)
+
+Two paths, chosen by output format:
+
+- **H.264 into `.mp4`/`.mov`/`.m4v`**: `plan.rs` finds stretches that can be stream-copied from a source (whole GOPs only; partial GOPs at the edges are re-encoded). The rest is split by `pieces.rs` into pieces of at most two seconds, encoded in parallel (one worker thread per core, or `--workers`) and stored in `.dukcut/cache` next to the project. A piece's cache key describes *what it shows* (sources, clip settings, encoder options), not where it sits on the timeline, so ripple edits leave later pieces valid. Anything that changes pixels or encoded bytes must be reflected in that key, or stale pieces will be reused. Each piece uses a fixed thread count (`PIECE_THREADS`) so its bytes are reproducible across machines.
+- **Everything else** (other codecs, GIF, audio-only): one sequential pass, no cache, no copy.
+
+With ducking or the limiter on, audio is always mixed from the start of the timeline so a `--range` render sounds identical to the same stretch of a full render.
+
+## Things that must stay in sync
+
+- **Project format or edit ops** (`core/project.rs`, `core/edit.rs`): `sdk/typescript/src/types.ts` is hand-written, and `sdk/typescript/test/schema.test.ts` compares it structurally with the binary's `dukcut schema` output, so it fails until the types match. Also update the README tables and `skills/dukcut/references/`.
+- **CLI commands or flags**: the SDK wrapper in `sdk/typescript/src/index.ts`, `README.md`, and `skills/dukcut/` (`SKILL.md`, `references/commands.md`).
+- **CPU compositor output**: `crates/dukcut-render/tests/golden.rs` hashes every output buffer of every public function in `cpu` against `tests/golden.txt`. Optimizations must leave the hashes unchanged; only an intended change of output is re-recorded with `DUKCUT_BLESS=1 cargo test -p dukcut-render --test golden`.
+
+## Tests
+
+Engine integration tests (`crates/dukcut-engine/tests/`) are end to end: they build source media with exactly known content via `tests/common/mod.rs` (and `dukcut_media::testing`), render a project, decode the result and assert on pixel and sample values. No media files are checked in. Text tests need a system font (`fonts-dejavu-core` in CI).
+
+## Releases
+
+The version lives in `[workspace.package]` in the root `Cargo.toml`; pushing a `v*` tag runs `.github/workflows/release.yml`, which builds with `--features static-ffmpeg` and the `dist` profile against FFmpeg and x264 from `scripts/build-ffmpeg.sh`. Released binaries only have x264 and FFmpeg's native encoders (H.264, ProRes, GIF, AAC, FLAC, PCM). Tests in `formats.rs` skip codecs the linked FFmpeg cannot encode, so a pass does not prove every codec was exercised.

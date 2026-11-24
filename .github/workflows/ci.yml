@@ -30,13 +30,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config clang libclang-dev nasm \
             mesa-vulkan-drivers fonts-dejavu-core \
-            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
-            libavdevice-dev libswscale-dev libswresample-dev
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libswresample-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # PRs restore main's cache but save none of their own, so their
+          # caches do not push FFmpeg's out of the repository's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

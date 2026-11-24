@@ -215,6 +215,8 @@ to the project file. Unknown fields are rejected.
 | `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated |
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
+| `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated |
+| `clip.shadow` | A soft shadow under the clip (see below) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `clip.mute` | Silence the clip's own audio |
@@ -267,14 +269,39 @@ turns an `.srt` file into one text clip per subtitle on its own track.
 | `shape.size` | Width and height as fractions of the canvas width and height |
 | `shape.color` | `"#rrggbb"`, default white |
 | `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+| `shape.outline` | Width of a border, as a fraction of the canvas height |
+| `shape.outline_color` | Color of the border, default black |
 
 A shape is a solid color: a band behind a caption, a full-canvas card, a
 dot. Like text it is centered on `position` and takes `scale`, `opacity`,
 fades and animation. A clip has exactly one of `asset`, `text` and `shape`.
+The border is drawn inside the shape's edge, so it does not change the
+shape's size, and follows rounded corners and ellipses.
+
+### Shadows
+
+```json
+{"id": "sticker", "asset": "badge", "start": 0, "duration": 4, "scale": 0.3, "rotation": -8,
+ "shadow": {"color": "#000000", "opacity": 0.5, "offset": [0, 0.01], "blur": 0.01}}
+```
+
+| Field | Meaning |
+|---|---|
+| `shadow.color` | `"#rrggbb"`, default black |
+| `shadow.opacity` | `0` to `1`, default `0.5` |
+| `shadow.offset` | `[right, down]` as fractions of the canvas height, default `[0, 0.01]` |
+| `shadow.blur` | How soft its edge is, as a fraction of the canvas height, like the blur radius of a CSS shadow. Default `0.01`; `0` is sharp |
+
+Any clip can cast a shadow. Its shape is what the clip draws: the letters
+of text (and their box or contour), a shape, a picture with its rounded
+corners and transparency. `{}` gives the defaults. The offset and blur
+grow with `scale`, like `radius`, and the shadow fades with the clip's
+opacity. It turns with the clip but keeps falling in the same direction,
+as if lit from one side.
 
 ### Animation
 
-`scale`, `position`, `opacity` and `gain_db` accept keyframes instead of a
+`scale`, `position`, `opacity`, `rotation` and `gain_db` accept keyframes instead of a
 single value. `t` is in seconds from the start of the clip; a key's `ease`
 shapes the move from it to the next key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
 
@@ -417,8 +444,8 @@ await dukcut.render(path, "out.mp4");
 
 When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
-stretch qualifies when a single clip fills the canvas at full opacity with
-nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
+stretch qualifies when a single clip fills the canvas at full opacity, with
+no crop, rounding, turn or shadow and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output.
 
 Cuts stay frame-accurate: only whole groups of pictures are copied, and the

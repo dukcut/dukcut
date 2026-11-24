@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::project::{self, Animated, Blend, Project, Shape, Text};
+use crate::project::{self, Animated, Blend, Project, Shadow, Shape, Text};
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
 /// A problem in a project, addressed so an agent can fix it without guessing.
@@ -113,6 +113,9 @@ pub struct Clip {
     pub scale: Animated<f64>,
     pub position: Animated<[f64; 2]>,
     pub opacity: Animated<f64>,
+    /// Degrees clockwise about the picture's center.
+    pub rotation: Animated<f64>,
+    pub shadow: Option<Shadow>,
     /// Frames over which the clip fades in and out.
     pub fade_in: i64,
     pub fade_out: i64,
@@ -223,6 +226,7 @@ impl Clip {
             && self.scale.fixed().is_some()
             && self.position.fixed().is_some()
             && self.opacity.fixed().is_some()
+            && self.rotation.fixed().is_some()
             && self.gain_db.fixed().is_some()
     }
 }
@@ -365,6 +369,12 @@ pub fn resolve(
                 all(clip.gain_db.values(), |_| true),
                 "finite",
             );
+            animated(
+                "rotation",
+                clip.rotation.problem(),
+                all(clip.rotation.values(), |_| true),
+                "finite",
+            );
             let position_ok = clip
                 .position
                 .values()
@@ -409,6 +419,8 @@ pub fn resolve(
                 scale: clip.scale.clone(),
                 position: clip.position.clone(),
                 opacity: clip.opacity.clone(),
+                rotation: clip.rotation.clone(),
+                shadow: clip.shadow.clone(),
                 fade_in: frames_of(clip.fade_in),
                 fade_out: frames_of(clip.fade_out),
                 gain_db: clip.gain_db.clone(),
@@ -450,6 +462,36 @@ pub fn resolve(
                     format!("{path}/radius"),
                     format!("clip {}: radius must be between 0 and 4", clip.id),
                 ));
+            }
+            if let Some(shadow) = &clip.shadow {
+                let offset_ok = shadow
+                    .offset
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= 1.0);
+                for (name, ok, range) in [
+                    (
+                        "opacity",
+                        (0.0..=1.0).contains(&shadow.opacity),
+                        "between 0 and 1",
+                    ),
+                    ("offset", offset_ok, "two numbers between -1 and 1"),
+                    (
+                        "blur",
+                        (0.0..=0.5).contains(&shadow.blur),
+                        "between 0 and 0.5",
+                    ),
+                ] {
+                    if !ok {
+                        issues.push(
+                            Issue::new(
+                                "invalid_value",
+                                format!("{path}/shadow/{name}"),
+                                format!("clip {}: shadow {name} must be {range}", clip.id),
+                            )
+                            .hint(r##"for example {"color": "#000000", "opacity": 0.5, "offset": [0, 0.01], "blur": 0.01}"##),
+                        );
+                    }
+                }
             }
             if clip.asset.is_none() {
                 for (name, set) in [
@@ -500,6 +542,13 @@ pub fn resolve(
                             "invalid_value",
                             format!("{path}/shape/radius"),
                             format!("clip {}: shape radius must be between 0 and 4", clip.id),
+                        ));
+                    }
+                    if !(0.0..=1.0).contains(&shape.outline) {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/shape/outline"),
+                            format!("clip {}: shape outline must be between 0 and 1", clip.id),
                         ));
                     }
                     if issues.len() == before {
@@ -1091,6 +1140,66 @@ mod tests {
                 ("invalid_value", "/tracks/0/clips/3/text/size".to_string()),
                 ("missing_stream", "/tracks/1/clips/0/text".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn rotation_shadow_and_outline_are_validated() {
+        let timeline = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "tilted", "asset": "a", "start": 0, "duration": 1, "rotation": -8,
+                     "shadow": {"color": "#102030", "blur": 0}},
+                    {"id": "spin", "shape": {"size": [0.2, 0.2], "outline": 0.01}, "start": 1, "duration": 1,
+                     "rotation": [{"t": 0, "v": 0}, {"t": 1, "v": 360}]}]}]"##,
+        )
+        .unwrap();
+        let (tilted, spin) = (&timeline.tracks[0].clips[0], &timeline.tracks[0].clips[1]);
+        assert_eq!(tilted.rotation, Animated::Fixed(-8.0));
+        let shadow = tilted.shadow.as_ref().unwrap();
+        assert_eq!(
+            (shadow.opacity, shadow.offset, shadow.blur),
+            (0.5, [0.0, 0.01], 0.0),
+            "defaults fill in what is left out"
+        );
+        assert!(tilted.is_steady() && !spin.is_steady());
+        assert_eq!(spin.rotation.at(0.5), Some(180.0));
+
+        let found = codes(check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "keys", "asset": "a", "start": 0, "duration": 1, "rotation": [{"t": 1, "v": 0}, {"t": 0, "v": 9}]},
+                    {"id": "dark", "asset": "a", "start": 1, "duration": 1, "shadow": {"opacity": 2, "offset": [0, 3], "blur": -1}},
+                    {"id": "line", "shape": {"size": [0.5, 0.5], "outline": 1.5}, "start": 2, "duration": 1}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [
+                (
+                    "invalid_animation",
+                    "/tracks/0/clips/0/rotation".to_string()
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/1/shadow/opacity".to_string()
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/1/shadow/offset".to_string()
+                ),
+                ("invalid_value", "/tracks/0/clips/1/shadow/blur".to_string()),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/2/shape/outline".to_string()
+                ),
+            ]
+        );
+        assert!(
+            serde_json::from_str::<Project>(
+                r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                    "tracks": [{"id": "v", "kind": "video", "clips": [
+                        {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "shadow": {"spread": 1}}]}]}"#
+            )
+            .is_err(),
+            "unknown shadow fields are rejected"
         );
     }
 

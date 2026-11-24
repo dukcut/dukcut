@@ -131,6 +131,8 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
             &clip.scale,
             &clip.position,
             &clip.opacity,
+            &clip.rotation,
+            &clip.shadow,
             clip.fade_in,
             clip.fade_out,
         );
@@ -145,6 +147,7 @@ fn looks_steady(clip: &Clip) -> bool {
         && clip.scale.fixed().is_some()
         && clip.position.fixed().is_some()
         && clip.opacity.fixed().is_some()
+        && clip.rotation.fixed().is_some()
 }
 
 /// A file's path, size and modification time: enough to notice it changed.
@@ -262,5 +265,69 @@ impl Drop for Cache {
         if self.temporary {
             let _ = std::fs::remove_dir_all(&self.directory);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cache keys of a 4 s timeline holding one shape clip with `fields`.
+    fn keys(fields: &str) -> Vec<String> {
+        keys_of("", fields)
+    }
+
+    fn keys_of(shape: &str, fields: &str) -> Vec<String> {
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                "tracks": [{{"id": "v", "kind": "video", "clips": [
+                    {{"id": "card", "shape": {{"size": [0.5, 0.5]{shape}}}, "start": 0, "duration": 4{fields}}}]}}]}}"#
+        );
+        let project = dukcut_core::Project::parse(&json).unwrap();
+        let timeline =
+            dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+        split(&timeline, &(0..timeline.frames), &[], "")
+            .unwrap()
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Encode { key, .. } => key,
+                Piece::Copy(_) => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_look_of_a_clip_is_part_of_its_key() {
+        let plain = keys("");
+        assert_eq!(plain.len(), 2);
+        assert_eq!(plain[0], plain[1], "two identical pieces share a key");
+        let variants = [
+            r#", "rotation": 10"#,
+            r#", "rotation": 20"#,
+            r#", "shadow": {}"#,
+            r#", "shadow": {"blur": 0.02}"#,
+            r##", "shadow": {"color": "#ff0000"}"##,
+        ];
+        let mut seen = vec![plain[0].clone()];
+        for fields in variants {
+            let key = keys(fields)[0].clone();
+            assert!(!seen.contains(&key), "{fields} changes the key");
+            seen.push(key);
+        }
+        for shape in [
+            r#", "outline": 0.01"#,
+            r##", "outline": 0.01, "outline_color": "#ffffff""##,
+        ] {
+            let key = keys_of(shape, "")[0].clone();
+            assert!(!seen.contains(&key), "{shape} changes the key");
+            seen.push(key);
+        }
+        let steady = keys(r#", "rotation": 10"#);
+        assert_eq!(steady[0], steady[1], "a fixed turn is steady");
+        let turning = keys(r#", "rotation": [{"t": 0, "v": 0}, {"t": 4, "v": 90}]"#);
+        assert_ne!(
+            turning[0], turning[1],
+            "a turning clip differs from piece to piece"
+        );
     }
 }

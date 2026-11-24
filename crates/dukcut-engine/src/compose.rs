@@ -77,6 +77,34 @@ impl<'a> Compositor<'a> {
                 .at(local)
                 .unwrap_or([0.0, 0.0])
                 .map(|v| v as f32);
+            // Whole turns look like none and take the faster unturned path.
+            let angle = (clip.rotation.at(local).unwrap_or(0.0) % 360.0).to_radians() as f32;
+            // Shadow lengths are set at scale 1, like `radius`.
+            let shadow = clip.shadow.as_ref().map(|shadow| {
+                let unit = size.1 as f32 * scale;
+                cpu::Shadow {
+                    color: cpu::rgb_to_yuv709(shadow.color.0),
+                    opacity: shadow.opacity as f32 * opacity,
+                    offset: shadow.offset.map(|v| v as f32 * unit),
+                    blur: shadow.blur as f32 * unit,
+                }
+            });
+            let paint = |canvas: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect| {
+                if let Some(shadow) = &shadow {
+                    cpu::draw_shadow(
+                        canvas,
+                        layer.alpha,
+                        (layer.width, layer.height),
+                        rect,
+                        angle,
+                        shadow,
+                    );
+                }
+                match angle == 0.0 {
+                    true => cpu::draw(canvas, layer, rect, opacity),
+                    false => cpu::draw_rotated(canvas, layer, rect, angle, opacity),
+                }
+            };
 
             match &clip.source {
                 Source::Media(media) => {
@@ -139,11 +167,16 @@ impl<'a> Compositor<'a> {
                             }
                         });
                     }
-                    if !cleared && !(rect == whole && opacity >= 1.0 && layer.alpha.is_none()) {
+                    let covers = rect == whole
+                        && opacity >= 1.0
+                        && layer.alpha.is_none()
+                        && angle == 0.0
+                        && shadow.is_none();
+                    if !cleared && !covers {
                         cpu::clear(canvas, self.background);
                     }
                     cleared = true;
-                    cpu::draw(canvas, &layer, rect, opacity);
+                    paint(canvas, &layer, rect);
                 }
                 Source::Text { .. } | Source::Shape(_) => {
                     let key = (track_index, clip_index, size.0, size.1);
@@ -160,11 +193,10 @@ impl<'a> Compositor<'a> {
                         cpu::clear(canvas, self.background);
                         cleared = true;
                     }
-                    cpu::draw(
+                    paint(
                         canvas,
                         &sprite.layer(),
                         sprite_rect(sprite, scale, position, size),
-                        opacity,
                     );
                 }
             }
@@ -199,16 +231,27 @@ pub(crate) fn crop_rect(crop: Option<[f64; 4]>, width: u32, height: u32) -> (u32
 
 /// Renders a shape clip for a canvas of the given size.
 fn shape_sprite(shape: &Shape, canvas: (u32, u32)) -> text::Sprite {
-    shape::rasterize(
-        match shape.kind {
-            ShapeKind::Rect => shape::Kind::Rect,
-            ShapeKind::Ellipse => shape::Kind::Ellipse,
-        },
-        (shape.size[0] * canvas.0 as f64) as f32,
-        (shape.size[1] * canvas.1 as f64) as f32,
-        (shape.radius * canvas.1 as f64) as f32,
-        shape.color.0,
-    )
+    let kind = match shape.kind {
+        ShapeKind::Rect => shape::Kind::Rect,
+        ShapeKind::Ellipse => shape::Kind::Ellipse,
+    };
+    let width = (shape.size[0] * canvas.0 as f64) as f32;
+    let height = (shape.size[1] * canvas.1 as f64) as f32;
+    let radius = (shape.radius * canvas.1 as f64) as f32;
+    match shape.outline > 0.0 {
+        true => shape::rasterize_outlined(
+            kind,
+            width,
+            height,
+            radius,
+            shape.color.0,
+            (
+                shape.outline_color.0,
+                (shape.outline * canvas.1 as f64) as f32,
+            ),
+        ),
+        false => shape::rasterize(kind, width, height, radius, shape.color.0),
+    }
 }
 
 /// Renders a text clip for a canvas of the given size.

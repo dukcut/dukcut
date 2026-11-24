@@ -620,6 +620,38 @@ mod tests {
     }
 
     #[test]
+    fn trimming_and_splitting_keep_a_turn_in_place() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"rotation": [{"t": 0, "v": 0}, {"t": 6, "v": 90}],
+                    "shadow": {"blur": 0.02}}},
+                {"op": "trim", "clip": "b", "head": 1},
+                {"op": "split", "clip": "b", "at": 6}]"#,
+        )
+        .unwrap();
+        let (first, second) = (
+            p.clip_mut("b").unwrap().clone(),
+            p.clip_mut("b_2").unwrap().clone(),
+        );
+        // b started at 4 with 0°; after the trim it starts at 5, 15° in.
+        assert_eq!(first.rotation.at(0.0), Some(15.0));
+        assert_eq!(second.rotation.at(0.0), Some(30.0));
+        assert_eq!(second.shadow, first.shadow, "both halves keep the shadow");
+
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"rotation": null, "shadow": null}}]"#,
+        )
+        .unwrap();
+        let reset = p.clip_mut("b").unwrap();
+        assert_eq!(
+            (&reset.rotation, &reset.shadow),
+            (&crate::project::Animated::Fixed(0.0), &None)
+        );
+    }
+
+    #[test]
     fn errors_name_what_exists() {
         let mut p = project();
         let error = edit(&mut p, r#"[{"op": "remove_clip", "clip": "zz"}]"#).unwrap_err();

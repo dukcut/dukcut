@@ -202,6 +202,8 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
                 &clip.scale,
                 &clip.position,
                 &clip.opacity,
+                &clip.rotation,
+                &clip.shadow,
                 &clip.gain_db,
                 clip.fade_in,
                 clip.fade_out,

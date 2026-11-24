@@ -70,6 +70,8 @@ in this order:
 | `scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `position` | Center offset from the canvas center. Can be animated |
 | `opacity` | `0` to `1`, default `1`. Can be animated |
+| `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
+| `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
@@ -131,15 +133,37 @@ closer than 2.5% to an edge.
 | `shape.size` | Width and height as fractions of the canvas width and height. Required |
 | `shape.color` | `"#rrggbb"`, default white |
 | `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+| `shape.outline` | Width of a border, as a fraction of the canvas height |
+| `shape.outline_color` | Color of the border, default black |
 
 A shape is one solid color, centered on `position`. `[1, 1]` covers the
 canvas. For a circle, the two sizes must account for the canvas shape: on a
-16:9 canvas `[0.1, 0.1778]` is round.
+16:9 canvas `[0.1, 0.1778]` is round. The border is drawn inside the edge,
+so `size` stays the outer size; it follows `radius` and ellipses.
+
+## Shadows
+
+```json
+"shadow": {"color": "#000000", "opacity": 0.5, "offset": [0, 0.01], "blur": 0.01}
+```
+
+| Field | Meaning |
+|---|---|
+| `shadow.color` | `"#rrggbb"`, default black |
+| `shadow.opacity` | `0` to `1`, default `0.5` |
+| `shadow.offset` | `[right, down]` as fractions of the canvas height, default `[0, 0.01]`. From `-1` to `1` |
+| `shadow.blur` | Softness, as a fraction of the canvas height, like a CSS shadow's blur radius. Default `0.01`; `0` is sharp. At most `0.5` |
+
+Any clip can have one; `"shadow": {}` takes the defaults. It has the shape
+of what the clip draws: letters with their contour or box, a shape, a
+picture with its rounded corners and transparency. Offset and blur grow
+with `scale`, the shadow fades with the clip, and it turns with the clip
+while still falling in the same direction.
 
 ## Animation
 
-`scale`, `position`, `opacity` and `gain_db` take either one value or a list
-of keyframes:
+`scale`, `position`, `opacity`, `rotation` and `gain_db` take either one
+value or a list of keyframes:
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],

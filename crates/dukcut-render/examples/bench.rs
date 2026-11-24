@@ -49,6 +49,47 @@ fn main() -> anyhow::Result<()> {
         1000.0 / ms
     );
 
+    // The same layer turned, and with a soft shadow under it.
+    let started = Instant::now();
+    for _ in 0..frames {
+        let mut target = Yuv420Mut {
+            width,
+            height,
+            planes: [&mut y, &mut u, &mut v],
+            strides: [width, width / 2, width / 2],
+        };
+        cpu::clear(&mut target, [16, 128, 128]);
+        cpu::draw_rotated(&mut target, &frame, rect, 10f32.to_radians(), 1.0);
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    println!(
+        "{width}x{height}: {ms:.2} ms/frame ({:.0} fps) composite turned 10°",
+        1000.0 / ms
+    );
+    let shadow = cpu::Shadow {
+        color: [16, 128, 128],
+        opacity: 0.5,
+        offset: [0.0, height as f32 * 0.01],
+        blur: height as f32 * 0.01,
+    };
+    let started = Instant::now();
+    for _ in 0..frames {
+        let mut target = Yuv420Mut {
+            width,
+            height,
+            planes: [&mut y, &mut u, &mut v],
+            strides: [width, width / 2, width / 2],
+        };
+        cpu::clear(&mut target, [16, 128, 128]);
+        cpu::draw_shadow(&mut target, None, (width, height), rect, 0.0, &shadow);
+        cpu::draw(&mut target, &frame, rect, 1.0);
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    println!(
+        "{width}x{height}: {ms:.2} ms/frame ({:.0} fps) composite with a shadow",
+        1000.0 / ms
+    );
+
     let mut compositor = Compositor::new(width, height)?;
     let mut out = vec![0u8; (width * height * 4) as usize];
 

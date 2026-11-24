@@ -37,6 +37,10 @@ test("the builder lays clips end to end", () => {
   const track = project({ width: 320, height: 180, fps: 30 }).track("t");
   track.text("one", { duration: 0.1, size: 0.1 }).gap(0.2).text("two", { duration: 0.5, color: "#ff0000" });
   expect(track.end).toBe(0.8);
+  // Turn and shadow belong to the clip, not to the text's style.
+  const tilted = project({ width: 320, height: 180, fps: 30 });
+  tilted.track("t").text("tilted", { duration: 1, rotation: -8, shadow: { blur: 0.02 }, size: 0.1 });
+  expect(tilted.project.tracks[0]!.clips[0]).toEqual({ id: "c1", start: 0, duration: 1, rotation: -8, shadow: { blur: 0.02 }, text: { content: "tilted", size: 0.1 } });
   build.track("back").shape({ size: [1, 1] }, { duration: 1 });
   const made = build.project.tracks.flatMap((each) => each.clips.map((clip) => clip.id));
   expect(made).toEqual(["card-ff0000", "card-00ff00", "card-0000ff", "c5", "dot"]);

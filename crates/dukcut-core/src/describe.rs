@@ -38,12 +38,22 @@ fn shape_summary(shape: &Shape) -> String {
         ShapeKind::Rect => "rect",
         ShapeKind::Ellipse => "ellipse",
     };
-    format!(
+    let mut out = format!(
         "{kind} {}x{} {}",
         shape.size[0],
         shape.size[1],
         String::from(shape.color)
-    )
+    );
+    if shape.outline > 0.0 {
+        write!(
+            out,
+            " outline {} {}",
+            shape.outline,
+            String::from(shape.outline_color)
+        )
+        .unwrap();
+    }
+    out
 }
 
 /// What a clip plays: `long 3.700-15.700`, `logo (still)` or `text "Hello"`.
@@ -100,6 +110,12 @@ fn settings(clip: &Clip) -> String {
         }
         if clip.radius != 0.0 {
             write!(out, " radius {}", clip.radius).unwrap();
+        }
+        if clip.rotation != Animated::Fixed(0.0) {
+            write!(out, " rotation {}", shown(&clip.rotation)).unwrap();
+        }
+        if clip.shadow.is_some() {
+            out.push_str(" shadow");
         }
     }
     if clip.plays_audio() && clip.gain_db != Animated::Fixed(0.0) {

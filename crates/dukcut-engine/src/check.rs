@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use anyhow::Result;
 use dukcut_core::describe::gaps;
+use dukcut_core::project::Animated;
 use dukcut_core::{Source, Timeline, TrackKind};
 use serde::Serialize;
 
@@ -122,16 +123,25 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         };
         let sprite = text_sprite(text, font.as_deref(), canvas)?;
         let largest = clip.scale.values().into_iter().fold(0.0, f64::max) as f32;
+        let angles = turns(&clip.rotation);
         // How far inside the canvas the text stays, at its worst moment.
         let inset = clip
             .position
             .values()
             .into_iter()
-            .map(|position| {
+            .flat_map(|position| angles.iter().map(move |angle| (position, *angle)))
+            .map(|(position, angle)| {
                 let rect = sprite_rect(&sprite, largest, position.map(|v| v as f32), canvas);
-                let horizontal =
-                    rect.x.min(canvas.0 as f32 - rect.x - rect.width) / canvas.0 as f32;
-                let vertical = rect.y.min(canvas.1 as f32 - rect.y - rect.height) / canvas.1 as f32;
+                // A turned box is judged by the upright box around it.
+                let (cos, sin) = (angle.cos().abs(), angle.sin().abs());
+                let (width, height) = (
+                    rect.width * cos + rect.height * sin,
+                    rect.width * sin + rect.height * cos,
+                );
+                let x = rect.x + (rect.width - width) / 2.0;
+                let y = rect.y + (rect.height - height) / 2.0;
+                let horizontal = x.min(canvas.0 as f32 - x - width) / canvas.0 as f32;
+                let vertical = y.min(canvas.1 as f32 - y - height) / canvas.1 as f32;
                 horizontal.min(vertical)
             })
             .fold(f32::INFINITY, f32::min);
@@ -263,4 +273,17 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
 
     findings.sort_by(|a, b| a.start.total_cmp(&b.start));
     Ok(Report { findings, audio })
+}
+
+/// Angles in radians that cover every turn `rotation` passes through:
+/// its keys, and steps of at most 5° between them. Eases never overshoot,
+/// so the turn between two keys stays between their values.
+fn turns(rotation: &Animated<f64>) -> Vec<f32> {
+    let values = rotation.values();
+    let mut angles: Vec<f64> = values.first().copied().into_iter().collect();
+    for pair in values.windows(2) {
+        let steps = ((pair[1] - pair[0]).abs() / 5.0).ceil().clamp(1.0, 720.0) as usize;
+        angles.extend((1..=steps).map(|n| pair[0] + (pair[1] - pair[0]) * n as f64 / steps as f64));
+    }
+    angles.into_iter().map(|a| a.to_radians() as f32).collect()
 }

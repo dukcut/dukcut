@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "dukcut-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "dukcut-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "schemars",
  "serde",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "dukcut-engine"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "dukcut-core",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "dukcut-media"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "dukcut-core",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "dukcut-render"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytemuck",

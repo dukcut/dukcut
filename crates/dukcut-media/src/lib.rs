@@ -1,10 +1,13 @@
 //! Media I/O on top of the FFmpeg libraries.
 
 mod audio;
+mod color;
 mod copy;
 mod format;
 mod gif;
 mod probe;
+#[doc(hidden)]
+pub mod testing;
 mod video;
 mod writer;
 

@@ -18,7 +18,9 @@ use dukcut_core::{Clip, Source, Timeline};
 use crate::plan::CopySegment;
 
 /// Bump when encoded pieces from older versions must not be reused.
-const FORMAT: u32 = 1;
+/// 2: sources are converted from their own colour space (pieces from 1 may
+/// show RGB and BT.601 sources with the wrong matrix).
+const FORMAT: u32 = 2;
 /// Longest piece, in seconds. Shorter pieces mean finer reuse and more
 /// parallelism, at the cost of a keyframe at the start of each.
 const PIECE_SECONDS: f64 = 2.0;

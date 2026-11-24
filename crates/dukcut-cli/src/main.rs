@@ -303,6 +303,18 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                         "video     {} {}x{} {} fps {}",
                         video.codec, video.width, video.height, video.fps, video.pixel_format
                     );
+                    let color = &video.color;
+                    let mut line = format!(
+                        "color     {} {}, {} primaries, {} transfer, {}-bit",
+                        color.matrix, color.range, color.primaries, color.transfer, color.bit_depth
+                    );
+                    if !color.assumed.is_empty() {
+                        line += &format!(" (assumed: {})", color.assumed.join(", "));
+                    }
+                    if let Some(hdr) = &color.hdr {
+                        line += &format!("; HDR ({}), tone mapped to SDR", hdr.to_uppercase());
+                    }
+                    println!("{line}");
                 }
                 if let Some(audio) = &info.audio {
                     println!(

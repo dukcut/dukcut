@@ -163,6 +163,37 @@ export interface EditResult {
   summary: Summary;
 }
 
+/** What a video stream's numbers mean, as dukcut reads them. Names are FFmpeg's. */
+export interface VideoColor {
+  /** Y'CbCr matrix (`bt709`, `smpte170m`, `bt2020nc`, ...), or `gbr` for RGB pictures. */
+  matrix: string;
+  range: "limited" | "full";
+  primaries: string;
+  /** `bt709`, `smpte170m`, `smpte2084` (PQ), `arib-std-b67` (HLG), ... */
+  transfer: string;
+  bit_depth: number;
+  /** HDR, which is tone mapped to SDR when rendered. */
+  hdr: "pq" | "hlg" | null;
+  /** Which of `matrix`, `range`, `primaries` and `transfer` the file does not say and dukcut assumed. */
+  assumed: ("matrix" | "range" | "primaries" | "transfer")[];
+}
+
+export interface ProbeResult {
+  duration: number;
+  /** A single image rather than moving video. */
+  still: boolean;
+  video: {
+    codec: string;
+    width: number;
+    height: number;
+    /** A whole number, or an exact fraction such as `"30000/1001"`. */
+    fps: number | string;
+    pixel_format: string;
+    color: VideoColor;
+  } | null;
+  audio: { codec: string; sample_rate: number; channels: number } | null;
+}
+
 export interface Finding {
   code: string;
   start: number;
@@ -200,8 +231,8 @@ export class Dukcut {
     });
   }
 
-  probe(file: string): Promise<Answer> {
-    return this.run(["probe", file]);
+  async probe(file: string): Promise<ProbeResult> {
+    return (await this.run(["probe", file])) as ProbeResult;
   }
 
   /** Silences and shot changes in a media file. */

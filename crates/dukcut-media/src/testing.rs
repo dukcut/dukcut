@@ -1,0 +1,175 @@
+//! Writes small videos with a chosen codec, pixel format and colour tags, so
+//! tests can make sources the way cameras and other tools do (the render
+//! [`Writer`](crate::Writer) always writes BT.709, limited range).
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use ffmpeg::color::{Primaries, Range, Space, TransferCharacteristic};
+use ffmpeg::format::Pixel;
+use ffmpeg_next as ffmpeg;
+
+use crate::VideoFrame;
+
+/// Colour tags by FFmpeg's names; `None` leaves one unspecified.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tags<'a> {
+    pub matrix: Option<&'a str>,
+    /// `tv` or `pc`.
+    pub range: Option<&'a str>,
+    pub primaries: Option<&'a str>,
+    pub transfer: Option<&'a str>,
+}
+
+/// What to write.
+pub struct Video<'a> {
+    /// An FFmpeg encoder name: `libx264`, `ffv1`, `png`, ...
+    pub encoder: &'a str,
+    /// An FFmpeg pixel format name: `yuv420p`, `yuv420p10le`, `rgb24`, ...
+    pub format: &'a str,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    /// Frames between keyframes.
+    pub gop: u32,
+    pub tags: Tags<'a>,
+}
+
+/// Writes `video` to `path` at 30 frames per second; `fill` draws frame `n`.
+/// Returns `false`, writing nothing, when this FFmpeg build lacks the encoder.
+pub fn write_video(
+    path: &Path,
+    video: &Video,
+    mut fill: impl FnMut(u32, &mut VideoFrame),
+) -> Result<bool> {
+    crate::init();
+    let Some(codec) = ffmpeg::encoder::find_by_name(video.encoder) else {
+        return Ok(false);
+    };
+    let format = pixel(video.format)?;
+    let mut output = ffmpeg::format::output(path)?;
+    let global = output
+        .format()
+        .flags()
+        .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
+    let time_base = ffmpeg::Rational::new(1, 30);
+    let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
+        .encoder()
+        .video()?;
+    encoder.set_width(video.width);
+    encoder.set_height(video.height);
+    encoder.set_format(format);
+    encoder.set_time_base(time_base);
+    encoder.set_frame_rate(Some(ffmpeg::Rational::new(30, 1)));
+    encoder.set_gop(video.gop);
+    let tags = video.tags;
+    let (space, range, primaries, transfer) = (
+        tags.matrix.map_or(Ok(Space::Unspecified), space)?,
+        tags.range.map_or(Ok(Range::Unspecified), self::range)?,
+        tags.primaries
+            .map_or(Ok(Primaries::Unspecified), self::primaries)?,
+        tags.transfer
+            .map_or(Ok(TransferCharacteristic::Unspecified), self::transfer)?,
+    );
+    encoder.set_colorspace(space);
+    encoder.set_color_range(range);
+    unsafe {
+        let context = encoder.as_mut_ptr();
+        (*context).color_primaries = primaries.into();
+        (*context).color_trc = transfer.into();
+    }
+    let mut flags = ffmpeg::codec::Flags::CLOSED_GOP;
+    if global {
+        flags |= ffmpeg::codec::Flags::GLOBAL_HEADER;
+    }
+    encoder.set_flags(flags);
+    let mut settings = ffmpeg::Dictionary::new();
+    if video.encoder == "libx264" {
+        settings.set("preset", "ultrafast");
+        settings.set("crf", "1");
+    }
+    let mut encoder = encoder
+        .open_with(settings)
+        .with_context(|| format!("could not start {}", video.encoder))?;
+    let mut stream = output.add_stream(codec)?;
+    stream.set_parameters(&encoder);
+    stream.set_time_base(time_base);
+    output.write_header()?;
+    let stream_time_base = output.stream(0).context("no stream")?.time_base();
+
+    let drain = |encoder: &mut ffmpeg::encoder::Video,
+                 output: &mut ffmpeg::format::context::Output|
+     -> Result<()> {
+        let mut packet = ffmpeg::Packet::empty();
+        while encoder.receive_packet(&mut packet).is_ok() {
+            packet.set_stream(0);
+            packet.set_duration(1);
+            packet.rescale_ts(time_base, stream_time_base);
+            packet.write_interleaved(output)?;
+        }
+        Ok(())
+    };
+    for n in 0..video.frames {
+        let mut frame = VideoFrame::new(format, video.width, video.height);
+        fill(n, &mut frame);
+        frame.set_pts(Some(n as i64));
+        frame.set_color_space(space);
+        frame.set_color_range(range);
+        frame.set_color_primaries(primaries);
+        frame.set_color_transfer_characteristic(transfer);
+        encoder.send_frame(&frame)?;
+        drain(&mut encoder, &mut output)?;
+    }
+    encoder.send_eof()?;
+    drain(&mut encoder, &mut output)?;
+    output.write_trailer()?;
+    Ok(true)
+}
+
+fn pixel(name: &str) -> Result<Pixel> {
+    let name = std::ffi::CString::new(name)?;
+    let format = unsafe { ffmpeg::ffi::av_get_pix_fmt(name.as_ptr()) };
+    anyhow::ensure!(
+        format != ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NONE,
+        "unknown pixel format {name:?}"
+    );
+    Ok(format.into())
+}
+
+fn space(name: &str) -> Result<Space> {
+    Ok(match name {
+        "bt709" => Space::BT709,
+        "smpte170m" => Space::SMPTE170M,
+        "bt470bg" => Space::BT470BG,
+        "bt2020nc" => Space::BT2020NCL,
+        "gbr" => Space::RGB,
+        _ => anyhow::bail!("unknown matrix {name}"),
+    })
+}
+
+fn range(name: &str) -> Result<Range> {
+    Ok(match name {
+        "tv" => Range::MPEG,
+        "pc" => Range::JPEG,
+        _ => anyhow::bail!("unknown range {name}"),
+    })
+}
+
+fn primaries(name: &str) -> Result<Primaries> {
+    Ok(match name {
+        "bt709" => Primaries::BT709,
+        "smpte170m" => Primaries::SMPTE170M,
+        "bt2020" => Primaries::BT2020,
+        _ => anyhow::bail!("unknown primaries {name}"),
+    })
+}
+
+fn transfer(name: &str) -> Result<TransferCharacteristic> {
+    Ok(match name {
+        "bt709" => TransferCharacteristic::BT709,
+        "smpte170m" => TransferCharacteristic::SMPTE170M,
+        "smpte2084" => TransferCharacteristic::SMPTE2084,
+        "arib-std-b67" => TransferCharacteristic::ARIB_STD_B67,
+        _ => anyhow::bail!("unknown transfer {name}"),
+    })
+}

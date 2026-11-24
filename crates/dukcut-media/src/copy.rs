@@ -16,6 +16,7 @@ use ffmpeg::packet::Mut;
 use ffmpeg_next as ffmpeg;
 
 use crate::Clock;
+use crate::color::{Colour, Tags};
 
 const NAL_IDR: u8 = 5;
 const NAL_SPS: u8 = 7;
@@ -210,7 +211,11 @@ pub struct CopySource {
 
 impl CopySource {
     /// Opens `path`, or returns `None` when its video cannot be copied:
-    /// anything other than 8-bit 4:2:0 H.264 stored the way MP4 files do.
+    /// anything other than 8-bit 4:2:0 H.264 stored the way MP4 files do, in
+    /// the working colour space (BT.709, limited range, SDR). Untagged
+    /// properties count as what [`VideoReader`](crate::VideoReader) assumes
+    /// for them, so untagged HD video is copied (decoded, it is taken as
+    /// BT.709 too) and untagged SD video is not (it is taken as BT.601).
     pub fn open(path: impl AsRef<Path>) -> Result<Option<Self>> {
         crate::init();
         let path = path.as_ref();
@@ -228,6 +233,9 @@ impl CopySource {
             .video()?;
         let rate = stream.avg_frame_rate();
         if decoder.format() != Pixel::YUV420P || rate.numerator() <= 0 || rate.denominator() <= 0 {
+            return Ok(None);
+        }
+        if !Colour::of(&Tags::of_stream(&decoder)).is_working() {
             return Ok(None);
         }
         let extradata = unsafe {

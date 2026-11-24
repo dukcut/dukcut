@@ -7,6 +7,7 @@ use ffmpeg::software::scaling;
 use ffmpeg_next as ffmpeg;
 
 use crate::Clock;
+use crate::color::{Colour, Fixup, Matrix, Tags, ToneMap, sws_table};
 
 /// Decoding forward this far is cheaper than seeking to a keyframe.
 const SEEK_AHEAD: Time = Time(3 * dukcut_core::time::FLICKS_PER_SECOND);
@@ -14,16 +15,22 @@ const SEEK_AHEAD: Time = Time(3 * dukcut_core::time::FLICKS_PER_SECOND);
 const TOLERANCE: Time = Time(1000);
 
 /// Random-access video decoding: the frame shown at any given time, as 8-bit
-/// YUV 4:2:0 (with an alpha plane when the source has transparency). Asking
-/// for increasing times decodes sequentially.
+/// YUV 4:2:0 (with an alpha plane when the source has transparency) in the
+/// working colour space: BT.709, limited range, SDR (see [`crate::color`]).
+/// Asking for increasing times decodes sequentially.
 pub struct VideoReader {
     input: ffmpeg::format::context::Input,
     decoder: ffmpeg::decoder::Video,
     stream: usize,
     clock: Clock,
-    /// Present only when the source is not already in the output format.
-    converter: Option<scaling::Context>,
+    transparent: bool,
+    /// Threads for tone mapping.
+    threads: usize,
+    /// How decoded frames are converted; rebuilt when their format changes.
+    conversion: Option<Conversion>,
     raw: ffmpeg::frame::Video,
+    /// Between the two steps of a conversion.
+    stage: ffmpeg::frame::Video,
     /// The frame at `current_time`, valid once that is set.
     current: ffmpeg::frame::Video,
     current_time: Option<Time>,
@@ -64,32 +71,21 @@ impl VideoReader {
             .format()
             .descriptor()
             .is_some_and(|format| matches!(format.nb_components(), 2 | 4));
-        let target = if transparent {
-            Pixel::YUVA420P
-        } else {
-            Pixel::YUV420P
+        let threads = match threads {
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+            n => n,
         };
-        let converter = (decoder.format() != target)
-            .then(|| {
-                scaling::Context::get(
-                    decoder.format(),
-                    decoder.width(),
-                    decoder.height(),
-                    target,
-                    decoder.width(),
-                    decoder.height(),
-                    scaling::Flags::BILINEAR,
-                )
-            })
-            .transpose()?;
 
         Ok(VideoReader {
             input,
             decoder,
             stream: index,
             clock,
-            converter,
+            transparent,
+            threads,
+            conversion: None,
             raw: ffmpeg::frame::Video::empty(),
+            stage: ffmpeg::frame::Video::empty(),
             current: ffmpeg::frame::Video::empty(),
             current_time: None,
             next: ffmpeg::frame::Video::empty(),
@@ -148,20 +144,13 @@ impl VideoReader {
     /// the end of the stream.
     fn decode_next(&mut self) -> Result<Option<Time>> {
         loop {
-            let target = if self.converter.is_some() {
-                &mut self.raw
-            } else {
-                &mut self.next
-            };
-            match self.decoder.receive_frame(target) {
+            match self.decoder.receive_frame(&mut self.raw) {
                 Ok(()) => {
                     let time = self
                         .clock
-                        .time(target.timestamp())
+                        .time(self.raw.timestamp())
                         .context("video frame has no timestamp")?;
-                    if let Some(converter) = &mut self.converter {
-                        converter.run(&self.raw, &mut self.next)?;
-                    }
+                    self.convert()?;
                     return Ok(Some(time));
                 }
                 Err(ffmpeg::Error::Eof) => return Ok(None),
@@ -185,6 +174,189 @@ impl VideoReader {
                 self.draining = true;
             }
         }
+    }
+}
+
+/// Turns a decoded frame into the working space, in up to two steps: swscale
+/// for pixel format (and RGB to Y'CbCr), then a colour conversion of our own.
+struct Conversion {
+    /// Format, size and colour of the frames it is for.
+    source: (Pixel, u32, u32, Colour),
+    scale: Option<scaling::Context>,
+    step: Step,
+    /// The output format.
+    target: Pixel,
+}
+
+enum Step {
+    None,
+    Fixup(Box<Fixup>),
+    ToneMap(ToneMap),
+}
+
+impl Conversion {
+    fn new(
+        format: Pixel,
+        width: u32,
+        height: u32,
+        colour: Colour,
+        transparent: bool,
+    ) -> Result<Self> {
+        let target = match transparent && !colour.needs_linear_light() {
+            true => Pixel::YUVA420P,
+            false => Pixel::YUV420P,
+        };
+        let scaler = |to: Pixel, from_matrix, from_full, to_matrix, to_full| -> Result<_> {
+            if to == format {
+                return Ok(None);
+            }
+            let mut context = scaling::Context::get(
+                format,
+                width,
+                height,
+                to,
+                width,
+                height,
+                scaling::Flags::BILINEAR,
+            )?;
+            // Without this swscale makes Y'CbCr from RGB with BT.601.
+            unsafe {
+                ffmpeg::ffi::sws_setColorspaceDetails(
+                    context.as_mut_ptr(),
+                    sws_table(from_matrix),
+                    from_full as i32,
+                    sws_table(to_matrix),
+                    to_full as i32,
+                    0,
+                    1 << 16,
+                    1 << 16,
+                );
+            }
+            Ok(Some(context))
+        };
+        let (scale, step) = if colour.is_working() {
+            (
+                scaler(target, Matrix::Bt709, false, Matrix::Bt709, false)?,
+                Step::None,
+            )
+        } else if colour.needs_linear_light() {
+            // R'G'B' pictures become BT.2020 full-range Y'CbCr for the tone map.
+            let (matrix, full) = match colour.matrix {
+                Matrix::Rgb => (Matrix::Bt2020, true),
+                matrix => (matrix, colour.full_range),
+            };
+            let scale = scaler(
+                ToneMap::INPUT,
+                colour.matrix,
+                colour.full_range,
+                matrix,
+                full,
+            )?;
+            let colour = Colour {
+                matrix,
+                full_range: full,
+                ..colour
+            };
+            (scale, Step::ToneMap(ToneMap::new(colour)))
+        } else if colour.matrix == Matrix::Rgb {
+            (
+                scaler(target, Matrix::Rgb, true, Matrix::Bt709, false)?,
+                Step::None,
+            )
+        } else {
+            // swscale only changes the layout, keeping matrix and range;
+            // the fixup then converts both.
+            let layout = match format {
+                Pixel::YUVJ420P => None,
+                _ => scaler(
+                    target,
+                    colour.matrix,
+                    colour.full_range,
+                    colour.matrix,
+                    colour.full_range,
+                )?,
+            };
+            (layout, Step::Fixup(Box::new(Fixup::new(colour))))
+        };
+        Ok(Conversion {
+            source: (format, width, height, colour),
+            scale,
+            step,
+            target,
+        })
+    }
+}
+
+impl VideoReader {
+    /// Converts `self.raw` into `self.next`.
+    fn convert(&mut self) -> Result<()> {
+        let raw = &self.raw;
+        let source = (
+            raw.format(),
+            raw.width(),
+            raw.height(),
+            Colour::of(&Tags::of_frame(raw)),
+        );
+        if self
+            .conversion
+            .as_ref()
+            .is_none_or(|conversion| conversion.source != source)
+        {
+            let (format, width, height, colour) = source;
+            self.conversion = Some(Conversion::new(
+                format,
+                width,
+                height,
+                colour,
+                self.transparent,
+            )?);
+        }
+        let conversion = self.conversion.as_mut().unwrap();
+        let (width, height) = (raw.width(), raw.height());
+        if !matches!(conversion.step, Step::None) || conversion.scale.is_some() {
+            // `next` may still hold a decoder's picture, which must not be written to.
+            writable(&mut self.next, conversion.target, width, height);
+        }
+        match (&mut conversion.scale, &conversion.step) {
+            (None, Step::None) => std::mem::swap(&mut self.raw, &mut self.next),
+            (Some(scale), Step::None) => scale.run(&self.raw, &mut self.next)?,
+            (scale, Step::Fixup(fixup)) => {
+                let input = match scale {
+                    Some(scale) => {
+                        writable(&mut self.stage, conversion.target, width, height);
+                        scale.run(&self.raw, &mut self.stage)?;
+                        &self.stage
+                    }
+                    None => &self.raw,
+                };
+                fixup.run(input, &mut self.next);
+            }
+            (scale, Step::ToneMap(tone)) => {
+                let peak = tone.peak(&self.raw);
+                let input = match scale {
+                    Some(scale) => {
+                        writable(&mut self.stage, ToneMap::INPUT, width, height);
+                        scale.run(&self.raw, &mut self.stage)?;
+                        &self.stage
+                    }
+                    None => &self.raw,
+                };
+                tone.run(input, &mut self.next, peak, self.threads);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Makes `frame` a picture of its own with the given format and size.
+fn writable(frame: &mut ffmpeg::frame::Video, format: Pixel, width: u32, height: u32) {
+    let fits = unsafe { !frame.is_empty() }
+        && frame.format() == format
+        && frame.width() == width
+        && frame.height() == height
+        && unsafe { ffmpeg::ffi::av_frame_is_writable(frame.as_mut_ptr()) } > 0;
+    if !fits {
+        *frame = ffmpeg::frame::Video::new(format, width, height);
     }
 }
 

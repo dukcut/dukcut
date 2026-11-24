@@ -8,7 +8,7 @@ Ranges are written `START:END` in seconds, e.g. `--range 2.5:10`.
 
 | Command | Answer |
 |---|---|
-| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams |
+| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG) |
 | `dukcut analyze FILE` | Its `loudness` in LUFS, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
 `analyze` options: `--silence-db -35` (level below which sound is silence),
@@ -150,6 +150,12 @@ canvas, same size and frame rate, H.264 source and H.264 output in
 `.mp4`/`.mov`), its video is copied instead of re-encoded. That is much faster and loses no quality, so match
 `output` to the main source's size and frame rate when the job is mostly
 cutting.
+Only BT.709, limited-range SDR sources are copied (untagged HD counts as
+that; untagged SD is BT.601 and is re-encoded).
+
+Every source is converted to BT.709, limited range, 8-bit SDR before
+compositing, whatever its own matrix, range or bit depth. HDR (PQ or HLG)
+is tone mapped to SDR; there is no HDR output.
 
 ## Generating
 

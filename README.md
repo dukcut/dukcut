@@ -136,7 +136,8 @@ them. `--crf` is on each codec's own scale (default 23 for `h264`, 28 for
 `ultrafast` … `veryslow` (default `veryfast`), mapped onto each encoder's
 speed setting. ProRes takes neither; `--profile` picks `proxy`, `lt`,
 `standard` or `hq` (default), all 4:2:2 10-bit. Pictures are tagged BT.709,
-limited range.
+limited range, and sources are converted to that (see
+[Source color](#source-color)).
 
 A GIF uses one 255-color palette chosen from pictures across the whole
 animation, with ordered dithering. `--width` (default 480, or the project's
@@ -522,13 +523,63 @@ When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
 no crop, rounding, turn or shadow and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
-with the same size and constant frame rate as the output.
+with the same size and constant frame rate as the output, in the output's
+color: BT.709, limited range, SDR (see [Source color](#source-color)).
+Untagged HD video counts as that, since it is decoded as BT.709 anyway, so
+copied and re-encoded stretches look the same; untagged SD video is BT.601
+and full-range video is full range, so neither is copied.
 
 Cuts stay frame-accurate: only whole groups of pictures are copied, and the
 frames between a cut and the nearest keyframe are re-encoded, as are fades. Audio is always
 mixed and encoded. Copied video keeps the source's quality, so `--crf` and
 `--preset` only affect the re-encoded parts. `render` reports how many frames
 were copied; `--reencode` turns copying off.
+
+## Source color
+
+Everything is composited, and every output tagged, as BT.709, limited
+range, 8-bit SDR. Each source is converted into that from what its frames
+say it is, so the same color looks the same whether it comes from a PNG,
+an SD or HD file, a phone's full-range video or a 10-bit one. `dukcut
+probe` shows how a file's video will be read:
+
+```
+color     smpte170m limited, bt709 primaries, bt709 transfer, 8-bit (assumed: matrix, range, primaries, transfer)
+```
+
+What a file does not say is assumed the way players do:
+
+- RGB, palette and gray pictures (PNG, most images) are full-range R'G'B'.
+- `yuvj` pixel formats are full range; other untagged Y'CbCr is limited.
+- Untagged Y'CbCr is BT.601 up to 576 lines high (SD) and BT.709 above.
+- An untagged transfer is SDR; untagged primaries are BT.709, or BT.2020
+  for HDR.
+
+Pictures already in the working space are used as they are, at no cost.
+RGB goes through swscale with BT.709 coefficients; other 8-bit Y'CbCr gets
+its matrix and range changed in one table-driven pass; higher bit depths
+are reduced by swscale first.
+
+HDR video, PQ (SMPTE ST 2084) or HLG (ARIB STD-B67), usually from phones,
+is tone mapped to SDR. Each pixel goes to linear display light (PQ as
+absolute light, HLG through the BT.2100 OOTF for a 1000 cd/m² display), to
+BT.709 primaries, then through Hable's curve applied to its brightest
+component, normalized to the source's peak: its MaxCLL, else its mastering
+display's peak, else 1000 cd/m² (always 1000 for HLG). SDR white is 100
+cd/m². This is FFmpeg's
+`zscale=t=linear:npl=100,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709`
+and gives the same code values within 1 on PQ. On HLG FFmpeg's zimg applies
+the OOTF to each component separately rather than to luminance, so
+saturated HLG colors differ from it; dukcut's HLG matches its PQ for the
+same light. BT.2020 SDR is converted to BT.709 primaries the same way,
+without tone mapping.
+
+Limits: colors outside BT.709 are clipped per component, not mapped into
+the gamut; HDR highlights above the source's peak clip to white; an HDR
+source loses any transparency; tone mapping is several times slower than
+decoding (on six cores, about as fast as FFmpeg's filters above); other
+primaries (BT.601's) and SDR transfer curves are not converted, as players
+do not convert them either; and there is no HDR or wide-gamut output.
 
 ## Fast re-renders
 

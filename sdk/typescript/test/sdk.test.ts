@@ -62,6 +62,15 @@ test("a built project validates, renders and can be edited", async () => {
   expect(first.frames).toBe(90);
   const probe = await dukcut.probe(join(dir, "cards.mp4"));
   expect(probe.video).toMatchObject({ codec: "h264", width: 320, height: 180 });
+  expect(probe.video?.color).toEqual({
+    matrix: "bt709",
+    range: "limited",
+    primaries: "bt709",
+    transfer: "bt709",
+    bit_depth: 8,
+    hdr: null,
+    assumed: [],
+  });
   // Rendering again takes every piece from the cache.
   const second = await dukcut.render(path, join(dir, "again.mp4"));
   expect(second.cached_frames).toBe(90);

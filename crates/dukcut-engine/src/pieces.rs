@@ -368,6 +368,7 @@ mod tests {
                     height: 180,
                     fps: dukcut_core::FrameRate::new(30, 1),
                     pixel_format: "yuv420p".into(),
+                    color: Default::default(),
                 }),
                 audio: None,
             })

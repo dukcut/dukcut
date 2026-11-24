@@ -297,6 +297,7 @@ mod tests {
                     height: 1080,
                     fps: crate::FrameRate::new(30, 1),
                     pixel_format: "yuv420p".into(),
+                    color: Default::default(),
                 }),
                 audio: None,
             })

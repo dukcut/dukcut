@@ -9,11 +9,12 @@ Ranges are written `START:END` in seconds, e.g. `--range 2.5:10`.
 | Command | Answer |
 |---|---|
 | `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams |
-| `dukcut analyze FILE` | One line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
+| `dukcut analyze FILE` | Its `loudness` in LUFS, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
 `analyze` options: `--silence-db -35` (level below which sound is silence),
 `--min-silence 0.5` (shortest silence reported), `--scene-threshold 0.3`
-(lower finds more shot changes), `--no-silence`, `--no-scenes`. Shot
+(lower finds more shot changes), `--no-silence`, `--no-scenes`,
+`--no-loudness`. Shot
 detection decodes the whole video; pass `--no-scenes` when you only want
 silences.
 
@@ -61,7 +62,8 @@ with the state before the edit on the top row and after it below.
 | `trim` | `clip`, `head`?, `tail`?, `ripple`? | Removes that many seconds from the start/end; negative extends. `ripple` keeps what follows adjacent |
 | `split` | `clip`, `at`, `new_id`? | Splits in two at a timeline time; the second half gets `new_id` |
 | `set` | `clip`, `fields` | Sets any clip fields except `id`; `null` resets one to its default |
-| `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` |
+| `set_track` | `track`, `fields` | Sets track fields except `id` and `clips`, e.g. `{"duck": {"under": ["voice"]}}`; `null` resets one |
+| `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` or `{"loudness": -14}`; `null` resets one |
 | `cut` | `start`, `end` | Deletes that time range from every track and closes the gap |
 
 Each is written `{"op": "<name>", ...fields}`. Examples:
@@ -100,10 +102,15 @@ at one stretch, such as an animation.
 |---|---|
 | `gap` | A stretch where no clip shows a picture |
 | `black` | The picture is black |
-| `clipping` | The mixed sound exceeds full scale; lower a `gain_db` |
+| `clipping` | The mixed sound exceeds full scale; lower a `gain_db` or set `output.limiter` |
 | `silence` | A long stretch without sound |
 | `text_clipped` | Text extends past the edge of the picture |
 | `text_near_edge` | Text sits closer to the edge than 2.5% |
+
+It also prints the loudness (LUFS) and peak of the mix as it will be
+rendered, after ducking, normalization and limiter: `audio  -14.0 LUFS, peak
+-1.0 dBFS`. With `--range`, of that range only. With `--json` that is `"audio": {"loudness", "peak_db",
+"before_normalization"}`.
 
 Options: `--range START:END`, `--no-pictures` (skips the slowest check),
 `--no-audio`. A finding is something to look at, not always a mistake: a

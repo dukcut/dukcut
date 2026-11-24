@@ -24,6 +24,11 @@ pub enum Op {
     },
     /// Removes a track and its clips.
     RemoveTrack { id: String },
+    /// Sets track fields, e.g. `{"duck": {"under": ["voice"]}}`. `null` resets a field to its default.
+    SetTrack {
+        track: String,
+        fields: Map<String, Value>,
+    },
     /// Adds a clip to a track. Without an id, one is assigned.
     AddClip { track: String, clip: Box<Clip> },
     /// Removes a clip. With `ripple`, everything after it moves earlier to close the gap.
@@ -141,6 +146,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 Track {
                     id: id.clone(),
                     kind: *kind,
+                    duck: None,
                     clips: Vec::new(),
                 },
             );
@@ -152,6 +158,32 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 .position(|track| track.id == *id)
                 .ok_or_else(|| unknown_track(project, id))?;
             project.tracks.remove(index);
+            // Other tracks stop ducking under it.
+            for track in &mut project.tracks {
+                if let Some(duck) = &mut track.duck {
+                    duck.under.retain(|under| under != id);
+                    if duck.under.is_empty() {
+                        track.duck = None;
+                    }
+                }
+            }
+        }
+        Op::SetTrack { track, fields } => {
+            if let Some(name) = ["id", "clips"]
+                .iter()
+                .find(|name| fields.contains_key(**name))
+            {
+                let hint = match *name {
+                    "id" => "ids are how edits and duck.under find the track",
+                    _ => "use the clip operations to change clips",
+                };
+                return Err(
+                    EditError::new(format!("a track's {name} cannot be set this way")).hint(hint),
+                );
+            }
+            let target = track_mut(project, track)?;
+            *target = merged(&*target, fields)
+                .map_err(|error| EditError::new(format!("track {track}: {error}")))?;
         }
         Op::AddClip { track, clip } => {
             let mut clip = (**clip).clone();
@@ -542,6 +574,49 @@ mod tests {
         // Two seconds into the original clip is the start of the second half.
         assert_eq!(first.opacity.at(2.0), second.opacity.at(0.0));
         assert_eq!(second.opacity.at(4.0), Some(1.0));
+    }
+
+    #[test]
+    fn tracks_and_output_take_mixing_settings() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "m", "fields": {"duck": {"under": ["v1"], "amount_db": -9}}},
+                {"op": "set_output", "fields": {"loudness": -14, "limiter": {"ceiling_db": -2}}}]"#,
+        )
+        .unwrap();
+        let duck = p.tracks[1].duck.clone().unwrap();
+        assert_eq!((duck.under, duck.amount_db), (vec!["v1".to_string()], -9.0));
+        assert_eq!(p.output.loudness, Some(-14.0));
+        assert_eq!(p.output.limiter.as_ref().unwrap().ceiling_db, -2.0);
+        assert!(p.to_json().contains(r#""duck": {"#));
+
+        edit(
+            &mut p,
+            r#"[{"op": "set_output", "fields": {"loudness": null, "limiter": null}}]"#,
+        )
+        .unwrap();
+        assert_eq!((p.output.loudness, p.output.limiter.clone()), (None, None));
+        // A removed track stops being something to duck under.
+        edit(&mut p, r#"[{"op": "remove_track", "id": "v1"}]"#).unwrap();
+        assert_eq!(p.tracks[0].duck, None);
+
+        let error = edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "m", "fields": {"id": "x"}}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.message, "a track's id cannot be set this way");
+        let error = edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "m", "fields": {"duck": {"under": ["m"], "amout_db": 1}}}]"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("unknown field `amout_db`"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

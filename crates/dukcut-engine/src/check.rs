@@ -9,6 +9,8 @@ use dukcut_core::{Source, Timeline, TrackKind};
 use serde::Serialize;
 
 use crate::compose::{Compositor, Mixer, sprite_rect, text_sprite};
+use crate::dynamics::LoudnessMeter;
+use crate::mix::Master;
 use crate::stills::Canvas;
 
 /// Something in the rendered result that is probably not intended.
@@ -52,8 +54,34 @@ const SILENCE_RMS: f32 = 0.001;
 /// Silences shorter than this are normal pauses.
 const MIN_SILENCE_SECONDS: f64 = 1.0;
 
+/// What `check` finds, and how loud the result is.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Report {
+    pub findings: Vec<Finding>,
+    /// The rendered sound, when the audio was checked and there is any.
+    pub audio: Option<Loudness>,
+}
+
+/// Levels of the sound a render produces, ducking, normalization and
+/// limiter included.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Loudness {
+    /// Integrated loudness in LUFS (ITU-R BS.1770), or `None` when the
+    /// sound is too short or too quiet to measure.
+    pub integrated: Option<f64>,
+    /// Loudest sample, in dB relative to full scale; at least -120.
+    pub peak_db: f64,
+    /// Integrated loudness before normalization, when there is a target.
+    pub before_normalization: Option<f64>,
+}
+
 /// Inspects `timeline` and returns what it finds, earliest first.
 pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>> {
+    Ok(inspect(timeline, options)?.findings)
+}
+
+/// Like [`check`], and also measures the loudness of the sound.
+pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     let frames = options.frames.clone().unwrap_or(0..timeline.frames);
     let fps = timeline.fps;
     let seconds = |frame: i64| fps.frame_time(frame).as_secs_f64();
@@ -163,12 +191,19 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
         }
     }
 
+    let mut audio = None;
     if options.audio && Mixer::has_audio(timeline) {
-        let mut mixer = Mixer::new(timeline);
+        // The same mix a render makes, so clipping the limiter removes is
+        // not reported.
+        let mut mixer = Master::new(timeline)?;
+        let mut meter = LoudnessMeter::new(timeline.sample_rate);
+        let mut loudest = 0f32;
         let mut clipped: Vec<(Range<i64>, f32)> = Vec::new();
         let mut silent: Vec<Range<i64>> = Vec::new();
         for frame in frames.clone() {
             let samples = mixer.mix(frame)?;
+            meter.push(samples);
+            loudest = samples.iter().fold(loudest, |peak, s| peak.max(s.abs()));
             let rms = (samples.iter().map(|sample| sample * sample).sum::<f32>()
                 / samples.len().max(1) as f32)
                 .sqrt();
@@ -188,6 +223,12 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
                 }
             }
         }
+        audio = Some(Loudness {
+            integrated: meter.integrated(),
+            // Digital silence reads -120 rather than minus infinity.
+            peak_db: (20.0 * (loudest as f64).log10()).max(-120.0),
+            before_normalization: mixer.measured,
+        });
         for (range, peak) in clipped {
             let over = 20.0 * peak.log10();
             findings.push(Finding {
@@ -198,7 +239,7 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
                     "the mixed audio exceeds full scale by {over:.1} dB and will distort"
                 ),
                 hint: format!(
-                    "lower gain_db on the clips playing here by at least {:.1}",
+                    "lower gain_db on the clips playing here by at least {:.1}, or set output.limiter",
                     (over * 10.0).ceil() / 10.0
                 ),
             });
@@ -221,5 +262,5 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
     }
 
     findings.sort_by(|a, b| a.start.total_cmp(&b.start));
-    Ok(findings)
+    Ok(Report { findings, audio })
 }

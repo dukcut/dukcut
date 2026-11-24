@@ -40,7 +40,10 @@ without asking.
    before and after every cut. `dukcut frame project.json --at 12.5 -o f.png`
    shows one moment.
 5. **Lint.** `dukcut check project.json` reports gaps, black pictures,
-   clipped audio, long silences and text running off the picture.
+   clipped audio, long silences and text running off the picture, and
+   prints the loudness of the sound. For finished sound set
+   `output.loudness` (e.g. `-14`) and `duck` the music under the voice
+   (see `references/recipes.md`).
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed.
 

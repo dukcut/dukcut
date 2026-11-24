@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use serde_json::Value;
 
-use crate::project::{Clip, Project};
+use crate::project::{Clip, Project, Track};
 use crate::timeline::{Source, Timeline};
 
 /// One line per change, most structural first. Empty when nothing changed.
@@ -54,6 +54,19 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     };
     if surviving(&old_tracks, &new_tracks) != surviving(&new_tracks, &old_tracks) {
         lines.push(format!("~ track order {}", new_tracks.join(", ")));
+    }
+    for track in &new.tracks {
+        let Some(before) = old.tracks.iter().find(|t| t.id == track.id) else {
+            continue;
+        };
+        // Clips are reported one by one below.
+        let settings = |track: &Track| Track {
+            clips: Vec::new(),
+            ..track.clone()
+        };
+        for (name, before, after) in changed_fields(&settings(before), &settings(track)) {
+            lines.push(format!("~ track {} {name} {before} -> {after}", track.id));
+        }
     }
 
     let index = |project: &'_ Project| -> BTreeMap<String, (String, Clip)> {
@@ -276,6 +289,16 @@ mod tests {
                 "+ track v2 (video)",
                 "+ top (v2 1.000-3.000, y from 0.000)",
                 "~ d track v1 -> v2"
+            ]
+        );
+        assert_eq!(
+            after(
+                r#"[{"op": "set_track", "track": "v1", "fields": {"duck": {"under": ["x"]}}},
+                    {"op": "set_output", "fields": {"loudness": -14}}]"#
+            ),
+            [
+                "~ output loudness default -> -14.0",
+                r#"~ track v1 duck default -> {"under":["x"]}"#
             ]
         );
     }

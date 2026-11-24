@@ -48,6 +48,10 @@ pub struct Timeline {
     /// Total length in output frames.
     pub frames: i64,
     pub tracks: Vec<Track>,
+    /// The limiter on the final mix; set whenever `loudness` is.
+    pub limiter: Option<project::Limiter>,
+    /// Integrated loudness to normalize the mix to, in LUFS.
+    pub loudness: Option<f64>,
 }
 
 impl Timeline {
@@ -66,6 +70,20 @@ pub struct Track {
     pub kind: TrackKind,
     /// Sorted by start, never overlapping.
     pub clips: Vec<Clip>,
+    pub duck: Option<Duck>,
+}
+
+/// A track's ducking, with the tracks that trigger it as indices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Duck {
+    /// Indices into the timeline's tracks, never this track's own.
+    pub under: Vec<usize>,
+    pub amount_db: f64,
+    pub threshold_db: f64,
+    /// Seconds.
+    pub attack: f64,
+    pub hold: f64,
+    pub release: f64,
 }
 
 impl Track {
@@ -730,8 +748,27 @@ pub fn resolve(
             id: track.id.clone(),
             kind: track.kind,
             clips: clips.into_iter().map(|(_, clip)| clip).collect(),
+            duck: None,
         });
     }
+    let mixing = mixing_issues(project);
+    if mixing.is_empty() {
+        for (resolved, track) in tracks.iter_mut().zip(&project.tracks) {
+            resolved.duck = track.duck.as_ref().map(|duck| Duck {
+                under: duck
+                    .under
+                    .iter()
+                    .filter_map(|id| project.tracks.iter().position(|t| t.id == *id))
+                    .collect(),
+                amount_db: duck.amount_db,
+                threshold_db: duck.threshold_db,
+                attack: duck.attack,
+                hold: duck.hold,
+                release: duck.release,
+            });
+        }
+    }
+    issues.extend(mixing);
 
     let frames = tracks
         .iter()
@@ -756,7 +793,140 @@ pub fn resolve(
         background: output.background.0,
         frames,
         tracks,
+        limiter: output
+            .limiter
+            .clone()
+            .or_else(|| output.loudness.map(|_| project::Limiter::default())),
+        loudness: output.loudness,
     })
+}
+
+/// Problems with the limiter, loudness and ducking settings.
+fn mixing_issues(project: &Project) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let range = |path: String, value: f64, (min, max): (f64, f64), what: &str, hint: &str| {
+        (!(value.is_finite() && min <= value && value <= max)).then(|| {
+            Issue::new(
+                "invalid_value",
+                path,
+                format!("{what} is {value}, must be between {min} and {max}"),
+            )
+            .hint(hint)
+        })
+    };
+    if let Some(limiter) = &project.output.limiter {
+        issues.extend(range(
+            "/output/limiter/ceiling_db".into(),
+            limiter.ceiling_db,
+            (-24.0, 0.0),
+            "limiter ceiling_db",
+            "a ceiling is at or below full scale; -1 leaves room for encoding",
+        ));
+        issues.extend(range(
+            "/output/limiter/release".into(),
+            limiter.release,
+            (0.001, 2.0),
+            "limiter release",
+            "seconds; 0.1 is a good start",
+        ));
+    }
+    if let Some(loudness) = project.output.loudness {
+        issues.extend(range(
+            "/output/loudness".into(),
+            loudness,
+            (-70.0, -5.0),
+            "loudness",
+            "LUFS: -14 suits online video, -23 is EBU R128 broadcast",
+        ));
+    }
+    let known: Vec<&str> = project.tracks.iter().map(|t| t.id.as_str()).collect();
+    for (t, track) in project.tracks.iter().enumerate() {
+        let Some(duck) = &track.duck else { continue };
+        let path = format!("/tracks/{t}/duck");
+        if duck.under.is_empty() {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/under"),
+                    format!("track {}: duck.under names no track", track.id),
+                )
+                .hint("list the ids of the tracks it should duck under, e.g. [\"voice\"]"),
+            );
+        }
+        for (i, id) in duck.under.iter().enumerate() {
+            if *id == track.id {
+                issues.push(
+                    Issue::new(
+                        "duck_under_itself",
+                        format!("{path}/under/{i}"),
+                        format!("track {} cannot duck under itself", track.id),
+                    )
+                    .hint("name the other tracks whose sound should lower this one"),
+                );
+            } else if !known.contains(&id.as_str()) {
+                let others: Vec<&str> = known.iter().copied().filter(|k| *k != track.id).collect();
+                issues.push(
+                    Issue::new(
+                        "unknown_track",
+                        format!("{path}/under/{i}"),
+                        format!("track {}: duck.under names no track {id:?}", track.id),
+                    )
+                    .hint(format!(
+                        "tracks: {}",
+                        if others.is_empty() {
+                            "none".into()
+                        } else {
+                            others.join(", ")
+                        }
+                    )),
+                );
+            }
+        }
+        let what = |name: &str| format!("track {}: duck {name}", track.id);
+        if duck.amount_db > 0.0 {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/amount_db"),
+                    format!(
+                        "{} is {}, must be 0 or below",
+                        what("amount_db"),
+                        duck.amount_db
+                    ),
+                )
+                .hint(format!("ducking lowers the sound: use {}", -duck.amount_db)),
+            );
+        } else {
+            issues.extend(range(
+                format!("{path}/amount_db"),
+                duck.amount_db,
+                (-60.0, 0.0),
+                &what("amount_db"),
+                "-12 is a usual amount for music under a voice",
+            ));
+        }
+        issues.extend(range(
+            format!("{path}/threshold_db"),
+            duck.threshold_db,
+            (-90.0, 0.0),
+            &what("threshold_db"),
+            "dB relative to full scale; -40 catches speech and ignores room noise",
+        ));
+        for (name, value, max) in [
+            ("attack", duck.attack, 5.0),
+            ("hold", duck.hold, 10.0),
+            ("release", duck.release, 10.0),
+        ] {
+            issues.extend(range(
+                format!("{path}/{name}"),
+                value,
+                (0.0, max),
+                &what(name),
+                "seconds",
+            ));
+        }
+    }
+    issues
 }
 
 #[cfg(test)]
@@ -932,6 +1102,90 @@ mod tests {
         assert_eq!(
             issues[0].hint.as_deref(),
             Some("set duration to at most 2.000")
+        );
+    }
+
+    /// Like `check`, with extra output fields.
+    fn check_output(output: &str, tracks: &str) -> Result<Timeline, Vec<Issue>> {
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 1920, "height": 1080, "fps": 30{output}}},
+                "assets": {{"music": {{"path": "music.mp3"}}}}, "tracks": {tracks}}}"#
+        );
+        let project: Project = serde_json::from_str(&json).unwrap();
+        resolve(&project, Path::new("/proj"), &mut |_| {
+            Ok(media(60.0, false, true))
+        })
+    }
+
+    #[test]
+    fn ducking_limiter_and_loudness_resolve_and_are_validated() {
+        let song = r#"[{"id": "song", "asset": "music", "start": 0, "duration": 5}]"#;
+        let timeline = check_output(
+            r#", "loudness": -14"#,
+            &format!(
+                r#"[{{"id": "voice", "kind": "audio", "clips": []}},
+                    {{"id": "m", "kind": "audio", "duck": {{"under": ["voice"], "amount_db": -9}}, "clips": {song}}}]"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(timeline.loudness, Some(-14.0));
+        assert_eq!(
+            timeline.limiter,
+            Some(project::Limiter::default()),
+            "a loudness target brings the limiter with it"
+        );
+        let duck = timeline.tracks[1].duck.as_ref().unwrap();
+        assert_eq!(
+            (
+                duck.under.as_slice(),
+                duck.amount_db,
+                duck.attack,
+                duck.hold,
+                duck.release
+            ),
+            (&[0][..], -9.0, 0.1, 0.25, 0.5)
+        );
+        assert!(timeline.tracks[0].duck.is_none());
+        assert_eq!(
+            check_output(
+                "",
+                &format!(r#"[{{"id": "m", "kind": "audio", "clips": {song}}}]"#)
+            )
+            .unwrap()
+            .limiter,
+            None
+        );
+
+        let issues = check_output(
+            r#", "loudness": 3, "limiter": {"ceiling_db": 0.5, "release": 0}"#,
+            &format!(
+                r#"[{{"id": "m", "kind": "audio", "duck": {{"under": ["m", "nope"], "amount_db": 6, "attack": -1, "threshold_db": 5}}, "clips": {song}}},
+                    {{"id": "n", "kind": "audio", "duck": {{"under": []}}, "clips": []}}]"#
+            ),
+        )
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("invalid_value", "/output/limiter/ceiling_db"),
+                ("invalid_value", "/output/limiter/release"),
+                ("invalid_value", "/output/loudness"),
+                ("duck_under_itself", "/tracks/0/duck/under/0"),
+                ("unknown_track", "/tracks/0/duck/under/1"),
+                ("invalid_value", "/tracks/0/duck/amount_db"),
+                ("invalid_value", "/tracks/0/duck/threshold_db"),
+                ("invalid_value", "/tracks/0/duck/attack"),
+                ("invalid_value", "/tracks/1/duck/under"),
+            ]
+        );
+        assert_eq!(issues[4].hint.as_deref(), Some("tracks: n"));
+        assert_eq!(
+            issues[5].hint.as_deref(),
+            Some("ducking lowers the sound: use -6")
         );
     }
 

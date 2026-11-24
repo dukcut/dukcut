@@ -47,6 +47,9 @@ enum Command {
         /// Skip shot detection, which decodes the whole video.
         #[arg(long)]
         no_scenes: bool,
+        /// Skip measuring loudness.
+        #[arg(long)]
+        no_loudness: bool,
     },
     /// Check a project without rendering it.
     Validate { project: PathBuf },
@@ -276,6 +279,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             scene_threshold,
             no_silence,
             no_scenes,
+            no_loudness,
         } => {
             let info = dukcut_media::probe(file)
                 .with_context(|| format!("cannot read {}", file.display()))?;
@@ -287,6 +291,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 true => analyze::scenes(file, *scene_threshold)?,
                 false => Vec::new(),
             };
+            let loudness = match info.audio.is_some() && !no_loudness {
+                true => analyze::loudness(file)?,
+                false => None,
+            };
             if cli.json {
                 let silences: Vec<Value> = silences
                     .iter()
@@ -295,10 +303,14 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 let scenes: Vec<f64> = scenes.iter().map(|time| round(*time)).collect();
                 println!(
                     "{}",
-                    json!({"duration": info.duration, "silences": silences, "scenes": scenes})
+                    json!({"duration": info.duration, "silences": silences, "scenes": scenes,
+                        "loudness": loudness.map(|lufs| (lufs * 10.0).round() / 10.0)})
                 );
             } else {
                 println!("duration  {}", info.duration);
+                if let Some(lufs) = loudness {
+                    println!("loudness  {lufs:.1} LUFS");
+                }
                 for (start, end) in &silences {
                     println!("silence   {start:.3}-{end:.3}  {:.3}s", end - start);
                 }
@@ -557,9 +569,17 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 pictures: !no_pictures,
                 audio: !no_audio,
             };
-            let findings = check::check(&timeline, &options)?;
+            let check::Report { findings, audio } = check::inspect(&timeline, &options)?;
             if cli.json {
-                println!("{}", json!({"ok": true, "findings": findings}));
+                let audio = audio.map(|audio| {
+                    let tenth = |value: f64| (value * 10.0).round() / 10.0;
+                    json!({"loudness": audio.integrated.map(tenth), "peak_db": tenth(audio.peak_db),
+                        "before_normalization": audio.before_normalization.map(tenth)})
+                });
+                println!(
+                    "{}",
+                    json!({"ok": true, "findings": findings, "audio": audio})
+                );
             } else {
                 for finding in &findings {
                     println!(
@@ -567,6 +587,17 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                         finding.code, finding.start, finding.end, finding.message
                     );
                     println!("      fix: {}", finding.hint);
+                }
+                if let Some(audio) = audio {
+                    let loudness = match audio.integrated {
+                        Some(lufs) => format!("{lufs:.1} LUFS"),
+                        None => "too quiet to measure".into(),
+                    };
+                    let before = match audio.before_normalization {
+                        Some(lufs) => format!(" ({lufs:.1} LUFS before normalization)"),
+                        None => String::new(),
+                    };
+                    println!("audio  {loudness}, peak {:.1} dBFS{before}", audio.peak_db);
                 }
                 if findings.is_empty() {
                     println!("ok  nothing found");

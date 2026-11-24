@@ -10,6 +10,7 @@ use dukcut_media::{CopySource, EncodeOptions, Writer};
 use dukcut_render::cpu::Yuv420Mut;
 
 use crate::compose::{Compositor, Mixer};
+use crate::mix::{self, Master};
 use crate::pieces::{self, Cache, Piece};
 use crate::plan::{self, CopyPlan};
 
@@ -168,7 +169,12 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         Ok(())
     };
     let work = &work;
-    let outcomes: Vec<Result<()>> = std::thread::scope(|scope| {
+    let has_audio = Mixer::has_audio(timeline);
+    let (outcomes, measured) = std::thread::scope(|scope| {
+        // A loudness target needs the whole mix measured before any of it is
+        // written; that happens while the pictures are encoded.
+        let measuring = (has_audio && timeline.loudness.is_some())
+            .then(|| scope.spawn(|| mix::measure(timeline)));
         // The compositor spreads each frame over a thread pool of its own.
         // With a worker per core already, that only adds contention, so
         // each worker composites on a single thread.
@@ -180,16 +186,18 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             .into_iter()
             .map(|run| scope.spawn(move || alone(run)))
             .collect();
-        handles
+        let outcomes: Vec<Result<()>> = handles
             .into_iter()
             .map(|handle| handle.join().expect("a render worker panicked"))
-            .collect()
+            .collect();
+        let measured = measuring.map(|handle| handle.join().expect("measuring loudness panicked"));
+        (outcomes, measured)
     });
     outcomes.into_iter().collect::<Result<()>>()?;
+    let measured = measured.transpose()?.flatten();
 
     // Assemble: every picture is now a packet somewhere, in a source file or
     // a cached piece. Audio is mixed and encoded along the way.
-    let has_audio = Mixer::has_audio(timeline);
     let audio_rate = has_audio.then_some(timeline.sample_rate);
     let (width, height, fps) = (timeline.width, timeline.height, timeline.fps);
     let mut writer = Writer::create_for_copy(
@@ -202,7 +210,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         &plan.sets,
         plan.reorder_delay,
     )?;
-    let mut mixer = Mixer::new(timeline);
+    let mut mixer = Master::measured(timeline, measured);
     let mut frame = frames.start;
     let mut copied = 0;
     for piece in &pieces {
@@ -279,7 +287,7 @@ fn encode_directly(
         encode,
     )?;
     let mut compositor = Compositor::new(timeline);
-    let mut mixer = Mixer::new(timeline);
+    let mut mixer = Master::new(timeline)?;
     for frame in frames.clone() {
         writer.write_video(|planes, strides| {
             let mut canvas = Yuv420Mut {

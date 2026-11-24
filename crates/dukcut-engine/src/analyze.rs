@@ -7,6 +7,8 @@ use anyhow::Result;
 use dukcut_core::Time;
 use dukcut_media::{AudioReader, VideoReader};
 
+use crate::dynamics::LoudnessMeter;
+
 /// Stretches of at least `min_seconds` where the audio stays below
 /// `threshold_db` (decibels relative to full scale), as `(start, end)` seconds.
 pub fn silences(path: &Path, threshold_db: f64, min_seconds: f64) -> Result<Vec<(f64, f64)>> {
@@ -42,6 +44,24 @@ pub fn silences(path: &Path, threshold_db: f64, min_seconds: f64) -> Result<Vec<
     }
     found.retain(|(start, end)| end - start >= min_seconds);
     Ok(found)
+}
+
+/// Integrated loudness of the file's sound in LUFS (ITU-R BS.1770),
+/// measured as dukcut plays it: in stereo at 48 kHz, so a mono file counts
+/// in both channels. `None` when it is too short or too quiet to measure.
+pub fn loudness(path: &Path) -> Result<Option<f64>> {
+    const RATE: u32 = 48_000;
+    const CHUNK: usize = RATE as usize / 10;
+    let mut reader = AudioReader::open(path, RATE, Time::ZERO)?;
+    let mut meter = LoudnessMeter::new(RATE);
+    let mut samples = vec![0f32; CHUNK * 2];
+    loop {
+        let read = reader.read(&mut samples)?;
+        meter.push(&samples[..read * 2]);
+        if read < CHUNK {
+            return Ok(meter.integrated());
+        }
+    }
 }
 
 /// Times, in seconds, of frames that look like the first of a new shot:

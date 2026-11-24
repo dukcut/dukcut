@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { Clip, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackKind } from "./types.ts";
+import type { Clip, Duck, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackKind } from "./types.ts";
 
 export type * from "./types.ts";
 
@@ -80,13 +80,14 @@ export class ProjectBuilder {
     return this;
   }
 
-  /** Adds a track above the existing ones, or returns the one with this id. */
-  track(id: string, kind: TrackKind = "video"): TrackBuilder {
+  /** Adds a track above the existing ones, or returns the one with this id. `duck` lowers it while other tracks play. */
+  track(id: string, kind: TrackKind = "video", options: { duck?: Duck } = {}): TrackBuilder {
     let track = this.project.tracks.find((existing) => existing.id === id);
     if (!track) {
       track = { id, kind, clips: [] };
       this.project.tracks.push(track);
     }
+    if (options.duck) track.duck = options.duck;
     return new TrackBuilder(track, () => {
       const taken = new Set(this.project.tracks.flatMap((each) => each.clips.map((clip) => clip.id)));
       for (let n = taken.size + 1; ; n++) {

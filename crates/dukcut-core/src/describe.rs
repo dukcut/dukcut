@@ -120,6 +120,31 @@ fn settings(clip: &Clip) -> String {
     out
 }
 
+/// The limiter and loudness target, e.g. ` loudness -14 LUFS, limiter -1dB`.
+fn mix(timeline: &Timeline) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(target) = timeline.loudness {
+        parts.push(format!(" loudness {target} LUFS"));
+    }
+    if let Some(limiter) = &timeline.limiter {
+        parts.push(format!(" limiter {}dB", limiter.ceiling_db));
+    }
+    (!parts.is_empty()).then(|| parts.join(","))
+}
+
+/// ` duck under voice -12dB`, when the track ducks.
+fn ducking(timeline: &Timeline, track: &Track) -> String {
+    let Some(duck) = &track.duck else {
+        return String::new();
+    };
+    let under: Vec<&str> = duck
+        .under
+        .iter()
+        .map(|&index| timeline.tracks[index].id.as_str())
+        .collect();
+    format!(" duck under {} {}dB", under.join(","), duck.amount_db)
+}
+
 /// Stretches of `frames` where no video clip shows a picture.
 pub fn gaps(timeline: &Timeline, frames: Range<i64>) -> Vec<Range<i64>> {
     let mut covered: Vec<Range<i64>> = timeline
@@ -161,6 +186,9 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
         timeline.tracks.len(),
         timeline.clip_count()
     );
+    if let Some(mix) = mix(timeline) {
+        writeln!(out, "mix{mix}").unwrap();
+    }
     if frames.is_some() {
         writeln!(
             out,
@@ -171,7 +199,14 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
         .unwrap();
     }
     for track in &timeline.tracks {
-        writeln!(out, "{} {}", track.id, kind(track)).unwrap();
+        writeln!(
+            out,
+            "{} {}{}",
+            track.id,
+            kind(track),
+            ducking(timeline, track)
+        )
+        .unwrap();
         for clip in track
             .clips
             .iter()

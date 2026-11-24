@@ -292,15 +292,15 @@ pub(crate) fn placement(
     centered(width * scale, height * scale, position, canvas)
 }
 
-/// Produces the timeline's audio one video frame at a time, in order.
+/// Produces the timeline's audio one video frame at a time, in order, each
+/// track on its own. [`crate::mix::Master`] combines them into the mix.
 pub struct Mixer<'a> {
     timeline: &'a Timeline,
     /// The clip being read on each track.
     sounds: Vec<Option<(usize, AudioReader)>>,
-    mix: Vec<f32>,
+    /// Each track's sound during the last frame mixed.
+    buses: Vec<Vec<f32>>,
     scratch: Vec<f32>,
-    /// Loudest sample of the last mix before it was limited to full scale.
-    pub peak: f32,
 }
 
 impl<'a> Mixer<'a> {
@@ -308,9 +308,8 @@ impl<'a> Mixer<'a> {
         Mixer {
             timeline,
             sounds: timeline.tracks.iter().map(|_| None).collect(),
-            mix: Vec::new(),
+            buses: timeline.tracks.iter().map(|_| Vec::new()).collect(),
             scratch: Vec::new(),
-            peak: 0.0,
         }
     }
 
@@ -323,18 +322,26 @@ impl<'a> Mixer<'a> {
             .any(Clip::plays_audio)
     }
 
-    /// The interleaved stereo samples that play during `frame`.
-    pub fn mix(&mut self, frame: i64) -> Result<&[f32]> {
+    /// The interleaved stereo samples each track plays during `frame`, in
+    /// track order and all of the same length. Past the end of the timeline
+    /// they are silent.
+    pub fn tracks(&mut self, frame: i64) -> Result<&[Vec<f32>]> {
         let (fps, rate) = (self.timeline.fps, self.timeline.sample_rate);
         let time = fps.frame_time(frame);
         // Clip edges sit on frame boundaries, so a clip active at this frame
         // covers all of the frame's samples.
         let samples =
             (fps.frame_time(frame + 1).sample_index(rate) - time.sample_index(rate)) as usize;
-        self.mix.clear();
-        self.mix.resize(samples * 2, 0.0);
         self.scratch.resize(samples * 2, 0.0);
-        for (track, slot) in self.timeline.tracks.iter().zip(&mut self.sounds) {
+        for ((track, slot), bus) in self
+            .timeline
+            .tracks
+            .iter()
+            .zip(&mut self.sounds)
+            .zip(&mut self.buses)
+        {
+            bus.clear();
+            bus.resize(samples * 2, 0.0);
             let Some((index, clip)) = track.clip_at(frame).filter(|(_, clip)| clip.plays_audio())
             else {
                 continue;
@@ -358,8 +365,7 @@ impl<'a> Mixer<'a> {
                 clip.gain_at(position + 1.0, fps) as f32,
             );
             let step = (to - from) / samples.max(1) as f32;
-            for (n, (out, heard)) in self
-                .mix
+            for (n, (out, heard)) in bus
                 .as_chunks_mut::<2>()
                 .0
                 .iter_mut()
@@ -371,13 +377,6 @@ impl<'a> Mixer<'a> {
                 out[1] += heard[1] * gain;
             }
         }
-        self.peak = self
-            .mix
-            .iter()
-            .fold(0.0, |peak, sample| peak.max(sample.abs()));
-        for sample in &mut self.mix {
-            *sample = sample.clamp(-1.0, 1.0);
-        }
-        Ok(&self.mix)
+        Ok(&self.buses)
     }
 }

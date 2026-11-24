@@ -60,6 +60,11 @@ fn shape_summary(shape: &Shape) -> String {
 fn source(timeline: &Timeline, clip: &Clip) -> String {
     match &clip.source {
         Source::Media(media) if media.still => format!("{} (still)", media.asset),
+        Source::Media(media) if clip.is_frozen() => format!(
+            "{} frozen at {:.3}",
+            media.asset,
+            media.source_in.as_secs_f64()
+        ),
         Source::Media(media) => {
             let length =
                 timeline.fps.frame_time(clip.end_frame) - timeline.fps.frame_time(clip.start_frame);
@@ -67,7 +72,7 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
                 "{} {:.3}-{:.3}",
                 media.asset,
                 media.source_in.as_secs_f64(),
-                (media.source_in + length).as_secs_f64()
+                (media.source_in + clip.source_span(length)).as_secs_f64()
             )
         }
         Source::Text { text, .. } => {
@@ -91,6 +96,12 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
 /// Settings that differ from the defaults, e.g. ` scale 0.3 opacity 0.9`.
 fn settings(clip: &Clip) -> String {
     let mut out = String::new();
+    if clip.is_sped() && !clip.is_frozen() {
+        write!(out, " speed {}", clip.speed).unwrap();
+        if clip.plays_audio() && clip.pitch == crate::project::Pitch::Shift {
+            out.push_str(" pitch shift");
+        }
+    }
     if clip.shows_picture() {
         if let Some(crop) = clip.crop {
             let crop: Vec<String> = crop.iter().map(|v| format!("{v}")).collect();
@@ -344,7 +355,7 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             writeln!(out, "source    {} (still image)", media.asset).unwrap()
         }
         Source::Media(media) => {
-            let source_out = media.source_in + length;
+            let source_out = media.source_in + clip.source_span(length);
             let after = Time((media.source_duration - source_out).0.max(0));
             let (from, to, total) = (
                 media.source_in.as_secs_f64(),
@@ -357,12 +368,24 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
                 media.asset
             )
             .unwrap();
-            writeln!(
-                out,
-                "handles   {from:.3}s before, {:.3}s after",
-                after.as_secs_f64()
-            )
-            .unwrap();
+            match clip.speed {
+                0.0 => writeln!(out, "handles   unlimited (freeze frame of {from:.3}s)").unwrap(),
+                1.0 => writeln!(
+                    out,
+                    "handles   {from:.3}s before, {:.3}s after",
+                    after.as_secs_f64()
+                )
+                .unwrap(),
+                // Spare source is played at the clip's speed when it is extended.
+                speed => writeln!(
+                    out,
+                    "handles   {from:.3}s before, {:.3}s after; at speed {speed} that is {:.3}s and {:.3}s of timeline",
+                    after.as_secs_f64(),
+                    from / speed,
+                    after.as_secs_f64() / speed
+                )
+                .unwrap(),
+            }
         }
         Source::Text { text, .. } => {
             writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap()

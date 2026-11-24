@@ -132,6 +132,20 @@ The `gain_db` keys fade the first clip's sound out while the second's fades
 in. Do not use `fade_out` on the lower clip: it would also darken its
 picture and the dissolve would dip toward black.
 
+## Slow motion, fast forward, freeze frame
+
+Split where the speed should change, then set `speed` on the part:
+
+```sh
+dukcut edit project.json '[{"op":"split","clip":"c1","at":4},{"op":"set","clip":"c1_2","fields":{"speed":0.5}}]'
+```
+
+The slowed half now plays half as much source in the same time; trim or
+extend its `duration` to taste (`describe --clip c1_2` shows the spare
+source). A freeze frame of the moment at `in` is `"speed": 0`; it is
+silent, so put music or the voice on another clip under it. Above speed `2`
+kept-pitch sound gets choppy: set `"pitch": "shift"` or `"mute": true`.
+
 ## Music under speech
 
 Music on an `audio` track, well below the voice, fading out at the end:

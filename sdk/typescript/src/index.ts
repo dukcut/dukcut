@@ -42,7 +42,7 @@ export class TrackBuilder {
   }
 
   /** Plays part of an asset. */
-  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
+  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
     return this.clip({ asset, ...options });
   }
 

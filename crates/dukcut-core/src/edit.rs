@@ -46,8 +46,9 @@ pub enum Op {
         track: Option<String>,
     },
     /// Removes `head` seconds from the clip's beginning and `tail` from its
-    /// end (negative values extend it). With `ripple`, the clip keeps its
-    /// start and everything after it moves to stay adjacent.
+    /// end (negative values extend it). Both are timeline seconds: on a clip
+    /// with a `speed`, `in` moves by `head × speed`. With `ripple`, the clip
+    /// keeps its start and everything after it moves to stay adjacent.
     Trim {
         clip: String,
         #[serde(default)]
@@ -228,14 +229,18 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 ))
                 .hint("use remove_clip to delete it"));
             }
-            if target.source_in + head < -EPSILON {
+            let source_head = target.source_seconds(*head);
+            if target.source_in + source_head < -EPSILON {
                 return Err(EditError::new(format!(
                     "clip {clip} has only {:.3}s of source before its start",
                     target.source_in
                 ))
-                .hint(format!("use head of at least {:.3}", -target.source_in)));
+                .hint(format!(
+                    "use head of at least {:.3}",
+                    -target.source_in / target.speed
+                )));
             }
-            target.source_in = tidy((target.source_in + head).max(0.0));
+            target.source_in = tidy((target.source_in + source_head).max(0.0));
             target.duration = tidy(duration);
             // Animations stay where they were on the timeline, and a fade
             // does not survive losing the edge it was on.
@@ -275,7 +280,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
             first.duration = tidy(at - first.start);
             second.id = new_id;
             second.start = tidy(*at);
-            second.source_in = tidy(second.source_in + first.duration);
+            second.source_in = tidy(second.source_in + first.source_seconds(first.duration));
             second.duration = tidy(second.duration - first.duration);
             // Each half keeps the fade on its outer edge and its share of the animation.
             second.shift_keys(-first.duration);
@@ -345,7 +350,7 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 // The cut falls inside the clip: keep both sides.
                 let mut rest = clip.clone();
                 rest.start = tidy(from);
-                rest.source_in = tidy(clip.source_in + (to - start));
+                rest.source_in = tidy(clip.source_in + clip.source_seconds(to - start));
                 rest.duration = tidy(end - to);
                 rest.shift_keys(-(to - start));
                 rest.fade_in = 0.0;
@@ -359,7 +364,7 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 clip.fade_out = 0.0;
                 clip.fade_in = clip.fade_in.min(clip.duration);
             } else {
-                clip.source_in = tidy(clip.source_in + (to - start));
+                clip.source_in = tidy(clip.source_in + clip.source_seconds(to - start));
                 clip.duration = tidy(end - to);
                 clip.start = tidy(from);
                 clip.shift_keys(-(to - start));
@@ -649,6 +654,54 @@ mod tests {
             (&reset.rotation, &reset.shadow),
             (&crate::project::Animated::Fixed(0.0), &None)
         );
+    }
+
+    #[test]
+    fn edits_move_in_by_the_source_a_sped_clip_plays() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"speed": 2, "opacity": [{"t": 0, "v": 0}, {"t": 6, "v": 1}]}},
+                {"op": "trim", "clip": "b", "head": 1},
+                {"op": "split", "clip": "b", "at": 7}]"#,
+        )
+        .unwrap();
+        // Trimming 1 s of timeline skips 2 s of source; the first half then
+        // plays 2 s of timeline, 4 s of source.
+        assert_eq!(
+            layout(&p, "v1"),
+            ["a 0 10 4", "b 5 22 2", "b_2 7 26 3", "c 10 40 2"]
+        );
+        // Keyframes are in timeline seconds and stay where they were.
+        assert_eq!(p.clip_mut("b").unwrap().opacity.at(0.0), Some(1.0 / 6.0));
+        assert_eq!(p.clip_mut("b_2").unwrap().opacity.at(0.0), Some(0.5));
+
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"speed": 0.5}}, {"op": "cut", "start": 5, "end": 6}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            layout(&p, "v1"),
+            ["a 0 10 4", "b 4 20 1", "b_2 5 21 4", "c 9 40 2"]
+        );
+
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "a", "fields": {"speed": 4}}]"#,
+        )
+        .unwrap();
+        let error = edit(&mut p, r#"[{"op": "trim", "clip": "a", "head": -3}]"#).unwrap_err();
+        assert_eq!(error.hint.as_deref(), Some("use head of at least -2.500"));
+        // A freeze frame has as much source before it as anyone wants.
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "a", "fields": {"speed": 0}}, {"op": "trim", "clip": "a", "head": 1, "tail": -5}]"#,
+        )
+        .unwrap();
+        assert_eq!(layout(&p, "v1")[0], "a 1 10 8");
     }
 
     #[test]

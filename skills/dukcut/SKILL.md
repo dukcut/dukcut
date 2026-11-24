@@ -123,5 +123,5 @@ project format and of the edit operations.
 
 - Output is H.264 video with stereo AAC audio, in an `.mp4` file.
 - No speech transcription: subtitles come from an `.srt` file you are given.
-- No color correction, filters, speed changes or rotation.
+- No color correction or filters. Speed is constant per clip (no ramps).
 - The only transition is a fade; a dissolve is two overlapping tracks.

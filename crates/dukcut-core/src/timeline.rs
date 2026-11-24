@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::project::{self, Animated, Blend, Project, Shadow, Shape, Text};
+use crate::project::{self, Animated, Blend, Pitch, Project, Shadow, Shape, Text};
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
 /// A problem in a project, addressed so an agent can fix it without guessing.
@@ -120,6 +120,9 @@ pub struct Clip {
     pub fade_in: i64,
     pub fade_out: i64,
     pub gain_db: Animated<f64>,
+    /// Source seconds played per timeline second; 0 holds one frame.
+    pub speed: f64,
+    pub pitch: Pitch,
 }
 
 /// What a clip plays.
@@ -174,14 +177,36 @@ impl Clip {
         (fps.frame_time(frame) - fps.frame_time(self.start_frame)).as_secs_f64()
     }
 
-    /// The source time on screen at `frame`. A still stays on its one picture.
+    /// The source time on screen at `frame`: `in` plus the time since the
+    /// clip's start times `speed`, to the nearest flick. A still stays on
+    /// its one picture.
     pub fn source_time(&self, frame: i64, fps: FrameRate) -> Time {
         match self.media() {
             Some(media) if !media.still => {
-                media.source_in + (fps.frame_time(frame) - fps.frame_time(self.start_frame))
+                media.source_in
+                    + self.source_span(fps.frame_time(frame) - fps.frame_time(self.start_frame))
             }
             _ => Time::ZERO,
         }
+    }
+
+    /// How much source `elapsed` of the timeline plays.
+    pub fn source_span(&self, elapsed: Time) -> Time {
+        match self.speed == 1.0 {
+            true => elapsed,
+            false => Time((elapsed.0 as f64 * self.speed).round() as i64),
+        }
+    }
+
+    /// Whether the clip plays its source at another pace than its own,
+    /// or holds a single frame of it.
+    pub fn is_sped(&self) -> bool {
+        self.speed != 1.0
+    }
+
+    /// Whether the clip holds one frame of its source.
+    pub fn is_frozen(&self) -> bool {
+        self.speed == 0.0
     }
 
     /// How far the fades let the clip through at `position` frames from its
@@ -404,6 +429,20 @@ pub fn resolve(
                 );
             }
 
+            if !(clip.speed == 0.0 || (0.1..=10.0).contains(&clip.speed)) {
+                issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        format!("{path}/speed"),
+                        format!(
+                            "clip {}: speed is {}, must be 0 (a freeze frame) or between 0.1 and 10",
+                            clip.id, clip.speed
+                        ),
+                    )
+                    .hint("2 plays twice as fast, 0.5 at half speed; split the clip for a change of speed"),
+                );
+            }
+
             let start_frame = Time::from_secs_f64(clip.start).round_to_frame(output.fps);
             let end_frame =
                 Time::from_secs_f64(clip.start + clip.duration).round_to_frame(output.fps);
@@ -424,6 +463,8 @@ pub fn resolve(
                 fade_in: frames_of(clip.fade_in),
                 fade_out: frames_of(clip.fade_out),
                 gain_db: clip.gain_db.clone(),
+                speed: clip.speed,
+                pitch: clip.pitch,
             };
             let too_short = |issues: &mut Vec<Issue>| {
                 issues.push(
@@ -497,6 +538,7 @@ pub fn resolve(
                 for (name, set) in [
                     ("crop", clip.crop.is_some()),
                     ("radius", clip.radius != 0.0),
+                    ("speed", clip.speed != 1.0),
                 ] {
                     if set {
                         issues.push(
@@ -508,7 +550,12 @@ pub fn resolve(
                                     clip.id
                                 ),
                             )
-                            .hint("a shape has its own shape.radius"),
+                            .hint(match name {
+                                "speed" => {
+                                    "text and shapes have no source to play faster or slower"
+                                }
+                                _ => "a shape has its own shape.radius",
+                            }),
                         );
                     }
                 }
@@ -731,20 +778,30 @@ pub fn resolve(
 
             // A still image lasts as long as the clip wants it to.
             let available = info.duration.as_secs_f64();
-            if !info.still && clip.source_in + clip.duration > available + one_frame {
-                let fix = if clip.source_in < available {
+            let reads_to = clip.source_in + clip.source_seconds(clip.duration);
+            if !info.still && reads_to > available + clip.source_seconds(one_frame) {
+                let fix = if clip.source_in >= available {
+                    format!("set in below {available:.3}")
+                } else if clip.speed == 1.0 {
                     format!("set duration to at most {:.3}", available - clip.source_in)
                 } else {
-                    format!("set in below {available:.3}")
+                    format!(
+                        "set duration to at most {:.3}, or speed to at most {:.3}",
+                        (available - clip.source_in) / clip.speed,
+                        (available - clip.source_in) / clip.duration
+                    )
+                };
+                let pace = match clip.speed == 1.0 {
+                    true => String::new(),
+                    false => format!(" at speed {}", clip.speed),
                 };
                 issues.push(
                     Issue::new(
                         "source_overrun",
                         format!("{path}/duration"),
                         format!(
-                            "clip {} reads asset {asset_id} up to {:.3}s but it lasts {available:.3}s",
+                            "clip {} reads asset {asset_id} up to {reads_to:.3}s{pace} but it lasts {available:.3}s",
                             clip.id,
-                            clip.source_in + clip.duration
                         ),
                     )
                     .hint(fix),
@@ -768,7 +825,8 @@ pub fn resolve(
                         .filter(|_| track.kind == TrackKind::Video)
                         .map(|v| (v.width, v.height)),
                     still: info.still,
-                    audio: info.audio.is_some() && !clip.mute,
+                    // A freeze frame is silent.
+                    audio: info.audio.is_some() && !clip.mute && clip.speed != 0.0,
                 })),
             ));
         }
@@ -1214,6 +1272,65 @@ mod tests {
         assert_eq!(
             issues[0].hint.as_deref(),
             Some("set duration to at most 2.000")
+        );
+    }
+
+    #[test]
+    fn speed_scales_the_source_a_clip_reads() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "fast", "asset": "a", "start": 0, "in": 1, "duration": 4, "speed": 2},
+                    {"id": "slow", "asset": "a", "start": 4, "in": 1, "duration": 2, "speed": 0.5, "pitch": "shift"},
+                    {"id": "odd", "asset": "a", "start": 6, "in": 0, "duration": 2, "speed": 1.5},
+                    {"id": "hold", "asset": "a", "start": 8, "in": 9.5, "duration": 30, "speed": 0}]}]"#,
+        )
+        .unwrap();
+        let fps = timeline.fps;
+        let [fast, slow, odd, hold] = &timeline.tracks[0].clips[..] else {
+            panic!()
+        };
+        // Output frame n shows source time in + n / fps × speed.
+        assert_eq!(fast.source_time(0, fps), Time::from_secs_f64(1.0));
+        assert_eq!(fast.source_time(15, fps), Time::from_secs_f64(2.0));
+        assert_eq!(slow.source_time(120 + 3, fps), Time::from_secs_f64(1.05));
+        assert_eq!(slow.pitch, Pitch::Shift);
+        assert_eq!(
+            odd.source_time(180 + 3, fps),
+            fps.frame_time(4) + Time(fps.frame_time(1).0 / 2)
+        );
+        assert_eq!(hold.source_time(500, fps), Time::from_secs_f64(9.5));
+        assert!(
+            fast.plays_audio() && !hold.plays_audio(),
+            "a freeze frame is silent"
+        );
+        assert!(hold.is_frozen() && fast.is_sped() && !fast.is_frozen());
+
+        let found = codes(check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "over", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": 2},
+                    {"id": "neg", "asset": "a", "start": 5, "duration": 1, "speed": -1},
+                    {"id": "tiny", "asset": "a", "start": 6, "duration": 1, "speed": 0.05},
+                    {"id": "words", "text": {"content": "x"}, "start": 7, "duration": 1, "speed": 2},
+                    {"id": "ok", "asset": "a", "start": 8, "in": 2, "duration": 4, "speed": 2}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [
+                ("source_overrun", "/tracks/0/clips/0/duration".to_string()),
+                ("invalid_value", "/tracks/0/clips/1/speed".to_string()),
+                ("invalid_value", "/tracks/0/clips/2/speed".to_string()),
+                ("invalid_value", "/tracks/0/clips/3/speed".to_string()),
+            ]
+        );
+        let issues = check(r#"[{"id": "v1", "kind": "video", "clips": [{"id": "c1", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": 2}]}]"#)
+            .unwrap_err();
+        assert_eq!(
+            issues[0].message,
+            "clip c1 reads asset a up to 12.000s at speed 2 but it lasts 10.000s"
+        );
+        assert_eq!(
+            issues[0].hint.as_deref(),
+            Some("set duration to at most 4.000, or speed to at most 1.600")
         );
     }
 

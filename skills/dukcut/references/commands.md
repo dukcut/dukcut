@@ -105,6 +105,7 @@ at one stretch, such as an animation.
 | `clipping` | The mixed sound exceeds full scale; lower a `gain_db` or set `output.limiter` |
 | `silence` | A long stretch without sound |
 | `text_clipped` | Text extends past the edge of the picture |
+| `stretched_audio` | A clip keeps its pitch at a speed below 0.5 or above 2, which sounds choppy; set `pitch` to `shift` or `mute` it |
 | `text_near_edge` | Text sits closer to the edge than 2.5% |
 
 It also prints the loudness (LUFS) and peak of the mix as it will be

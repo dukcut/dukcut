@@ -63,7 +63,9 @@ in this order:
 | `asset` / `text` / `shape` | What it shows. Exactly one of the three |
 | `start` | Where the clip begins on the timeline |
 | `in` | Offset into the asset where playback begins, default `0`. Assets only |
-| `duration` | How long the clip plays |
+| `duration` | How long the clip plays, on the timeline |
+| `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently. Default `1`. Assets only |
+| `pitch` | How the sound follows `speed`: `keep` (default) keeps its pitch, `shift` lets it rise and fall like a tape |
 | `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets only |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
 | `radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`. Assets only; a large value makes a square picture a circle |
@@ -76,8 +78,20 @@ in this order:
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
 
-Clip edges snap to the nearest output frame. `in + duration` cannot run past
-the end of the asset.
+Clip edges snap to the nearest output frame. `in + duration × speed` cannot
+run past the end of the asset.
+
+### Speed
+
+`duration` is always the length on the timeline: at `"speed": 2` a 3 s clip
+plays 6 s of the asset. Output frame `n` of the clip shows the source frame
+at `in + n / fps × speed`; slow motion repeats frames, nothing is
+interpolated. `"speed": 0` holds the frame at `in` (a freeze frame) and is
+silent. Sound with `pitch` `keep` is time-stretched: fine between `0.5` and
+`2`, choppy beyond (`check` reports `stretched_audio`); use `shift` or `mute`
+there. Speed is constant over a clip: split it to change speed partway.
+`trim`, `split` and `cut` work in timeline seconds and move `in` by the
+source those seconds play.
 
 ### Position
 

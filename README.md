@@ -209,6 +209,8 @@ to the project file. Unknown fields are rejected.
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset where playback begins, default `0` |
 | `clip.duration` | How long the clip plays |
+| `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in` (see [Speed](#speed)) |
+| `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
 | `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half |
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
 | `clip.radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`; a large value makes a square picture round |
@@ -223,6 +225,38 @@ to the project file. Unknown fields are rejected.
 
 Clip edges snap to the nearest output frame. Output is H.264 video with stereo
 AAC audio.
+
+### Speed
+
+```json
+{"id": "rush", "asset": "interview", "start": 4, "in": 20, "duration": 3, "speed": 2}
+```
+
+`speed` plays the asset faster or slower: `2` twice as fast, `0.5` at half
+speed, anything from `0.1` to `10`. `duration` stays the clip's length on
+the timeline, so this clip plays 6 seconds of the asset, from 20 to 26, and
+`in + duration × speed` cannot run past its end. For a change of speed
+partway, split the clip.
+
+Output frame `n` of a clip shows the source frame on screen at
+`in + n / fps × speed` seconds. Slow motion repeats frames and fast motion
+skips them; nothing is interpolated.
+
+`"speed": 0` is a freeze frame: the frame at `in` for the whole clip, with
+no sound.
+
+The sound follows the speed. With `"pitch": "keep"` (the default) it is
+stretched in time and keeps its pitch, which sounds natural between speeds
+`0.5` and `2` and grows choppy or echoing beyond them (`dukcut check`
+reports `stretched_audio` there). `"pitch": "shift"` resamples it instead,
+so the pitch rises and falls with the speed, like a tape. Either way it
+lasts exactly as long as the clip.
+
+Edits work in timeline seconds: trimming `head` from a clip at speed `2`
+moves its `in` by twice that, and splitting it starts the second half where
+the first one's source ends. Animation keys are in timeline seconds too and
+are not affected by `speed`. A clip with a speed other than `1` is never
+copied from its source (see [Stream copy](#stream-copy)).
 
 ### Images
 
@@ -445,7 +479,7 @@ await dukcut.render(path, "out.mp4");
 When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
-no crop, rounding, turn or shadow and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
+no crop, rounding, turn, shadow or change of speed and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output.
 
 Cuts stay frame-accurate: only whole groups of pictures are copied, and the

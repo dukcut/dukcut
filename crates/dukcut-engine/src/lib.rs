@@ -10,6 +10,7 @@ pub mod mix;
 mod pieces;
 mod plan;
 mod render;
+mod speed;
 pub mod stills;
 
 use std::path::Path;

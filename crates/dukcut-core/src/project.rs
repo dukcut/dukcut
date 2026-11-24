@@ -308,6 +308,16 @@ pub struct Clip {
     pub source_in: f64,
     /// How long the clip plays, in seconds.
     pub duration: f64,
+    /// Playback speed: `2` plays the asset twice as fast, `0.5` at half
+    /// speed. `duration` stays the clip's length on the timeline, so it reads
+    /// `duration × speed` seconds of the asset from `in`. `0` holds the
+    /// frame at `in` for the whole clip, silently (a freeze frame).
+    /// Otherwise between 0.1 and 10.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub speed: f64,
+    /// How the sound of a sped-up or slowed-down clip follows `speed`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub pitch: Pitch,
     /// The part of the asset's picture to show, as `[x, y, width, height]`
     /// fractions of it: `[0.5, 0, 0.5, 1]` is its right half. The whole
     /// picture when omitted.
@@ -354,6 +364,11 @@ impl Clip {
     /// Where the clip ends on the timeline.
     pub fn end(&self) -> f64 {
         self.start + self.duration
+    }
+
+    /// Seconds of the asset that `seconds` of the timeline play.
+    pub fn source_seconds(&self, seconds: f64) -> f64 {
+        seconds * self.speed
     }
 
     /// Moves every animation key by `seconds`, keeping animations in place
@@ -446,6 +461,27 @@ fn is_fixed_origin(value: &Animated<[f64; 2]>) -> bool {
 
 fn is_zero(value: &f64) -> bool {
     *value == 0.0
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn is_one(value: &f64) -> bool {
+    *value == 1.0
+}
+
+/// How a clip's sound follows its `speed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Pitch {
+    /// The sound is stretched in time and keeps its pitch, as editors do by
+    /// default. Best between speeds 0.5 and 2.
+    #[default]
+    Keep,
+    /// The sound is resampled, so its pitch rises and falls with the speed,
+    /// like a tape played faster or slower.
+    Shift,
 }
 
 /// A value that either stays fixed or moves through keyframes:

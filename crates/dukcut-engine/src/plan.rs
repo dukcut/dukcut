@@ -126,6 +126,7 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
         canvas,
     );
     !media.still
+        && !clip.is_sped()
         && media.picture == Some(canvas)
         && clip.crop.is_none()
         && clip.radius == 0.0

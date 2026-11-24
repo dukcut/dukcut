@@ -207,6 +207,7 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
                 &clip.gain_db,
                 clip.fade_in,
                 clip.fade_out,
+                (clip.speed, clip.pitch),
             );
             // Where the clip begins in its source is covered by `source_time`.
             let what = match &clip.source {

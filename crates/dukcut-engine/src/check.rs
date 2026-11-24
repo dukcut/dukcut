@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use anyhow::Result;
 use dukcut_core::describe::gaps;
-use dukcut_core::project::Animated;
+use dukcut_core::project::{Animated, Pitch};
 use dukcut_core::{Source, Timeline, TrackKind};
 use serde::Serialize;
 
@@ -107,6 +107,28 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
                 seconds(gap.start),
                 seconds(gap.end)
             ),
+        });
+    }
+
+    // Keeping the pitch far from the source's own pace cuts the sound into
+    // audibly repeated or skipped pieces.
+    for clip in timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| frames.start < clip.end_frame && clip.start_frame < frames.end)
+        .filter(|clip| clip.plays_audio() && clip.pitch == Pitch::Keep)
+        .filter(|clip| !(0.5..=2.0).contains(&clip.speed))
+    {
+        findings.push(Finding {
+            code: "stretched_audio",
+            start: seconds(clip.start_frame),
+            end: seconds(clip.end_frame),
+            message: format!(
+                "clip {} plays its sound at speed {} with its pitch kept, which can sound choppy or echoing",
+                clip.id, clip.speed
+            ),
+            hint: "keep the speed between 0.5 and 2, set pitch to shift, or mute the clip".into(),
         });
     }
 

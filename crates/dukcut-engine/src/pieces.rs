@@ -101,8 +101,13 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
         };
         let what = match &clip.source {
             Source::Media(media) => {
+                // Only written when it is not 1, so older keys stay valid.
+                let speed = match clip.is_sped() {
+                    true => format!(" speed {}", clip.speed),
+                    false => String::new(),
+                };
                 format!(
-                    "{} {:?} {} {:?}",
+                    "{} {:?} {} {:?}{speed}",
                     identity(&media.path)?,
                     media.picture,
                     media.still,
@@ -294,6 +299,65 @@ mod tests {
                 Piece::Copy(_) => unreachable!(),
             })
             .collect()
+    }
+
+    /// The cache keys of a 4 s timeline playing 10 s of video with `fields`.
+    fn media_keys(fields: &str) -> Vec<String> {
+        let dir = std::env::temp_dir().join("dukcut-piece-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Written once: its modification time is part of every key.
+        if !dir.join("a.mp4").exists() {
+            std::fs::write(dir.join("a.mp4"), "not decoded").unwrap();
+        }
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                "assets": {{"a": {{"path": "a.mp4"}}}},
+                "tracks": [{{"id": "v", "kind": "video", "clips": [
+                    {{"id": "c", "asset": "a", "start": 0, "in": 1, "duration": 4{fields}}}]}}]}}"#
+        );
+        let project = dukcut_core::Project::parse(&json).unwrap();
+        let timeline = dukcut_core::resolve(&project, &dir, &mut |_| {
+            Ok(dukcut_core::MediaInfo {
+                duration: dukcut_core::Time::from_secs_f64(10.0),
+                still: false,
+                video: Some(dukcut_core::VideoStreamInfo {
+                    codec: "h264".into(),
+                    width: 320,
+                    height: 180,
+                    fps: dukcut_core::FrameRate::new(30, 1),
+                    pixel_format: "yuv420p".into(),
+                }),
+                audio: None,
+            })
+        })
+        .unwrap();
+        split(&timeline, &(0..timeline.frames), &[], "")
+            .unwrap()
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Encode { key, .. } => key,
+                Piece::Copy(_) => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn speed_is_part_of_the_key_and_a_freeze_frame_is_steady() {
+        let plain = media_keys("");
+        assert_eq!(media_keys(r#", "speed": 1"#), plain);
+        assert_ne!(plain[0], plain[1], "the source moves on");
+        let fast = media_keys(r#", "speed": 2"#);
+        assert!(fast.iter().all(|key| !plain.contains(key)));
+        assert_ne!(fast, media_keys(r#", "speed": 2.25"#));
+        // Two seconds at speed 0.5 show the first second of plain's source:
+        // same source time at the start, but not the same pictures.
+        assert_ne!(media_keys(r#", "speed": 0.5"#)[0], plain[0]);
+        let frozen = media_keys(r#", "speed": 0"#);
+        assert_eq!(
+            frozen[0], frozen[1],
+            "a freeze frame looks the same throughout"
+        );
+        assert_ne!(frozen[0], plain[0]);
     }
 
     #[test]

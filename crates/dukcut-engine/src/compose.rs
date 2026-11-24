@@ -11,6 +11,8 @@ use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::{Yuv420, shape, text};
 
+use crate::speed::Sped;
+
 /// Draws frames of a timeline onto a canvas of any size.
 ///
 /// Decoders stay open between calls, so drawing frames in increasing order
@@ -335,12 +337,20 @@ pub(crate) fn placement(
     centered(width * scale, height * scale, position, canvas)
 }
 
+/// Where a clip's sound comes from.
+enum Sound {
+    /// The source as it is, read from wherever the clip was joined.
+    Plain(AudioReader),
+    /// The source at another speed.
+    Sped(Box<Sped>),
+}
+
 /// Produces the timeline's audio one video frame at a time, in order, each
 /// track on its own. [`crate::mix::Master`] combines them into the mix.
 pub struct Mixer<'a> {
     timeline: &'a Timeline,
     /// The clip being read on each track.
-    sounds: Vec<Option<(usize, AudioReader)>>,
+    sounds: Vec<Option<(usize, Sound)>>,
     /// Each track's sound during the last frame mixed.
     buses: Vec<Vec<f32>>,
     scratch: Vec<f32>,
@@ -391,15 +401,30 @@ impl<'a> Mixer<'a> {
             };
             let media = clip.media().expect("only media clips play audio");
             if slot.as_ref().is_none_or(|(open, _)| *open != index) {
-                *slot = Some((
-                    index,
-                    AudioReader::open(&media.path, rate, clip.source_time(frame, fps))?,
-                ));
+                let sound = match clip.is_sped() {
+                    false => Sound::Plain(AudioReader::open(
+                        &media.path,
+                        rate,
+                        clip.source_time(frame, fps),
+                    )?),
+                    // Always from the clip's first sample, so that it sounds
+                    // the same wherever the mix starts.
+                    true => {
+                        let mut sped =
+                            Sped::open(&media.path, rate, media.source_in, clip.speed, clip.pitch)?;
+                        let into = time.sample_index(rate)
+                            - fps.frame_time(clip.start_frame).sample_index(rate);
+                        sped.skip(into as usize)?;
+                        Sound::Sped(Box::new(sped))
+                    }
+                };
+                *slot = Some((index, sound));
             }
-            let reader = &mut slot.as_mut().unwrap().1;
-            let read = reader
-                .read(&mut self.scratch)
-                .with_context(|| format!("clip {}", clip.id))?;
+            let read = match &mut slot.as_mut().unwrap().1 {
+                Sound::Plain(reader) => reader.read(&mut self.scratch),
+                Sound::Sped(sped) => sped.read(&mut self.scratch).map(|()| samples),
+            }
+            .with_context(|| format!("clip {}", clip.id))?;
             // Gain is ramped across the frame so fades and animated volume
             // change smoothly rather than in steps.
             let position = (frame - clip.start_frame) as f64;

@@ -8,37 +8,58 @@ use ffmpeg::{ChannelLayout, Rational, color, frame};
 use ffmpeg_next as ffmpeg;
 
 use crate::copy::{self, ParameterSets};
+use crate::format::{
+    AudioCodec, OutputFormat, ProresProfile, VideoCodec, output_format, preset_rank,
+};
 
+/// How to encode. Options a codec has no use for are refused by
+/// [`output_format`] rather than ignored.
 #[derive(Clone, Debug)]
 pub struct EncodeOptions {
-    /// x264 speed/size trade-off (ultrafast … veryslow).
-    pub preset: String,
-    /// Constant quality, lower is better (18–28 is the useful range).
-    pub crf: u8,
+    /// The video codec; picked from the file's extension when `None`.
+    pub codec: Option<VideoCodec>,
+    /// Speed/size trade-off, named as x264 names it (ultrafast … veryslow)
+    /// and mapped onto each encoder's own scale; `veryfast` when `None`.
+    pub preset: Option<String>,
+    /// Constant quality on the encoder's own scale, lower is better; the
+    /// codec's usual default when `None`.
+    pub crf: Option<u8>,
     /// Maximum frames between keyframes; the encoder's default when `None`.
     pub keyframe_interval: Option<u32>,
     /// Threads the video encoder may use; as many as it likes when `None`.
     pub threads: Option<u32>,
-    /// AAC bit rate in bits per second.
+    /// Bit rate of lossy audio (AAC, Opus, Vorbis, MP3), in bits per second.
     pub audio_bitrate: usize,
+    /// ProRes only; `hq` when `None`.
+    pub profile: Option<ProresProfile>,
+    /// GIF only: picture width (height follows); 480 or the project's
+    /// width, if smaller, when `None`.
+    pub width: Option<u32>,
+    /// GIF only: frames per second; 15 or the project's rate, if lower,
+    /// when `None`.
+    pub fps: Option<FrameRate>,
 }
 
 impl Default for EncodeOptions {
     fn default() -> Self {
         EncodeOptions {
-            preset: "veryfast".into(),
-            crf: 23,
+            codec: None,
+            preset: None,
+            crf: None,
             keyframe_interval: None,
             threads: None,
             audio_bitrate: 192_000,
+            profile: None,
+            width: None,
+            fps: None,
         }
     }
 }
 
-/// Encodes H.264 video and optional stereo AAC audio into the container
-/// implied by the file name.
+/// Encodes video, and optionally stereo audio, into the container implied by
+/// the file name, with the codecs [`output_format`] picks for it.
 ///
-/// Video can alternate between frames to encode ([`write_video`]) and packets
+/// H.264 video can alternate between frames to encode ([`write_video`]) and packets
 /// copied from a source ([`copy_video`]). Each stretch of encoded frames gets
 /// a fresh encoder, so it starts on a keyframe and ends with nothing pending.
 ///
@@ -47,7 +68,10 @@ impl Default for EncodeOptions {
 pub struct Writer {
     output: ffmpeg::format::context::Output,
     video: VideoLane,
+    /// What the compositor paints: 8-bit YUV 4:2:0.
     picture: frame::Video,
+    /// The picture converted for an encoder that wants another format.
+    converted: Option<frame::Video>,
     audio: Option<AudioLane>,
 }
 
@@ -65,6 +89,9 @@ struct VideoLane {
 }
 
 struct VideoSettings {
+    codec: VideoCodec,
+    /// The FFmpeg encoder for `codec`.
+    encoder: &'static str,
     width: u32,
     height: u32,
     fps: FrameRate,
@@ -86,6 +113,8 @@ struct AudioLane {
     encoder: ffmpeg::encoder::Audio,
     route: Route,
     rate: u32,
+    /// The sample layout the encoder takes.
+    format: Sample,
     frame_size: usize,
     next_pts: i64,
     /// Interleaved stereo samples waiting to fill a whole encoder frame.
@@ -93,22 +122,36 @@ struct AudioLane {
 }
 
 impl VideoSettings {
+    /// The pixel format the encoder takes.
+    fn pixel(&self) -> Pixel {
+        match self.codec {
+            VideoCodec::ProRes => Pixel::YUV422P10LE,
+            _ => Pixel::YUV420P,
+        }
+    }
+
     fn open(&self) -> Result<ffmpeg::encoder::Video> {
-        let codec = ffmpeg::encoder::find_by_name("libx264")
-            .context("this FFmpeg build has no libx264 encoder")?;
+        let codec = ffmpeg::encoder::find_by_name(self.encoder)
+            .with_context(|| format!("this FFmpeg build has no {} encoder", self.encoder))?;
         let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
             .encoder()
             .video()?;
         encoder.set_width(self.width);
         encoder.set_height(self.height);
-        encoder.set_format(Pixel::YUV420P);
+        encoder.set_format(self.pixel());
         encoder.set_time_base(Rational::new(self.fps.den as i32, self.fps.num as i32));
         encoder.set_frame_rate(Some(Rational::new(
             self.fps.num as i32,
             self.fps.den as i32,
         )));
+        // The compositor works in BT.709, limited range.
         encoder.set_colorspace(color::Space::BT709);
         encoder.set_color_range(color::Range::MPEG);
+        unsafe {
+            let context = encoder.as_mut_ptr();
+            (*context).color_primaries = ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+            (*context).color_trc = ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+        }
         if let Some(interval) = self.options.keyframe_interval {
             encoder.set_gop(interval);
         }
@@ -121,17 +164,69 @@ impl VideoSettings {
         }
         encoder.set_flags(flags);
         let mut settings = ffmpeg::Dictionary::new();
-        settings.set("preset", &self.options.preset);
-        settings.set("crf", &self.options.crf.to_string());
-        if let Some(id) = self.parameter_set_id {
-            settings.set("x264-params", &format!("sps-id={id}"));
+        let preset = self.options.preset.as_deref().unwrap_or("veryfast");
+        // 0 for ultrafast … 9 for placebo.
+        let rank = preset_rank(preset);
+        let crf = self
+            .options
+            .crf
+            .or(self.codec.default_crf())
+            .unwrap_or_default()
+            .to_string();
+        match (self.codec, self.encoder) {
+            (VideoCodec::H264, _) => {
+                settings.set("preset", preset);
+                settings.set("crf", &crf);
+                if let Some(id) = self.parameter_set_id {
+                    settings.set("x264-params", &format!("sps-id={id}"));
+                }
+            }
+            (VideoCodec::Hevc, _) => {
+                settings.set("preset", preset);
+                settings.set("crf", &crf);
+                settings.set("x265-params", "log-level=error:open-gop=0");
+            }
+            (VideoCodec::ProRes, _) => {
+                let profile = self.options.profile.unwrap_or_default();
+                settings.set("profile", profile.name());
+                // What Apple's own encoder writes; some players look for it.
+                settings.set("vendor", "apl0");
+            }
+            (VideoCodec::Vp9, _) => {
+                // Constant quality needs the bit rate unset.
+                encoder.set_bit_rate(0);
+                settings.set("crf", &crf);
+                settings.set("deadline", "good");
+                settings.set(
+                    "cpu-used",
+                    &[5, 5, 5, 4, 3, 2, 1, 0, 0, 0][rank].to_string(),
+                );
+                settings.set("row-mt", "1");
+            }
+            (VideoCodec::Av1, "libsvtav1") => {
+                settings.set("crf", &crf);
+                settings.set(
+                    "preset",
+                    &[12, 11, 10, 9, 8, 6, 4, 3, 2, 1][rank].to_string(),
+                );
+            }
+            (VideoCodec::Av1, _) => {
+                encoder.set_bit_rate(0);
+                settings.set("crf", &crf);
+                settings.set(
+                    "cpu-used",
+                    &[6, 6, 6, 5, 4, 3, 2, 1, 0, 0][rank].to_string(),
+                );
+                settings.set("row-mt", "1");
+            }
+            (VideoCodec::Gif, _) => anyhow::bail!("GIF is written by GifWriter"),
         }
         if let Some(threads) = self.options.threads {
             settings.set("threads", &threads.to_string());
         }
         encoder
             .open_with(settings)
-            .context("could not start the H.264 encoder")
+            .with_context(|| format!("could not start the {} encoder", self.encoder))
     }
 }
 
@@ -235,6 +330,11 @@ impl Writer {
         reorder_delay: i64,
     ) -> Result<Self> {
         crate::init();
+        let (codec, audio_codec) = match output_format(path, options)? {
+            OutputFormat::Video { codec, audio } if codec != VideoCodec::Gif => (codec, audio),
+            _ => anyhow::bail!("{} is not a video file Writer can write", path.display()),
+        };
+        let encoder_name = codec.encoder().context("no encoder")?;
         let mut output = ffmpeg::format::output(path)
             .with_context(|| format!("cannot create {}", path.display()))?;
         let global_header = output
@@ -242,12 +342,19 @@ impl Writer {
             .flags()
             .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
 
-        let copying = !sources.is_empty();
+        let copying = !sources.is_empty() || parameter_set_id.is_some();
         anyhow::ensure!(
-            !copying || global_header,
+            !copying || codec == VideoCodec::H264,
+            "only H.264 video can be copied into an output"
+        );
+        anyhow::ensure!(
+            sources.is_empty() || global_header,
             "this container cannot mix copied and encoded video"
         );
+        let copying = !sources.is_empty();
         let settings = VideoSettings {
+            codec,
+            encoder: encoder_name,
             width,
             height,
             fps,
@@ -256,11 +363,19 @@ impl Writer {
             parameter_set_id,
         };
         let encoder = settings.open()?;
-        let codec = ffmpeg::encoder::find_by_name("libx264").unwrap();
-        let mut stream = output.add_stream(codec)?;
+        let quicktime = ["mp4", "mov"].contains(&output.format().name());
+        let mut stream = output.add_stream(ffmpeg::encoder::find_by_name(encoder_name))?;
         stream.set_parameters(&encoder);
+        if codec == VideoCodec::Hevc && quicktime {
+            // Apple's players only take HEVC tagged hvc1, parameter sets in the header.
+            unsafe {
+                (*(*stream.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(*b"hvc1");
+            }
+        }
         let video_time_base = Rational::new(fps.den as i32, fps.num as i32);
         stream.set_time_base(video_time_base);
+        // Matroska counts milliseconds; this lets it state the exact rate.
+        stream.set_avg_frame_rate(Rational::new(fps.num as i32, fps.den as i32));
         let video_stream = stream.index();
         if copying {
             // The stream header must describe both the encoder's parameter
@@ -289,28 +404,9 @@ impl Writer {
         let encoder_delay = unsafe { (*encoder.as_ptr()).has_b_frames as i64 };
 
         let audio = audio_rate
-            .map(|rate| -> Result<_> {
-                let codec = ffmpeg::encoder::find(ffmpeg::codec::Id::AAC)
-                    .context("this FFmpeg build has no AAC encoder")?;
-                let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-                    .encoder()
-                    .audio()?;
-                let time_base = Rational::new(1, rate as i32);
-                encoder.set_rate(rate as i32);
-                encoder.set_channel_layout(ChannelLayout::STEREO);
-                encoder.set_format(Sample::F32(SampleType::Planar));
-                encoder.set_bit_rate(options.audio_bitrate);
-                encoder.set_time_base(time_base);
-                if global_header {
-                    encoder.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
-                }
-                let encoder = encoder
-                    .open_as(codec)
-                    .context("could not start the AAC encoder")?;
-                let mut stream = output.add_stream(codec)?;
-                stream.set_parameters(&encoder);
-                stream.set_time_base(time_base);
-                Ok((encoder, stream.index(), time_base))
+            .map(|rate| {
+                let codec = audio_codec.context("this container takes no sound")?;
+                AudioLane::add(&mut output, codec, rate, options.audio_bitrate)
             })
             .transpose()?;
 
@@ -328,19 +424,16 @@ impl Writer {
             packets: 0,
             reorder_delay: reorder_delay.max(encoder_delay),
         };
-        let audio = audio.map(|(encoder, stream, time_base)| AudioLane {
-            rate: encoder.rate(),
-            frame_size: encoder.frame_size() as usize,
-            route: route(stream, time_base),
-            encoder,
-            next_pts: 0,
-            pending: Vec::new(),
-        });
+        let audio = audio
+            .map(|(encoder, stream, time_base)| AudioLane::new(encoder, route(stream, time_base)));
+        let converted = (video.settings.pixel() != Pixel::YUV420P)
+            .then(|| frame::Video::new(video.settings.pixel(), width, height));
 
         Ok(Writer {
             output,
             video,
             picture: frame::Video::new(Pixel::YUV420P, width, height),
+            converted,
             audio,
         })
     }
@@ -378,9 +471,16 @@ impl Writer {
         if video.encoder.is_none() {
             video.encoder = Some(video.settings.open()?);
         }
-        self.picture.set_pts(Some(video.next_frame));
+        let picture = match &mut self.converted {
+            Some(converted) => {
+                to_yuv422p10(&self.picture, converted)?;
+                converted
+            }
+            None => &mut self.picture,
+        };
+        picture.set_pts(Some(video.next_frame));
         video.next_frame += 1;
-        video.encoder.as_mut().unwrap().send_frame(&self.picture)?;
+        video.encoder.as_mut().unwrap().send_frame(picture)?;
         video.drain(&mut self.output)
     }
 
@@ -399,32 +499,60 @@ impl Writer {
 
     /// Appends interleaved stereo samples. Requires an audio stream.
     pub fn write_audio(&mut self, samples: &[f32]) -> Result<()> {
-        let audio = self
-            .audio
+        self.audio
             .as_mut()
-            .context("this writer has no audio stream")?;
-        audio.pending.extend_from_slice(samples);
-        let chunk = audio.frame_size * 2;
-        let whole = audio.pending.len() / chunk * chunk;
-        let pending = std::mem::take(&mut audio.pending);
-        for samples in pending[..whole].chunks_exact(chunk) {
-            audio.encode(samples, &mut self.output)?;
-        }
-        audio.pending.extend_from_slice(&pending[whole..]);
-        Ok(())
+            .context("this writer has no audio stream")?
+            .write(samples, &mut self.output)
     }
 
     /// Flushes the encoders and finalizes the file.
     pub fn finish(mut self) -> Result<()> {
         self.video.finish_encoding(&mut self.output)?;
         if let Some(audio) = &mut self.audio {
-            let rest = std::mem::take(&mut audio.pending);
-            if !rest.is_empty() {
-                audio.encode(&rest, &mut self.output)?;
-            }
-            audio.encoder.send_eof()?;
-            audio.drain(&mut self.output)?;
+            audio.finish(&mut self.output)?;
         }
+        self.output.write_trailer()?;
+        Ok(())
+    }
+}
+
+/// Writes a file that holds only stereo sound: WAV, FLAC, M4A and the like.
+pub struct AudioWriter {
+    output: ffmpeg::format::context::Output,
+    audio: AudioLane,
+}
+
+impl AudioWriter {
+    /// The codec follows from the file name (see [`output_format`]).
+    pub fn create(path: impl AsRef<Path>, rate: u32, options: &EncodeOptions) -> Result<Self> {
+        crate::init();
+        let path = path.as_ref();
+        let OutputFormat::Audio(codec) = output_format(path, options)? else {
+            anyhow::bail!("{} is not an audio-only file", path.display());
+        };
+        let mut output = ffmpeg::format::output(path)
+            .with_context(|| format!("cannot create {}", path.display()))?;
+        let (encoder, stream, time_base) =
+            AudioLane::add(&mut output, codec, rate, options.audio_bitrate)?;
+        output.write_header()?;
+        let route = Route {
+            stream,
+            encoder_time_base: time_base,
+            stream_time_base: output.stream(stream).unwrap().time_base(),
+        };
+        Ok(AudioWriter {
+            audio: AudioLane::new(encoder, route),
+            output,
+        })
+    }
+
+    /// Appends interleaved stereo samples.
+    pub fn write(&mut self, samples: &[f32]) -> Result<()> {
+        self.audio.write(samples, &mut self.output)
+    }
+
+    pub fn finish(mut self) -> Result<()> {
+        self.audio.finish(&mut self.output)?;
         self.output.write_trailer()?;
         Ok(())
     }
@@ -470,13 +598,18 @@ impl VideoLane {
         mut packet: ffmpeg::Packet,
         output: &mut ffmpeg::format::context::Output,
     ) -> Result<()> {
-        let dts = self.packets - self.reorder_delay;
+        if self.settings.codec == VideoCodec::H264 {
+            let dts = self.packets - self.reorder_delay;
+            anyhow::ensure!(
+                packet.pts().is_some_and(|pts| pts >= dts),
+                "video packet is reordered further than planned"
+            );
+            packet.set_dts(Some(dts));
+        } else if packet.dts().is_none() {
+            // Nothing else is mixed in, so the encoder's own timestamps hold.
+            packet.set_dts(packet.pts());
+        }
         self.packets += 1;
-        anyhow::ensure!(
-            packet.pts().is_some_and(|pts| pts >= dts),
-            "video packet is reordered further than planned"
-        );
-        packet.set_dts(Some(dts));
         packet.set_stream(self.route.stream);
         packet.rescale_ts(self.route.encoder_time_base, self.route.stream_time_base);
         packet.write_interleaved(output)?;
@@ -485,26 +618,152 @@ impl VideoLane {
 }
 
 impl AudioLane {
+    /// Opens an encoder for `codec` and adds its stream to `output`.
+    fn add(
+        output: &mut ffmpeg::format::context::Output,
+        codec: AudioCodec,
+        rate: u32,
+        bitrate: usize,
+    ) -> Result<(ffmpeg::encoder::Audio, usize, Rational)> {
+        let name = codec.encoder().context("no audio encoder")?;
+        let found = ffmpeg::encoder::find_by_name(name)
+            .with_context(|| format!("this FFmpeg build has no {name} encoder"))?;
+        if let Some(mut rates) = found.audio()?.rates() {
+            let rates: Vec<i32> = rates.by_ref().collect();
+            anyhow::ensure!(
+                rates.contains(&(rate as i32)),
+                "{} takes a sample rate of {}, not {rate}; set output.sample_rate",
+                codec.name(),
+                rates
+                    .iter()
+                    .map(|r| r.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        let global_header = output
+            .format()
+            .flags()
+            .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
+        let mut encoder = ffmpeg::codec::Context::new_with_codec(found)
+            .encoder()
+            .audio()?;
+        let time_base = Rational::new(1, rate as i32);
+        encoder.set_rate(rate as i32);
+        encoder.set_channel_layout(ChannelLayout::STEREO);
+        let format = match codec {
+            AudioCodec::Opus => Sample::F32(SampleType::Packed),
+            AudioCodec::Flac | AudioCodec::Pcm => Sample::I32(SampleType::Packed),
+            AudioCodec::Aac | AudioCodec::Vorbis | AudioCodec::Mp3 => {
+                Sample::F32(SampleType::Planar)
+            }
+        };
+        encoder.set_format(format);
+        match codec {
+            // 24 significant bits in 32-bit samples.
+            AudioCodec::Flac | AudioCodec::Pcm => unsafe {
+                (*encoder.as_mut_ptr()).bits_per_raw_sample = 24;
+            },
+            _ => encoder.set_bit_rate(bitrate),
+        }
+        encoder.set_time_base(time_base);
+        if global_header {
+            encoder.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
+        }
+        let encoder = encoder
+            .open_as(found)
+            .with_context(|| format!("could not start the {name} encoder"))?;
+        let mut stream = output.add_stream(found)?;
+        stream.set_parameters(&encoder);
+        stream.set_time_base(time_base);
+        Ok((encoder, stream.index(), time_base))
+    }
+
+    fn new(encoder: ffmpeg::encoder::Audio, route: Route) -> Self {
+        AudioLane {
+            rate: encoder.rate(),
+            format: encoder.format(),
+            // PCM takes frames of any size.
+            frame_size: match encoder.frame_size() {
+                0 => 4096,
+                size => size as usize,
+            },
+            route,
+            encoder,
+            next_pts: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    /// Encodes whole encoder frames of `samples`, keeping the rest for later.
+    fn write(
+        &mut self,
+        samples: &[f32],
+        output: &mut ffmpeg::format::context::Output,
+    ) -> Result<()> {
+        self.pending.extend_from_slice(samples);
+        let chunk = self.frame_size * 2;
+        let whole = self.pending.len() / chunk * chunk;
+        let pending = std::mem::take(&mut self.pending);
+        for samples in pending[..whole].chunks_exact(chunk) {
+            self.encode(samples, output)?;
+        }
+        self.pending.extend_from_slice(&pending[whole..]);
+        Ok(())
+    }
+
+    fn finish(&mut self, output: &mut ffmpeg::format::context::Output) -> Result<()> {
+        let rest = std::mem::take(&mut self.pending);
+        if !rest.is_empty() {
+            self.encode(&rest, output)?;
+        }
+        self.encoder.send_eof()?;
+        self.drain(output)
+    }
+
     fn encode(
         &mut self,
         interleaved: &[f32],
         output: &mut ffmpeg::format::context::Output,
     ) -> Result<()> {
         let count = interleaved.len() / 2;
-        let mut samples = frame::Audio::new(
-            Sample::F32(SampleType::Planar),
-            count,
-            ChannelLayout::STEREO,
-        );
+        let mut samples = frame::Audio::new(self.format, count, ChannelLayout::STEREO);
         samples.set_rate(self.rate);
-        for channel in 0..2 {
-            for (out, pair) in samples
-                .plane_mut::<f32>(channel)
-                .iter_mut()
-                .zip(interleaved.as_chunks::<2>().0)
-            {
-                *out = pair[channel];
+        match self.format {
+            Sample::F32(SampleType::Planar) => {
+                for channel in 0..2 {
+                    for (out, pair) in samples
+                        .plane_mut::<f32>(channel)
+                        .iter_mut()
+                        .zip(interleaved.as_chunks::<2>().0)
+                    {
+                        *out = pair[channel];
+                    }
+                }
             }
+            Sample::F32(SampleType::Packed) => {
+                for (out, sample) in samples
+                    .data_mut(0)
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(interleaved)
+                {
+                    out.copy_from_slice(&sample.to_ne_bytes());
+                }
+            }
+            Sample::I32(SampleType::Packed) => {
+                for (out, sample) in samples
+                    .data_mut(0)
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(interleaved)
+                {
+                    out.copy_from_slice(&pcm24(*sample).to_ne_bytes());
+                }
+            }
+            other => anyhow::bail!("unexpected sample format {other:?}"),
         }
         samples.set_pts(Some(self.next_pts));
         self.next_pts += count as i64;
@@ -521,6 +780,59 @@ impl AudioLane {
         }
         Ok(())
     }
+}
+
+/// A sample in `-1..=1` as 24-bit PCM, in the top bits of 32: what WAV and
+/// FLAC output store.
+pub fn pcm24(sample: f32) -> i32 {
+    let scaled = (sample as f64 * 8_388_608.0).round();
+    (scaled.clamp(-8_388_608.0, 8_388_607.0) as i32) << 8
+}
+
+/// Converts 8-bit YUV 4:2:0 to 10-bit 4:2:2 of the same range and matrix.
+///
+/// Luma only gains two bits. Chroma sits between pairs of lines (MPEG-2
+/// siting), so each output line takes 3/4 of the chroma line it shares and
+/// 1/4 of the next nearest; in 10-bit units that sum needs no rounding.
+fn to_yuv422p10(source: &frame::Video, target: &mut frame::Video) -> Result<()> {
+    let status = unsafe { ffmpeg::ffi::av_frame_make_writable(target.as_mut_ptr()) };
+    anyhow::ensure!(status >= 0, "could not get a writable frame");
+    let (width, height) = (source.width() as usize, source.height() as usize);
+    let put = |row: &mut [u8], values: &mut dyn Iterator<Item = u16>| {
+        for (out, value) in row.as_chunks_mut::<2>().0.iter_mut().zip(values) {
+            out.copy_from_slice(&value.to_le_bytes());
+        }
+    };
+    let (luma, source_stride, stride) = (source.data(0), source.stride(0), target.stride(0));
+    let out = target.data_mut(0);
+    for y in 0..height {
+        let row = &luma[y * source_stride..][..width];
+        put(
+            &mut out[y * stride..][..width * 2],
+            &mut row.iter().map(|value| (*value as u16) << 2),
+        );
+    }
+    let chroma_width = width.div_ceil(2);
+    let chroma_rows = height.div_ceil(2);
+    for plane in 1..3 {
+        let (chroma, source_stride) = (source.data(plane), source.stride(plane));
+        let stride = target.stride(plane);
+        let line = |row: usize| &chroma[row.min(chroma_rows - 1) * source_stride..][..chroma_width];
+        let out = target.data_mut(plane);
+        for y in 0..height {
+            let near = line(y / 2);
+            // Even lines sit above their chroma sample, odd ones below.
+            let far = match y % 2 {
+                0 => line((y / 2).saturating_sub(1)),
+                _ => line(y / 2 + 1),
+            };
+            put(
+                &mut out[y * stride..][..chroma_width * 2],
+                &mut near.iter().zip(far).map(|(n, f)| 3 * *n as u16 + *f as u16),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Replaces a stream's codec header.

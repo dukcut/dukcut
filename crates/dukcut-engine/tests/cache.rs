@@ -84,7 +84,7 @@ fn a_second_render_only_encodes_what_changed() {
     // Different encoder settings are different pieces.
     let other = RenderOptions {
         encode: dukcut_engine::EncodeOptions {
-            crf: 20,
+            crf: Some(20),
             ..options()
         },
         ..cached.clone()

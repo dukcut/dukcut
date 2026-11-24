@@ -123,8 +123,8 @@ fn whole_groups_of_pictures_are_copied_and_cuts_stay_exact() {
     let dir = workspace("copy");
     // B-frames, so packets are stored out of display order.
     let source = EncodeOptions {
-        preset: "veryfast".into(),
-        crf: 8,
+        preset: Some("veryfast".into()),
+        crf: Some(8),
         keyframe_interval: Some(30),
         ..Default::default()
     };

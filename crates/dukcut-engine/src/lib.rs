@@ -16,7 +16,10 @@ use std::path::Path;
 
 use dukcut_core::{Issue, Project, Source, Timeline};
 
-pub use dukcut_media::EncodeOptions;
+pub use dukcut_media::{
+    AudioCodec, EncodeOptions, OutputFormat, ProresProfile, VideoCodec, available_codecs,
+    output_format,
+};
 pub use render::{RenderOptions, RenderStats, render};
 
 /// Reads and parses the project file at `path`.

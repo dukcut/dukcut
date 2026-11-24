@@ -121,7 +121,9 @@ project format and of the edit operations.
 
 ## Limits
 
-- Output is H.264 video with stereo AAC audio, in an `.mp4` file.
+- The output's extension picks its format: `.mp4` is H.264 with AAC sound;
+  `.mov --codec prores`, `.webm`, `.gif` and `.wav` (sound only) also work
+  (see `references/commands.md`).
 - No speech transcription: subtitles come from an `.srt` file you are given.
 - No color correction, filters, speed changes or rotation.
 - The only transition is a fade; a dissolve is two overlapping tracks.

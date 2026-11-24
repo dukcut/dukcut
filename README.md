@@ -81,7 +81,54 @@ dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
 dukcut render project.json -o out.mp4 --reencode   # never copy source video
+dukcut render project.json -o out.mov --codec prores   # for an editor
+dukcut render project.json -o mix.wav       # the sound alone
+dukcut render project.json -o clip.gif --width 400 --fps 12
 ```
+
+### Output formats
+
+The output's extension picks the format; `--codec` picks another video codec
+the container takes.
+
+| Extension | Video codecs (first is the default) | Sound |
+|---|---|---|
+| `.mp4` | `h264`, `hevc`, `av1` | AAC |
+| `.mov` | `h264`, `hevc`, `prores` | AAC; 24-bit PCM with ProRes |
+| `.mkv` | `h264`, `hevc`, `prores`, `vp9`, `av1` | AAC |
+| `.webm` | `vp9`, `av1` | Opus, or Vorbis |
+| `.gif` | `gif` | none |
+| `.wav`, `.flac` | none | 24-bit PCM, FLAC |
+| `.m4a`, `.mp3`, `.opus`, `.ogg` | none | AAC, MP3, Opus, Vorbis |
+
+Other extensions get H.264 and AAC in whatever container FFmpeg makes of
+them. `--crf` is on each codec's own scale (default 23 for `h264`, 28 for
+`hevc`, 33 for `vp9`, 35 for `av1`). `--preset` takes the x264 names,
+`ultrafast` … `veryslow` (default `veryfast`), mapped onto each encoder's
+speed setting. ProRes takes neither; `--profile` picks `proxy`, `lt`,
+`standard` or `hq` (default), all 4:2:2 10-bit. Pictures are tagged BT.709,
+limited range.
+
+A GIF uses one 255-color palette chosen from pictures across the whole
+animation, with ordered dithering. `--width` (default 480, or the project's
+width if smaller) and `--fps` (default 15) keep it small; each GIF picture
+shows the frame on screen at its time.
+
+An audio file holds exactly the mix a video render would: ducking, loudness
+and limiter included, and `--range` works the same. Nothing is drawn or
+decoded for pictures.
+
+HEVC, VP9, AV1, MP3, Opus and Vorbis need encoders that depend on how FFmpeg
+was built (libx265, libvpx, SVT-AV1 or libaom, LAME, libopus, libvorbis). The
+released binary has only x264 and FFmpeg's own encoders: H.264, ProRes, GIF,
+AAC, FLAC and PCM. Asking for anything else fails before rendering, naming
+what the build can write. A build against the system's FFmpeg usually has
+them all.
+
+Only H.264 in `.mp4`/`.mov`/`.m4v` is encoded in parallel pieces, cached in
+`.dukcut/cache` and stream-copied from sources; the codec and every encoder
+setting are part of a piece's cache key. Everything else is encoded in one
+pass.
 
 Add `--json` to any command for machine-readable output. Exit status is `0` on
 success, `2` when the project or an edit is invalid (each problem is printed
@@ -219,8 +266,8 @@ to the project file. Unknown fields are rejected.
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `clip.mute` | Silence the clip's own audio |
 
-Clip edges snap to the nearest output frame. Output is H.264 video with stereo
-AAC audio.
+Clip edges snap to the nearest output frame. The output's format is chosen
+when rendering, not in the project (see [Output formats](#output-formats)).
 
 ### Images
 

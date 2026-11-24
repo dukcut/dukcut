@@ -61,6 +61,9 @@ test("a built project validates, renders and can be edited", async () => {
   // Rendering again takes every piece from the cache.
   const second = await dukcut.render(path, join(dir, "again.mp4"));
   expect(second.cached_frames).toBe(90);
+  await dukcut.render(path, join(dir, "cards.gif"), { width: 160, fps: 10 });
+  const gif = await dukcut.probe(join(dir, "cards.gif"));
+  expect(gif.video).toMatchObject({ codec: "gif", width: 160, height: 90 });
 
   const edit = await dukcut.edit(path, [
     { op: "remove_clip", clip: "card-00ff00", ripple: true },

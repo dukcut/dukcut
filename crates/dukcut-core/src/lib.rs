@@ -10,7 +10,7 @@ pub mod template;
 pub mod time;
 pub mod timeline;
 
-pub use media::{AudioStreamInfo, MediaInfo, VideoStreamInfo};
+pub use media::{AudioStreamInfo, MediaInfo, VideoColor, VideoStreamInfo};
 pub use project::{Fit, Project, TrackKind};
 pub use time::{FrameRate, Time};
-pub use timeline::{Clip, Issue, Media, Source, Timeline, Track, resolve};
+pub use timeline::{Clip, Entering, Issue, Media, Playing, Source, Timeline, Track, resolve};

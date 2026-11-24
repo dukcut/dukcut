@@ -3,7 +3,7 @@ Blazing-fast, AI-native programmatic video rendering engine.
 
 ## Install
 
-On Linux x86_64:
+On Linux or macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
@@ -24,9 +24,27 @@ gh api -H 'Accept: application/vnd.github.raw' repos/duke3fx/dukcut/contents/ins
   GITHUB_TOKEN=$(gh auth token) sh
 ```
 
+The script picks the build for the system it runs on:
+
+| System | Needs | Archive |
+|---|---|---|
+| Linux x86_64 | glibc 2.28 or newer (Debian 10, Ubuntu 20.04, RHEL 8 and newer) | `dukcut-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux arm64 (aarch64) | the same | `dukcut-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS on Apple silicon | macOS 11 or newer | `dukcut-aarch64-apple-darwin.tar.gz` |
+| macOS on Intel | macOS 11 or newer | `dukcut-x86_64-apple-darwin.tar.gz` |
+
+There are no builds for musl systems such as Alpine, for 32-bit systems or for
+Windows (under WSL, the Linux build works); [build](#build) from source there.
+
 The binary carries its own FFmpeg and needs nothing else, except a font for
-text clips that don't name one (`fonts-dejavu-core` on Debian and Ubuntu). To
-uninstall, delete `~/.local/bin/dukcut`.
+text clips that don't name one (`fonts-dejavu-core` on Debian and Ubuntu;
+macOS has one). To uninstall, delete `~/.local/bin/dukcut`.
+
+The macOS builds are not signed with a developer ID or notarized. That does
+not matter when `install.sh` installs them, because files downloaded with
+`curl` are not quarantined. An archive downloaded with a browser is, and if
+the `dukcut` unpacked from it carries the mark too, macOS refuses to run it
+until the mark is removed with `xattr -d com.apple.quarantine dukcut`.
 
 ## Build
 
@@ -51,6 +69,13 @@ PKG_CONFIG_PATH=~/ffmpeg-static/lib/pkgconfig \
   cargo build --release -p dukcut-cli --features static-ffmpeg
 ```
 
+On macOS, `brew install pkgconf nasm` provides the tools that script needs
+(nasm only on Intel). The static link there also needs
+`RUSTFLAGS='-C link-arg=-Wl,-dead_strip_dylibs'`, so the binary does not ask
+for the frameworks `ffmpeg-sys-next` names but nothing uses, such as QTKit,
+which recent macOS no longer has. If the link stops at a framework the SDK
+lacks, see the "Set up linking" step of the release workflow.
+
 ## Releases
 
 Set the new `version` in `Cargo.toml` (`[workspace.package]`), merge it to
@@ -61,27 +86,79 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 The [Release workflow](.github/workflows/release.yml) builds dukcut against
-static FFmpeg and x264 on glibc 2.28, so it runs on Debian 10, Ubuntu 20.04,
-RHEL 8 and anything newer. It renders a test project with the binary on
-several distributions, then publishes the release with
-`dukcut-x86_64-unknown-linux-gnu.tar.gz` and its checksum, and installs it
-with `install.sh` as a last check. A tag with a suffix (`v0.2.0-rc.1`) makes a
-prerelease, which `install.sh` only takes when named. Running the workflow by
-hand from the Actions tab builds and checks without publishing.
+static FFmpeg and x264 for each system in the [table above](#install): on
+Linux in a glibc 2.28 (manylinux_2_28) container, on GitHub's x86_64 and arm64
+runners; on macOS on an Apple silicon and an Intel runner, for macOS 11
+(`MACOSX_DEPLOYMENT_TARGET=11.0`), checking that the binary links nothing
+outside macOS itself. It renders a test project with each binary on several
+distributions and macOS versions, then publishes the release with the four
+archives and their checksums, and installs it with `install.sh` on each kind
+of runner as a last check. If any build or check fails, nothing is published.
+A tag with a suffix (`v0.2.0-rc.1`) makes a prerelease, which `install.sh`
+only takes when named. Running the workflow by hand from the Actions tab
+builds and checks without publishing. It builds with the `dist` profile,
+which is `release` without line tables or symbols.
 
-FFmpeg and x264 are GPL, so the released binaries are distributed under the
-GPL; the archive's `licenses` folder says which sources they were built from.
+The released binaries are GPL, unlike the source: see [License](#license).
 
 ## Usage
 
 ```bash
 dukcut probe clip.mp4                       # duration and stream properties
-dukcut analyze clip.mp4                     # silences and shot changes
+dukcut analyze clip.mp4                     # loudness, silences and shot changes
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
 dukcut render project.json -o out.mp4 --reencode   # never copy source video
+dukcut render project.json -o out.mov --codec prores   # for an editor
+dukcut render project.json -o mix.wav       # the sound alone
+dukcut render project.json -o clip.gif --width 400 --fps 12
 ```
+
+### Output formats
+
+The output's extension picks the format; `--codec` picks another video codec
+the container takes.
+
+| Extension | Video codecs (first is the default) | Sound |
+|---|---|---|
+| `.mp4` | `h264`, `hevc`, `av1` | AAC |
+| `.mov` | `h264`, `hevc`, `prores` | AAC; 24-bit PCM with ProRes |
+| `.mkv` | `h264`, `hevc`, `prores`, `vp9`, `av1` | AAC |
+| `.webm` | `vp9`, `av1` | Opus, or Vorbis |
+| `.gif` | `gif` | none |
+| `.wav`, `.flac` | none | 24-bit PCM, FLAC |
+| `.m4a`, `.mp3`, `.opus`, `.ogg` | none | AAC, MP3, Opus, Vorbis |
+
+Other extensions get H.264 and AAC in whatever container FFmpeg makes of
+them. `--crf` is on each codec's own scale (default 23 for `h264`, 28 for
+`hevc`, 33 for `vp9`, 35 for `av1`). `--preset` takes the x264 names,
+`ultrafast` … `veryslow` (default `veryfast`), mapped onto each encoder's
+speed setting. ProRes takes neither; `--profile` picks `proxy`, `lt`,
+`standard` or `hq` (default), all 4:2:2 10-bit. Pictures are tagged BT.709,
+limited range, and sources are converted to that (see
+[Source color](#source-color)).
+
+A GIF uses one 255-color palette chosen from pictures across the whole
+animation, with ordered dithering. `--width` (default 480, or the project's
+width if smaller) and `--fps` (default 15) keep it small; each GIF picture
+shows the frame on screen at its time.
+
+An audio file holds exactly the mix a video render would: ducking, loudness
+and limiter included, and `--range` works the same. Nothing is drawn or
+decoded for pictures.
+
+HEVC, VP9, AV1, MP3, Opus and Vorbis need encoders that depend on how FFmpeg
+was built (libx265, libvpx, SVT-AV1 or libaom, LAME, libopus, libvorbis). The
+released binary has only x264 and FFmpeg's own encoders: H.264, ProRes, GIF,
+AAC, FLAC and PCM. Asking for anything else fails before rendering, naming
+what the build can write. A build against the system's FFmpeg usually has
+them all.
+
+Only H.264 in `.mp4`/`.mov`/`.m4v` is encoded in parallel pieces, cached in
+`.dukcut/cache` and stream-copied from sources; the codec and every encoder
+setting are part of a piece's cache key. Everything else is encoded in one
+pass.
 
 Add `--json` to any command for machine-readable output. Exit status is `0` on
 success, `2` when the project or an edit is invalid (each problem is printed
@@ -135,7 +212,8 @@ dukcut frame project.json --at 12.5 -o f.png --width 640
 dukcut sheet project.json -o sheet.png --count 12       # frames spread evenly
 dukcut sheet project.json -o cuts.png --cuts            # before/after each cut
 
-# Lint: gaps, black pictures, audio clipping, long silences, text off the picture
+# Lint: gaps, black pictures, audio clipping, long silences, text off the picture;
+# also prints the loudness and peak of the mix as it will be rendered
 dukcut check project.json
 ```
 
@@ -158,6 +236,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
 | `split` | Split a clip in two at a timeline time |
 | `set` | Set any clip fields; `null` resets one to its default |
+| `set_track` | Set track fields, such as `duck` |
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track and close the gap |
 
@@ -198,24 +277,64 @@ to the project file. Unknown fields are rejected.
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
 | `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
+| `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](#sound)) |
+| `output.limiter` | A peak limiter on the mix, off by default (see [Sound](#sound)) |
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
+| `track.duck` | Lowers the track while other tracks have sound (see [Sound](#sound)) |
 | `clip.asset` / `clip.text` / `clip.shape` | What the clip plays: an asset id, text or a shape (see below). Exactly one of the three |
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset where playback begins, default `0` |
 | `clip.duration` | How long the clip plays |
+| `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in` (see [Speed](#speed)) |
+| `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
 | `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half |
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
 | `clip.radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`; a large value makes a square picture round |
 | `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated |
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
+| `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated |
+| `clip.shadow` | A soft shadow under the clip (see below) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |
+| `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](#transitions)) |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `clip.mute` | Silence the clip's own audio |
 
-Clip edges snap to the nearest output frame. Output is H.264 video with stereo
-AAC audio.
+Clip edges snap to the nearest output frame. The output's format is chosen
+when rendering, not in the project (see [Output formats](#output-formats)).
+
+### Speed
+
+```json
+{"id": "rush", "asset": "interview", "start": 4, "in": 20, "duration": 3, "speed": 2}
+```
+
+`speed` plays the asset faster or slower: `2` twice as fast, `0.5` at half
+speed, anything from `0.1` to `10`. `duration` stays the clip's length on
+the timeline, so this clip plays 6 seconds of the asset, from 20 to 26, and
+`in + duration × speed` cannot run past its end. For a change of speed
+partway, split the clip.
+
+Output frame `n` of a clip shows the source frame on screen at
+`in + n / fps × speed` seconds. Slow motion repeats frames and fast motion
+skips them; nothing is interpolated.
+
+`"speed": 0` is a freeze frame: the frame at `in` for the whole clip, with
+no sound.
+
+The sound follows the speed. With `"pitch": "keep"` (the default) it is
+stretched in time and keeps its pitch, which sounds natural between speeds
+`0.5` and `2` and grows choppy or echoing beyond them (`dukcut check`
+reports `stretched_audio` there). `"pitch": "shift"` resamples it instead,
+so the pitch rises and falls with the speed, like a tape. Either way it
+lasts exactly as long as the clip.
+
+Edits work in timeline seconds: trimming `head` from a clip at speed `2`
+moves its `in` by twice that, and splitting it starts the second half where
+the first one's source ends. Animation keys are in timeline seconds too and
+are not affected by `speed`. A clip with a speed other than `1` is never
+copied from its source (see [Stream copy](#stream-copy)).
 
 ### Images
 
@@ -262,14 +381,39 @@ turns an `.srt` file into one text clip per subtitle on its own track.
 | `shape.size` | Width and height as fractions of the canvas width and height |
 | `shape.color` | `"#rrggbb"`, default white |
 | `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+| `shape.outline` | Width of a border, as a fraction of the canvas height |
+| `shape.outline_color` | Color of the border, default black |
 
 A shape is a solid color: a band behind a caption, a full-canvas card, a
 dot. Like text it is centered on `position` and takes `scale`, `opacity`,
 fades and animation. A clip has exactly one of `asset`, `text` and `shape`.
+The border is drawn inside the shape's edge, so it does not change the
+shape's size, and follows rounded corners and ellipses.
+
+### Shadows
+
+```json
+{"id": "sticker", "asset": "badge", "start": 0, "duration": 4, "scale": 0.3, "rotation": -8,
+ "shadow": {"color": "#000000", "opacity": 0.5, "offset": [0, 0.01], "blur": 0.01}}
+```
+
+| Field | Meaning |
+|---|---|
+| `shadow.color` | `"#rrggbb"`, default black |
+| `shadow.opacity` | `0` to `1`, default `0.5` |
+| `shadow.offset` | `[right, down]` as fractions of the canvas height, default `[0, 0.01]` |
+| `shadow.blur` | How soft its edge is, as a fraction of the canvas height, like the blur radius of a CSS shadow. Default `0.01`; `0` is sharp |
+
+Any clip can cast a shadow. Its shape is what the clip draws: the letters
+of text (and their box or contour), a shape, a picture with its rounded
+corners and transparency. `{}` gives the defaults. The offset and blur
+grow with `scale`, like `radius`, and the shadow fades with the clip's
+opacity. It turns with the clip but keeps falling in the same direction,
+as if lit from one side.
 
 ### Animation
 
-`scale`, `position`, `opacity` and `gain_db` accept keyframes instead of a
+`scale`, `position`, `opacity`, `rotation` and `gain_db` accept keyframes instead of a
 single value. `t` is in seconds from the start of the clip; a key's `ease`
 shapes the move from it to the next key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
 
@@ -278,9 +422,109 @@ shapes the move from it to the next key (`linear`, `in`, `out`, `in_out`, or `ho
 "opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}]
 ```
 
-A dissolve between two clips is two clips on different tracks that overlap,
-the upper one with a `fade_in`. Edits keep animations in place on the
-timeline: trimming or splitting a clip shifts its keyframes to match.
+Edits keep animations in place on the timeline: trimming or splitting a
+clip shifts its keyframes to match.
+
+### Transitions
+
+```json
+{"id": "c1", "asset": "interview", "start": 0, "in": 5, "duration": 4},
+{"id": "c2", "asset": "interview", "start": 4, "in": 15, "duration": 3,
+ "transition": {"kind": "dissolve", "duration": 0.5}}
+```
+
+A clip's `transition` says how it takes over from the clip on the same
+track that ends where it starts. The transition is centred on the cut: for
+`duration / 2` before it the first clip plays on past its end, and for as
+long after it the second has already begun, so the timeline keeps its
+length. Both clips need that much spare source (`describe --clip` shows
+it); `validate` says how much is missing and which `trim` makes room. Text,
+shapes, images and freeze frames never run out.
+
+| `kind` | Effect |
+|---|---|
+| `dissolve` | The pictures blend into each other |
+| `dip` | The first fades to `color` (default `"#000000"`), then the second fades in from it |
+| `wipe` | A straight edge moving in `direction` uncovers the second |
+| `slide` | The second slides in over the first, moving in `direction` |
+| `push` | The second pushes the first out |
+
+`direction` is `left` (default: the new picture comes in from the right),
+`right`, `up` or `down`.
+
+Each clip is drawn as it would be on its own, crop, rotation, shadow and
+opacity included, over what the tracks below show; the transition then
+combines those two pictures. Animations keep their own clock: before a
+clip's start its time is negative, and a value holds before the first key
+and after the last. A clip with a transition cannot also have a `fade_in`,
+nor can the clip before it have a `fade_out`.
+
+The sound crosses over in the same time: linearly between two parts of the
+same file, so the level neither dips nor rises; at equal power between
+different files; through silence for `dip`. A muted clip or one without
+sound simply lets the other fade. On an `audio` track every kind is a
+crossfade.
+
+Edits keep a transition while a clip still ends where its clip starts:
+`remove_clip`, `move_clip`, `trim` without `ripple` or `cut` that open a
+gap before it drop it, and the edit's reply lists that change. The second
+half of a `split` meets the first with a plain cut. An edit that leaves a
+transition without enough spare source is refused like any other invalid
+edit.
+
+The old way, two overlapping clips on different tracks with the upper one
+fading in, still works and allows uneven overlaps.
+
+### Sound
+
+The tracks' sound is added together, then shaped in three steps.
+
+```json
+"output": {"width": 1080, "height": 1920, "fps": 30, "loudness": -14, "limiter": {"ceiling_db": -1}},
+"tracks": [
+  {"id": "voice", "kind": "audio", "clips": [...]},
+  {"id": "music", "kind": "audio", "duck": {"under": ["voice"], "amount_db": -12}, "clips": [...]}
+]
+```
+
+**Ducking.** A track with `duck` is lowered by `amount_db` while the tracks
+in `under` play louder than `threshold_db`. It follows their actual level, so
+the music also comes back up in a long pause inside a voice clip.
+
+| Field | Meaning |
+|---|---|
+| `duck.under` | Ids of the tracks whose sound lowers this one |
+| `duck.amount_db` | How much lower, default `-12` |
+| `duck.threshold_db` | RMS level in dBFS (over about 10 ms) above which they count as playing, default `-40` |
+| `duck.attack` | Seconds to go down, default `0.1`. It starts this early, so it is fully down when they begin |
+| `duck.hold` | Seconds it stays down after they fall below the threshold, default `0.25` |
+| `duck.release` | Seconds to come back up after that, default `0.5` |
+
+Triggers are heard before their own ducking, so two tracks may duck under
+each other.
+
+**Loudness.** `output.loudness` is a target in LUFS (ITU-R BS.1770, EBU
+R128 gating), for example `-14` for online video or `-23` for broadcast. The
+whole mix is measured first, ducking included, and one gain applied to all
+of it, so quiet and loud parts keep their difference. It also turns the
+limiter on, so the gain cannot clip; when the limiter has to work hard the
+result can end slightly under the target.
+
+**Limiter.** `output.limiter` keeps every sample at or below `ceiling_db`
+(default `-1`), with both channels lowered alike. It looks 5 ms ahead so the
+gain goes down smoothly before a peak, and recovers over `release` seconds
+(default `0.1`). It is off by default, so a project without it sounds as it
+did before; `"limiter": {}` turns it on with the defaults.
+
+`dukcut check` reports the integrated loudness and peak of the mix as it will
+be rendered, and reports `clipping` only where the output would still clip.
+`dukcut analyze` reports the loudness of a media file.
+
+With ducking or the limiter, `render --range` mixes the sound from the start
+of the timeline so that the range sounds exactly as it does in a full render;
+the loudness gain is always that of the whole timeline. Mixing sound is fast
+next to encoding video, but a range near the end of a long timeline waits
+for the mix to get there.
 
 ## Generating projects
 
@@ -361,15 +605,65 @@ await dukcut.render(path, "out.mp4");
 
 When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
-stretch qualifies when a single clip fills the canvas at full opacity with
-nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
-with the same size and constant frame rate as the output.
+stretch qualifies when a single clip fills the canvas at full opacity, with
+no crop, rounding, turn, shadow, change of speed or transition in progress and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
+with the same size and constant frame rate as the output, in the output's
+color: BT.709, limited range, SDR (see [Source color](#source-color)).
+Untagged HD video counts as that, since it is decoded as BT.709 anyway, so
+copied and re-encoded stretches look the same; untagged SD video is BT.601
+and full-range video is full range, so neither is copied.
 
 Cuts stay frame-accurate: only whole groups of pictures are copied, and the
-frames between a cut and the nearest keyframe are re-encoded, as are fades. Audio is always
+frames between a cut and the nearest keyframe are re-encoded, as are fades and transitions. Audio is always
 mixed and encoded. Copied video keeps the source's quality, so `--crf` and
 `--preset` only affect the re-encoded parts. `render` reports how many frames
 were copied; `--reencode` turns copying off.
+
+## Source color
+
+Everything is composited, and every output tagged, as BT.709, limited
+range, 8-bit SDR. Each source is converted into that from what its frames
+say it is, so the same color looks the same whether it comes from a PNG,
+an SD or HD file, a phone's full-range video or a 10-bit one. `dukcut
+probe` shows how a file's video will be read:
+
+```
+color     smpte170m limited, bt709 primaries, bt709 transfer, 8-bit (assumed: matrix, range, primaries, transfer)
+```
+
+What a file does not say is assumed the way players do:
+
+- RGB, palette and gray pictures (PNG, most images) are full-range R'G'B'.
+- `yuvj` pixel formats are full range; other untagged Y'CbCr is limited.
+- Untagged Y'CbCr is BT.601 up to 576 lines high (SD) and BT.709 above.
+- An untagged transfer is SDR; untagged primaries are BT.709, or BT.2020
+  for HDR.
+
+Pictures already in the working space are used as they are, at no cost.
+RGB goes through swscale with BT.709 coefficients; other 8-bit Y'CbCr gets
+its matrix and range changed in one table-driven pass; higher bit depths
+are reduced by swscale first.
+
+HDR video, PQ (SMPTE ST 2084) or HLG (ARIB STD-B67), usually from phones,
+is tone mapped to SDR. Each pixel goes to linear display light (PQ as
+absolute light, HLG through the BT.2100 OOTF for a 1000 cd/m² display), to
+BT.709 primaries, then through Hable's curve applied to its brightest
+component, normalized to the source's peak: its MaxCLL, else its mastering
+display's peak, else 1000 cd/m² (always 1000 for HLG). SDR white is 100
+cd/m². This is FFmpeg's
+`zscale=t=linear:npl=100,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709`
+and gives the same code values within 1 on PQ. On HLG FFmpeg's zimg applies
+the OOTF to each component separately rather than to luminance, so
+saturated HLG colors differ from it; dukcut's HLG matches its PQ for the
+same light. BT.2020 SDR is converted to BT.709 primaries the same way,
+without tone mapping.
+
+Limits: colors outside BT.709 are clipped per component, not mapped into
+the gamut; HDR highlights above the source's peak clip to white; an HDR
+source loses any transparency; tone mapping is several times slower than
+decoding (on six cores, about as fast as FFmpeg's filters above); other
+primaries (BT.601's) and SDR transfer curves are not converted, as players
+do not convert them either; and there is no HDR or wide-gamut output.
 
 ## Fast re-renders
 
@@ -395,3 +689,11 @@ how many pieces are encoded at once.
 ```bash
 cargo run --release -p dukcut-render --example bench
 ```
+
+## License
+
+The source code is under the MIT license: see [LICENSE](LICENSE).
+
+The released binaries link FFmpeg and x264 statically, which are GPL, so they
+are distributed under the GPL. The archive's `licenses` folder holds dukcut's
+own license, FFmpeg's and x264's, and says which sources they were built from.

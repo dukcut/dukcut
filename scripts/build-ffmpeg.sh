@@ -5,7 +5,9 @@
 #   scripts/build-ffmpeg.sh PREFIX
 #   PKG_CONFIG_PATH=PREFIX/lib/pkgconfig cargo build --release --features static-ffmpeg
 #
-# Needs a C compiler, make, nasm, pkg-config, git, curl, xz and zlib headers.
+# Needs a C compiler, make, nasm (on x86_64), pkg-config, git, curl, xz and
+# zlib headers. Runs on Linux and macOS; on macOS, MACOSX_DEPLOYMENT_TARGET
+# sets the oldest macOS the libraries support.
 # FFmpeg is built with every native decoder, demuxer and muxer, plus libx264
 # for H.264 and its own AAC encoder; nothing else is detected or linked.
 # x264 is GPL, so a binary linking it is distributed under the GPL.
@@ -16,14 +18,19 @@ FFMPEG_SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
 X264_COMMIT=b35605ace3ddf7c1a5d67a2eb553f034aef41d55 # head of x264's stable branch
 
 [ $# -eq 1 ] || {
-  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 mkdir -p "$1"
 prefix=$(cd "$1" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-jobs=$(nproc 2>/dev/null || echo 4)
+jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256_check() { sha256sum -c -; }
+else
+  sha256_check() { shasum -a 256 -c -; } # macOS
+fi
 
 echo "== x264 $X264_COMMIT"
 git init -q "$work/x264"
@@ -38,7 +45,7 @@ git -C "$work/x264" checkout -q FETCH_HEAD
 
 echo "== FFmpeg $FFMPEG_VERSION"
 curl -fsSL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$work/ffmpeg.tar.xz"
-echo "$FFMPEG_SHA256  $work/ffmpeg.tar.xz" | sha256sum -c -
+echo "$FFMPEG_SHA256  $work/ffmpeg.tar.xz" | sha256_check
 tar -xJf "$work/ffmpeg.tar.xz" -C "$work"
 (
   cd "$work/ffmpeg-$FFMPEG_VERSION"

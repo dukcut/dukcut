@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { Clip, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackKind } from "./types.ts";
+import type { Clip, Duck, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackKind } from "./types.ts";
 
 export type * from "./types.ts";
 
@@ -42,13 +42,13 @@ export class TrackBuilder {
   }
 
   /** Plays part of an asset. */
-  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
+  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
     return this.clip({ asset, ...options });
   }
 
   text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
-    const { id, start, duration, scale, position, opacity, fade_in, fade_out, ...style } = options;
-    return this.clip(defined({ id, start, duration, scale, position, opacity, fade_in, fade_out, text: { content, ...style } }));
+    const { id, start, duration, scale, position, opacity, rotation, shadow, fade_in, fade_out, transition, ...style } = options;
+    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, shadow, fade_in, fade_out, transition, text: { content, ...style } }));
   }
 
   shape(shape: Shape, options: Timing & Placement): this {
@@ -80,13 +80,14 @@ export class ProjectBuilder {
     return this;
   }
 
-  /** Adds a track above the existing ones, or returns the one with this id. */
-  track(id: string, kind: TrackKind = "video"): TrackBuilder {
+  /** Adds a track above the existing ones, or returns the one with this id. `duck` lowers it while other tracks play. */
+  track(id: string, kind: TrackKind = "video", options: { duck?: Duck } = {}): TrackBuilder {
     let track = this.project.tracks.find((existing) => existing.id === id);
     if (!track) {
       track = { id, kind, clips: [] };
       this.project.tracks.push(track);
     }
+    if (options.duck) track.duck = options.duck;
     return new TrackBuilder(track, () => {
       const taken = new Set(this.project.tracks.flatMap((each) => each.clips.map((clip) => clip.id)));
       for (let n = taken.size + 1; ; n++) {
@@ -126,9 +127,19 @@ export class DukcutError extends Error {
 export interface RenderOptions {
   /** `[start, end]` in seconds. */
   range?: [number, number];
+  /** Video codec; by default the output's extension decides. */
+  codec?: "h264" | "hevc" | "prores" | "vp9" | "av1" | "gif";
+  /** `ultrafast` … `veryslow`, mapped onto each encoder's speed setting. */
   preset?: string;
+  /** Quality on the codec's own scale, lower is better. */
   crf?: number;
   keyint?: number;
+  /** ProRes only. */
+  profile?: "proxy" | "lt" | "standard" | "hq";
+  /** GIF only: width in pixels. */
+  width?: number;
+  /** GIF only: frames per second. */
+  fps?: number;
   reencode?: boolean;
   noCache?: boolean;
   workers?: number;
@@ -150,6 +161,37 @@ export interface EditResult {
   changes: string[];
   preview: string | null;
   summary: Summary;
+}
+
+/** What a video stream's numbers mean, as dukcut reads them. Names are FFmpeg's. */
+export interface VideoColor {
+  /** Y'CbCr matrix (`bt709`, `smpte170m`, `bt2020nc`, ...), or `gbr` for RGB pictures. */
+  matrix: string;
+  range: "limited" | "full";
+  primaries: string;
+  /** `bt709`, `smpte170m`, `smpte2084` (PQ), `arib-std-b67` (HLG), ... */
+  transfer: string;
+  bit_depth: number;
+  /** HDR, which is tone mapped to SDR when rendered. */
+  hdr: "pq" | "hlg" | null;
+  /** Which of `matrix`, `range`, `primaries` and `transfer` the file does not say and dukcut assumed. */
+  assumed: ("matrix" | "range" | "primaries" | "transfer")[];
+}
+
+export interface ProbeResult {
+  duration: number;
+  /** A single image rather than moving video. */
+  still: boolean;
+  video: {
+    codec: string;
+    width: number;
+    height: number;
+    /** A whole number, or an exact fraction such as `"30000/1001"`. */
+    fps: number | string;
+    pixel_format: string;
+    color: VideoColor;
+  } | null;
+  audio: { codec: string; sample_rate: number; channels: number } | null;
 }
 
 export interface Finding {
@@ -189,8 +231,8 @@ export class Dukcut {
     });
   }
 
-  probe(file: string): Promise<Answer> {
-    return this.run(["probe", file]);
+  async probe(file: string): Promise<ProbeResult> {
+    return (await this.run(["probe", file])) as ProbeResult;
   }
 
   /** Silences and shot changes in a media file. */
@@ -245,9 +287,13 @@ export class Dukcut {
   render(project: string, output: string, options: RenderOptions = {}): Promise<RenderResult> {
     const flags = [
       ...(options.range ? ["--range", options.range.join(":")] : []),
+      ...(options.codec ? ["--codec", options.codec] : []),
       ...(options.preset ? ["--preset", options.preset] : []),
       ...(options.crf !== undefined ? ["--crf", options.crf] : []),
       ...(options.keyint ? ["--keyint", options.keyint] : []),
+      ...(options.profile ? ["--profile", options.profile] : []),
+      ...(options.width ? ["--width", options.width] : []),
+      ...(options.fps ? ["--fps", options.fps] : []),
       ...(options.reencode ? ["--reencode"] : []),
       ...(options.noCache ? ["--no-cache"] : []),
       ...(options.workers ? ["--workers", options.workers] : []),

@@ -8,12 +8,13 @@ Ranges are written `START:END` in seconds, e.g. `--range 2.5:10`.
 
 | Command | Answer |
 |---|---|
-| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams |
-| `dukcut analyze FILE` | One line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
+| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG) |
+| `dukcut analyze FILE` | Its `loudness` in LUFS, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
 `analyze` options: `--silence-db -35` (level below which sound is silence),
 `--min-silence 0.5` (shortest silence reported), `--scene-threshold 0.3`
-(lower finds more shot changes), `--no-silence`, `--no-scenes`. Shot
+(lower finds more shot changes), `--no-silence`, `--no-scenes`,
+`--no-loudness`. Shot
 detection decodes the whole video; pass `--no-scenes` when you only want
 silences.
 
@@ -23,7 +24,7 @@ silences.
 |---|---|
 | `dukcut validate PROJECT` | `ok` and a summary, or every problem |
 | `dukcut describe PROJECT` | One line per clip: `id  start-end  what it plays  settings` |
-| `dukcut describe PROJECT --at 12.5` | What is on screen and audible at that time, track by track |
+| `dukcut describe PROJECT --at 12.5` | What is on screen and audible at that time, track by track; inside a transition, both clips and how far it has gone |
 | `dukcut describe PROJECT --clip c3` | One clip in full: timeline and source range, spare footage before and after, neighbours |
 | `dukcut describe PROJECT --range 10:20` | Only clips touching that range |
 | `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
@@ -61,7 +62,8 @@ with the state before the edit on the top row and after it below.
 | `trim` | `clip`, `head`?, `tail`?, `ripple`? | Removes that many seconds from the start/end; negative extends. `ripple` keeps what follows adjacent |
 | `split` | `clip`, `at`, `new_id`? | Splits in two at a timeline time; the second half gets `new_id` |
 | `set` | `clip`, `fields` | Sets any clip fields except `id`; `null` resets one to its default |
-| `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` |
+| `set_track` | `track`, `fields` | Sets track fields except `id` and `clips`, e.g. `{"duck": {"under": ["voice"]}}`; `null` resets one |
+| `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` or `{"loudness": -14}`; `null` resets one |
 | `cut` | `start`, `end` | Deletes that time range from every track and closes the gap |
 
 Each is written `{"op": "<name>", ...fields}`. Examples:
@@ -75,7 +77,11 @@ Each is written `{"op": "<name>", ...fields}`. Examples:
 
 `trim` with `head` keeps the rest of the clip where it was on the timeline
 unless `ripple` is set. Edits keep keyframe animations in place on the
-timeline.
+timeline. On a clip with a `speed`, `trim` and `split` times are timeline
+seconds and `in` moves by the source they play. An edit that leaves a gap
+before a clip with a `transition` drops the transition (the answer shows
+`~ c2 transition {...} -> default`); `split` joins its halves with a plain
+cut.
 
 Undo history is kept in `.dukcut/` beside the project. It also captures
 changes made to the file by hand, so `undo` works after those too.
@@ -100,10 +106,16 @@ at one stretch, such as an animation.
 |---|---|
 | `gap` | A stretch where no clip shows a picture |
 | `black` | The picture is black |
-| `clipping` | The mixed sound exceeds full scale; lower a `gain_db` |
+| `clipping` | The mixed sound exceeds full scale; lower a `gain_db` or set `output.limiter` |
 | `silence` | A long stretch without sound |
 | `text_clipped` | Text extends past the edge of the picture |
+| `stretched_audio` | A clip keeps its pitch at a speed below 0.5 or above 2, which sounds choppy; set `pitch` to `shift` or `mute` it |
 | `text_near_edge` | Text sits closer to the edge than 2.5% |
+
+It also prints the loudness (LUFS) and peak of the mix as it will be
+rendered, after ducking, normalization and limiter: `audio  -14.0 LUFS, peak
+-1.0 dBFS`. With `--range`, of that range only. With `--json` that is `"audio": {"loudness", "peak_db",
+"before_normalization"}`.
 
 Options: `--range START:END`, `--no-pictures` (skips the slowest check),
 `--no-audio`. A finding is something to look at, not always a mistake: a
@@ -114,22 +126,41 @@ deliberate black pause is reported too.
 ```sh
 dukcut render PROJECT -o out.mp4
 dukcut render PROJECT -o part.mp4 --range 2.5:10
+dukcut render PROJECT -o out.mov --codec prores   # for an editor
+dukcut render PROJECT -o mix.wav                  # only the sound
+dukcut render PROJECT -o clip.gif --width 400 --fps 12
 ```
+
+The extension picks the format: `.mp4` (H.264, or `--codec hevc`/`av1`),
+`.mov` (H.264, `hevc`, `prores`), `.mkv` (any), `.webm` (VP9 or `av1`, Opus
+sound), `.gif`, and for the sound alone `.wav`, `.flac`, `.m4a`, `.mp3`,
+`.opus`, `.ogg`. An audio file is exactly the mix of a video render. HEVC,
+VP9, AV1, MP3, Opus and Vorbis depend on the FFmpeg build; when one is
+missing the error lists what this build can write.
 
 | Option | Meaning |
 |---|---|
-| `--preset veryfast` | x264 preset, `ultrafast` … `veryslow`: slower is smaller at the same quality |
-| `--crf 23` | Quality, lower is better; 18–28 is the useful range |
+| `--codec C` | `h264`, `hevc`, `prores`, `vp9`, `av1` or `gif` |
+| `--preset veryfast` | `ultrafast` … `veryslow`: slower is smaller at the same quality |
+| `--crf N` | Quality on the codec's scale, lower is better; default 23 (h264), 28 (hevc), 33 (vp9), 35 (av1) |
+| `--profile hq` | ProRes only: `proxy`, `lt`, `standard`, `hq` |
+| `--width N`, `--fps N` | GIF only; default 480 wide (at most the project's width) at 15 fps |
 | `--keyint N` | Most frames between keyframes |
 | `--reencode` | Encode every frame, even those that could be copied from their source |
 | `--no-cache` | Do not reuse or keep encoded pieces in `.dukcut/cache` |
 | `--workers N` | Pieces encoded at once; one per core by default |
 
 Where the output shows a source's frames unchanged (one clip filling the
-canvas, same size and frame rate, H.264 source), its video is copied instead
-of re-encoded. That is much faster and loses no quality, so match
+canvas, same size and frame rate, H.264 source and H.264 output in
+`.mp4`/`.mov`), its video is copied instead of re-encoded. That is much faster and loses no quality, so match
 `output` to the main source's size and frame rate when the job is mostly
 cutting.
+Only BT.709, limited-range SDR sources are copied (untagged HD counts as
+that; untagged SD is BT.601 and is re-encoded).
+
+Every source is converted to BT.709, limited range, 8-bit SDR before
+compositing, whatever its own matrix, range or bit depth. HDR (PQ or HLG)
+is tone mapped to SDR; there is no HDR output.
 
 ## Generating
 

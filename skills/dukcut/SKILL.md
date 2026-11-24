@@ -40,7 +40,10 @@ without asking.
    before and after every cut. `dukcut frame project.json --at 12.5 -o f.png`
    shows one moment.
 5. **Lint.** `dukcut check project.json` reports gaps, black pictures,
-   clipped audio, long silences and text running off the picture.
+   clipped audio, long silences and text running off the picture, and
+   prints the loudness of the sound. For finished sound set
+   `output.loudness` (e.g. `-14`) and `duck` the music under the voice
+   (see `references/recipes.md`).
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed.
 
@@ -118,7 +121,10 @@ project format and of the edit operations.
 
 ## Limits
 
-- Output is H.264 video with stereo AAC audio, in an `.mp4` file.
+- The output's extension picks its format: `.mp4` is H.264 with AAC sound;
+  `.mov --codec prores`, `.webm`, `.gif` and `.wav` (sound only) also work
+  (see `references/commands.md`).
 - No speech transcription: subtitles come from an `.srt` file you are given.
-- No color correction, filters, speed changes or rotation.
-- The only transition is a fade; a dissolve is two overlapping tracks.
+- No color correction or filters. Speed is constant per clip (no ramps).
+- Transitions: dissolve, dip to a color, wipe, slide and push, between
+  clips that meet on one track. Nothing fancier (no 3D, no custom masks).

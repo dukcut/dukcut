@@ -5,7 +5,7 @@ use std::fmt::Write;
 use std::ops::Range;
 
 use crate::project::{Animated, Blend, Shape, ShapeKind};
-use crate::timeline::{Clip, Source, Timeline, Track};
+use crate::timeline::{Clip, Entering, Playing, Source, Timeline, Track};
 use crate::{Time, TrackKind};
 
 fn seconds(timeline: &Timeline, frame: i64) -> f64 {
@@ -38,18 +38,33 @@ fn shape_summary(shape: &Shape) -> String {
         ShapeKind::Rect => "rect",
         ShapeKind::Ellipse => "ellipse",
     };
-    format!(
+    let mut out = format!(
         "{kind} {}x{} {}",
         shape.size[0],
         shape.size[1],
         String::from(shape.color)
-    )
+    );
+    if shape.outline > 0.0 {
+        write!(
+            out,
+            " outline {} {}",
+            shape.outline,
+            String::from(shape.outline_color)
+        )
+        .unwrap();
+    }
+    out
 }
 
 /// What a clip plays: `long 3.700-15.700`, `logo (still)` or `text "Hello"`.
 fn source(timeline: &Timeline, clip: &Clip) -> String {
     match &clip.source {
         Source::Media(media) if media.still => format!("{} (still)", media.asset),
+        Source::Media(media) if clip.is_frozen() => format!(
+            "{} frozen at {:.3}",
+            media.asset,
+            media.source_in.as_secs_f64()
+        ),
         Source::Media(media) => {
             let length =
                 timeline.fps.frame_time(clip.end_frame) - timeline.fps.frame_time(clip.start_frame);
@@ -57,7 +72,7 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
                 "{} {:.3}-{:.3}",
                 media.asset,
                 media.source_in.as_secs_f64(),
-                (media.source_in + length).as_secs_f64()
+                (media.source_in + clip.source_span(length)).as_secs_f64()
             )
         }
         Source::Text { text, .. } => {
@@ -81,6 +96,12 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
 /// Settings that differ from the defaults, e.g. ` scale 0.3 opacity 0.9`.
 fn settings(clip: &Clip) -> String {
     let mut out = String::new();
+    if clip.is_sped() && !clip.is_frozen() {
+        write!(out, " speed {}", clip.speed).unwrap();
+        if clip.plays_audio() && clip.pitch == crate::project::Pitch::Shift {
+            out.push_str(" pitch shift");
+        }
+    }
     if clip.shows_picture() {
         if let Some(crop) = clip.crop {
             let crop: Vec<String> = crop.iter().map(|v| format!("{v}")).collect();
@@ -101,6 +122,12 @@ fn settings(clip: &Clip) -> String {
         if clip.radius != 0.0 {
             write!(out, " radius {}", clip.radius).unwrap();
         }
+        if clip.rotation != Animated::Fixed(0.0) {
+            write!(out, " rotation {}", shown(&clip.rotation)).unwrap();
+        }
+        if clip.shadow.is_some() {
+            out.push_str(" shadow");
+        }
     }
     if clip.plays_audio() && clip.gain_db != Animated::Fixed(0.0) {
         match clip.gain_db.fixed() {
@@ -111,6 +138,9 @@ fn settings(clip: &Clip) -> String {
     if clip.fade_in > 0 || clip.fade_out > 0 {
         write!(out, " fade {}/{} frames", clip.fade_in, clip.fade_out).unwrap();
     }
+    if let Some(entering) = &clip.transition {
+        write!(out, " {}", transition(entering)).unwrap();
+    }
     if clip
         .media()
         .is_some_and(|media| media.picture.is_some() && !media.audio && !media.still)
@@ -118,6 +148,48 @@ fn settings(clip: &Clip) -> String {
         out.push_str(" silent");
     }
     out
+}
+
+/// `dissolve 0.500s in`, `wipe left 0.300s in`, `dip #000000 1.000s in`.
+fn transition(entering: &Entering) -> String {
+    use crate::project::Transition;
+    let style = match &entering.style {
+        Transition::Dissolve { .. } => "dissolve".to_string(),
+        Transition::Dip { color, .. } => format!("dip {}", String::from(*color)),
+        Transition::Wipe { direction, .. }
+        | Transition::Slide { direction, .. }
+        | Transition::Push { direction, .. } => format!(
+            "{} {}",
+            entering.style.name(),
+            format!("{direction:?}").to_lowercase()
+        ),
+    };
+    format!("{style} {:.3}s in", entering.style.duration())
+}
+
+/// The limiter and loudness target, e.g. ` loudness -14 LUFS, limiter -1dB`.
+fn mix(timeline: &Timeline) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(target) = timeline.loudness {
+        parts.push(format!(" loudness {target} LUFS"));
+    }
+    if let Some(limiter) = &timeline.limiter {
+        parts.push(format!(" limiter {}dB", limiter.ceiling_db));
+    }
+    (!parts.is_empty()).then(|| parts.join(","))
+}
+
+/// ` duck under voice -12dB`, when the track ducks.
+fn ducking(timeline: &Timeline, track: &Track) -> String {
+    let Some(duck) = &track.duck else {
+        return String::new();
+    };
+    let under: Vec<&str> = duck
+        .under
+        .iter()
+        .map(|&index| timeline.tracks[index].id.as_str())
+        .collect();
+    format!(" duck under {} {}dB", under.join(","), duck.amount_db)
 }
 
 /// Stretches of `frames` where no video clip shows a picture.
@@ -161,6 +233,9 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
         timeline.tracks.len(),
         timeline.clip_count()
     );
+    if let Some(mix) = mix(timeline) {
+        writeln!(out, "mix{mix}").unwrap();
+    }
     if frames.is_some() {
         writeln!(
             out,
@@ -171,7 +246,14 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
         .unwrap();
     }
     for track in &timeline.tracks {
-        writeln!(out, "{} {}", track.id, kind(track)).unwrap();
+        writeln!(
+            out,
+            "{} {}{}",
+            track.id,
+            kind(track),
+            ducking(timeline, track)
+        )
+        .unwrap();
         for clip in track
             .clips
             .iter()
@@ -219,40 +301,62 @@ pub fn at(timeline: &Timeline, frame: i64) -> String {
     );
     let mut any = false;
     for track in &timeline.tracks {
-        let Some((_, clip)) = track.clip_at(frame) else {
+        let Some(now) = track.playing(frame) else {
             continue;
         };
-        let playing = match &clip.source {
-            Source::Media(media) if !media.still => format!(
-                "{} @ {:.3}s",
-                media.asset,
-                clip.source_time(frame, fps).as_secs_f64()
-            ),
-            _ => source(timeline, clip),
-        };
-        // Animated settings are also reported as they are at this instant.
-        let mut now = String::new();
-        let local = clip.local_seconds(frame, fps);
-        if clip.shows_picture() {
-            if let (None, Some(scale)) = (clip.scale.fixed(), clip.scale.at(local)) {
-                write!(now, " scale={scale:.3}").unwrap();
-            }
-            if let (None, Some([x, y])) = (clip.position.fixed(), clip.position.at(local)) {
-                write!(now, " position={x:.3},{y:.3}").unwrap();
-            }
-            if clip.opacity.fixed().is_none() || clip.fade_in > 0 || clip.fade_out > 0 {
-                write!(now, " opacity={:.3}", clip.opacity_at(frame, fps)).unwrap();
-            }
+        if let Playing::Transition {
+            from,
+            to,
+            entering,
+            step,
+        } = now
+        {
+            writeln!(
+                out,
+                "{}  {} -> {}  {} {:.0}% ({} of {} frames)",
+                track.id,
+                from.1.id,
+                to.1.id,
+                entering.style.name(),
+                entering.progress(step) * 100.0,
+                step + 1,
+                entering.frames()
+            )
+            .unwrap();
         }
-        writeln!(
-            out,
-            "{}  {}  {playing}{}{now}",
-            track.id,
-            clip.id,
-            settings(clip)
-        )
-        .unwrap();
-        any = true;
+        for (_, clip) in now.clips() {
+            let playing = match &clip.source {
+                Source::Media(media) if !media.still => format!(
+                    "{} @ {:.3}s",
+                    media.asset,
+                    clip.source_time(frame, fps).as_secs_f64()
+                ),
+                _ => source(timeline, clip),
+            };
+            // Animated settings are also reported as they are at this instant.
+            let mut now = String::new();
+            let local = clip.local_seconds(frame, fps);
+            if clip.shows_picture() {
+                if let (None, Some(scale)) = (clip.scale.fixed(), clip.scale.at(local)) {
+                    write!(now, " scale={scale:.3}").unwrap();
+                }
+                if let (None, Some([x, y])) = (clip.position.fixed(), clip.position.at(local)) {
+                    write!(now, " position={x:.3},{y:.3}").unwrap();
+                }
+                if clip.opacity.fixed().is_none() || clip.fade_in > 0 || clip.fade_out > 0 {
+                    write!(now, " opacity={:.3}", clip.opacity_at(frame, fps)).unwrap();
+                }
+            }
+            writeln!(
+                out,
+                "{}  {}  {playing}{}{now}",
+                track.id,
+                clip.id,
+                settings(clip)
+            )
+            .unwrap();
+            any = true;
+        }
     }
     if !any {
         out.push_str("nothing plays here\n");
@@ -293,7 +397,7 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             writeln!(out, "source    {} (still image)", media.asset).unwrap()
         }
         Source::Media(media) => {
-            let source_out = media.source_in + length;
+            let source_out = media.source_in + clip.source_span(length);
             let after = Time((media.source_duration - source_out).0.max(0));
             let (from, to, total) = (
                 media.source_in.as_secs_f64(),
@@ -306,12 +410,24 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
                 media.asset
             )
             .unwrap();
-            writeln!(
-                out,
-                "handles   {from:.3}s before, {:.3}s after",
-                after.as_secs_f64()
-            )
-            .unwrap();
+            match clip.speed {
+                0.0 => writeln!(out, "handles   unlimited (freeze frame of {from:.3}s)").unwrap(),
+                1.0 => writeln!(
+                    out,
+                    "handles   {from:.3}s before, {:.3}s after",
+                    after.as_secs_f64()
+                )
+                .unwrap(),
+                // Spare source is played at the clip's speed when it is extended.
+                speed => writeln!(
+                    out,
+                    "handles   {from:.3}s before, {:.3}s after; at speed {speed} that is {:.3}s and {:.3}s of timeline",
+                    after.as_secs_f64(),
+                    from / speed,
+                    after.as_secs_f64() / speed
+                )
+                .unwrap(),
+            }
         }
         Source::Text { text, .. } => {
             writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap()
@@ -323,6 +439,29 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             writeln!(out, "picture   {width}x{height}{}", settings(clip)).unwrap()
         }
         None => writeln!(out, "settings {}", settings(clip)).unwrap(),
+    }
+    if let Some(entering) = &clip.transition {
+        writeln!(
+            out,
+            "enters    {}, frames {}-{} around its start",
+            transition(entering),
+            clip.start_frame - entering.before,
+            clip.start_frame + entering.after
+        )
+        .unwrap();
+    }
+    if let Some(entering) = track
+        .clips
+        .get(index + 1)
+        .and_then(|next| next.transition.as_ref())
+    {
+        writeln!(
+            out,
+            "leaves    {}, playing {} frames past its end",
+            transition(entering).replace(" in", " out"),
+            entering.after
+        )
+        .unwrap();
     }
     let previous = neighbours(index.checked_sub(1).and_then(|i| track.clips.get(i)));
     writeln!(

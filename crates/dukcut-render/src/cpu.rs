@@ -4,6 +4,8 @@
 //! the same result in either space. Staying planar skips both color
 //! conversions, which is what makes this path fast on machines without a GPU.
 
+use std::ops::Range;
+
 use rayon::prelude::*;
 
 use crate::Yuv420;
@@ -46,6 +48,58 @@ pub fn clear(dst: &mut Yuv420Mut<'_>, color: [u8; 3]) {
             .par_chunks_mut(64 * 1024)
             .for_each(|chunk| chunk.fill(value));
     }
+}
+
+/// Below this many pixels of work, one thread does all of it: waking the
+/// others would cost more than they save.
+const PARALLEL_WORK: usize = 1 << 15;
+
+/// How many pixels of [`draw`]'s integer work one pixel sampled through a
+/// turn in f32 costs, roughly.
+const TURNED: usize = 8;
+
+/// Calls `f` on chunks `range` of `data`, `size` long, each with its index
+/// from `range.start` and a scratch value made by `init`. The chunks are
+/// spread over threads when there are several and `work`, a rough count of
+/// pixels per chunk, adds up to enough.
+fn each_chunk<T, S, F>(
+    data: &mut [T],
+    size: usize,
+    range: Range<usize>,
+    work: usize,
+    init: impl Fn() -> S + Sync + Send,
+    f: F,
+) where
+    T: Send,
+    F: Fn(&mut S, usize, &mut [T]) + Sync + Send,
+{
+    let total = range.len().saturating_mul(work);
+    if total < PARALLEL_WORK || rayon::current_num_threads() == 1 {
+        let mut scratch = init();
+        data.chunks_mut(size)
+            .take(range.end)
+            .skip(range.start)
+            .enumerate()
+            .for_each(|(i, chunk)| f(&mut scratch, i, chunk));
+    } else {
+        data.par_chunks_mut(size)
+            .take(range.end)
+            .skip(range.start)
+            .enumerate()
+            .with_min_len(PARALLEL_WORK.div_ceil(work.max(1)) / 4 + 1)
+            .for_each_init(init, |scratch, (i, chunk)| f(scratch, i, chunk));
+    }
+}
+
+/// `v.round() as u8`, without the call to `roundf` that `round` costs on
+/// x86-64 without SSE 4.1. Exact for every `f32`, NaN and infinities too.
+#[inline]
+fn round_u8(v: f32) -> u8 {
+    // Toward zero, saturating: 0 for NaN and negatives.
+    let whole = v as u32;
+    // Exact: `whole` is 0 or at least half of `v` (Sterbenz).
+    let half_up = (v - whole as f32 >= 0.5) as u32;
+    (whole.min(255) + half_up).min(255) as u8
 }
 
 /// Draws `layer` stretched over `rect` (bilinear filtering), blended over what
@@ -120,16 +174,27 @@ pub fn draw(dst: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect, opacity: f3
 /// Averages each 2×2 block of a plane into one sample, rows unpadded.
 fn halve(plane: &[u8], stride: usize, width: usize, height: usize) -> Vec<u8> {
     let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
-    let mut out = Vec::with_capacity(half_width * half_height);
-    for row in 0..half_height {
+    if half_width == 0 || half_height == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0; half_width * half_height];
+    for (row, out) in out.chunks_exact_mut(half_width).enumerate() {
         let (upper, lower) = (row * 2, (row * 2 + 1).min(height - 1));
-        for column in 0..half_width {
-            let (left, right) = (column * 2, (column * 2 + 1).min(width - 1));
-            let sum = [upper, lower]
-                .iter()
-                .flat_map(|y| [left, right].map(|x| plane[y * stride + x] as u32))
-                .sum::<u32>();
-            out.push(((sum + 2) / 4) as u8);
+        let upper = &plane[upper * stride..][..width];
+        let lower = &plane[lower * stride..][..width];
+        let pairs = upper
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(lower.as_chunks::<2>().0);
+        for (out, (a, b)) in out.iter_mut().zip(pairs) {
+            let sum = a[0] as u16 + a[1] as u16 + b[0] as u16 + b[1] as u16;
+            *out = ((sum + 2) / 4) as u8;
+        }
+        // An odd last column pairs with itself.
+        if width % 2 == 1 {
+            let sum = 2 * (upper[width - 1] as u16 + lower[width - 1] as u16);
+            out[half_width - 1] = ((sum + 2) / 4) as u8;
         }
     }
     out
@@ -162,6 +227,126 @@ fn taps(start: usize, end: usize, origin: f32, extent: f32, source: usize) -> Ve
         .collect()
 }
 
+/// The horizontal half of bilinear filtering along one destination row.
+///
+/// A sample blends four source pixels with weights `(256 - wx, wx)` across
+/// and `(256 - wy, wy)` down, all in exact integers, then rounds once:
+/// `(Σ p·wx·wy + 2¹⁵) >> 16`. The sum does not depend on the order it is
+/// added in, so blending the two rows first (once per source column) and
+/// then across gives the same bytes as blending across first.
+struct Filter {
+    /// The taps, with columns counted from `first`.
+    taps: Vec<(u32, u32)>,
+    first: usize,
+    /// One past the last column any tap reads.
+    end: usize,
+    /// Every tap lands on a whole pixel, the next one along each time:
+    /// the row is a plain run of source pixels from `first`.
+    whole: bool,
+}
+
+impl Filter {
+    fn new(taps: &[(u32, u32)]) -> Self {
+        let first = taps.iter().map(|&(i, _)| i as usize).min().unwrap_or(0);
+        let end = taps.iter().map(|&(i, _)| i as usize + 2).max().unwrap_or(0);
+        // The pixel a tap lands on when its weight is 0 or 256.
+        let pixel = |(i, w): (u32, u32)| match w {
+            0 => Some(i as usize),
+            256 => Some(i as usize + 1),
+            _ => None,
+        };
+        let start = taps.first().and_then(|&tap| pixel(tap));
+        let whole = start.is_some_and(|start| {
+            taps.iter()
+                .enumerate()
+                .all(|(n, &tap)| pixel(tap) == Some(start + n))
+        });
+        Filter {
+            taps: taps.iter().map(|&(i, w)| (i - first as u32, w)).collect(),
+            first: start.filter(|_| whole).unwrap_or(first),
+            end,
+            whole,
+        }
+    }
+
+    /// The filtered row between source rows `upper` and `lower`, which
+    /// `wy` weighs: borrowed from the source when no filtering is needed,
+    /// else written to `out`.
+    fn row<'a>(
+        &self,
+        upper: &'a [u8],
+        lower: &'a [u8],
+        wy: u32,
+        blended: &mut Vec<u16>,
+        out: &'a mut Vec<u8>,
+    ) -> &'a [u8] {
+        let n = self.taps.len();
+        if self.whole && (wy == 0 || wy == 256) {
+            let line = if wy == 0 { upper } else { lower };
+            return &line[self.first..][..n];
+        }
+        out.resize(n, 0);
+        self.fill(upper, lower, wy, blended, out);
+        out
+    }
+
+    /// Writes the filtered row between `upper` and `lower` to `out`.
+    fn fill(&self, upper: &[u8], lower: &[u8], wy: u32, blended: &mut Vec<u16>, out: &mut [u8]) {
+        let (first, n) = (self.first, self.taps.len());
+        let line = match wy {
+            0 => Some(upper),
+            256 => Some(lower),
+            _ => None,
+        };
+        match (line, self.whole) {
+            (Some(line), true) => out.copy_from_slice(&line[first..][..n]),
+            // One row: (a·256 + 2¹⁵) >> 16 is (a + 128) >> 8.
+            (Some(line), false) => {
+                let line = &line[first..self.end];
+                for (out, &(i, wx)) in out.iter_mut().zip(&self.taps) {
+                    let pair = &line[i as usize..][..2];
+                    let a = pair[0] as u32 * (256 - wx) + pair[1] as u32 * wx;
+                    *out = ((a + 128) >> 8) as u8;
+                }
+            }
+            // Whole columns: down only, with the same rounding.
+            (None, true) => {
+                let (upper, lower) = (&upper[first..][..n], &lower[first..][..n]);
+                let (wu, wl) = (256 - wy as u16, wy as u16);
+                for ((out, &u), &l) in out.iter_mut().zip(upper).zip(lower) {
+                    let a = u as u16 * wu + l as u16 * wl;
+                    *out = ((a as u32 + 128) >> 8) as u8;
+                }
+            }
+            (None, false) => {
+                // At most 255·256, which fits 16 bits.
+                let (wu, wl) = (256 - wy as u16, wy as u16);
+                let (upper, lower) = (&upper[first..self.end], &lower[first..self.end]);
+                blended.clear();
+                blended.extend(
+                    upper
+                        .iter()
+                        .zip(lower)
+                        .map(|(&u, &l)| u as u16 * wu + l as u16 * wl),
+                );
+                for (out, &(i, wx)) in out.iter_mut().zip(&self.taps) {
+                    let pair = &blended[i as usize..][..2];
+                    let a = pair[0] as u32 * (256 - wx) + pair[1] as u32 * wx;
+                    *out = ((a + (1 << 15)) >> 16) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Per-thread buffers for [`draw_plane`].
+#[derive(Default)]
+struct RowScratch {
+    blended: Vec<u16>,
+    value: Vec<u8>,
+    mask: Vec<u8>,
+}
+
 fn draw_plane(dst: Plane<'_>, src: Source<'_>, mask: Option<Source<'_>>, rect: Rect, alpha: u32) {
     if src.width < 2 || src.height < 2 || rect.width < 1.0 || rect.height < 1.0 {
         return;
@@ -174,12 +359,7 @@ fn draw_plane(dst: Plane<'_>, src: Source<'_>, mask: Option<Source<'_>>, rect: R
     if x0 >= x1 || y0 >= y1 {
         return;
     }
-    let rows = dst
-        .data
-        .par_chunks_mut(dst.stride)
-        .take(y1)
-        .skip(y0)
-        .enumerate();
+    let n = x1 - x0;
 
     // Same size on whole pixels and fully opaque: nothing to filter or blend.
     let aligned = |position: f32, extent: f32, source: usize| {
@@ -191,45 +371,664 @@ fn draw_plane(dst: Plane<'_>, src: Source<'_>, mask: Option<Source<'_>>, rect: R
         && aligned(rect.y, rect.height, src.height)
     {
         let (left, top) = (rect.x as isize, rect.y as isize);
-        rows.for_each(|(row, out)| {
-            let sy = ((y0 + row) as isize - top) as usize;
-            let sx = (x0 as isize - left) as usize;
-            out[x0..x1].copy_from_slice(&src.data[sy * src.stride + sx..][..x1 - x0]);
-        });
+        let sx = (x0 as isize - left) as usize;
+        each_chunk(
+            dst.data,
+            dst.stride,
+            y0..y1,
+            n,
+            || (),
+            |_, row, out| {
+                let sy = ((y0 + row) as isize - top) as usize;
+                out[x0..x1].copy_from_slice(&src.data[sy * src.stride + sx..][..n]);
+            },
+        );
         return;
     }
 
-    let xs = taps(x0, x1, rect.x, rect.width, src.width);
+    let xs = Filter::new(&taps(x0, x1, rect.x, rect.width, src.width));
     let ys = taps(y0, y1, rect.y, rect.height, src.height);
-    rows.for_each(|(row, out)| {
-        let (sy, wy) = ys[row];
-        // The two source rows a destination row blends, for the picture and its mask.
-        fn pair<'a>(plane: &Source<'a>, row: usize) -> (&'a [u8], &'a [u8]) {
-            (
-                &plane.data[row * plane.stride..][..plane.width],
-                &plane.data[(row + 1) * plane.stride..][..plane.width],
-            )
+    // The two source rows a destination row blends, for the picture and its mask.
+    fn pair<'a>(plane: &Source<'a>, row: usize) -> (&'a [u8], &'a [u8]) {
+        (
+            &plane.data[row * plane.stride..][..plane.width],
+            &plane.data[(row + 1) * plane.stride..][..plane.width],
+        )
+    }
+    each_chunk(
+        dst.data,
+        dst.stride,
+        y0..y1,
+        n,
+        RowScratch::default,
+        |scratch, row, out| {
+            let out = &mut out[x0..x1];
+            let (sy, wy) = ys[row];
+            let (upper, lower) = pair(&src, sy as usize);
+            let RowScratch {
+                blended,
+                value,
+                mask: shown,
+            } = scratch;
+            match &mask {
+                None if alpha == 256 => xs.fill(upper, lower, wy, blended, out),
+                None => {
+                    let value = xs.row(upper, lower, wy, blended, value);
+                    // Weights add up to 256, so the sum stays below 2¹⁶.
+                    let (a, b) = (alpha as u16, 256 - alpha as u16);
+                    for (out, &v) in out.iter_mut().zip(value) {
+                        *out = ((v as u16 * a + *out as u16 * b + 128) >> 8) as u8;
+                    }
+                }
+                Some(mask) => {
+                    let value = xs.row(upper, lower, wy, blended, value);
+                    let (top, bottom) = pair(mask, sy as usize);
+                    let shown = xs.row(top, bottom, wy, blended, shown);
+                    let alpha = alpha as u16;
+                    for ((out, &v), &m) in out.iter_mut().zip(value).zip(shown) {
+                        // At most 256; at 256 this is `v` itself.
+                        let a = (m as u16 * alpha + 127) / 255;
+                        *out = ((v as u16 * a + *out as u16 * (256 - a) + 128) >> 8) as u8;
+                    }
+                }
+            }
+        },
+    );
+}
+
+/// A rectangle turned about its center, in the pixels of one plane.
+#[derive(Clone, Copy)]
+struct Turn {
+    center: [f32; 2],
+    /// Half the width and height before turning.
+    half: [f32; 2],
+    cos: f32,
+    sin: f32,
+}
+
+impl Turn {
+    fn new(rect: Rect, angle: f32, shrink: f32) -> Turn {
+        Turn {
+            center: [
+                (rect.x + rect.width / 2.0) * shrink,
+                (rect.y + rect.height / 2.0) * shrink,
+            ],
+            half: [rect.width / 2.0 * shrink, rect.height / 2.0 * shrink],
+            cos: angle.cos(),
+            sin: angle.sin(),
         }
-        let sample = |(upper, lower): (&[u8], &[u8]), sx: usize, wx: u32| {
-            let a = upper[sx] as u32 * (256 - wx) + upper[sx + 1] as u32 * wx;
-            let b = lower[sx] as u32 * (256 - wx) + lower[sx + 1] as u32 * wx;
-            (a * (256 - wy) + b * wy + (1 << 15)) >> 16
+    }
+
+    /// Rows and columns the turned rectangle touches, within `width`×`height`.
+    fn bounds(&self, width: usize, height: usize) -> (Range<usize>, Range<usize>) {
+        let (c, s) = (self.cos.abs(), self.sin.abs());
+        let reach = [
+            self.half[0] * c + self.half[1] * s + 1.0,
+            self.half[0] * s + self.half[1] * c + 1.0,
+        ];
+        let span = |axis: usize, size: usize| {
+            let from = (self.center[axis] - reach[axis])
+                .floor()
+                .clamp(0.0, size as f32) as usize;
+            let to = (self.center[axis] + reach[axis])
+                .ceil()
+                .clamp(0.0, size as f32) as usize;
+            from..to.max(from)
         };
-        let picture = pair(&src, sy as usize);
-        let mask = mask.as_ref().map(|mask| pair(mask, sy as usize));
-        for (out, &(sx, wx)) in out[x0..x1].iter_mut().zip(&xs) {
-            let value = sample(picture, sx as usize, wx);
-            let alpha = match mask {
-                Some(mask) => (sample(mask, sx as usize, wx) * alpha + 127) / 255,
-                None => alpha,
-            };
-            *out = if alpha == 256 {
-                value as u8
-            } else {
-                ((value * alpha + *out as u32 * (256 - alpha) + 128) >> 8) as u8
-            };
+        (span(0, width), span(1, height))
+    }
+
+    /// The columns of row `y` that the turned rectangle touches, from
+    /// `columns`: where the row crosses both pairs of its edges.
+    fn row_span(&self, y: usize, columns: &Range<usize>) -> Range<usize> {
+        let dy = y as f32 + 0.5 - self.center[1];
+        let (mut low, mut high) = (f32::NEG_INFINITY, f32::INFINITY);
+        // |dx·a + b| stays within `limit` for dx between two bounds.
+        let mut within = |a: f32, b: f32, limit: f32| {
+            if a.abs() > 1e-6 {
+                let (p, q) = ((-limit - b) / a, (limit - b) / a);
+                low = low.max(p.min(q));
+                high = high.min(p.max(q));
+            } else if b.abs() > limit {
+                high = f32::NEG_INFINITY;
+            }
+        };
+        within(self.cos, dy * self.sin, self.half[0] + 0.5);
+        within(-self.sin, dy * self.cos, self.half[1] + 0.5);
+        if low > high {
+            return columns.start..columns.start;
         }
+        let x = |dx: f32| (self.center[0] + dx - 0.5).clamp(-1.0, columns.end as f32 + 1.0);
+        let from = (x(low).floor().max(0.0) as usize).max(columns.start);
+        let to = ((x(high).ceil() + 1.0).max(0.0) as usize).min(columns.end);
+        from..to.max(from)
+    }
+
+    /// The part of [`Turn::local`] that only depends on the row.
+    fn row(&self, y: usize) -> [f32; 2] {
+        // Canvas coordinates fit u32, which converts faster and the same.
+        let dy = y as u32 as f32 + 0.5 - self.center[1];
+        [dy * self.sin, dy * self.cos]
+    }
+
+    /// The point of the unturned rectangle that lands on the center of
+    /// pixel `x` of the row [`Turn::row`] describes, measured from its
+    /// top-left corner, and how much of that pixel the rectangle covers.
+    #[inline]
+    fn local(&self, x: usize, row: [f32; 2]) -> ([f32; 2], f32) {
+        let dx = x as u32 as f32 + 0.5 - self.center[0];
+        // Turning back: clockwise on screen is counterclockwise undone.
+        let u = dx * self.cos + row[0];
+        let v = -dx * self.sin + row[1];
+        // Distance to the nearest edge along each axis gives a one-pixel
+        // soft edge, which keeps turned edges from looking jagged.
+        let cover = (self.half[0] - u.abs() + 0.5).clamp(0.0, 1.0)
+            * (self.half[1] - v.abs() + 0.5).clamp(0.0, 1.0);
+        ([u + self.half[0], v + self.half[1]], cover)
+    }
+}
+
+impl Turn {
+    /// Calls `put` with each column of row `y`, of `width`, that the
+    /// rectangle covers and how much of it the picture behind `mask`
+    /// covers, its points scaled by `step` into the mask.
+    #[inline]
+    fn silhouette(
+        &self,
+        y: usize,
+        width: usize,
+        step: [f32; 2],
+        mask: Option<&Source<'_>>,
+        mut put: impl FnMut(usize, f32),
+    ) {
+        let grid = mask.map(|mask| Grid::new(mask.width, mask.height));
+        let at_row = self.row(y);
+        let span = self.row_span(y, &(0..width));
+        // Side by side, like `draw_rotated`.
+        for x in span.clone().step_by(LANES) {
+            let count = LANES.min(span.end - x);
+            let mut cover = [0f32; LANES];
+            let mut points = [[0f32; 2]; LANES];
+            for (lane, (cover, point)) in cover.iter_mut().zip(&mut points).enumerate() {
+                let (at, c) = self.local(x + lane, at_row);
+                *cover = c;
+                *point = [at[0] * step[0], at[1] * step[1]];
+            }
+            let ink = match (mask, &grid) {
+                (Some(mask), Some(grid)) => {
+                    let shown = Points::new(grid, &points).sample(mask, count);
+                    std::array::from_fn(|l| cover[l] * (shown[l] / 255.0))
+                }
+                // Times 1, which changes nothing.
+                _ => cover,
+            };
+            for lane in 0..count {
+                if cover[lane] > 0.0 {
+                    put(x + lane, ink[lane]);
+                }
+            }
+        }
+    }
+}
+
+/// Where a bilinear sample falls in a plane of a given size: the four
+/// pixels and how far between them. Planes of the same size share it.
+struct Point {
+    rows: [usize; 2],
+    columns: [usize; 2],
+    fraction: [f32; 2],
+}
+
+/// The limits of a `width`×`height` plane that [`Point::new`] needs,
+/// worked out once per plane.
+#[derive(Clone, Copy)]
+struct Grid {
+    last: [f32; 2],
+    edge: [u32; 2],
+    start: [u32; 2],
+}
+
+impl Grid {
+    fn new(width: usize, height: usize) -> Grid {
+        // Planes are at most u32::MAX wide, so u32 holds every coordinate;
+        // converting it to and from f32 is one instruction, unlike usize,
+        // and gives the same values.
+        Grid {
+            last: [(width - 1) as f32, (height - 1) as f32],
+            edge: [(width - 1) as u32, (height - 1) as u32],
+            // A plane one pixel wide or tall has no neighbour to blend with.
+            start: [
+                width.saturating_sub(2) as u32,
+                height.saturating_sub(2) as u32,
+            ],
+        }
+    }
+}
+
+impl Point {
+    /// At `at`, in source pixels from the top-left corner of a plane
+    /// (pixel centers sit at `n + 0.5`).
+    #[inline]
+    fn new(grid: &Grid, at: [f32; 2]) -> Point {
+        let x = (at[0] - 0.5).clamp(0.0, grid.last[0]);
+        let y = (at[1] - 0.5).clamp(0.0, grid.last[1]);
+        let (i, j) = ((x as u32).min(grid.start[0]), (y as u32).min(grid.start[1]));
+        let (right, below) = ((i + 1).min(grid.edge[0]), (j + 1).min(grid.edge[1]));
+        Point {
+            rows: [j as usize, below as usize],
+            columns: [i as usize, right as usize],
+            fraction: [x - i as f32, y - j as f32],
+        }
+    }
+}
+
+/// Pixels handled side by side by [`draw_rotated`].
+const LANES: usize = 8;
+
+/// [`Point`]s for [`LANES`] samples at once, field by field.
+struct Points {
+    rows: [[usize; 2]; LANES],
+    columns: [[usize; 2]; LANES],
+    fraction: [[f32; LANES]; 2],
+}
+
+impl Points {
+    #[inline(always)]
+    fn new(grid: &Grid, at: &[[f32; 2]; LANES]) -> Points {
+        let points: [Point; LANES] = std::array::from_fn(|l| Point::new(grid, at[l]));
+        Points {
+            rows: std::array::from_fn(|l| points[l].rows),
+            columns: std::array::from_fn(|l| points[l].columns),
+            fraction: [
+                std::array::from_fn(|l| points[l].fraction[0]),
+                std::array::from_fn(|l| points[l].fraction[1]),
+            ],
+        }
+    }
+
+    /// [`Point::sample`] for the first `count` lanes; the rest are 0.
+    #[inline(always)]
+    fn sample(&self, src: &Source<'_>, count: usize) -> [f32; LANES] {
+        let mut corners = [[0f32; LANES]; 4];
+        for l in 0..count {
+            let [i, right] = self.columns[l];
+            for (k, &row) in self.rows[l].iter().enumerate() {
+                let row = &src.data[row * src.stride..];
+                corners[2 * k][l] = row[i] as f32;
+                corners[2 * k + 1][l] = row[right] as f32;
+            }
+        }
+        let [a, b, c, d] = corners;
+        let [fx, fy] = self.fraction;
+        std::array::from_fn(|l| {
+            let upper = a[l] + (b[l] - a[l]) * fx[l];
+            let lower = c[l] + (d[l] - c[l]) * fx[l];
+            upper + (lower - upper) * fy[l]
+        })
+    }
+}
+
+/// Draws `layer` stretched over `rect`, then turned `angle` radians
+/// clockwise about the rectangle's center, blended like [`draw`].
+///
+/// Each canvas pixel looks up the point of the layer that lands on it, so
+/// this is slower than [`draw`]; use that one when there is no turn.
+pub fn draw_rotated(
+    dst: &mut Yuv420Mut<'_>,
+    layer: &Yuv420<'_>,
+    rect: Rect,
+    angle: f32,
+    opacity: f32,
+) {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 || layer.width == 0 || layer.height == 0 {
+        return;
+    }
+    let chroma_alpha = layer.alpha.map(|(plane, stride)| {
+        halve(
+            plane,
+            stride as usize,
+            layer.width as usize,
+            layer.height as usize,
+        )
     });
+    for plane in 0..3 {
+        let chroma = plane > 0;
+        let size = |w: u32, h: u32| match chroma {
+            true => (w.div_ceil(2) as usize, h.div_ceil(2) as usize),
+            false => (w as usize, h as usize),
+        };
+        let (dw, dh) = size(dst.width, dst.height);
+        let (sw, sh) = size(layer.width, layer.height);
+        let src = Source {
+            data: layer.planes[plane],
+            stride: layer.strides[plane] as usize,
+            width: sw,
+            height: sh,
+        };
+        // The same size as `src`, so samples of both share a `Point`.
+        let mask = match (&layer.alpha, &chroma_alpha) {
+            (Some(_), Some(half)) if chroma => Some(Source {
+                data: half,
+                stride: sw,
+                width: sw,
+                height: sh,
+            }),
+            (Some((plane, stride)), _) => Some(Source {
+                data: plane,
+                stride: *stride as usize,
+                width: sw,
+                height: sh,
+            }),
+            _ => None,
+        };
+        let turn = Turn::new(rect, angle, if chroma { 0.5 } else { 1.0 });
+        // Source pixels per plane pixel along each axis of the layer.
+        let step = [
+            sw as f32 / (turn.half[0] * 2.0),
+            sh as f32 / (turn.half[1] * 2.0),
+        ];
+        if !(step[0].is_finite() && step[1].is_finite()) {
+            continue;
+        }
+        let (columns, rows) = turn.bounds(dw, dh);
+        let stride = dst.strides[plane] as usize;
+        let grid = Grid::new(sw, sh);
+        each_chunk(
+            dst.planes[plane],
+            stride,
+            rows.clone(),
+            columns.len() * TURNED,
+            || (),
+            |_, row, out| {
+                let y = rows.start + row;
+                let span = turn.row_span(y, &columns);
+                if span.is_empty() {
+                    // It may start past the end of the row.
+                    return;
+                }
+                let at_row = turn.row(y);
+                let mut x = span.start;
+                for out in out[span].chunks_mut(LANES) {
+                    // Lane by lane the same operations as one pixel at a
+                    // time; side by side they can share instructions.
+                    let mut cover = [0f32; LANES];
+                    let mut points = [[0f32; 2]; LANES];
+                    for (lane, (cover, point)) in cover.iter_mut().zip(&mut points).enumerate() {
+                        let (at, c) = turn.local(x + lane, at_row);
+                        *cover = c;
+                        *point = [at[0] * step[0], at[1] * step[1]];
+                    }
+                    x += LANES;
+                    let points = Points::new(&grid, &points);
+                    let value = points.sample(&src, out.len());
+                    let alpha: [f32; LANES] = match &mask {
+                        Some(mask) => {
+                            let shown = points.sample(mask, out.len());
+                            std::array::from_fn(|l| cover[l] * opacity * (shown[l] / 255.0))
+                        }
+                        // Times 1, which changes nothing.
+                        None => std::array::from_fn(|l| cover[l] * opacity),
+                    };
+                    for (l, out) in out.iter_mut().enumerate() {
+                        let old = *out as f32;
+                        let new = round_u8(old + (value[l] - old) * alpha[l]);
+                        if cover[l] > 0.0 {
+                            *out = new;
+                        }
+                    }
+                }
+            },
+        );
+    }
+}
+
+/// A soft shadow, in canvas pixels and Y'CbCr.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub color: [u8; 3],
+    /// From 0 to 1.
+    pub opacity: f32,
+    /// How far the shadow falls from the layer, `[right, down]`.
+    pub offset: [f32; 2],
+    /// Softness: the blur radius of a CSS shadow, twice the standard
+    /// deviation of the Gaussian it approximates.
+    pub blur: f32,
+}
+
+/// Rows of the silhouette blurred side by side, one per lane.
+const ROW_LANES: usize = 8;
+/// Columns of the silhouette blurred side by side, one per lane.
+const COLUMN_LANES: usize = 64;
+
+/// The blurred silhouette of a shadow, `width` values a row.
+enum Ink {
+    /// Row after row.
+    Rows(Vec<f32>),
+    /// Bands of [`COLUMN_LANES`] columns, each row after row.
+    Bands(Vec<Vec<[f32; COLUMN_LANES]>>),
+}
+
+impl Ink {
+    /// Row `y`, gathered into `line` if it is not stored in one piece.
+    fn row<'a>(&'a self, y: usize, width: usize, line: &'a mut Vec<f32>) -> &'a [f32] {
+        match self {
+            Ink::Rows(values) => &values[y * width..][..width],
+            Ink::Bands(bands) => {
+                line.clear();
+                for band in bands {
+                    line.extend_from_slice(&band[y]);
+                }
+                &line[..width]
+            }
+        }
+    }
+}
+
+/// Paints the shadow that a `size` picture with opacity `alpha` (opaque
+/// when `None`), stretched over `rect` and turned `angle` radians
+/// clockwise, casts with `shadow`. Draw the layer itself afterwards.
+pub fn draw_shadow(
+    dst: &mut Yuv420Mut<'_>,
+    alpha: Option<(&[u8], u32)>,
+    size: (u32, u32),
+    rect: Rect,
+    angle: f32,
+    shadow: &Shadow,
+) {
+    let opacity = shadow.opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    // Three box blurs of radius r approximate a Gaussian with deviation r.
+    let radius = (shadow.blur.max(0.0) / 2.0).round() as usize;
+    let reach = 3 * radius as i64 + 2;
+    let moved = Rect {
+        x: rect.x + shadow.offset[0],
+        y: rect.y + shadow.offset[1],
+        ..rect
+    };
+    let turn = Turn::new(moved, angle, 1.0);
+    let (c, s) = (turn.cos.abs(), turn.sin.abs());
+    let extent = [
+        turn.half[0] * c + turn.half[1] * s + 1.0,
+        turn.half[0] * s + turn.half[1] * c + 1.0,
+    ];
+    // The area that receives shadow, widened by the blur and cut to the
+    // canvas plus the blur's reach: farther out nothing can spread inward.
+    // Its corner sits on even pixels so chroma blocks line up.
+    let span = |axis: usize, canvas: u32| {
+        let from = ((turn.center[axis] - extent[axis]).floor() as i64 - reach).max(-reach);
+        let to =
+            ((turn.center[axis] + extent[axis]).ceil() as i64 + reach).min(canvas as i64 + reach);
+        let from = from.div_euclid(2) * 2;
+        (from, (to.max(from) - from + 1) / 2 * 2)
+    };
+    let ((left, width), (top, height)) = (span(0, dst.width), span(1, dst.height));
+    if width == 0 || height == 0 {
+        return;
+    }
+    if size.0 == 0 || size.1 == 0 {
+        return;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let mask = alpha.map(|(data, stride)| Source {
+        data,
+        stride: stride as usize,
+        width: size.0 as usize,
+        height: size.1 as usize,
+    });
+    let step = [size.0 as f32 / rect.width, size.1 as f32 / rect.height];
+    // The silhouette: how much of each pixel the layer covers.
+    let local = Turn {
+        center: [turn.center[0] - left as f32, turn.center[1] - top as f32],
+        ..turn
+    };
+    let mask = mask.as_ref();
+    let mut ink = vec![0f32; w * h];
+    let ink = if radius == 0 {
+        each_chunk(
+            &mut ink,
+            w,
+            0..h,
+            w * TURNED,
+            || (),
+            |_, y, row| local.silhouette(y, w, step, mask, |x, value| row[x] = value),
+        );
+        Ink::Rows(ink)
+    } else {
+        // Each row is blurred three times on its own; a block of rows at a
+        // time goes side by side, so the running sums of different rows
+        // are added together instead of one after another.
+        each_chunk(
+            &mut ink,
+            w * ROW_LANES,
+            0..h.div_ceil(ROW_LANES),
+            w * ROW_LANES * TURNED,
+            || (Vec::new(), Vec::new()),
+            |(lines, spare), block, rows| {
+                lines.clear();
+                lines.resize(w, [0f32; ROW_LANES]);
+                #[allow(clippy::needless_range_loop)]
+                for lane in 0..rows.len() / w {
+                    local.silhouette(block * ROW_LANES + lane, w, step, mask, |x, value| {
+                        lines[x][lane] = value
+                    });
+                }
+                blur_lanes(lines, spare, radius);
+                for (lane, row) in rows.chunks_exact_mut(w).enumerate() {
+                    for (out, line) in row.iter_mut().zip(lines.iter()) {
+                        *out = line[lane];
+                    }
+                }
+            },
+        );
+        // Then each column, a band of them side by side.
+        let ink = &ink;
+        let band = |n: usize| {
+            let left = n * COLUMN_LANES;
+            let lanes = COLUMN_LANES.min(w - left);
+            let mut lines: Vec<[f32; COLUMN_LANES]> = (0..h)
+                .map(|y| {
+                    let mut line = [0f32; COLUMN_LANES];
+                    line[..lanes].copy_from_slice(&ink[y * w + left..][..lanes]);
+                    line
+                })
+                .collect();
+            blur_lanes(&mut lines, &mut Vec::new(), radius);
+            lines
+        };
+        let bands = w.div_ceil(COLUMN_LANES);
+        Ink::Bands(
+            match w * h < PARALLEL_WORK || rayon::current_num_threads() == 1 {
+                true => (0..bands).map(band).collect(),
+                false => (0..bands).into_par_iter().map(band).collect(),
+            },
+        )
+    };
+
+    // Blend the shadow color through the blurred silhouette.
+    for plane in 0..3 {
+        let shift = if plane > 0 { 1 } else { 0 };
+        let (pw, ph) = (
+            (dst.width as i64 + shift) >> shift,
+            (dst.height as i64 + shift) >> shift,
+        );
+        let (px, py) = (left >> shift, top >> shift);
+        let columns = px.max(0)..(px + (width >> shift)).min(pw);
+        let rows = py.max(0)..(py + (height >> shift)).min(ph);
+        if columns.is_empty() || rows.is_empty() {
+            continue;
+        }
+        let color = shadow.color[plane] as f32;
+        let ink = &ink;
+        let (start, end) = (columns.start as usize, columns.end as usize);
+        let skip = (columns.start - px) as usize;
+        each_chunk(
+            dst.planes[plane],
+            dst.strides[plane] as usize,
+            rows.start as usize..rows.end as usize,
+            end - start,
+            || (Vec::new(), Vec::new()),
+            |(first, second), row, out| {
+                let y = (rows.start + row as i64 - py) as usize;
+                let out = &mut out[start..end];
+                let paint = |out: &mut u8, share: f32| {
+                    let alpha = share * opacity;
+                    let old = *out as f32;
+                    let new = round_u8(old + (color - old) * alpha);
+                    // Without a branch, so that pixels go side by side.
+                    *out = if alpha > 0.0 { new } else { *out };
+                };
+                if shift == 0 {
+                    let line = &ink.row(y, w, first)[skip..];
+                    for (out, &share) in out.iter_mut().zip(line) {
+                        paint(out, share);
+                    }
+                } else {
+                    let upper = &ink.row(y * 2, w, first)[skip * 2..];
+                    let lower = &ink.row(y * 2 + 1, w, second)[skip * 2..];
+                    let pairs = upper
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .zip(lower.as_chunks::<2>().0);
+                    for (out, (a, b)) in out.iter_mut().zip(pairs) {
+                        paint(out, (a[0] + a[1] + b[0] + b[1]) / 4.0);
+                    }
+                }
+            },
+        );
+    }
+}
+
+/// Three box blurs of `radius` along `lines`, each lane on its own: every
+/// value becomes the mean of those up to `radius` away in its lane,
+/// counting what lies past the ends as 0. Each lane adds and takes away
+/// its values in the same order a lone running sum would. `spare` is
+/// scratch.
+fn blur_lanes<const L: usize>(lines: &mut Vec<[f32; L]>, spare: &mut Vec<[f32; L]>, radius: usize) {
+    let n = lines.len();
+    let scale = 1.0 / (2 * radius + 1) as f32;
+    spare.clear();
+    spare.resize(n, [0.0; L]);
+    for _ in 0..3 {
+        let mut sum = [0f32; L];
+        for line in &lines[..radius.min(n)] {
+            sum.iter_mut().zip(line).for_each(|(s, v)| *s += v);
+        }
+        for (i, out) in spare.iter_mut().enumerate() {
+            if let Some(entering) = lines.get(i + radius) {
+                sum.iter_mut().zip(entering).for_each(|(s, v)| *s += v);
+            }
+            if i > radius {
+                let leaving = &lines[i - radius - 1];
+                sum.iter_mut().zip(leaving).for_each(|(s, v)| *s -= v);
+            }
+            out.iter_mut().zip(&sum).for_each(|(o, s)| *o = s * scale);
+        }
+        std::mem::swap(lines, spare);
+    }
 }
 
 #[cfg(test)]
@@ -274,6 +1073,38 @@ mod tests {
             vec![luma; (width * height) as usize],
             vec![chroma; (width * height / 4) as usize],
         )
+    }
+
+    #[test]
+    fn rounding_to_a_byte_matches_round() {
+        let check = |v: f32| assert_eq!(round_u8(v), v.round() as u8, "{v:?}");
+        for v in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -0.0,
+            0.0,
+            f32::MAX,
+            f32::MIN,
+        ] {
+            check(v);
+        }
+        // Every float near each whole number and each half, where rounding
+        // turns, and a spread of the rest from -2³³ to 2³³.
+        for k in -4..=520 {
+            let center = k as f32 / 2.0;
+            let bits = center.to_bits();
+            for d in 0..2000 {
+                check(f32::from_bits(bits.wrapping_add(d)));
+                check(f32::from_bits(bits.wrapping_sub(d)));
+            }
+        }
+        for bits in (0..u32::MAX).step_by(9973) {
+            let v = f32::from_bits(bits);
+            if v.abs() < 8.6e9 {
+                check(v);
+            }
+        }
     }
 
     #[test]
@@ -425,5 +1256,220 @@ mod tests {
             "shows the layer's right half"
         );
         assert_eq!((canvas.luma(8, 0), canvas.luma(0, 8)), (16, 16));
+    }
+    #[test]
+    fn a_quarter_turn_puts_the_left_of_a_picture_on_top() {
+        let mut canvas = Canvas::new(32, 32, [16, 128, 128]);
+        // 16×8: left half dark and blue-ish, right half bright and yellow-ish.
+        let luma: Vec<u8> = (0..16 * 8)
+            .map(|i| if i % 16 < 8 { 50 } else { 250 })
+            .collect();
+        let chroma: Vec<u8> = (0..8 * 4)
+            .map(|i| if i % 8 < 4 { 90 } else { 160 })
+            .collect();
+        let layer = Yuv420 {
+            width: 16,
+            height: 8,
+            planes: [&luma, &chroma, &chroma],
+            strides: [16, 8, 8],
+            alpha: None,
+        };
+        let rect = Rect {
+            x: 8.0,
+            y: 12.0,
+            width: 16.0,
+            height: 8.0,
+        };
+        draw_rotated(
+            &mut canvas.target(),
+            &layer,
+            rect,
+            std::f32::consts::FRAC_PI_2,
+            1.0,
+        );
+        // Turned, it stands 8 wide and 16 tall at x 12..20, y 8..24.
+        assert_eq!((canvas.luma(16, 10), canvas.luma(16, 21)), (50, 250));
+        assert_eq!((canvas.luma(13, 9), canvas.luma(18, 22)), (50, 250));
+        assert_eq!(
+            (canvas.luma(10, 16), canvas.luma(21, 16), canvas.luma(16, 6)),
+            (16, 16, 16),
+            "where the unturned picture was is left alone"
+        );
+        let u = |x: usize, y: usize| canvas.planes[1][y * 16 + x];
+        assert_eq!(
+            (u(8, 5), u(8, 10), u(4, 8)),
+            (90, 160, 128),
+            "chroma turns too"
+        );
+    }
+
+    #[test]
+    fn an_eighth_turn_keeps_off_the_corners_and_smooths_its_edges() {
+        let mut canvas = Canvas::new(64, 64, [16, 128, 128]);
+        let (luma, chroma) = solid(16, 16, 216, 128);
+        let layer = Yuv420 {
+            width: 16,
+            height: 16,
+            planes: [&luma, &chroma, &chroma],
+            strides: [16, 8, 8],
+            alpha: None,
+        };
+        let rect = Rect {
+            x: 24.0,
+            y: 24.0,
+            width: 16.0,
+            height: 16.0,
+        };
+        draw_rotated(
+            &mut canvas.target(),
+            &layer,
+            rect,
+            std::f32::consts::FRAC_PI_4,
+            1.0,
+        );
+        assert_eq!(canvas.luma(32, 32), 216);
+        // The tips of the diamond reach about 11.3 px from the center.
+        assert_eq!((canvas.luma(32, 22), canvas.luma(41, 32)), (216, 216));
+        for (x, y) in [(24, 24), (39, 24), (24, 39), (39, 39), (25, 25)] {
+            assert_eq!(
+                canvas.luma(x, y),
+                16,
+                "corner ({x}, {y}) of the unturned square"
+            );
+        }
+        let soft = (0..64)
+            .flat_map(|y| (0..64).map(move |x| (x, y)))
+            .filter(|&(x, y)| (17..215).contains(&canvas.luma(x, y)))
+            .count();
+        assert!(
+            soft > 20,
+            "the slanted edges are blended, {soft} soft pixels"
+        );
+
+        // A layer's own alpha turns with it.
+        let mut canvas = Canvas::new(32, 32, [100, 128, 128]);
+        let (luma, chroma) = solid(16, 16, 200, 128);
+        let alpha: Vec<u8> = (0..16 * 16)
+            .map(|i| if i / 16 < 8 { 255 } else { 0 })
+            .collect();
+        let layer = Yuv420 {
+            alpha: Some((&alpha, 16)),
+            planes: [&luma, &chroma, &chroma],
+            ..layer
+        };
+        let rect = Rect {
+            x: 8.0,
+            y: 8.0,
+            width: 16.0,
+            height: 16.0,
+        };
+        draw_rotated(
+            &mut canvas.target(),
+            &layer,
+            rect,
+            std::f32::consts::PI,
+            0.5,
+        );
+        // Upside down, the opaque top half is at the bottom, at half opacity.
+        assert_eq!((canvas.luma(16, 20), canvas.luma(16, 11)), (150, 100));
+    }
+
+    #[test]
+    fn a_picture_one_pixel_across_turns_with_its_color_and_shadow() {
+        let mut canvas = Canvas::new(32, 32, [16, 128, 128]);
+        let layer = Yuv420 {
+            width: 1,
+            height: 1,
+            planes: [&[200], &[90], &[160]],
+            strides: [1, 1, 1],
+            alpha: None,
+        };
+        let rect = Rect {
+            x: 8.0,
+            y: 12.0,
+            width: 16.0,
+            height: 8.0,
+        };
+        let shadow = Shadow {
+            color: [60, 128, 128],
+            opacity: 1.0,
+            offset: [0.0, 10.0],
+            blur: 0.0,
+        };
+        let turn = std::f32::consts::FRAC_PI_2;
+        draw_shadow(&mut canvas.target(), None, (1, 1), rect, turn, &shadow);
+        draw_rotated(&mut canvas.target(), &layer, rect, turn, 1.0);
+        // Turned it stands at x 12..20, y 8..24; its shadow 10 px lower.
+        assert_eq!((canvas.luma(16, 10), canvas.luma(16, 30)), (200, 60));
+        assert_eq!(
+            (canvas.planes[1][8 * 16 + 8], canvas.planes[2][8 * 16 + 8]),
+            (90, 160)
+        );
+    }
+
+    #[test]
+    fn a_shadow_darkens_only_where_it_falls() {
+        let shadow = Shadow {
+            color: [16, 128, 128],
+            opacity: 1.0,
+            offset: [8.0, 8.0],
+            blur: 0.0,
+        };
+        let rect = Rect {
+            x: 16.0,
+            y: 16.0,
+            width: 16.0,
+            height: 16.0,
+        };
+        let mut canvas = Canvas::new(64, 64, [200, 128, 128]);
+        draw_shadow(&mut canvas.target(), None, (16, 16), rect, 0.0, &shadow);
+        // The rectangle moved 8 px right and down: 24..40.
+        assert_eq!((canvas.luma(24, 24), canvas.luma(39, 39)), (16, 16));
+        assert_eq!(
+            (
+                canvas.luma(23, 30),
+                canvas.luma(40, 30),
+                canvas.luma(20, 20)
+            ),
+            (200, 200, 200)
+        );
+
+        // Blurred, the edge fades out and half opacity halves the darkening.
+        let mut canvas = Canvas::new(64, 64, [200, 128, 128]);
+        let soft = Shadow {
+            blur: 8.0,
+            opacity: 0.5,
+            ..shadow
+        };
+        draw_shadow(&mut canvas.target(), None, (16, 16), rect, 0.0, &soft);
+        // Its middle, 2 deviations from each edge, is about 91% covered.
+        let middle = canvas.luma(32, 32);
+        assert!((110..125).contains(&middle), "middle {middle}");
+        let edge = canvas.luma(24, 32);
+        assert!((120..190).contains(&edge), "edge {edge}");
+        assert!(canvas.luma(20, 32) > canvas.luma(24, 32) && canvas.luma(20, 32) < 200);
+        assert_eq!((canvas.luma(5, 5), canvas.luma(60, 60)), (200, 200));
+
+        // The shadow takes the layer's alpha and its turn: the opaque left
+        // half of a picture turned a quarter lands on top.
+        let alpha: Vec<u8> = (0..16 * 16)
+            .map(|i| if i % 16 < 8 { 255 } else { 0 })
+            .collect();
+        let mut canvas = Canvas::new(64, 64, [200, 128, 128]);
+        let turned = Shadow {
+            offset: [0.0, 0.0],
+            ..shadow
+        };
+        draw_shadow(
+            &mut canvas.target(),
+            Some((&alpha, 16)),
+            (16, 16),
+            rect,
+            std::f32::consts::FRAC_PI_2,
+            &turned,
+        );
+        assert_eq!((canvas.luma(24, 18), canvas.luma(24, 29)), (16, 200));
+        let shade = canvas.planes[1][9 * 32 + 12];
+        assert_eq!(shade, 128);
     }
 }

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs a dukcut release (Linux x86_64 for now).
+# Installs a dukcut release on Linux (x86_64, arm64; glibc 2.28 or newer) or
+# macOS 11 or newer (Apple silicon, Intel).
 #
 #   curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh -s -- --version v0.1.0
@@ -34,13 +35,57 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case $(uname -s) in
-  Linux) ;;
-  *) fail "there are only Linux builds for now, not $(uname -s); see the README to build from source" ;;
-esac
-case $(uname -m) in
-  x86_64 | amd64) target=x86_64-unknown-linux-gnu ;;
-  *) fail "there are only x86_64 builds for now, not $(uname -m); see the README to build from source" ;;
+os=$(uname -s)
+arch=$(uname -m)
+case $os in
+  Linux)
+    case $arch in
+      x86_64 | amd64) target=x86_64-unknown-linux-gnu ;;
+      aarch64 | arm64) target=aarch64-unknown-linux-gnu ;;
+      *) fail "there are Linux builds for x86_64 and arm64 (aarch64), not $arch; see the README to build from source" ;;
+    esac
+    # A 64-bit kernel can run a 32-bit system (Raspberry Pi OS, for one).
+    [ "$(getconf LONG_BIT 2>/dev/null || echo 64)" = 64 ] ||
+      fail "this is a 32-bit system on a 64-bit $arch kernel; the Linux builds need a 64-bit one"
+    # The Linux builds need glibc 2.28 or newer, which getconf reports.
+    if libc=$(getconf GNU_LIBC_VERSION 2>/dev/null); then
+      libc=${libc#glibc }
+      major=${libc%%.*}
+      minor=${libc#*.}
+      minor=${minor%%.*}
+      case $major.$minor in
+        *[!0-9.]* | .* | *.) ;; # not a version we can compare; let the binary tell
+        *)
+          if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 28 ]; }; then
+            fail "the Linux builds need glibc 2.28 or newer, this system has $libc; see the README to build from source"
+          fi
+          ;;
+      esac
+    elif ls /lib/ld-musl-* >/dev/null 2>&1; then
+      fail "the Linux builds need glibc, and this system uses musl (Alpine?); see the README to build from source"
+    fi
+    ;;
+  Darwin)
+    # A shell running under Rosetta reports x86_64 on Apple silicon; take the
+    # native build there.
+    if [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+      arch=arm64
+    fi
+    case $arch in
+      arm64 | aarch64) target=aarch64-apple-darwin ;;
+      x86_64) target=x86_64-apple-darwin ;;
+      *) fail "there are macOS builds for Apple silicon (arm64) and Intel (x86_64), not $arch" ;;
+    esac
+    macos=$(sw_vers -productVersion 2>/dev/null || echo 0)
+    case ${macos%%.*} in
+      *[!0-9]* | '') ;;
+      *) [ "${macos%%.*}" -ge 11 ] || fail "the macOS builds need macOS 11 or newer, this is $macos" ;;
+    esac
+    ;;
+  MINGW* | MSYS* | CYGWIN*)
+    fail "there are no Windows builds; under WSL, run this script there to get the Linux build"
+    ;;
+  *) fail "there are builds for Linux and macOS, not $os; see the README to build from source" ;;
 esac
 command -v curl >/dev/null 2>&1 || fail "curl is required"
 if command -v sha256sum >/dev/null 2>&1; then
@@ -104,8 +149,12 @@ cp "$work/$archive/dukcut" "$dir/.dukcut.new"
 chmod 755 "$dir/.dukcut.new"
 mv -f "$dir/.dukcut.new" "$dir/dukcut"
 
+case $os in
+  Darwin) needs="macOS 11 or newer" ;;
+  *) needs="glibc 2.28 or newer" ;;
+esac
 installed=$("$dir/dukcut" --version) ||
-  fail "$dir/dukcut was installed but does not run here (it needs glibc 2.28 or newer)"
+  fail "$dir/dukcut was installed but does not run here (it needs $needs)"
 echo "$installed installed to $dir/dukcut"
 
 case :$PATH: in

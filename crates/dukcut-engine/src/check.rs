@@ -5,10 +5,13 @@ use std::ops::Range;
 
 use anyhow::Result;
 use dukcut_core::describe::gaps;
+use dukcut_core::project::{Animated, Pitch, Transition};
 use dukcut_core::{Source, Timeline, TrackKind};
 use serde::Serialize;
 
 use crate::compose::{Compositor, Mixer, sprite_rect, text_sprite};
+use crate::dynamics::LoudnessMeter;
+use crate::mix::Master;
 use crate::stills::Canvas;
 
 /// Something in the rendered result that is probably not intended.
@@ -52,8 +55,34 @@ const SILENCE_RMS: f32 = 0.001;
 /// Silences shorter than this are normal pauses.
 const MIN_SILENCE_SECONDS: f64 = 1.0;
 
+/// What `check` finds, and how loud the result is.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Report {
+    pub findings: Vec<Finding>,
+    /// The rendered sound, when the audio was checked and there is any.
+    pub audio: Option<Loudness>,
+}
+
+/// Levels of the sound a render produces, ducking, normalization and
+/// limiter included.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Loudness {
+    /// Integrated loudness in LUFS (ITU-R BS.1770), or `None` when the
+    /// sound is too short or too quiet to measure.
+    pub integrated: Option<f64>,
+    /// Loudest sample, in dB relative to full scale; at least -120.
+    pub peak_db: f64,
+    /// Integrated loudness before normalization, when there is a target.
+    pub before_normalization: Option<f64>,
+}
+
 /// Inspects `timeline` and returns what it finds, earliest first.
 pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>> {
+    Ok(inspect(timeline, options)?.findings)
+}
+
+/// Like [`check`], and also measures the loudness of the sound.
+pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     let frames = options.frames.clone().unwrap_or(0..timeline.frames);
     let fps = timeline.fps;
     let seconds = |frame: i64| fps.frame_time(frame).as_secs_f64();
@@ -81,6 +110,28 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
         });
     }
 
+    // Keeping the pitch far from the source's own pace cuts the sound into
+    // audibly repeated or skipped pieces.
+    for clip in timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| frames.start < clip.end_frame && clip.start_frame < frames.end)
+        .filter(|clip| clip.plays_audio() && clip.pitch == Pitch::Keep)
+        .filter(|clip| !(0.5..=2.0).contains(&clip.speed))
+    {
+        findings.push(Finding {
+            code: "stretched_audio",
+            start: seconds(clip.start_frame),
+            end: seconds(clip.end_frame),
+            message: format!(
+                "clip {} plays its sound at speed {} with its pitch kept, which can sound choppy or echoing",
+                clip.id, clip.speed
+            ),
+            hint: "keep the speed between 0.5 and 2, set pitch to shift, or mute the clip".into(),
+        });
+    }
+
     // Text is laid out for the real canvas to see where its edges fall.
     let canvas = (timeline.width, timeline.height);
     for clip in timeline
@@ -94,16 +145,25 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
         };
         let sprite = text_sprite(text, font.as_deref(), canvas)?;
         let largest = clip.scale.values().into_iter().fold(0.0, f64::max) as f32;
+        let angles = turns(&clip.rotation);
         // How far inside the canvas the text stays, at its worst moment.
         let inset = clip
             .position
             .values()
             .into_iter()
-            .map(|position| {
+            .flat_map(|position| angles.iter().map(move |angle| (position, *angle)))
+            .map(|(position, angle)| {
                 let rect = sprite_rect(&sprite, largest, position.map(|v| v as f32), canvas);
-                let horizontal =
-                    rect.x.min(canvas.0 as f32 - rect.x - rect.width) / canvas.0 as f32;
-                let vertical = rect.y.min(canvas.1 as f32 - rect.y - rect.height) / canvas.1 as f32;
+                // A turned box is judged by the upright box around it.
+                let (cos, sin) = (angle.cos().abs(), angle.sin().abs());
+                let (width, height) = (
+                    rect.width * cos + rect.height * sin,
+                    rect.width * sin + rect.height * cos,
+                );
+                let x = rect.x + (rect.width - width) / 2.0;
+                let y = rect.y + (rect.height - height) / 2.0;
+                let horizontal = x.min(canvas.0 as f32 - x - width) / canvas.0 as f32;
+                let vertical = y.min(canvas.1 as f32 - y - height) / canvas.1 as f32;
                 horizontal.min(vertical)
             })
             .fold(f32::INFINITY, f32::min);
@@ -137,8 +197,23 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
         let mut compositor = Compositor::new(timeline);
         let mut canvas = Canvas::for_timeline(timeline, Some(160));
         let mut black: Vec<Range<i64>> = Vec::new();
+        // A dip through black is black on purpose.
+        let dips: Vec<Range<i64>> = timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter_map(|clip| {
+                let entering = clip.transition.as_ref()?;
+                matches!(entering.style, Transition::Dip { .. })
+                    .then(|| clip.start_frame - entering.before..clip.start_frame + entering.after)
+            })
+            .collect();
         for frame in frames.clone().step_by(step as usize) {
-            if no_picture.iter().any(|gap| gap.contains(&frame)) {
+            if no_picture
+                .iter()
+                .chain(&dips)
+                .any(|range| range.contains(&frame))
+            {
                 continue;
             }
             canvas.draw(&mut compositor, frame)?;
@@ -163,12 +238,19 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
         }
     }
 
+    let mut audio = None;
     if options.audio && Mixer::has_audio(timeline) {
-        let mut mixer = Mixer::new(timeline);
+        // The same mix a render makes, so clipping the limiter removes is
+        // not reported.
+        let mut mixer = Master::new(timeline)?;
+        let mut meter = LoudnessMeter::new(timeline.sample_rate);
+        let mut loudest = 0f32;
         let mut clipped: Vec<(Range<i64>, f32)> = Vec::new();
         let mut silent: Vec<Range<i64>> = Vec::new();
         for frame in frames.clone() {
             let samples = mixer.mix(frame)?;
+            meter.push(samples);
+            loudest = samples.iter().fold(loudest, |peak, s| peak.max(s.abs()));
             let rms = (samples.iter().map(|sample| sample * sample).sum::<f32>()
                 / samples.len().max(1) as f32)
                 .sqrt();
@@ -188,6 +270,12 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
                 }
             }
         }
+        audio = Some(Loudness {
+            integrated: meter.integrated(),
+            // Digital silence reads -120 rather than minus infinity.
+            peak_db: (20.0 * (loudest as f64).log10()).max(-120.0),
+            before_normalization: mixer.measured,
+        });
         for (range, peak) in clipped {
             let over = 20.0 * peak.log10();
             findings.push(Finding {
@@ -198,7 +286,7 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
                     "the mixed audio exceeds full scale by {over:.1} dB and will distort"
                 ),
                 hint: format!(
-                    "lower gain_db on the clips playing here by at least {:.1}",
+                    "lower gain_db on the clips playing here by at least {:.1}, or set output.limiter",
                     (over * 10.0).ceil() / 10.0
                 ),
             });
@@ -221,5 +309,18 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
     }
 
     findings.sort_by(|a, b| a.start.total_cmp(&b.start));
-    Ok(findings)
+    Ok(Report { findings, audio })
+}
+
+/// Angles in radians that cover every turn `rotation` passes through:
+/// its keys, and steps of at most 5° between them. Eases never overshoot,
+/// so the turn between two keys stays between their values.
+fn turns(rotation: &Animated<f64>) -> Vec<f32> {
+    let values = rotation.values();
+    let mut angles: Vec<f64> = values.first().copied().into_iter().collect();
+    for pair in values.windows(2) {
+        let steps = ((pair[1] - pair[0]).abs() / 5.0).ceil().clamp(1.0, 720.0) as usize;
+        angles.extend((1..=steps).map(|n| pair[0] + (pair[1] - pair[0]) * n as f64 / steps as f64));
+    }
+    angles.into_iter().map(|a| a.to_radians() as f32).collect()
 }

@@ -70,6 +70,58 @@ pub struct Output {
     /// `"#rrggbb"`, shown wherever no clip covers the canvas.
     #[serde(default, skip_serializing_if = "is_default")]
     pub background: Color,
+    /// A look-ahead peak limiter on the final mix, so the sound never goes
+    /// above its ceiling. Off when omitted, unless `loudness` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<Limiter>,
+    /// Integrated loudness to bring the whole mix to, in LUFS (ITU-R
+    /// BS.1770): `-14` suits most online video, `-23` is EBU R128 broadcast.
+    /// One gain applies to the whole programme, and the limiter follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<f64>,
+}
+
+/// Keeps the final mix at or below a ceiling without audible clipping.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Limiter {
+    /// Highest sample level allowed, in dB relative to full scale. 0 or below.
+    #[serde(
+        default = "default_ceiling_db",
+        skip_serializing_if = "is_default_ceiling_db"
+    )]
+    pub ceiling_db: f64,
+    /// Seconds the gain takes to recover after a peak.
+    #[serde(
+        default = "default_limiter_release",
+        skip_serializing_if = "is_default_limiter_release"
+    )]
+    pub release: f64,
+}
+
+impl Default for Limiter {
+    fn default() -> Self {
+        Limiter {
+            ceiling_db: default_ceiling_db(),
+            release: default_limiter_release(),
+        }
+    }
+}
+
+fn default_ceiling_db() -> f64 {
+    -1.0
+}
+
+fn is_default_ceiling_db(value: &f64) -> bool {
+    *value == default_ceiling_db()
+}
+
+fn default_limiter_release() -> f64 {
+    0.1
+}
+
+fn is_default_limiter_release(value: &f64) -> bool {
+    *value == default_limiter_release()
 }
 
 fn default_sample_rate() -> u32 {
@@ -135,8 +187,93 @@ pub struct Track {
     /// Unique among tracks.
     pub id: String,
     pub kind: TrackKind,
+    /// Lowers this track's sound while other tracks have sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<Duck>,
     #[serde(default)]
     pub clips: Vec<Clip>,
+}
+
+/// Lowers a track while the tracks in `under` play something louder than
+/// `threshold_db`, such as music under a voice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Duck {
+    /// Ids of the tracks whose sound lowers this one.
+    pub under: Vec<String>,
+    /// How much to lower it, in decibels. Negative.
+    #[serde(
+        default = "default_duck_amount",
+        skip_serializing_if = "is_default_duck_amount"
+    )]
+    pub amount_db: f64,
+    /// Level of those tracks, RMS in dB relative to full scale, above which
+    /// they count as playing.
+    #[serde(
+        default = "default_duck_threshold",
+        skip_serializing_if = "is_default_duck_threshold"
+    )]
+    pub threshold_db: f64,
+    /// Seconds over which the sound goes down. It starts this long before
+    /// those tracks do, so it is fully down when they begin.
+    #[serde(
+        default = "default_duck_attack",
+        skip_serializing_if = "is_default_duck_attack"
+    )]
+    pub attack: f64,
+    /// Seconds it stays down after they fall quiet, so pauses between words
+    /// do not let it back up.
+    #[serde(
+        default = "default_duck_hold",
+        skip_serializing_if = "is_default_duck_hold"
+    )]
+    pub hold: f64,
+    /// Seconds over which it comes back up after the hold.
+    #[serde(
+        default = "default_duck_release",
+        skip_serializing_if = "is_default_duck_release"
+    )]
+    pub release: f64,
+}
+
+fn default_duck_amount() -> f64 {
+    -12.0
+}
+
+fn is_default_duck_amount(value: &f64) -> bool {
+    *value == default_duck_amount()
+}
+
+fn default_duck_threshold() -> f64 {
+    -40.0
+}
+
+fn is_default_duck_threshold(value: &f64) -> bool {
+    *value == default_duck_threshold()
+}
+
+fn default_duck_attack() -> f64 {
+    0.1
+}
+
+fn is_default_duck_attack(value: &f64) -> bool {
+    *value == default_duck_attack()
+}
+
+fn default_duck_hold() -> f64 {
+    0.25
+}
+
+fn is_default_duck_hold(value: &f64) -> bool {
+    *value == default_duck_hold()
+}
+
+fn default_duck_release() -> f64 {
+    0.5
+}
+
+fn is_default_duck_release(value: &f64) -> bool {
+    *value == default_duck_release()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -171,6 +308,16 @@ pub struct Clip {
     pub source_in: f64,
     /// How long the clip plays, in seconds.
     pub duration: f64,
+    /// Playback speed: `2` plays the asset twice as fast, `0.5` at half
+    /// speed. `duration` stays the clip's length on the timeline, so it reads
+    /// `duration × speed` seconds of the asset from `in`. `0` holds the
+    /// frame at `in` for the whole clip, silently (a freeze frame).
+    /// Otherwise between 0.1 and 10.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub speed: f64,
+    /// How the sound of a sped-up or slowed-down clip follows `speed`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub pitch: Pitch,
     /// The part of the asset's picture to show, as `[x, y, width, height]`
     /// fractions of it: `[0.5, 0, 0.5, 1]` is its right half. The whole
     /// picture when omitted.
@@ -193,12 +340,23 @@ pub struct Clip {
     /// From 0 (invisible) to 1 (opaque). Can be animated.
     #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
     pub opacity: Animated<f64>,
+    /// Turns the picture about its own center, in degrees clockwise. Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub rotation: Animated<f64>,
+    /// A soft shadow cast by what the clip draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Shadow>,
     /// Seconds over which picture and sound fade in at the start of the clip.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fade_in: f64,
     /// Seconds over which picture and sound fade out at the end of the clip.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fade_out: f64,
+    /// How the clip takes over from the clip that ends where it starts on
+    /// the same track. The transition is centred on the cut: both clips
+    /// play on into their spare source for half of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
     /// Volume change in decibels. Can be animated.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub gain_db: Animated<f64>,
@@ -213,14 +371,141 @@ impl Clip {
         self.start + self.duration
     }
 
+    /// Seconds of the asset that `seconds` of the timeline play.
+    pub fn source_seconds(&self, seconds: f64) -> f64 {
+        seconds * self.speed
+    }
+
     /// Moves every animation key by `seconds`, keeping animations in place
     /// on the timeline when the clip's start moves the other way.
     pub fn shift_keys(&mut self, seconds: f64) {
         self.scale.shift(seconds);
         self.position.shift(seconds);
         self.opacity.shift(seconds);
+        self.rotation.shift(seconds);
         self.gain_db.shift(seconds);
     }
+}
+
+/// How a clip comes in from the one before it. `duration` is in seconds,
+/// centred on the cut; the sound cross-fades over the same time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Transition {
+    /// The pictures blend into each other.
+    Dissolve { duration: f64 },
+    /// The first picture fades to `color`, then the second fades in from it.
+    Dip {
+        duration: f64,
+        #[serde(default = "black", skip_serializing_if = "is_black")]
+        color: Color,
+    },
+    /// A straight edge moving in `direction` uncovers the second picture.
+    Wipe {
+        duration: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        direction: Direction,
+    },
+    /// The second picture slides in over the first, moving in `direction`.
+    Slide {
+        duration: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        direction: Direction,
+    },
+    /// The second picture pushes the first out, both moving in `direction`.
+    Push {
+        duration: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        direction: Direction,
+    },
+}
+
+impl Transition {
+    pub fn duration(&self) -> f64 {
+        match self {
+            Transition::Dissolve { duration }
+            | Transition::Dip { duration, .. }
+            | Transition::Wipe { duration, .. }
+            | Transition::Slide { duration, .. }
+            | Transition::Push { duration, .. } => *duration,
+        }
+    }
+
+    /// `dissolve`, `wipe`, ….
+    pub fn name(&self) -> &'static str {
+        match self {
+            Transition::Dissolve { .. } => "dissolve",
+            Transition::Dip { .. } => "dip",
+            Transition::Wipe { .. } => "wipe",
+            Transition::Slide { .. } => "slide",
+            Transition::Push { .. } => "push",
+        }
+    }
+}
+
+/// Which way a wipe's edge or a sliding picture moves on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    /// Toward the left: the new picture comes in from the right.
+    #[default]
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// A soft shadow cast by a clip's visible shape: the letters of text, the
+/// outline of a shape, the rounded rectangle of a picture. Lengths are
+/// fractions of the canvas height at scale 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Shadow {
+    #[serde(default = "black", skip_serializing_if = "is_black")]
+    pub color: Color,
+    /// From 0 to 1, before the clip's own opacity.
+    #[serde(
+        default = "default_shadow_opacity",
+        skip_serializing_if = "is_default_shadow_opacity"
+    )]
+    pub opacity: f64,
+    /// How far the shadow falls from the clip, `[right, down]`. It keeps
+    /// this direction when the clip rotates.
+    #[serde(
+        default = "default_shadow_offset",
+        skip_serializing_if = "is_default_shadow_offset"
+    )]
+    pub offset: [f64; 2],
+    /// How soft its edge is, like the blur radius of a CSS shadow. 0 is a sharp copy of the shape.
+    #[serde(
+        default = "default_shadow_blur",
+        skip_serializing_if = "is_default_shadow_blur"
+    )]
+    pub blur: f64,
+}
+
+fn default_shadow_opacity() -> f64 {
+    0.5
+}
+
+fn is_default_shadow_opacity(opacity: &f64) -> bool {
+    *opacity == default_shadow_opacity()
+}
+
+fn default_shadow_offset() -> [f64; 2] {
+    [0.0, 0.01]
+}
+
+fn is_default_shadow_offset(offset: &[f64; 2]) -> bool {
+    *offset == default_shadow_offset()
+}
+
+fn default_shadow_blur() -> f64 {
+    0.01
+}
+
+fn is_default_shadow_blur(blur: &f64) -> bool {
+    *blur == default_shadow_blur()
 }
 
 fn fixed_one() -> Animated<f64> {
@@ -249,6 +534,27 @@ fn is_fixed_origin(value: &Animated<[f64; 2]>) -> bool {
 
 fn is_zero(value: &f64) -> bool {
     *value == 0.0
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn is_one(value: &f64) -> bool {
+    *value == 1.0
+}
+
+/// How a clip's sound follows its `speed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Pitch {
+    /// The sound is stretched in time and keeps its pitch, as editors do by
+    /// default. Best between speeds 0.5 and 2.
+    #[default]
+    Keep,
+    /// The sound is resampled, so its pitch rises and falls with the speed,
+    /// like a tape played faster or slower.
+    Shift,
 }
 
 /// A value that either stays fixed or moves through keyframes:
@@ -512,6 +818,12 @@ pub struct Shape {
     /// Corner rounding of a rectangle, as a fraction of the canvas height.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub radius: f64,
+    /// Width of a border drawn inside the shape's edge, as a fraction of
+    /// the canvas height. None when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub outline: f64,
+    #[serde(default = "black", skip_serializing_if = "is_black")]
+    pub outline_color: Color,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -24,6 +24,11 @@ pub enum Op {
     },
     /// Removes a track and its clips.
     RemoveTrack { id: String },
+    /// Sets track fields, e.g. `{"duck": {"under": ["voice"]}}`. `null` resets a field to its default.
+    SetTrack {
+        track: String,
+        fields: Map<String, Value>,
+    },
     /// Adds a clip to a track. Without an id, one is assigned.
     AddClip { track: String, clip: Box<Clip> },
     /// Removes a clip. With `ripple`, everything after it moves earlier to close the gap.
@@ -41,8 +46,9 @@ pub enum Op {
         track: Option<String>,
     },
     /// Removes `head` seconds from the clip's beginning and `tail` from its
-    /// end (negative values extend it). With `ripple`, the clip keeps its
-    /// start and everything after it moves to stay adjacent.
+    /// end (negative values extend it). Both are timeline seconds: on a clip
+    /// with a `speed`, `in` moves by `head × speed`. With `ripple`, the clip
+    /// keeps its start and everything after it moves to stay adjacent.
     Trim {
         clip: String,
         #[serde(default)]
@@ -101,6 +107,45 @@ const EPSILON: f64 = 1e-9;
 /// Applies one edit. On error the project may be partly changed; apply to a
 /// copy when that matters.
 pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
+    apply_op(project, op)?;
+    // Moving clips around can leave a transition with nothing before it to
+    // come in from; it is dropped (the change shows in the edit's reply).
+    // Fields set directly are left for validation to judge.
+    if matches!(
+        op,
+        Op::RemoveClip { .. }
+            | Op::MoveClip { .. }
+            | Op::Trim { .. }
+            | Op::Split { .. }
+            | Op::Cut { .. }
+    ) {
+        drop_orphan_transitions(project);
+    }
+    Ok(())
+}
+
+/// Removes the transitions of clips that no clip on their track ends
+/// right before, to the output frame.
+fn drop_orphan_transitions(project: &mut Project) {
+    let fps = project.output.fps;
+    let frame = |seconds: f64| crate::Time::from_secs_f64(seconds).round_to_frame(fps);
+    for track in &mut project.tracks {
+        let ends: Vec<(i64, i64)> = track
+            .clips
+            .iter()
+            .map(|clip| (frame(clip.start), frame(clip.end())))
+            .collect();
+        for clip in &mut track.clips {
+            let start = frame(clip.start);
+            let follows = ends.iter().any(|&(from, to)| to == start && from < start);
+            if !follows {
+                clip.transition = None;
+            }
+        }
+    }
+}
+
+fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
     match op {
         Op::AddAsset { id, path } => {
             if project.assets.contains_key(id) {
@@ -141,6 +186,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 Track {
                     id: id.clone(),
                     kind: *kind,
+                    duck: None,
                     clips: Vec::new(),
                 },
             );
@@ -152,6 +198,32 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 .position(|track| track.id == *id)
                 .ok_or_else(|| unknown_track(project, id))?;
             project.tracks.remove(index);
+            // Other tracks stop ducking under it.
+            for track in &mut project.tracks {
+                if let Some(duck) = &mut track.duck {
+                    duck.under.retain(|under| under != id);
+                    if duck.under.is_empty() {
+                        track.duck = None;
+                    }
+                }
+            }
+        }
+        Op::SetTrack { track, fields } => {
+            if let Some(name) = ["id", "clips"]
+                .iter()
+                .find(|name| fields.contains_key(**name))
+            {
+                let hint = match *name {
+                    "id" => "ids are how edits and duck.under find the track",
+                    _ => "use the clip operations to change clips",
+                };
+                return Err(
+                    EditError::new(format!("a track's {name} cannot be set this way")).hint(hint),
+                );
+            }
+            let target = track_mut(project, track)?;
+            *target = merged(&*target, fields)
+                .map_err(|error| EditError::new(format!("track {track}: {error}")))?;
         }
         Op::AddClip { track, clip } => {
             let mut clip = (**clip).clone();
@@ -196,14 +268,18 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 ))
                 .hint("use remove_clip to delete it"));
             }
-            if target.source_in + head < -EPSILON {
+            let source_head = target.source_seconds(*head);
+            if target.source_in + source_head < -EPSILON {
                 return Err(EditError::new(format!(
                     "clip {clip} has only {:.3}s of source before its start",
                     target.source_in
                 ))
-                .hint(format!("use head of at least {:.3}", -target.source_in)));
+                .hint(format!(
+                    "use head of at least {:.3}",
+                    -target.source_in / target.speed
+                )));
             }
-            target.source_in = tidy((target.source_in + head).max(0.0));
+            target.source_in = tidy((target.source_in + source_head).max(0.0));
             target.duration = tidy(duration);
             // Animations stay where they were on the timeline, and a fade
             // does not survive losing the edge it was on.
@@ -243,10 +319,12 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
             first.duration = tidy(at - first.start);
             second.id = new_id;
             second.start = tidy(*at);
-            second.source_in = tidy(second.source_in + first.duration);
+            second.source_in = tidy(second.source_in + first.source_seconds(first.duration));
             second.duration = tidy(second.duration - first.duration);
             // Each half keeps the fade on its outer edge and its share of the animation.
             second.shift_keys(-first.duration);
+            // The cut between the halves is a plain one.
+            second.transition = None;
             second.fade_in = 0.0;
             second.fade_out = second.fade_out.min(second.duration);
             first.fade_out = 0.0;
@@ -313,9 +391,10 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 // The cut falls inside the clip: keep both sides.
                 let mut rest = clip.clone();
                 rest.start = tidy(from);
-                rest.source_in = tidy(clip.source_in + (to - start));
+                rest.source_in = tidy(clip.source_in + clip.source_seconds(to - start));
                 rest.duration = tidy(end - to);
                 rest.shift_keys(-(to - start));
+                rest.transition = None;
                 rest.fade_in = 0.0;
                 rest.fade_out = rest.fade_out.min(rest.duration);
                 clip.duration = tidy(from - start);
@@ -327,7 +406,7 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 clip.fade_out = 0.0;
                 clip.fade_in = clip.fade_in.min(clip.duration);
             } else {
-                clip.source_in = tidy(clip.source_in + (to - start));
+                clip.source_in = tidy(clip.source_in + clip.source_seconds(to - start));
                 clip.duration = tidy(end - to);
                 clip.start = tidy(from);
                 clip.shift_keys(-(to - start));
@@ -542,6 +621,208 @@ mod tests {
         // Two seconds into the original clip is the start of the second half.
         assert_eq!(first.opacity.at(2.0), second.opacity.at(0.0));
         assert_eq!(second.opacity.at(4.0), Some(1.0));
+    }
+
+    #[test]
+    fn tracks_and_output_take_mixing_settings() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "m", "fields": {"duck": {"under": ["v1"], "amount_db": -9}}},
+                {"op": "set_output", "fields": {"loudness": -14, "limiter": {"ceiling_db": -2}}}]"#,
+        )
+        .unwrap();
+        let duck = p.tracks[1].duck.clone().unwrap();
+        assert_eq!((duck.under, duck.amount_db), (vec!["v1".to_string()], -9.0));
+        assert_eq!(p.output.loudness, Some(-14.0));
+        assert_eq!(p.output.limiter.as_ref().unwrap().ceiling_db, -2.0);
+        assert!(p.to_json().contains(r#""duck": {"#));
+
+        edit(
+            &mut p,
+            r#"[{"op": "set_output", "fields": {"loudness": null, "limiter": null}}]"#,
+        )
+        .unwrap();
+        assert_eq!((p.output.loudness, p.output.limiter.clone()), (None, None));
+        // A removed track stops being something to duck under.
+        edit(&mut p, r#"[{"op": "remove_track", "id": "v1"}]"#).unwrap();
+        assert_eq!(p.tracks[0].duck, None);
+
+        let error = edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "m", "fields": {"id": "x"}}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.message, "a track's id cannot be set this way");
+        let error = edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "m", "fields": {"duck": {"under": ["m"], "amout_db": 1}}}]"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("unknown field `amout_db`"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn trimming_and_splitting_keep_a_turn_in_place() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"rotation": [{"t": 0, "v": 0}, {"t": 6, "v": 90}],
+                    "shadow": {"blur": 0.02}}},
+                {"op": "trim", "clip": "b", "head": 1},
+                {"op": "split", "clip": "b", "at": 6}]"#,
+        )
+        .unwrap();
+        let (first, second) = (
+            p.clip_mut("b").unwrap().clone(),
+            p.clip_mut("b_2").unwrap().clone(),
+        );
+        // b started at 4 with 0°; after the trim it starts at 5, 15° in.
+        assert_eq!(first.rotation.at(0.0), Some(15.0));
+        assert_eq!(second.rotation.at(0.0), Some(30.0));
+        assert_eq!(second.shadow, first.shadow, "both halves keep the shadow");
+
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"rotation": null, "shadow": null}}]"#,
+        )
+        .unwrap();
+        let reset = p.clip_mut("b").unwrap();
+        assert_eq!(
+            (&reset.rotation, &reset.shadow),
+            (&crate::project::Animated::Fixed(0.0), &None)
+        );
+    }
+
+    #[test]
+    fn edits_move_in_by_the_source_a_sped_clip_plays() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"speed": 2, "opacity": [{"t": 0, "v": 0}, {"t": 6, "v": 1}]}},
+                {"op": "trim", "clip": "b", "head": 1},
+                {"op": "split", "clip": "b", "at": 7}]"#,
+        )
+        .unwrap();
+        // Trimming 1 s of timeline skips 2 s of source; the first half then
+        // plays 2 s of timeline, 4 s of source.
+        assert_eq!(
+            layout(&p, "v1"),
+            ["a 0 10 4", "b 5 22 2", "b_2 7 26 3", "c 10 40 2"]
+        );
+        // Keyframes are in timeline seconds and stay where they were.
+        assert_eq!(p.clip_mut("b").unwrap().opacity.at(0.0), Some(1.0 / 6.0));
+        assert_eq!(p.clip_mut("b_2").unwrap().opacity.at(0.0), Some(0.5));
+
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"speed": 0.5}}, {"op": "cut", "start": 5, "end": 6}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            layout(&p, "v1"),
+            ["a 0 10 4", "b 4 20 1", "b_2 5 21 4", "c 9 40 2"]
+        );
+
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "a", "fields": {"speed": 4}}]"#,
+        )
+        .unwrap();
+        let error = edit(&mut p, r#"[{"op": "trim", "clip": "a", "head": -3}]"#).unwrap_err();
+        assert_eq!(error.hint.as_deref(), Some("use head of at least -2.500"));
+        // A freeze frame has as much source before it as anyone wants.
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "a", "fields": {"speed": 0}}, {"op": "trim", "clip": "a", "head": 1, "tail": -5}]"#,
+        )
+        .unwrap();
+        assert_eq!(layout(&p, "v1")[0], "a 1 10 8");
+    }
+
+    /// The project with dissolves into b and c, after `ops`; each clip of
+    /// v1 as `id start` and whether it still has its transition.
+    fn with_transitions(ops: &str) -> Vec<String> {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"transition": {"kind": "dissolve", "duration": 0.5}}},
+                {"op": "set", "clip": "c", "fields": {"transition": {"kind": "wipe", "duration": 0.5}}}]"#,
+        )
+        .unwrap();
+        edit(&mut p, ops).unwrap();
+        let track = p.tracks.iter().find(|t| t.id == "v1").unwrap();
+        track
+            .clips
+            .iter()
+            .map(|c| {
+                let kind = c.transition.as_ref().map_or("-", |t| t.name());
+                format!("{} {} {kind}", c.id, c.start)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn edits_keep_a_transition_only_while_a_clip_ends_where_its_clip_starts() {
+        assert_eq!(
+            with_transitions("[]"),
+            ["a 0 -", "b 4 dissolve", "c 10 wipe"]
+        );
+        // Nothing left to come in from.
+        assert_eq!(
+            with_transitions(r#"[{"op": "remove_clip", "clip": "a"}]"#),
+            ["b 4 -", "c 10 wipe"]
+        );
+        // Closing the gap makes a the clip c comes in from.
+        assert_eq!(
+            with_transitions(r#"[{"op": "remove_clip", "clip": "b", "ripple": true}]"#),
+            ["a 0 -", "c 4 wipe"]
+        );
+        assert_eq!(
+            with_transitions(r#"[{"op": "move_clip", "clip": "b", "start": 4.5}]"#),
+            ["a 0 -", "b 4.5 -", "c 10 -"]
+        );
+        // Trimming a head without ripple opens a gap; with ripple it does not.
+        assert_eq!(
+            with_transitions(r#"[{"op": "trim", "clip": "b", "head": 1}]"#),
+            ["a 0 -", "b 5 -", "c 10 wipe"]
+        );
+        assert_eq!(
+            with_transitions(r#"[{"op": "trim", "clip": "b", "head": 1, "ripple": true}]"#),
+            ["a 0 -", "b 4 dissolve", "c 9 wipe"]
+        );
+        assert_eq!(
+            with_transitions(r#"[{"op": "trim", "clip": "a", "tail": 1, "ripple": true}]"#),
+            ["a 0 -", "b 3 dissolve", "c 9 wipe"]
+        );
+        // The first half of a split keeps the way in; the halves meet in a cut.
+        assert_eq!(
+            with_transitions(r#"[{"op": "split", "clip": "b", "at": 7}]"#),
+            ["a 0 -", "b 4 dissolve", "b_2 7 -", "c 10 wipe"]
+        );
+        // A cut across a transition leaves both sides meeting, with it.
+        assert_eq!(
+            with_transitions(r#"[{"op": "cut", "start": 3, "end": 5}]"#),
+            ["a 0 -", "b 3 dissolve", "c 8 wipe"]
+        );
+        // A cut that takes all of b joins a to c.
+        assert_eq!(
+            with_transitions(r#"[{"op": "cut", "start": 4, "end": 10}]"#),
+            ["a 0 -", "c 4 wipe"]
+        );
+        // Moved to another track, the transitions on both sides go.
+        assert_eq!(
+            with_transitions(
+                r#"[{"op": "add_track", "id": "v2", "kind": "video"}, {"op": "move_clip", "clip": "b", "track": "v2"}]"#
+            ),
+            ["a 0 -", "c 10 -"]
+        );
     }
 
     #[test]

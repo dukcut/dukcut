@@ -56,6 +56,22 @@ A band, and a name over it, on two tracks above the footage:
 The image is first fitted to the canvas, then multiplied by `scale`, so
 `0.12` makes it at most 12% of the canvas wide and high.
 
+## Tilted sticker over a card
+
+A white card with a dark border, a slightly turned PNG sticker on top that
+wobbles once, and soft shadows under both so they lift off the footage:
+
+```json
+{"id": "card", "shape": {"size": [0.8, 0.22], "color": "#ffffff", "radius": 0.02, "outline": 0.006, "outline_color": "#101418"},
+ "start": 1, "duration": 4, "position": [0, 0.55], "shadow": {"opacity": 0.4, "offset": [0, 0.012], "blur": 0.03}}
+{"id": "sticker", "asset": "badge", "start": 1.3, "duration": 3.7, "scale": 0.18, "position": [0.32, 0.42],
+ "rotation": [{"t": 0, "v": -20, "ease": "out"}, {"t": 0.5, "v": -8}], "shadow": {}}
+```
+
+They go on two tracks, the sticker above. A caption gets the same lift from
+`"shadow": {"blur": 0.005}` on its text clip. Turns are clockwise in
+degrees; `check` judges turned text by the upright box around it.
+
 ## Webcam card from a stream recording
 
 When the recording has the webcam inside the gameplay (a stream layout),
@@ -99,22 +115,25 @@ Set `mute` on whichever clip's sound you do not want.
 
 ## Dissolve between two clips
 
-Put the second clip on a higher track, overlapping the end of the first, and
-fade it in. On track `v1`:
+On the second clip, which must start where the first ends on the same
+track:
 
-```json
-{"id": "a", "asset": "one", "start": 0, "duration": 5, "gain_db": [{"t": 4, "v": 0}, {"t": 5, "v": -60}]}
+```sh
+dukcut edit project.json '{"op":"set","clip":"b","fields":{"transition":{"kind":"dissolve","duration":0.6}}}'
 ```
 
-On track `v2`, above it:
+The dissolve is centred on the cut, so both clips need 0.3 s of spare
+source there. If not, the edit is refused with the `trim` that makes room
+(`{"op":"trim","clip":"b","head":0.3,"ripple":true}` for instance), or use a
+shorter dissolve. Sound crosses over with it. For a dip to black between
+scenes use `"kind": "dip"`; to white add `"color": "#ffffff"`. `wipe`,
+`slide` and `push` take a `direction`.
 
-```json
-{"id": "b", "asset": "two", "start": 4, "duration": 5, "fade_in": 1}
-```
-
-The `gain_db` keys fade the first clip's sound out while the second's fades
-in. Do not use `fade_out` on the lower clip: it would also darken its
-picture and the dissolve would dip toward black.
+The manual way still works when the overlap must be uneven: put the second
+clip on a higher track overlapping the end of the first, give it `fade_in`,
+and fade the first one's sound with `gain_db` keys
+(`[{"t": 4, "v": 0}, {"t": 5, "v": -60}]`), not `fade_out`, which would
+also darken its picture.
 
 ## Music under speech
 
@@ -124,13 +143,42 @@ Music on an `audio` track, well below the voice, fading out at the end:
 {"id": "song", "asset": "music", "start": 0, "duration": 60, "gain_db": -18, "fade_in": 1, "fade_out": 3}
 ```
 
-To duck it only while someone speaks, animate `gain_db`:
+To lower it only while someone speaks, duck the music track under the
+voice track:
+
+```json
+{"id": "music", "kind": "audio", "duck": {"under": ["voice"], "amount_db": -10}, "clips": [...]}
+```
+
+Then the music can sit at a comfortable level (`gain_db` around `-8`) and
+drops by 10 dB whenever the voice has sound, going down just before it
+starts. Raise `hold` if it comes back up between sentences, lower
+`threshold_db` if a soft voice does not trigger it. On a project that
+exists already:
+
+```sh
+dukcut edit project.json '{"op":"set_track","track":"music","fields":{"duck":{"under":["voice"]}}}'
+```
+
+For a dip at one moment that has nothing to do with speech, animate
+`gain_db` instead:
 
 ```json
 "gain_db": [{"t": 0, "v": -8}, {"t": 4.5, "v": -8}, {"t": 5, "v": -20}, {"t": 30, "v": -20}, {"t": 31, "v": -8}]
 ```
 
-`dukcut check` reports `clipping` when the mix is too loud.
+## Finishing the sound
+
+Set a loudness target, which also turns the limiter on:
+
+```sh
+dukcut edit project.json '{"op":"set_output","fields":{"loudness":-14}}'
+dukcut check project.json --no-pictures    # audio  -14.0 LUFS, peak -1.0 dBFS
+```
+
+The whole mix gets one gain to reach `-14` LUFS and peaks are held at
+`-1` dBFS, so there is no need to lower clips by hand when `check` reports
+`clipping`. Without a target, `{"limiter": {}}` alone only stops clipping.
 
 ## Vertical video from horizontal footage
 

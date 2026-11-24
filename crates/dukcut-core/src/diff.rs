@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use serde_json::Value;
 
-use crate::project::{Clip, Project};
-use crate::timeline::{Source, Timeline};
+use crate::project::{Clip, Project, Track};
+use crate::timeline::{Playing, Source, Timeline};
 
 /// One line per change, most structural first. Empty when nothing changed.
 pub fn diff(old: &Project, new: &Project) -> Vec<String> {
@@ -54,6 +54,19 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     };
     if surviving(&old_tracks, &new_tracks) != surviving(&new_tracks, &old_tracks) {
         lines.push(format!("~ track order {}", new_tracks.join(", ")));
+    }
+    for track in &new.tracks {
+        let Some(before) = old.tracks.iter().find(|t| t.id == track.id) else {
+            continue;
+        };
+        // Clips are reported one by one below.
+        let settings = |track: &Track| Track {
+            clips: Vec::new(),
+            ..track.clone()
+        };
+        for (name, before, after) in changed_fields(&settings(before), &settings(track)) {
+            lines.push(format!("~ track {} {name} {before} -> {after}", track.id));
+        }
     }
 
     let index = |project: &'_ Project| -> BTreeMap<String, (String, Clip)> {
@@ -164,7 +177,15 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
     let mut edges: Vec<i64> = [old, new]
         .iter()
         .flat_map(|timeline| timeline.tracks.iter().flat_map(|track| &track.clips))
-        .flat_map(|clip| [clip.start_frame, clip.end_frame])
+        .flat_map(|clip| {
+            let window = clip
+                .transition
+                .as_ref()
+                .map(|t| [clip.start_frame - t.before, clip.start_frame + t.after]);
+            [clip.start_frame, clip.end_frame]
+                .into_iter()
+                .chain(window.into_iter().flatten())
+        })
         .chain([0, old.frames, new.frames])
         .collect();
     edges.sort_unstable();
@@ -173,39 +194,56 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
     // What a timeline plays at a frame: each track's clip, its settings and
     // the source time it has reached.
     let playing = |timeline: &Timeline, frame: i64| -> Vec<String> {
-        let tracks = timeline.tracks.iter().filter_map(|track| {
-            let (_, clip) = track.clip_at(frame)?;
-            let source_time = clip.source_time(frame, timeline.fps);
-            // A clip that fades or animates also depends on how far into it we are.
-            let progress = if clip.is_steady() {
-                0
-            } else {
-                frame - clip.start_frame
+        let tracks = timeline.tracks.iter().flat_map(|track| {
+            let Some(now) = track.playing(frame) else {
+                return Vec::new();
             };
-            let look = (
-                clip.crop,
-                clip.radius,
-                clip.fit,
-                &clip.scale,
-                &clip.position,
-                &clip.opacity,
-                &clip.gain_db,
-                clip.fade_in,
-                clip.fade_out,
-            );
-            // Where the clip begins in its source is covered by `source_time`.
-            let what = match &clip.source {
-                Source::Media(media) => format!(
-                    "{:?} {:?} {} {}",
-                    media.path, media.picture, media.still, media.audio
-                ),
-                Source::Text { text, font } => format!("{text:?} {font:?}"),
-                Source::Shape(shape) => format!("{shape:?}"),
+            // In a transition every frame differs from the next.
+            let blend = match now {
+                Playing::Clip(..) => String::new(),
+                Playing::Transition { entering, step, .. } => {
+                    format!("{:?} {step} of {}", entering.style, entering.frames())
+                }
             };
-            Some(format!(
-                "{:?} {what} {source_time:?} {progress} {look:?}",
-                track.kind
-            ))
+            now.clips()
+                .into_iter()
+                .map(|(_, clip)| {
+                    let source_time = clip.source_time(frame, timeline.fps);
+                    // A clip that fades or animates also depends on how far into it we are.
+                    let progress = if clip.is_steady() {
+                        0
+                    } else {
+                        frame - clip.start_frame
+                    };
+                    let look = (
+                        clip.crop,
+                        clip.radius,
+                        clip.fit,
+                        &clip.scale,
+                        &clip.position,
+                        &clip.opacity,
+                        &clip.rotation,
+                        &clip.shadow,
+                        &clip.gain_db,
+                        clip.fade_in,
+                        clip.fade_out,
+                        (clip.speed, clip.pitch),
+                    );
+                    // Where the clip begins in its source is covered by `source_time`.
+                    let what = match &clip.source {
+                        Source::Media(media) => format!(
+                            "{:?} {:?} {} {}",
+                            media.path, media.picture, media.still, media.audio
+                        ),
+                        Source::Text { text, font } => format!("{text:?} {font:?}"),
+                        Source::Shape(shape) => format!("{shape:?}"),
+                    };
+                    format!(
+                        "{:?} {what} {source_time:?} {progress} {look:?} {blend}",
+                        track.kind
+                    )
+                })
+                .collect()
         });
         tracks.collect()
     };
@@ -248,6 +286,62 @@ mod tests {
         diff(&project(), &edited)
     }
 
+    fn resolve(project: &Project) -> Timeline {
+        crate::resolve(project, std::path::Path::new("/p"), &mut |_| {
+            Ok(crate::MediaInfo {
+                duration: crate::Time::from_secs_f64(60.0),
+                still: false,
+                video: Some(crate::VideoStreamInfo {
+                    codec: "h264".into(),
+                    width: 1920,
+                    height: 1080,
+                    fps: crate::FrameRate::new(30, 1),
+                    pixel_format: "yuv420p".into(),
+                    color: Default::default(),
+                }),
+                audio: None,
+            })
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_transition_changes_the_frames_around_its_cut() {
+        let mut edited = project();
+        let add = r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "dissolve", "duration": 1}}}"#;
+        apply(&mut edited, &serde_json::from_str(add).unwrap()).unwrap();
+        assert_eq!(
+            diff(&project(), &edited),
+            [r#"~ b transition default -> {"duration":1.0,"kind":"dissolve"}"#]
+        );
+        // 15 frames each side of the cut at frame 120.
+        assert_eq!(
+            changed_frames(&resolve(&project()), &resolve(&edited)),
+            [105..135]
+        );
+        let mut wiped = edited.clone();
+        let wipe = r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "wipe", "duration": 1}}}"#;
+        apply(&mut wiped, &serde_json::from_str(wipe).unwrap()).unwrap();
+        assert_eq!(
+            changed_frames(&resolve(&edited), &resolve(&wiped)),
+            [105..135]
+        );
+        // Removing the clip before it drops the transition, and says so.
+        let mut removed = edited.clone();
+        apply(
+            &mut removed,
+            &serde_json::from_str(r#"{"op": "remove_clip", "clip": "a"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            diff(&edited, &removed),
+            [
+                "- a (v1 0.000-4.000)",
+                r#"~ b transition {"duration":1.0,"kind":"dissolve"} -> default"#
+            ]
+        );
+    }
+
     #[test]
     fn describes_edits_in_timeline_terms() {
         assert_eq!(diff(&project(), &project()), Vec::<String>::new());
@@ -276,6 +370,16 @@ mod tests {
                 "+ track v2 (video)",
                 "+ top (v2 1.000-3.000, y from 0.000)",
                 "~ d track v1 -> v2"
+            ]
+        );
+        assert_eq!(
+            after(
+                r#"[{"op": "set_track", "track": "v1", "fields": {"duck": {"under": ["x"]}}},
+                    {"op": "set_output", "fields": {"loudness": -14}}]"#
+            ),
+            [
+                "~ output loudness default -> -14.0",
+                r#"~ track v1 duck default -> {"under":["x"]}"#
             ]
         );
     }

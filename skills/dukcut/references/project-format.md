@@ -13,12 +13,47 @@ relative to the project file, and unknown fields are rejected.
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
 | `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
+| `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
+| `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}` |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips` |
 
 A `video` track's clips show their picture and play their own sound. An
 `audio` track's clips only contribute sound; put music and voice-over there.
 Clips on one track cannot overlap; use another track to layer.
+
+## Mixing
+
+The sound of all tracks is added together. Three settings shape the result,
+in this order:
+
+1. `duck` on a track lowers it while other tracks play:
+
+   ```json
+   {"id": "music", "kind": "audio", "duck": {"under": ["voice"], "amount_db": -12}, "clips": [...]}
+   ```
+
+   | Field | Meaning |
+   |---|---|
+   | `duck.under` | Ids of the tracks whose sound lowers this one. Required |
+   | `duck.amount_db` | How much lower, default `-12`. Negative |
+   | `duck.threshold_db` | Level (RMS, dBFS) above which those tracks count as playing, default `-40` |
+   | `duck.attack` | Seconds to go down, default `0.1`. It starts early, so it is fully down when they begin |
+   | `duck.hold` | Seconds it stays down after they stop, default `0.25`, so pauses between words do not let it up |
+   | `duck.release` | Seconds to come back up after the hold, default `0.5` |
+
+   It follows the actual sound of those tracks, not where their clips sit:
+   silence inside a voice clip lets the music back up.
+
+2. `output.loudness` measures the whole mix (ITU-R BS.1770 / EBU R128) and
+   applies one gain so it reaches the target. Quiet and loud parts keep their
+   difference.
+
+3. `output.limiter` lowers peaks that would pass its ceiling, a few
+   milliseconds ahead of them. `loudness` always comes with it, using the
+   defaults when `limiter` is not set.
+
+`dukcut check` reports the loudness and peak of the mix as it will be rendered.
 
 ## Clip
 
@@ -28,19 +63,36 @@ Clips on one track cannot overlap; use another track to layer.
 | `asset` / `text` / `shape` | What it shows. Exactly one of the three |
 | `start` | Where the clip begins on the timeline |
 | `in` | Offset into the asset where playback begins, default `0`. Assets only |
-| `duration` | How long the clip plays |
+| `duration` | How long the clip plays, on the timeline |
+| `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently. Default `1`. Assets only |
+| `pitch` | How the sound follows `speed`: `keep` (default) keeps its pitch, `shift` lets it rise and fall like a tape |
 | `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets only |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
 | `radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`. Assets only; a large value makes a square picture a circle |
 | `scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `position` | Center offset from the canvas center. Can be animated |
 | `opacity` | `0` to `1`, default `1`. Can be animated |
+| `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
+| `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
+| `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
 
-Clip edges snap to the nearest output frame. `in + duration` cannot run past
-the end of the asset.
+Clip edges snap to the nearest output frame. `in + duration × speed` cannot
+run past the end of the asset.
+
+### Speed
+
+`duration` is always the length on the timeline: at `"speed": 2` a 3 s clip
+plays 6 s of the asset. Output frame `n` of the clip shows the source frame
+at `in + n / fps × speed`; slow motion repeats frames, nothing is
+interpolated. `"speed": 0` holds the frame at `in` (a freeze frame) and is
+silent. Sound with `pitch` `keep` is time-stretched: fine between `0.5` and
+`2`, choppy beyond (`check` reports `stretched_audio`); use `shift` or `mute`
+there. Speed is constant over a clip: split it to change speed partway.
+`trim`, `split` and `cut` work in timeline seconds and move `in` by the
+source those seconds play.
 
 ### Position
 
@@ -96,15 +148,66 @@ closer than 2.5% to an edge.
 | `shape.size` | Width and height as fractions of the canvas width and height. Required |
 | `shape.color` | `"#rrggbb"`, default white |
 | `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+| `shape.outline` | Width of a border, as a fraction of the canvas height |
+| `shape.outline_color` | Color of the border, default black |
 
 A shape is one solid color, centered on `position`. `[1, 1]` covers the
 canvas. For a circle, the two sizes must account for the canvas shape: on a
-16:9 canvas `[0.1, 0.1778]` is round.
+16:9 canvas `[0.1, 0.1778]` is round. The border is drawn inside the edge,
+so `size` stays the outer size; it follows `radius` and ellipses.
+
+## Shadows
+
+```json
+"shadow": {"color": "#000000", "opacity": 0.5, "offset": [0, 0.01], "blur": 0.01}
+```
+
+| Field | Meaning |
+|---|---|
+| `shadow.color` | `"#rrggbb"`, default black |
+| `shadow.opacity` | `0` to `1`, default `0.5` |
+| `shadow.offset` | `[right, down]` as fractions of the canvas height, default `[0, 0.01]`. From `-1` to `1` |
+| `shadow.blur` | Softness, as a fraction of the canvas height, like a CSS shadow's blur radius. Default `0.01`; `0` is sharp. At most `0.5` |
+
+Any clip can have one; `"shadow": {}` takes the defaults. It has the shape
+of what the clip draws: letters with their contour or box, a shape, a
+picture with its rounded corners and transparency. Offset and blur grow
+with `scale`, the shadow fades with the clip, and it turns with the clip
+while still falling in the same direction.
+
+## Transitions
+
+```json
+{"id": "c2", "asset": "interview", "start": 4, "in": 15, "duration": 3,
+ "transition": {"kind": "dissolve", "duration": 0.5}}
+```
+
+On the clip that comes in; the clip before it on the same track must end
+exactly where it starts. Kinds: `dissolve`; `dip` through `color` (default
+`"#000000"`); `wipe`, `slide` (the new picture over the old) and `push` (both
+move), each with `direction` `left` (default, comes in from the right),
+`right`, `up` or `down`.
+
+- Centred on the cut: the first clip plays on past its end for half the
+  duration, the second starts that much early. The timeline keeps its
+  length, but both need that much spare source; `describe --clip` shows it,
+  and `validate` names what is missing (`transition_handles`) with the
+  `trim` (`ripple: true`) that makes room. Text, shapes, images and freeze
+  frames never run out.
+- No `fade_in` on a clip with a transition, no `fade_out` on the clip before
+  it (`transition_and_fade`).
+- Each clip looks as it would alone (opacity, crop, rotation, shadow); before
+  its start its animation time is negative and the first key's value holds.
+- The sound crosses over too: linear within one file, equal power between
+  files, through silence for `dip`.
+- `remove_clip`, `move_clip`, `trim` without `ripple` and `cut` drop a
+  transition when they leave a gap before its clip; `split` leaves a plain
+  cut between the halves.
 
 ## Animation
 
-`scale`, `position`, `opacity` and `gain_db` take either one value or a list
-of keyframes:
+`scale`, `position`, `opacity`, `rotation` and `gain_db` take either one
+value or a list of keyframes:
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],

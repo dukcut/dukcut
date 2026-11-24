@@ -5,16 +5,21 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use dukcut_core::Timeline;
-use dukcut_media::{CopySource, EncodeOptions, Writer};
+use dukcut_core::{FrameRate, Timeline};
+use dukcut_media::{
+    AudioWriter, CopySource, EncodeOptions, GifWriter, OutputFormat, VideoCodec, Writer,
+};
 use dukcut_render::cpu::Yuv420Mut;
 
 use crate::compose::{Compositor, Mixer};
+use crate::mix::{self, Master};
 use crate::pieces::{self, Cache, Piece};
 use crate::plan::{self, CopyPlan};
 
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
+    /// The codec and its settings; the output's extension decides what
+    /// `encode.codec` leaves open (see [`dukcut_media::output_format`]).
     pub encode: EncodeOptions,
     /// Output frames to render; the whole timeline when `None`.
     pub frames: Option<Range<i64>>,
@@ -66,19 +71,41 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         "range must lie within the timeline's {} frames",
         timeline.frames
     );
-    // Assembling a file from pieces relies on how MP4 stores H.264.
+    // Settle what to write, and that this build can, before any work.
+    let codec = match dukcut_media::output_format(output, &options.encode)? {
+        OutputFormat::Audio(_) => None,
+        OutputFormat::Video { codec, .. } => Some(codec),
+    };
+    let encode = EncodeOptions {
+        codec,
+        ..options.encode.clone()
+    };
+    let done = || RenderStats {
+        frames: frames.end - frames.start,
+        copied: 0,
+        cached: 0,
+        elapsed: started.elapsed(),
+    };
+    // Assembling a file from pieces relies on how MP4 stores H.264; other
+    // codecs are encoded in one go (see the README).
     let mp4 = output
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| ["mp4", "mov", "m4v"].contains(&e.to_lowercase().as_str()));
-    if !mp4 {
-        encode_directly(timeline, &frames, output, &options.encode)?;
-        return Ok(RenderStats {
-            frames: frames.end - frames.start,
-            copied: 0,
-            cached: 0,
-            elapsed: started.elapsed(),
-        });
+    match codec {
+        None => {
+            encode_audio(timeline, &frames, output, &encode)?;
+            return Ok(done());
+        }
+        Some(VideoCodec::Gif) => {
+            encode_gif(timeline, &frames, output, &encode)?;
+            return Ok(done());
+        }
+        Some(VideoCodec::H264) if mp4 => {}
+        Some(_) => {
+            encode_directly(timeline, &frames, output, &encode)?;
+            return Ok(done());
+        }
     }
 
     let plan = if options.reencode_all {
@@ -88,13 +115,11 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     };
     let parameter_set_id = Writer::parameter_set_id(&plan.sets)?;
     let encode = EncodeOptions {
-        threads: options.encode.threads.or(Some(PIECE_THREADS)),
-        ..options.encode.clone()
+        threads: encode.threads.or(Some(PIECE_THREADS)),
+        ..encode
     };
-    let settings = format!(
-        "{} {} {:?} {:?} {parameter_set_id:?}",
-        encode.preset, encode.crf, encode.keyframe_interval, encode.threads
-    );
+    // Every encoder setting, the codec first among them, shapes the pieces.
+    let settings = format!("{encode:?} {parameter_set_id:?}");
     let pieces = pieces::split(timeline, &frames, &plan.segments, &settings)?;
     let cache = match &options.cache {
         Some(directory) => Cache::persistent(directory)?,
@@ -168,7 +193,12 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         Ok(())
     };
     let work = &work;
-    let outcomes: Vec<Result<()>> = std::thread::scope(|scope| {
+    let has_audio = Mixer::has_audio(timeline);
+    let (outcomes, measured) = std::thread::scope(|scope| {
+        // A loudness target needs the whole mix measured before any of it is
+        // written; that happens while the pictures are encoded.
+        let measuring = (has_audio && timeline.loudness.is_some())
+            .then(|| scope.spawn(|| mix::measure(timeline)));
         // The compositor spreads each frame over a thread pool of its own.
         // With a worker per core already, that only adds contention, so
         // each worker composites on a single thread.
@@ -180,16 +210,18 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             .into_iter()
             .map(|run| scope.spawn(move || alone(run)))
             .collect();
-        handles
+        let outcomes: Vec<Result<()>> = handles
             .into_iter()
             .map(|handle| handle.join().expect("a render worker panicked"))
-            .collect()
+            .collect();
+        let measured = measuring.map(|handle| handle.join().expect("measuring loudness panicked"));
+        (outcomes, measured)
     });
     outcomes.into_iter().collect::<Result<()>>()?;
+    let measured = measured.transpose()?.flatten();
 
     // Assemble: every picture is now a packet somewhere, in a source file or
     // a cached piece. Audio is mixed and encoded along the way.
-    let has_audio = Mixer::has_audio(timeline);
     let audio_rate = has_audio.then_some(timeline.sample_rate);
     let (width, height, fps) = (timeline.width, timeline.height, timeline.fps);
     let mut writer = Writer::create_for_copy(
@@ -202,7 +234,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         &plan.sets,
         plan.reorder_delay,
     )?;
-    let mut mixer = Mixer::new(timeline);
+    let mut mixer = Master::measured(timeline, measured);
     let mut frame = frames.start;
     let mut copied = 0;
     for piece in &pieces {
@@ -279,7 +311,7 @@ fn encode_directly(
         encode,
     )?;
     let mut compositor = Compositor::new(timeline);
-    let mut mixer = Mixer::new(timeline);
+    let mut mixer = Master::new(timeline)?;
     for frame in frames.clone() {
         writer.write_video(|planes, strides| {
             let mut canvas = Yuv420Mut {
@@ -293,6 +325,95 @@ fn encode_directly(
         if has_audio {
             writer.write_audio(mixer.mix(frame)?)?;
         }
+    }
+    writer.finish()
+}
+
+/// Writes only the mix: exactly the sound a video render of `frames` holds.
+fn encode_audio(
+    timeline: &Timeline,
+    frames: &Range<i64>,
+    output: &Path,
+    encode: &EncodeOptions,
+) -> Result<()> {
+    anyhow::ensure!(
+        Mixer::has_audio(timeline),
+        "the project has no sound to write"
+    );
+    let mut mixer = Master::new(timeline)?;
+    let mut writer = AudioWriter::create(output, timeline.sample_rate, encode)?;
+    for frame in frames.clone() {
+        writer.write(mixer.mix(frame)?)?;
+    }
+    writer.finish()
+}
+
+/// GIF pictures per second when `--fps` is not given, at most.
+const GIF_FPS: u32 = 15;
+/// GIF width when `--width` is not given, at most.
+const GIF_WIDTH: u32 = 480;
+
+/// Writes an animated GIF, usually smaller and at a lower rate than the
+/// project: each GIF picture shows the timeline frame on screen at its time.
+fn encode_gif(
+    timeline: &Timeline,
+    frames: &Range<i64>,
+    output: &Path,
+    encode: &EncodeOptions,
+) -> Result<()> {
+    let project = timeline.fps;
+    let fps = encode
+        .fps
+        .unwrap_or(match project.as_f64() > GIF_FPS as f64 {
+            true => FrameRate::new(GIF_FPS, 1),
+            false => project,
+        });
+    anyhow::ensure!(
+        fps.num as u64 * project.den as u64 <= project.num as u64 * fps.den as u64,
+        "--fps {fps} is more than the project's {project}"
+    );
+    anyhow::ensure!(
+        fps.as_f64() <= 50.0,
+        "GIF cannot play faster than 50 frames per second"
+    );
+    let width = encode.width.unwrap_or(timeline.width.min(GIF_WIDTH));
+    anyhow::ensure!(
+        (1..=timeline.width).contains(&width),
+        "--width must be from 1 to the project's width, {}",
+        timeline.width
+    );
+    let height = ((width as u64 * timeline.height as u64 + timeline.width as u64 / 2)
+        / timeline.width as u64)
+        .max(1) as u32;
+
+    // GIF picture k is at k / fps seconds into the range.
+    let (tn, td) = (project.num as i128, project.den as i128);
+    let (gn, gd) = (fps.num as i128, fps.den as i128);
+    let length = (frames.end - frames.start) as i128;
+    let count = ((length * td * gn + tn * gd - 1) / (tn * gd)) as i64;
+    let shown = |k: i64| frames.start + (k as i128 * gd * tn / (gn * td)) as i64;
+
+    let source = (timeline.width, timeline.height);
+    let mut writer = GifWriter::create(output, source, (width, height), fps)?;
+    let mut compositor = Compositor::new(timeline);
+    let mut draw = |frame: i64, planes: [&mut [u8]; 3], strides: [usize; 3]| {
+        let mut canvas = Yuv420Mut {
+            width: source.0,
+            height: source.1,
+            planes,
+            strides: strides.map(|s| s as u32),
+        };
+        compositor.draw(frame, &mut canvas)
+    };
+    // One palette for the whole animation, from pictures spread over it.
+    let samples = count.min(32);
+    for n in 0..samples {
+        let frame = shown(n * count / samples);
+        writer.sample(|planes, strides| draw(frame, planes, strides))?;
+    }
+    for k in 0..count {
+        let frame = shown(k);
+        writer.write_video(|planes, strides| draw(frame, planes, strides))?;
     }
     writer.finish()
 }

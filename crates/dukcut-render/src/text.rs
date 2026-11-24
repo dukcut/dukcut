@@ -62,6 +62,53 @@ impl Sprite {
         }
     }
 
+    /// A sprite with a Y'CbCr color and an opacity per pixel. Chroma is
+    /// averaged over each 2×2 block, weighted by opacity so transparent
+    /// pixels do not tint the edges; `fallback` fills fully clear blocks.
+    pub(crate) fn from_colors(
+        width: u32,
+        height: u32,
+        color: &[[f32; 3]],
+        alpha: Vec<u8>,
+        fallback: [f32; 3],
+    ) -> Sprite {
+        let (w, h) = (width as usize, height as usize);
+        debug_assert_eq!((color.len(), alpha.len()), (w * h, w * h));
+        let luma = color.iter().map(|yuv| yuv[0].round() as u8).collect();
+        let chroma = |channel: usize| -> Vec<u8> {
+            let mut plane = Vec::with_capacity(w * h / 4);
+            for row in (0..h).step_by(2) {
+                for column in (0..w).step_by(2) {
+                    let block = [
+                        row * w + column,
+                        row * w + column + 1,
+                        (row + 1) * w + column,
+                        (row + 1) * w + column + 1,
+                    ];
+                    let weight: f32 = block.iter().map(|&at| alpha[at] as f32).sum();
+                    let value = match weight > 0.0 {
+                        true => {
+                            block
+                                .iter()
+                                .map(|&at| color[at][channel] * alpha[at] as f32)
+                                .sum::<f32>()
+                                / weight
+                        }
+                        false => fallback[channel],
+                    };
+                    plane.push(value.round() as u8);
+                }
+            }
+            plane
+        };
+        Sprite {
+            width,
+            height,
+            planes: [luma, chroma(1), chroma(2)],
+            alpha,
+        }
+    }
+
     pub fn layer(&self) -> Yuv420<'_> {
         let [y, u, v] = &self.planes;
         Yuv420 {
@@ -268,40 +315,7 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
             false => ink,
         };
     }
-    let luma = color.iter().map(|yuv| yuv[0].round() as u8).collect();
-    let chroma = |channel: usize| -> Vec<u8> {
-        let mut plane = Vec::with_capacity(w * h / 4);
-        for row in (0..h).step_by(2) {
-            for column in (0..w).step_by(2) {
-                let block = [
-                    row * w + column,
-                    row * w + column + 1,
-                    (row + 1) * w + column,
-                    (row + 1) * w + column + 1,
-                ];
-                // Weight by opacity so transparent pixels do not tint the edges.
-                let weight: f32 = block.iter().map(|&at| alpha[at] as f32).sum();
-                let value = match weight > 0.0 {
-                    true => {
-                        block
-                            .iter()
-                            .map(|&at| color[at][channel] * alpha[at] as f32)
-                            .sum::<f32>()
-                            / weight
-                    }
-                    false => ink[channel],
-                };
-                plane.push(value.round() as u8);
-            }
-        }
-        plane
-    };
-    Ok(Sprite {
-        width,
-        height,
-        planes: [luma, chroma(1), chroma(2)],
-        alpha,
-    })
+    Ok(Sprite::from_colors(width, height, &color, alpha, ink))
 }
 
 /// Grows the inked area by `radius` pixels in every direction: each pixel

@@ -1,8 +1,9 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds dukcut for Linux, checks it on several
-# distributions and publishes a GitHub release with the archive. Running the
-# workflow by hand does everything but publish.
+# Pushing a tag like v0.1.0 builds dukcut for Linux (x86_64, arm64) and macOS
+# (arm64, x86_64), checks each build on several systems and publishes a GitHub
+# release with the archives. Nothing is published unless every build and every
+# check passed. Running the workflow by hand does everything but publish.
 on:
   push:
     tags: ["v*"]
@@ -13,19 +14,33 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  ARCHIVE: dukcut-x86_64-unknown-linux-gnu
 
 jobs:
-  build:
-    name: Build Linux x86_64
-    runs-on: ubuntu-24.04
+  linux:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
     # glibc 2.28: the binary runs on Debian 10, Ubuntu 20.04, RHEL 8 and newer.
-    container: quay.io/pypa/manylinux_2_28_x86_64
+    container: quay.io/pypa/${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            image: manylinux_2_28_x86_64
+            packages: nasm clang zlib-devel
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            image: manylinux_2_28_aarch64
+            # nasm is only for x86 assembly.
+            packages: clang zlib-devel
+    env:
+      ARCHIVE: dukcut-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Install build tools
-        run: dnf install -y nasm clang zlib-devel
+        run: dnf install -y ${{ matrix.packages }}
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -34,7 +49,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /opt/ffmpeg
-          key: ffmpeg-manylinux_2_28-x86_64-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+          key: ffmpeg-${{ matrix.image }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
       - name: Build FFmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         run: scripts/build-ffmpeg.sh /opt/ffmpeg
@@ -42,28 +57,22 @@ jobs:
       - name: Build dukcut
         env:
           PKG_CONFIG_PATH: /opt/ffmpeg/lib/pkgconfig
-        run: cargo build --release --locked -p dukcut-cli --features static-ffmpeg
+        run: cargo build --profile dist --locked -p dukcut-cli --features static-ffmpeg
 
       - name: Check the tag matches the version
         if: github.ref_type == 'tag'
         run: |
-          version=$(target/release/dukcut --version | cut -d' ' -f2)
+          version=$(target/dist/dukcut --version | cut -d' ' -f2)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
             exit 1
           fi
 
       - name: Smoke test
-        run: scripts/smoke-test.sh target/release/dukcut
+        run: scripts/smoke-test.sh target/dist/dukcut
 
       - name: Package
-        run: |
-          mkdir -p "dist/$ARCHIVE"
-          cp target/release/dukcut README.md "dist/$ARCHIVE/"
-          cp -R /opt/ffmpeg/share/licenses "dist/$ARCHIVE/licenses"
-          tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
-          cd dist && sha256sum "$ARCHIVE.tar.gz" > "$ARCHIVE.tar.gz.sha256"
-          ls -l
+        run: scripts/package.sh target/dist/dukcut /opt/ffmpeg "$ARCHIVE"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARCHIVE }}
@@ -72,15 +81,24 @@ jobs:
             dist/${{ env.ARCHIVE }}.tar.gz.sha256
           if-no-files-found: error
 
-  verify:
-    name: Run on ${{ matrix.image }}
-    needs: build
-    runs-on: ubuntu-24.04
+  linux-verify:
+    name: Run ${{ matrix.target }} on ${{ matrix.image }}
+    needs: linux
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        image: ["debian:10", "almalinux:8", "ubuntu:24.04", "fedora:latest"]
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "debian:10" }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "almalinux:8" }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "ubuntu:24.04" }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "fedora:latest" }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, image: "debian:10" }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, image: "almalinux:8" }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, image: "fedora:latest" }
     container: ${{ matrix.image }}
+    env:
+      ARCHIVE: dukcut-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -95,9 +113,172 @@ jobs:
           cd ..
           sh scripts/smoke-test.sh "dist/$ARCHIVE/dukcut"
 
+  macos:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            arch: arm64
+            brew: pkgconf
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            arch: x86_64
+            brew: pkgconf nasm
+    env:
+      ARCHIVE: dukcut-${{ matrix.target }}
+      # The oldest macOS the binary runs on. FFmpeg, x264 and rustc all
+      # compile for it when this is set.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: |
+          brew install ${{ matrix.brew }}
+          echo "FFMPEG_PREFIX=$HOME/ffmpeg" >>"$GITHUB_ENV"
+          xcodebuild -version
+          echo "SDK $(xcrun --show-sdk-version) at $(xcrun --show-sdk-path)"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # For a static build, ffmpeg-sys-next's build script links a fixed list
+      # of frameworks, some of which nothing uses and QTKit, which recent
+      # macOS no longer has. -dead_strip_dylibs drops every framework the
+      # binary takes no symbol from; a framework missing from the SDK gets an
+      # empty stand-in so the link can find it, and is then dropped the same way.
+      - name: Set up linking
+        run: |
+          sdk=$(xcrun --show-sdk-path)
+          stubs=$RUNNER_TEMP/framework-stubs
+          mkdir -p "$stubs"
+          : >"$RUNNER_TEMP/stubbed-frameworks"
+          for f in AudioToolbox AVFoundation CoreFoundation CoreGraphics CoreMedia \
+            CoreServices CoreVideo Foundation QuartzCore Security VideoToolbox \
+            AppKit OpenCL OpenGL QTKit VideoDecodeAcceleration; do
+            if [ ! -d "$sdk/System/Library/Frameworks/$f.framework" ]; then
+              echo "$f.framework is not in the SDK; linking an empty stand-in"
+              mkdir -p "$stubs/$f.framework"
+              clang -dynamiclib -x c /dev/null -o "$stubs/$f.framework/$f" \
+                -install_name "/System/Library/Frameworks/$f.framework/Versions/A/$f"
+              echo "$f" >>"$RUNNER_TEMP/stubbed-frameworks"
+            fi
+          done
+          echo "RUSTFLAGS=-C link-arg=-F$stubs -C link-arg=-Wl,-dead_strip_dylibs" >>"$GITHUB_ENV"
+
+      - name: Cache FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: ~/ffmpeg
+          key: ffmpeg-${{ matrix.target }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Build FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg.sh "$FFMPEG_PREFIX"
+      - name: Check FFmpeg's deployment target
+        run: |
+          found=$(otool -l "$FFMPEG_PREFIX"/lib/*.a | awk '$1 == "minos" { print $2 }' | sort -u)
+          echo "minimum macOS of the objects: $found"
+          if [ "$found" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+            echo "::error::FFmpeg or x264 objects were not all built for macOS $MACOSX_DEPLOYMENT_TARGET"
+            exit 1
+          fi
+
+      - name: Build dukcut
+        run: |
+          PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig" \
+            cargo build --profile dist --locked -p dukcut-cli --features static-ffmpeg
+
+      - name: Check what the binary needs
+        run: |
+          bin=target/dist/dukcut
+          file "$bin"
+          archs=$(lipo -archs "$bin")
+          [ "$archs" = "${{ matrix.arch }}" ] || { echo "::error::built for $archs"; exit 1; }
+          minos=$(otool -l "$bin" | awk '$1 == "minos" { print $2; exit }')
+          echo "minimum macOS: $minos"
+          [ "$minos" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "::error::minimum macOS is $minos"; exit 1; }
+          otool -L "$bin"
+          libs=$(otool -L "$bin" | tail -n +2 | awk '{ print $1 }')
+          if printf '%s\n' "$libs" | grep -Ev '^(/usr/lib/|/System/Library/Frameworks/)'; then
+            echo "::error::the binary links libraries that are not part of macOS"
+            exit 1
+          fi
+          while read -r f; do
+            if printf '%s\n' "$libs" | grep -F "/$f.framework/"; then
+              echo "::error::the binary links $f, which is not in the SDK"
+              exit 1
+            fi
+          done <"$RUNNER_TEMP/stubbed-frameworks"
+          codesign -dv "$bin" 2>&1 || true
+
+      - name: Check the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(target/dist/dukcut --version | cut -d' ' -f2)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Smoke test
+        run: scripts/smoke-test.sh target/dist/dukcut
+      - name: Text with the system font
+        run: |
+          cd "$RUNNER_TEMP"
+          cat >text.json <<'EOF'
+          {"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+           "tracks": [{"id": "v", "kind": "video", "clips": [
+             {"id": "t", "start": 0, "duration": 1, "text": {"content": "Hello"}}]}]}
+          EOF
+          "$GITHUB_WORKSPACE/target/dist/dukcut" render text.json -o text.mp4
+          "$GITHUB_WORKSPACE/target/dist/dukcut" frame text.json --at 0.5 -o text.png
+          [ -s text.png ]
+
+      - name: Package
+        run: scripts/package.sh target/dist/dukcut "$FFMPEG_PREFIX" "$ARCHIVE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: |
+            dist/${{ env.ARCHIVE }}.tar.gz
+            dist/${{ env.ARCHIVE }}.tar.gz.sha256
+          if-no-files-found: error
+
+  macos-verify:
+    name: Run ${{ matrix.target }} on ${{ matrix.runner }}
+    needs: macos
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-26 }
+          - { target: x86_64-apple-darwin, runner: macos-26-intel }
+    env:
+      ARCHIVE: dukcut-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: dist
+      - name: Smoke test
+        run: |
+          sw_vers
+          cd dist
+          shasum -a 256 -c "$ARCHIVE.tar.gz.sha256"
+          tar -xzf "$ARCHIVE.tar.gz"
+          cd ..
+          sh scripts/smoke-test.sh "dist/$ARCHIVE/dukcut"
+
   publish:
     name: Publish release
-    needs: verify
+    needs: [linux-verify, macos-verify]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
@@ -105,8 +286,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ env.ARCHIVE }}
+          pattern: dukcut-*
           path: dist
+          merge-multiple: true
+      - name: Check every archive is there
+        run: |
+          ls -l dist
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin x86_64-apple-darwin; do
+            for file in "dukcut-$target.tar.gz" "dukcut-$target.tar.gz.sha256"; do
+              [ -s "dist/$file" ] || { echo "::error::$file is missing"; exit 1; }
+            done
+          done
+          (cd dist && sha256sum -c ./*.sha256)
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,9 +312,13 @@ jobs:
             --generate-notes --verify-tag $prerelease
 
   install:
-    name: Install the release
+    name: Install the release on ${{ matrix.runner }}
     needs: publish
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@v7
       - name: Install with install.sh
@@ -133,3 +329,4 @@ jobs:
         run: |
           ./install.sh --version "$GITHUB_REF_NAME"
           "$DUKCUT_INSTALL_DIR/dukcut" --version
+          file "$DUKCUT_INSTALL_DIR/dukcut"

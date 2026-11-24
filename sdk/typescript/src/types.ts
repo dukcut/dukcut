@@ -46,7 +46,41 @@ export interface Shape {
   color?: Color;
   /** Corner rounding of a rectangle, as a fraction of the canvas height. */
   radius?: number;
+  /** Width of a border drawn inside the edge, as a fraction of the canvas height. */
+  outline?: number;
+  /** Default black. */
+  outline_color?: Color;
 }
+
+/** A soft shadow cast by what a clip draws. Lengths are fractions of the canvas height at scale 1. */
+export interface Shadow {
+  /** Default black. */
+  color?: Color;
+  /** Default 0.5. */
+  opacity?: number;
+  /** `[right, down]`, default `[0, 0.01]`. Keeps its direction when the clip turns. */
+  offset?: [number, number];
+  /** Softness, like a CSS shadow's blur radius. Default 0.01; 0 is sharp. */
+  blur?: number;
+}
+
+/** Which way a wipe's edge or a sliding picture moves. Default `left`: the new picture comes in from the right. */
+export type Direction = "left" | "right" | "up" | "down";
+
+/**
+ * How a clip takes over from the clip that ends where it starts, on the same
+ * track. `duration` is in seconds, centred on the cut: both clips play on
+ * into their spare source for half of it. The sound crosses over too.
+ */
+export type Transition =
+  | { kind: "dissolve"; duration: number }
+  /** Through a color, default black. */
+  | { kind: "dip"; duration: number; color?: Color }
+  | { kind: "wipe"; duration: number; direction?: Direction }
+  /** The new picture slides in over the old one. */
+  | { kind: "slide"; duration: number; direction?: Direction }
+  /** The new picture pushes the old one out. */
+  | { kind: "push"; duration: number; direction?: Direction };
 
 /** What every clip can set, whatever it shows. */
 export interface Placement {
@@ -57,10 +91,15 @@ export interface Placement {
   /** Center offset from the canvas center: `[1, 1]` is the bottom-right corner. */
   position?: Animated<[number, number]>;
   opacity?: Animated<number>;
+  /** Degrees clockwise about the clip's center. */
+  rotation?: Animated<number>;
+  shadow?: Shadow;
   /** Seconds. */
   fade_in?: number;
   /** Seconds. */
   fade_out?: number;
+  /** How it comes in from the clip right before it on its track. */
+  transition?: Transition;
 }
 
 export interface Clip extends Placement {
@@ -74,6 +113,10 @@ export interface Clip extends Placement {
   in?: number;
   /** Seconds. */
   duration: number;
+  /** Source seconds played per timeline second: 2 is twice as fast, 0.5 half speed, 0 a freeze frame of `in`. Default 1; otherwise 0.1 to 10. */
+  speed?: number;
+  /** `keep` (default) stretches the sound and keeps its pitch; `shift` resamples it, so pitch follows speed. */
+  pitch?: "keep" | "shift";
   /** Part of the asset's picture to show: `[x, y, width, height]` fractions. */
   crop?: [number, number, number, number];
   fit?: "contain" | "cover" | "stretch";
@@ -85,10 +128,35 @@ export interface Clip extends Placement {
 
 export type TrackKind = "video" | "audio";
 
+/** Lowers a track while other tracks have sound, e.g. music under a voice. */
+export interface Duck {
+  /** Ids of the tracks whose sound lowers this one. */
+  under: string[];
+  /** How much lower, in dB. Negative; default -12. */
+  amount_db?: number;
+  /** RMS level in dBFS above which those tracks count as playing. Default -40. */
+  threshold_db?: number;
+  /** Seconds to go down, ending as they begin. Default 0.1. */
+  attack?: number;
+  /** Seconds it stays down after they fall quiet. Default 0.25. */
+  hold?: number;
+  /** Seconds to come back up after the hold. Default 0.5. */
+  release?: number;
+}
+
 export interface Track {
   id: string;
   kind: TrackKind;
+  duck?: Duck;
   clips: Clip[];
+}
+
+/** Keeps every sample of the mix at or below a ceiling. */
+export interface Limiter {
+  /** dBFS, 0 or below. Default -1. */
+  ceiling_db?: number;
+  /** Seconds the gain takes to recover after a peak. Default 0.1. */
+  release?: number;
 }
 
 export interface Output {
@@ -98,6 +166,10 @@ export interface Output {
   fps: number | string;
   sample_rate?: number;
   background?: Color;
+  /** Off when omitted, unless `loudness` is set. `{}` uses the defaults. */
+  limiter?: Limiter;
+  /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */
+  loudness?: number;
 }
 
 export interface Project {
@@ -120,7 +192,8 @@ export type Op =
   | { op: "trim"; clip: string; head?: number; tail?: number; ripple?: boolean }
   | { op: "split"; clip: string; at: number; new_id?: string }
   | { op: "set"; clip: string; fields: Partial<Clip> }
-  | { op: "set_output"; fields: Partial<Output> }
+  | { op: "set_track"; track: string; fields: { [K in keyof Omit<Track, "id" | "clips">]?: Track[K] | null } }
+  | { op: "set_output"; fields: { [K in keyof Output]?: Output[K] | null } }
   | { op: "cut"; start: number; end: number };
 
 /** Something wrong with a project or an edit, and often how to fix it. */

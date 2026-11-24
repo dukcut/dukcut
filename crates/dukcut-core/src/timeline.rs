@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::project::{self, Animated, Blend, Project, Shape, Text};
+use crate::project::{self, Animated, Blend, Pitch, Project, Shadow, Shape, Text, Transition};
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
 /// A problem in a project, addressed so an agent can fix it without guessing.
@@ -48,6 +48,10 @@ pub struct Timeline {
     /// Total length in output frames.
     pub frames: i64,
     pub tracks: Vec<Track>,
+    /// The limiter on the final mix; set whenever `loudness` is.
+    pub limiter: Option<project::Limiter>,
+    /// Integrated loudness to normalize the mix to, in LUFS.
+    pub loudness: Option<f64>,
 }
 
 impl Timeline {
@@ -66,16 +70,100 @@ pub struct Track {
     pub kind: TrackKind,
     /// Sorted by start, never overlapping.
     pub clips: Vec<Clip>,
+    pub duck: Option<Duck>,
+}
+
+/// A track's ducking, with the tracks that trigger it as indices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Duck {
+    /// Indices into the timeline's tracks, never this track's own.
+    pub under: Vec<usize>,
+    pub amount_db: f64,
+    pub threshold_db: f64,
+    /// Seconds.
+    pub attack: f64,
+    pub hold: f64,
+    pub release: f64,
 }
 
 impl Track {
-    /// The clip covering output frame `frame`, if any.
+    /// The clip covering output frame `frame`, if any. During a transition
+    /// this is the clip whose own frames these are; see [`Track::playing`].
     pub fn clip_at(&self, frame: i64) -> Option<(usize, &Clip)> {
         let index = self.clips.partition_point(|clip| clip.end_frame <= frame);
         self.clips
             .get(index)
             .filter(|clip| clip.start_frame <= frame)
             .map(|clip| (index, clip))
+    }
+
+    /// What the track plays at `frame`: one clip, or two in a transition.
+    pub fn playing(&self, frame: i64) -> Option<Playing<'_>> {
+        let (index, clip) = self.clip_at(frame)?;
+        let blend = |from: usize, to: usize| {
+            let (outgoing, incoming) = (&self.clips[from], &self.clips[to]);
+            let entering = incoming.transition.as_ref()?;
+            let first = incoming.start_frame - entering.before;
+            (first..incoming.start_frame + entering.after)
+                .contains(&frame)
+                .then_some(Playing::Transition {
+                    from: (from, outgoing),
+                    to: (to, incoming),
+                    entering,
+                    step: frame - first,
+                })
+        };
+        let entering = index.checked_sub(1).and_then(|from| blend(from, index));
+        let leaving = (index + 1 < self.clips.len())
+            .then(|| blend(index, index + 1))
+            .flatten();
+        Some(entering.or(leaving).unwrap_or(Playing::Clip(index, clip)))
+    }
+}
+
+/// What one track plays at one frame.
+#[derive(Clone, Copy, Debug)]
+pub enum Playing<'a> {
+    Clip(usize, &'a Clip),
+    /// Two clips, each with its index on the track.
+    Transition {
+        from: (usize, &'a Clip),
+        to: (usize, &'a Clip),
+        entering: &'a Entering,
+        /// Frames since the transition began.
+        step: i64,
+    },
+}
+
+impl<'a> Playing<'a> {
+    /// The clips heard and seen, outgoing first.
+    pub fn clips(&self) -> Vec<(usize, &'a Clip)> {
+        match *self {
+            Playing::Clip(index, clip) => vec![(index, clip)],
+            Playing::Transition { from, to, .. } => vec![from, to],
+        }
+    }
+}
+
+/// How a clip takes over from the one before it, in output frames.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entering {
+    pub style: Transition,
+    /// Frames of the transition before the cut, when the previous clip
+    /// plays on past its end, and after it, when this one has started.
+    pub before: i64,
+    pub after: i64,
+}
+
+impl Entering {
+    pub fn frames(&self) -> i64 {
+        self.before + self.after
+    }
+
+    /// How far the picture has gone from the outgoing clip to the incoming
+    /// one at `step` frames in, from 0 to 1, sampled mid-frame like fades.
+    pub fn progress(&self, step: i64) -> f64 {
+        ((step as f64 + 0.5) / self.frames() as f64).clamp(0.0, 1.0)
     }
 }
 
@@ -95,10 +183,22 @@ pub struct Clip {
     pub scale: Animated<f64>,
     pub position: Animated<[f64; 2]>,
     pub opacity: Animated<f64>,
+    /// Degrees clockwise about the picture's center.
+    pub rotation: Animated<f64>,
+    pub shadow: Option<Shadow>,
     /// Frames over which the clip fades in and out.
     pub fade_in: i64,
     pub fade_out: i64,
     pub gain_db: Animated<f64>,
+    /// Source seconds played per timeline second; 0 holds one frame.
+    pub speed: f64,
+    pub pitch: Pitch,
+    /// How it comes in from the clip that ends where it starts.
+    pub transition: Option<Entering>,
+    /// Frames it plays before `start_frame`, in its own transition, and
+    /// after `end_frame`, in the next clip's.
+    pub lead_in: i64,
+    pub lead_out: i64,
 }
 
 /// What a clip plays.
@@ -153,14 +253,57 @@ impl Clip {
         (fps.frame_time(frame) - fps.frame_time(self.start_frame)).as_secs_f64()
     }
 
-    /// The source time on screen at `frame`. A still stays on its one picture.
+    /// The source time on screen at `frame`: `in` plus the time since the
+    /// clip's start times `speed`, to the nearest flick. A still stays on
+    /// its one picture.
     pub fn source_time(&self, frame: i64, fps: FrameRate) -> Time {
         match self.media() {
             Some(media) if !media.still => {
-                media.source_in + (fps.frame_time(frame) - fps.frame_time(self.start_frame))
+                media.source_in
+                    + self.source_span(fps.frame_time(frame) - fps.frame_time(self.start_frame))
             }
             _ => Time::ZERO,
         }
+    }
+
+    /// How much source `elapsed` of the timeline plays.
+    pub fn source_span(&self, elapsed: Time) -> Time {
+        match self.speed == 1.0 {
+            true => elapsed,
+            false => Time((elapsed.0 as f64 * self.speed).round() as i64),
+        }
+    }
+
+    /// Every frame the clip is seen or heard in, transitions included.
+    pub fn shown(&self) -> std::ops::Range<i64> {
+        self.start_frame - self.lead_in..self.end_frame + self.lead_out
+    }
+
+    /// Seconds of the timeline the clip could be extended by at its start
+    /// and its end before it runs out of source; `None` when unlimited.
+    pub fn spare(&self, fps: FrameRate) -> (Option<f64>, Option<f64>) {
+        match self.media() {
+            Some(media) if !media.still && !self.is_frozen() => {
+                let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
+                let out = media.source_in + self.source_span(length);
+                (
+                    Some(media.source_in.as_secs_f64() / self.speed),
+                    Some((media.source_duration - out).as_secs_f64().max(0.0) / self.speed),
+                )
+            }
+            _ => (None, None),
+        }
+    }
+
+    /// Whether the clip plays its source at another pace than its own,
+    /// or holds a single frame of it.
+    pub fn is_sped(&self) -> bool {
+        self.speed != 1.0
+    }
+
+    /// Whether the clip holds one frame of its source.
+    pub fn is_frozen(&self) -> bool {
+        self.speed == 0.0
     }
 
     /// How far the fades let the clip through at `position` frames from its
@@ -205,6 +348,7 @@ impl Clip {
             && self.scale.fixed().is_some()
             && self.position.fixed().is_some()
             && self.opacity.fixed().is_some()
+            && self.rotation.fixed().is_some()
             && self.gain_db.fixed().is_some()
     }
 }
@@ -274,6 +418,7 @@ pub fn resolve(
             );
         }
 
+        let track_start = issues.len();
         let mut clips: Vec<(usize, Clip)> = Vec::new();
         for (c, clip) in track.clips.iter().enumerate() {
             let path = format!("{track_path}/clips/{c}");
@@ -347,6 +492,12 @@ pub fn resolve(
                 all(clip.gain_db.values(), |_| true),
                 "finite",
             );
+            animated(
+                "rotation",
+                clip.rotation.problem(),
+                all(clip.rotation.values(), |_| true),
+                "finite",
+            );
             let position_ok = clip
                 .position
                 .values()
@@ -376,6 +527,20 @@ pub fn resolve(
                 );
             }
 
+            if !(clip.speed == 0.0 || (0.1..=10.0).contains(&clip.speed)) {
+                issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        format!("{path}/speed"),
+                        format!(
+                            "clip {}: speed is {}, must be 0 (a freeze frame) or between 0.1 and 10",
+                            clip.id, clip.speed
+                        ),
+                    )
+                    .hint("2 plays twice as fast, 0.5 at half speed; split the clip for a change of speed"),
+                );
+            }
+
             let start_frame = Time::from_secs_f64(clip.start).round_to_frame(output.fps);
             let end_frame =
                 Time::from_secs_f64(clip.start + clip.duration).round_to_frame(output.fps);
@@ -391,9 +556,23 @@ pub fn resolve(
                 scale: clip.scale.clone(),
                 position: clip.position.clone(),
                 opacity: clip.opacity.clone(),
+                rotation: clip.rotation.clone(),
+                shadow: clip.shadow.clone(),
                 fade_in: frames_of(clip.fade_in),
                 fade_out: frames_of(clip.fade_out),
                 gain_db: clip.gain_db.clone(),
+                speed: clip.speed,
+                pitch: clip.pitch,
+                transition: clip.transition.as_ref().map(|style| {
+                    let frames = frames_of(style.duration());
+                    Entering {
+                        style: style.clone(),
+                        before: frames / 2,
+                        after: frames - frames / 2,
+                    }
+                }),
+                lead_in: 0,
+                lead_out: 0,
             };
             let too_short = |issues: &mut Vec<Issue>| {
                 issues.push(
@@ -433,10 +612,41 @@ pub fn resolve(
                     format!("clip {}: radius must be between 0 and 4", clip.id),
                 ));
             }
+            if let Some(shadow) = &clip.shadow {
+                let offset_ok = shadow
+                    .offset
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= 1.0);
+                for (name, ok, range) in [
+                    (
+                        "opacity",
+                        (0.0..=1.0).contains(&shadow.opacity),
+                        "between 0 and 1",
+                    ),
+                    ("offset", offset_ok, "two numbers between -1 and 1"),
+                    (
+                        "blur",
+                        (0.0..=0.5).contains(&shadow.blur),
+                        "between 0 and 0.5",
+                    ),
+                ] {
+                    if !ok {
+                        issues.push(
+                            Issue::new(
+                                "invalid_value",
+                                format!("{path}/shadow/{name}"),
+                                format!("clip {}: shadow {name} must be {range}", clip.id),
+                            )
+                            .hint(r##"for example {"color": "#000000", "opacity": 0.5, "offset": [0, 0.01], "blur": 0.01}"##),
+                        );
+                    }
+                }
+            }
             if clip.asset.is_none() {
                 for (name, set) in [
                     ("crop", clip.crop.is_some()),
                     ("radius", clip.radius != 0.0),
+                    ("speed", clip.speed != 1.0),
                 ] {
                     if set {
                         issues.push(
@@ -448,7 +658,12 @@ pub fn resolve(
                                     clip.id
                                 ),
                             )
-                            .hint("a shape has its own shape.radius"),
+                            .hint(match name {
+                                "speed" => {
+                                    "text and shapes have no source to play faster or slower"
+                                }
+                                _ => "a shape has its own shape.radius",
+                            }),
                         );
                     }
                 }
@@ -482,6 +697,13 @@ pub fn resolve(
                             "invalid_value",
                             format!("{path}/shape/radius"),
                             format!("clip {}: shape radius must be between 0 and 4", clip.id),
+                        ));
+                    }
+                    if !(0.0..=1.0).contains(&shape.outline) {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/shape/outline"),
+                            format!("clip {}: shape outline must be between 0 and 1", clip.id),
                         ));
                     }
                     if issues.len() == before {
@@ -664,20 +886,30 @@ pub fn resolve(
 
             // A still image lasts as long as the clip wants it to.
             let available = info.duration.as_secs_f64();
-            if !info.still && clip.source_in + clip.duration > available + one_frame {
-                let fix = if clip.source_in < available {
+            let reads_to = clip.source_in + clip.source_seconds(clip.duration);
+            if !info.still && reads_to > available + clip.source_seconds(one_frame) {
+                let fix = if clip.source_in >= available {
+                    format!("set in below {available:.3}")
+                } else if clip.speed == 1.0 {
                     format!("set duration to at most {:.3}", available - clip.source_in)
                 } else {
-                    format!("set in below {available:.3}")
+                    format!(
+                        "set duration to at most {:.3}, or speed to at most {:.3}",
+                        (available - clip.source_in) / clip.speed,
+                        (available - clip.source_in) / clip.duration
+                    )
+                };
+                let pace = match clip.speed == 1.0 {
+                    true => String::new(),
+                    false => format!(" at speed {}", clip.speed),
                 };
                 issues.push(
                     Issue::new(
                         "source_overrun",
                         format!("{path}/duration"),
                         format!(
-                            "clip {} reads asset {asset_id} up to {:.3}s but it lasts {available:.3}s",
+                            "clip {} reads asset {asset_id} up to {reads_to:.3}s{pace} but it lasts {available:.3}s",
                             clip.id,
-                            clip.source_in + clip.duration
                         ),
                     )
                     .hint(fix),
@@ -701,7 +933,8 @@ pub fn resolve(
                         .filter(|_| track.kind == TrackKind::Video)
                         .map(|v| (v.width, v.height)),
                     still: info.still,
-                    audio: info.audio.is_some() && !clip.mute,
+                    // A freeze frame is silent.
+                    audio: info.audio.is_some() && !clip.mute && clip.speed != 0.0,
                 })),
             ));
         }
@@ -726,12 +959,38 @@ pub fn resolve(
                 );
             }
         }
+        // Only once every clip of the track resolved and none overlap.
+        if issues.len() == track_start {
+            issues.extend(transition_issues(&track_path, &mut clips, output.fps));
+        }
         tracks.push(Track {
             id: track.id.clone(),
             kind: track.kind,
             clips: clips.into_iter().map(|(_, clip)| clip).collect(),
+            duck: None,
         });
     }
+    let mixing = mixing_issues(project);
+    if mixing.is_empty() {
+        for (resolved, track) in tracks.iter_mut().zip(&project.tracks) {
+            resolved.duck = track.duck.as_ref().map(|duck| Duck {
+                // A set: a track named twice must not count twice in the level.
+                under: duck
+                    .under
+                    .iter()
+                    .filter_map(|id| project.tracks.iter().position(|t| t.id == *id))
+                    .collect::<std::collections::BTreeSet<usize>>()
+                    .into_iter()
+                    .collect(),
+                amount_db: duck.amount_db,
+                threshold_db: duck.threshold_db,
+                attack: duck.attack,
+                hold: duck.hold,
+                release: duck.release,
+            });
+        }
+    }
+    issues.extend(mixing);
 
     let frames = tracks
         .iter()
@@ -756,7 +1015,309 @@ pub fn resolve(
         background: output.background.0,
         frames,
         tracks,
+        limiter: output
+            .limiter
+            .clone()
+            .or_else(|| output.loudness.map(|_| project::Limiter::default())),
+        loudness: output.loudness,
     })
+}
+
+/// Problems with the transitions of one track's clips, sorted by start;
+/// the clips' lead-ins and lead-outs are set along the way.
+fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRate) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let one_frame = fps.frame_time(1).as_secs_f64();
+    let seconds = |frames: i64| fps.frame_time(frames).as_secs_f64();
+    for n in 0..clips.len() {
+        let (c, clip) = &clips[n];
+        let Some(entering) = &clip.transition else {
+            continue;
+        };
+        let path = format!("{track_path}/clips/{c}/transition");
+        let duration = entering.style.duration();
+        let name = entering.style.name();
+        if !(duration.is_finite() && duration > 0.0 && duration <= 60.0) {
+            issues.push(Issue::new(
+                "invalid_value",
+                format!("{path}/duration"),
+                format!(
+                    "clip {}: transition duration is {duration}, must be above 0 and at most 60",
+                    clip.id
+                ),
+            ));
+            continue;
+        }
+        if entering.frames() == 0 {
+            issues.push(
+                Issue::new(
+                    "too_short",
+                    format!("{path}/duration"),
+                    format!(
+                        "clip {}: the {name} is shorter than one output frame",
+                        clip.id
+                    ),
+                )
+                .hint(format!("use a duration of at least {one_frame:.3}")),
+            );
+            continue;
+        }
+        let previous = n
+            .checked_sub(1)
+            .map(|m| &clips[m])
+            .filter(|(_, previous)| previous.end_frame == clip.start_frame);
+        let Some((p, previous)) = previous else {
+            let hint = match n.checked_sub(1).map(|m| &clips[m].1) {
+                Some(before) => format!(
+                    "start it at {:.3}, where clip {} ends, or remove the transition",
+                    seconds(before.end_frame),
+                    before.id
+                ),
+                None => "a transition needs a clip ending where this one starts; remove it, or use fade_in".into(),
+            };
+            issues.push(
+                Issue::new(
+                    "transition_without_previous",
+                    path,
+                    format!(
+                        "clip {} has a {name} but no clip on its track ends where it starts",
+                        clip.id
+                    ),
+                )
+                .hint(hint),
+            );
+            continue;
+        };
+        if clip.fade_in > 0 {
+            issues.push(
+                Issue::new(
+                    "transition_and_fade",
+                    format!("{track_path}/clips/{c}/fade_in"),
+                    format!("clip {} has both a fade_in and a {name}", clip.id),
+                )
+                .hint("the transition already brings it in: remove fade_in"),
+            );
+        }
+        if previous.fade_out > 0 {
+            issues.push(
+                Issue::new(
+                    "transition_and_fade",
+                    format!("{track_path}/clips/{p}/fade_out"),
+                    format!(
+                        "clip {} fades out into the {name} of clip {}",
+                        previous.id, clip.id
+                    ),
+                )
+                .hint("the transition already takes it out: remove its fade_out"),
+            );
+        }
+        // The transition must fit inside both clips and clear the one
+        // before, which may itself have come in with a transition.
+        let room_before = (previous.start_frame
+            + previous.transition.as_ref().map_or(0, |t| t.after))
+        .max(previous.start_frame);
+        let fits = clip.start_frame - entering.before >= room_before
+            && entering.after <= clip.end_frame - clip.start_frame;
+        if !fits {
+            let most = (2 * (clip.start_frame - room_before) + 1)
+                .min(2 * (clip.end_frame - clip.start_frame));
+            issues.push(
+                Issue::new(
+                    "transition_too_long",
+                    format!("{path}/duration"),
+                    format!(
+                        "clip {}: the {duration:.3}s {name} does not fit between clip {} and the clip's own end",
+                        clip.id, previous.id
+                    ),
+                )
+                .hint(format!("use a duration of at most {:.3}", seconds(most.max(0)))),
+            );
+            continue;
+        }
+        // Each clip plays on into its spare source: the previous one after
+        // its end, this one before its start.
+        let (have_before, _) = clip.spare(fps);
+        let (_, have_after) = previous.spare(fps);
+        let frames_of = |spare: Option<f64>| {
+            spare.map_or(i64::MAX / 4, |s| ((s + 1e-6) / one_frame).floor() as i64)
+        };
+        let (spare_in, spare_out) = (frames_of(have_before), frames_of(have_after));
+        let most = (2 * spare_in + 1).min(2 * spare_out);
+        let shorter = match most > 0 {
+            true => format!(", or make the {name} at most {:.3}s", seconds(most)),
+            false => String::new(),
+        };
+        if entering.before > spare_in {
+            let missing = seconds(entering.before) - have_before.unwrap_or(0.0);
+            issues.push(
+                Issue::new(
+                    "transition_handles",
+                    format!("{path}/duration"),
+                    format!(
+                        "the {name} into clip {} needs {:.3}s of its source before its in, which has {:.3}s",
+                        clip.id,
+                        seconds(entering.before),
+                        have_before.unwrap_or(0.0)
+                    ),
+                )
+                .hint(format!(
+                    r#"trim {missing:.3}s off its head, keeping it in place: {{"op": "trim", "clip": "{}", "head": {missing:.3}, "ripple": true}}{shorter}"#,
+                    clip.id
+                )),
+            );
+        }
+        if entering.after > spare_out {
+            let missing = seconds(entering.after) - have_after.unwrap_or(0.0);
+            issues.push(
+                Issue::new(
+                    "transition_handles",
+                    format!("{path}/duration"),
+                    format!(
+                        "the {name} out of clip {} needs {:.3}s of its source after its end, which has {:.3}s",
+                        previous.id,
+                        seconds(entering.after),
+                        have_after.unwrap_or(0.0)
+                    ),
+                )
+                .hint(format!(
+                    r#"trim {missing:.3}s off its tail: {{"op": "trim", "clip": "{}", "tail": {missing:.3}, "ripple": true}}{shorter}"#,
+                    previous.id
+                )),
+            );
+        }
+        let (before, after) = (entering.before, entering.after);
+        clips[n - 1].1.lead_out = after;
+        clips[n].1.lead_in = before;
+    }
+    issues
+}
+
+/// Problems with the limiter, loudness and ducking settings.
+fn mixing_issues(project: &Project) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let range = |path: String, value: f64, (min, max): (f64, f64), what: &str, hint: &str| {
+        (!(value.is_finite() && min <= value && value <= max)).then(|| {
+            Issue::new(
+                "invalid_value",
+                path,
+                format!("{what} is {value}, must be between {min} and {max}"),
+            )
+            .hint(hint)
+        })
+    };
+    if let Some(limiter) = &project.output.limiter {
+        issues.extend(range(
+            "/output/limiter/ceiling_db".into(),
+            limiter.ceiling_db,
+            (-24.0, 0.0),
+            "limiter ceiling_db",
+            "a ceiling is at or below full scale; -1 leaves room for encoding",
+        ));
+        issues.extend(range(
+            "/output/limiter/release".into(),
+            limiter.release,
+            (0.001, 2.0),
+            "limiter release",
+            "seconds; 0.1 is a good start",
+        ));
+    }
+    if let Some(loudness) = project.output.loudness {
+        issues.extend(range(
+            "/output/loudness".into(),
+            loudness,
+            (-70.0, -5.0),
+            "loudness",
+            "LUFS: -14 suits online video, -23 is EBU R128 broadcast",
+        ));
+    }
+    let known: Vec<&str> = project.tracks.iter().map(|t| t.id.as_str()).collect();
+    for (t, track) in project.tracks.iter().enumerate() {
+        let Some(duck) = &track.duck else { continue };
+        let path = format!("/tracks/{t}/duck");
+        if duck.under.is_empty() {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/under"),
+                    format!("track {}: duck.under names no track", track.id),
+                )
+                .hint("list the ids of the tracks it should duck under, e.g. [\"voice\"]"),
+            );
+        }
+        for (i, id) in duck.under.iter().enumerate() {
+            if *id == track.id {
+                issues.push(
+                    Issue::new(
+                        "duck_under_itself",
+                        format!("{path}/under/{i}"),
+                        format!("track {} cannot duck under itself", track.id),
+                    )
+                    .hint("name the other tracks whose sound should lower this one"),
+                );
+            } else if !known.contains(&id.as_str()) {
+                let others: Vec<&str> = known.iter().copied().filter(|k| *k != track.id).collect();
+                issues.push(
+                    Issue::new(
+                        "unknown_track",
+                        format!("{path}/under/{i}"),
+                        format!("track {}: duck.under names no track {id:?}", track.id),
+                    )
+                    .hint(format!(
+                        "tracks: {}",
+                        if others.is_empty() {
+                            "none".into()
+                        } else {
+                            others.join(", ")
+                        }
+                    )),
+                );
+            }
+        }
+        let what = |name: &str| format!("track {}: duck {name}", track.id);
+        if duck.amount_db > 0.0 {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/amount_db"),
+                    format!(
+                        "{} is {}, must be 0 or below",
+                        what("amount_db"),
+                        duck.amount_db
+                    ),
+                )
+                .hint(format!("ducking lowers the sound: use {}", -duck.amount_db)),
+            );
+        } else {
+            issues.extend(range(
+                format!("{path}/amount_db"),
+                duck.amount_db,
+                (-60.0, 0.0),
+                &what("amount_db"),
+                "-12 is a usual amount for music under a voice",
+            ));
+        }
+        issues.extend(range(
+            format!("{path}/threshold_db"),
+            duck.threshold_db,
+            (-90.0, 0.0),
+            &what("threshold_db"),
+            "dB relative to full scale; -40 catches speech and ignores room noise",
+        ));
+        for (name, value, max) in [
+            ("attack", duck.attack, 5.0),
+            ("hold", duck.hold, 10.0),
+            ("release", duck.release, 10.0),
+        ] {
+            issues.extend(range(
+                format!("{path}/{name}"),
+                value,
+                (0.0, max),
+                &what(name),
+                "seconds",
+            ));
+        }
+    }
+    issues
 }
 
 #[cfg(test)]
@@ -774,6 +1335,7 @@ mod tests {
                 height: 720,
                 fps: FrameRate::new(30, 1),
                 pixel_format: "yuv420p".into(),
+                color: Default::default(),
             }),
             audio: audio.then(|| AudioStreamInfo {
                 codec: "aac".into(),
@@ -922,6 +1484,66 @@ mod tests {
     }
 
     #[test]
+    fn rotation_shadow_and_outline_are_validated() {
+        let timeline = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "tilted", "asset": "a", "start": 0, "duration": 1, "rotation": -8,
+                     "shadow": {"color": "#102030", "blur": 0}},
+                    {"id": "spin", "shape": {"size": [0.2, 0.2], "outline": 0.01}, "start": 1, "duration": 1,
+                     "rotation": [{"t": 0, "v": 0}, {"t": 1, "v": 360}]}]}]"##,
+        )
+        .unwrap();
+        let (tilted, spin) = (&timeline.tracks[0].clips[0], &timeline.tracks[0].clips[1]);
+        assert_eq!(tilted.rotation, Animated::Fixed(-8.0));
+        let shadow = tilted.shadow.as_ref().unwrap();
+        assert_eq!(
+            (shadow.opacity, shadow.offset, shadow.blur),
+            (0.5, [0.0, 0.01], 0.0),
+            "defaults fill in what is left out"
+        );
+        assert!(tilted.is_steady() && !spin.is_steady());
+        assert_eq!(spin.rotation.at(0.5), Some(180.0));
+
+        let found = codes(check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "keys", "asset": "a", "start": 0, "duration": 1, "rotation": [{"t": 1, "v": 0}, {"t": 0, "v": 9}]},
+                    {"id": "dark", "asset": "a", "start": 1, "duration": 1, "shadow": {"opacity": 2, "offset": [0, 3], "blur": -1}},
+                    {"id": "line", "shape": {"size": [0.5, 0.5], "outline": 1.5}, "start": 2, "duration": 1}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [
+                (
+                    "invalid_animation",
+                    "/tracks/0/clips/0/rotation".to_string()
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/1/shadow/opacity".to_string()
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/1/shadow/offset".to_string()
+                ),
+                ("invalid_value", "/tracks/0/clips/1/shadow/blur".to_string()),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/2/shape/outline".to_string()
+                ),
+            ]
+        );
+        assert!(
+            serde_json::from_str::<Project>(
+                r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                    "tracks": [{"id": "v", "kind": "video", "clips": [
+                        {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "shadow": {"spread": 1}}]}]}"#
+            )
+            .is_err(),
+            "unknown shadow fields are rejected"
+        );
+    }
+
+    #[test]
     fn hints_say_how_to_fix_an_overrun() {
         let issues = check(r#"[{"id": "v1", "kind": "video", "clips": [{"id": "c1", "asset": "a", "start": 0, "in": 8, "duration": 5}]}]"#)
             .unwrap_err();
@@ -932,6 +1554,282 @@ mod tests {
         assert_eq!(
             issues[0].hint.as_deref(),
             Some("set duration to at most 2.000")
+        );
+    }
+
+    #[test]
+    fn speed_scales_the_source_a_clip_reads() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "fast", "asset": "a", "start": 0, "in": 1, "duration": 4, "speed": 2},
+                    {"id": "slow", "asset": "a", "start": 4, "in": 1, "duration": 2, "speed": 0.5, "pitch": "shift"},
+                    {"id": "odd", "asset": "a", "start": 6, "in": 0, "duration": 2, "speed": 1.5},
+                    {"id": "hold", "asset": "a", "start": 8, "in": 9.5, "duration": 30, "speed": 0}]}]"#,
+        )
+        .unwrap();
+        let fps = timeline.fps;
+        let [fast, slow, odd, hold] = &timeline.tracks[0].clips[..] else {
+            panic!()
+        };
+        // Output frame n shows source time in + n / fps × speed.
+        assert_eq!(fast.source_time(0, fps), Time::from_secs_f64(1.0));
+        assert_eq!(fast.source_time(15, fps), Time::from_secs_f64(2.0));
+        assert_eq!(slow.source_time(120 + 3, fps), Time::from_secs_f64(1.05));
+        assert_eq!(slow.pitch, Pitch::Shift);
+        assert_eq!(
+            odd.source_time(180 + 3, fps),
+            fps.frame_time(4) + Time(fps.frame_time(1).0 / 2)
+        );
+        assert_eq!(hold.source_time(500, fps), Time::from_secs_f64(9.5));
+        assert!(
+            fast.plays_audio() && !hold.plays_audio(),
+            "a freeze frame is silent"
+        );
+        assert!(hold.is_frozen() && fast.is_sped() && !fast.is_frozen());
+
+        let found = codes(check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "over", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": 2},
+                    {"id": "neg", "asset": "a", "start": 5, "duration": 1, "speed": -1},
+                    {"id": "tiny", "asset": "a", "start": 6, "duration": 1, "speed": 0.05},
+                    {"id": "words", "text": {"content": "x"}, "start": 7, "duration": 1, "speed": 2},
+                    {"id": "ok", "asset": "a", "start": 8, "in": 2, "duration": 4, "speed": 2}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [
+                ("source_overrun", "/tracks/0/clips/0/duration".to_string()),
+                ("invalid_value", "/tracks/0/clips/1/speed".to_string()),
+                ("invalid_value", "/tracks/0/clips/2/speed".to_string()),
+                ("invalid_value", "/tracks/0/clips/3/speed".to_string()),
+            ]
+        );
+        let issues = check(r#"[{"id": "v1", "kind": "video", "clips": [{"id": "c1", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": 2}]}]"#)
+            .unwrap_err();
+        assert_eq!(
+            issues[0].message,
+            "clip c1 reads asset a up to 12.000s at speed 2 but it lasts 10.000s"
+        );
+        assert_eq!(
+            issues[0].hint.as_deref(),
+            Some("set duration to at most 4.000, or speed to at most 1.600")
+        );
+    }
+
+    #[test]
+    fn a_transition_is_centred_on_the_cut_and_plays_both_clips() {
+        // 0.5 s is 15 frames: 7 before the cut, 8 after.
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 1, "duration": 2},
+                    {"id": "b", "asset": "a", "start": 2, "in": 5, "duration": 2, "transition": {"kind": "dissolve", "duration": 0.5}},
+                    {"id": "c", "text": {"content": "x"}, "start": 4, "duration": 1, "transition": {"kind": "wipe", "duration": 0.2, "direction": "up"}}]}]"#,
+        )
+        .unwrap();
+        let track = &timeline.tracks[0];
+        let [a, b, c] = &track.clips[..] else {
+            panic!()
+        };
+        let entering = b.transition.as_ref().unwrap();
+        assert_eq!((entering.before, entering.after), (7, 8));
+        assert_eq!(
+            (a.shown(), b.shown(), c.shown()),
+            (0..68, 53..123, 117..150)
+        );
+        assert!(matches!(track.playing(52), Some(Playing::Clip(0, _))));
+        let Some(Playing::Transition { from, to, step, .. }) = track.playing(53) else {
+            panic!()
+        };
+        assert_eq!((from.1.id.as_str(), to.1.id.as_str(), step), ("a", "b", 0));
+        let Some(Playing::Transition { step, .. }) = track.playing(67) else {
+            panic!()
+        };
+        assert_eq!(step, 14);
+        assert!(matches!(track.playing(68), Some(Playing::Clip(1, _))));
+        assert_eq!(
+            entering.progress(7),
+            0.5,
+            "the middle frame of an odd length"
+        );
+        // The outgoing clip plays on past its end, the incoming one starts early.
+        assert_eq!(
+            a.source_time(66, timeline.fps),
+            Time::from_secs_f64(1.0) + timeline.fps.frame_time(66)
+        );
+        assert_eq!(
+            b.source_time(53, timeline.fps),
+            Time::from_secs_f64(5.0) - timeline.fps.frame_time(7)
+        );
+    }
+
+    #[test]
+    fn transitions_are_validated_with_what_to_do_about_them() {
+        let found = codes(check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 0.1, "duration": 2},
+                    {"id": "b", "asset": "a", "start": 2, "in": 0.1, "duration": 2, "fade_in": 0.2, "transition": {"kind": "dissolve", "duration": 1}},
+                    {"id": "c", "asset": "a", "start": 4.5, "in": 3, "duration": 1, "transition": {"kind": "dip", "duration": 0.5}},
+                    {"id": "d", "asset": "a", "start": 5.5, "in": 3, "duration": 0.2, "transition": {"kind": "push", "duration": 1}},
+                    {"id": "e", "asset": "a", "start": 5.7, "in": 3, "duration": 1, "transition": {"kind": "slide", "duration": 0}}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "f", "asset": "a", "start": 0, "in": 6, "duration": 3, "fade_out": 1},
+                    {"id": "g", "shape": {"size": [1, 1]}, "start": 3, "duration": 1, "transition": {"kind": "dissolve", "duration": 0.4}}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [
+                (
+                    "transition_and_fade",
+                    "/tracks/0/clips/1/fade_in".to_string()
+                ),
+                (
+                    "transition_handles",
+                    "/tracks/0/clips/1/transition/duration".to_string()
+                ),
+                (
+                    "transition_without_previous",
+                    "/tracks/0/clips/2/transition".to_string()
+                ),
+                (
+                    "transition_too_long",
+                    "/tracks/0/clips/3/transition/duration".to_string()
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/4/transition/duration".to_string()
+                ),
+                (
+                    "transition_and_fade",
+                    "/tracks/1/clips/0/fade_out".to_string()
+                ),
+            ]
+        );
+
+        // Missing spare source is measured, with the edit that makes room.
+        let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 8, "duration": 1.8},
+                    {"id": "b", "asset": "a", "start": 1.8, "in": 0.2, "duration": 2, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            issues[0].message,
+            "the dissolve into clip b needs 0.500s of its source before its in, which has 0.200s"
+        );
+        assert_eq!(
+            issues[0].hint.as_deref(),
+            Some(
+                r#"trim 0.300s off its head, keeping it in place: {"op": "trim", "clip": "b", "head": 0.300, "ripple": true}, or make the dissolve at most 0.400s"#
+            )
+        );
+        assert_eq!(
+            issues[1].message,
+            "the dissolve out of clip a needs 0.500s of its source after its end, which has 0.200s"
+        );
+        // At speed 2 the same source lasts half as long on the timeline.
+        let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "duration": 1},
+                    {"id": "b", "asset": "a", "start": 1, "in": 0.6, "duration": 1, "speed": 2, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            issues
+                .iter()
+                .map(|i| i.message.as_str())
+                .collect::<Vec<_>>(),
+            ["the dissolve into clip b needs 0.500s of its source before its in, which has 0.300s"]
+        );
+        // A freeze frame, a still, text and shapes never run out.
+        check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 9.9, "duration": 1, "speed": 0},
+                    {"id": "b", "shape": {"size": [1, 1]}, "start": 1, "duration": 1, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
+        )
+        .unwrap();
+    }
+
+    /// Like `check`, with extra output fields.
+    fn check_output(output: &str, tracks: &str) -> Result<Timeline, Vec<Issue>> {
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 1920, "height": 1080, "fps": 30{output}}},
+                "assets": {{"music": {{"path": "music.mp3"}}}}, "tracks": {tracks}}}"#
+        );
+        let project: Project = serde_json::from_str(&json).unwrap();
+        resolve(&project, Path::new("/proj"), &mut |_| {
+            Ok(media(60.0, false, true))
+        })
+    }
+
+    #[test]
+    fn ducking_limiter_and_loudness_resolve_and_are_validated() {
+        let song = r#"[{"id": "song", "asset": "music", "start": 0, "duration": 5}]"#;
+        let timeline = check_output(
+            r#", "loudness": -14"#,
+            &format!(
+                r#"[{{"id": "voice", "kind": "audio", "clips": []}},
+                    {{"id": "m", "kind": "audio", "duck": {{"under": ["voice"], "amount_db": -9}}, "clips": {song}}}]"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(timeline.loudness, Some(-14.0));
+        assert_eq!(
+            timeline.limiter,
+            Some(project::Limiter::default()),
+            "a loudness target brings the limiter with it"
+        );
+        let duck = timeline.tracks[1].duck.as_ref().unwrap();
+        assert_eq!(
+            (
+                duck.under.as_slice(),
+                duck.amount_db,
+                duck.attack,
+                duck.hold,
+                duck.release
+            ),
+            (&[0][..], -9.0, 0.1, 0.25, 0.5)
+        );
+        assert!(timeline.tracks[0].duck.is_none());
+        assert_eq!(
+            check_output(
+                "",
+                &format!(r#"[{{"id": "m", "kind": "audio", "clips": {song}}}]"#)
+            )
+            .unwrap()
+            .limiter,
+            None
+        );
+
+        let issues = check_output(
+            r#", "loudness": 3, "limiter": {"ceiling_db": 0.5, "release": 0}"#,
+            &format!(
+                r#"[{{"id": "m", "kind": "audio", "duck": {{"under": ["m", "nope"], "amount_db": 6, "attack": -1, "threshold_db": 5}}, "clips": {song}}},
+                    {{"id": "n", "kind": "audio", "duck": {{"under": []}}, "clips": []}}]"#
+            ),
+        )
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("invalid_value", "/output/limiter/ceiling_db"),
+                ("invalid_value", "/output/limiter/release"),
+                ("invalid_value", "/output/loudness"),
+                ("duck_under_itself", "/tracks/0/duck/under/0"),
+                ("unknown_track", "/tracks/0/duck/under/1"),
+                ("invalid_value", "/tracks/0/duck/amount_db"),
+                ("invalid_value", "/tracks/0/duck/threshold_db"),
+                ("invalid_value", "/tracks/0/duck/attack"),
+                ("invalid_value", "/tracks/1/duck/under"),
+            ]
+        );
+        assert_eq!(issues[4].hint.as_deref(), Some("tracks: n"));
+        assert_eq!(
+            issues[5].hint.as_deref(),
+            Some("ducking lowers the sound: use -6")
         );
     }
 

@@ -37,11 +37,27 @@ test("the builder lays clips end to end", () => {
   const track = project({ width: 320, height: 180, fps: 30 }).track("t");
   track.text("one", { duration: 0.1, size: 0.1 }).gap(0.2).text("two", { duration: 0.5, color: "#ff0000" });
   expect(track.end).toBe(0.8);
+  // Turn and shadow belong to the clip, not to the text's style.
+  const tilted = project({ width: 320, height: 180, fps: 30 });
+  tilted.track("t").text("tilted", { duration: 1, rotation: -8, shadow: { blur: 0.02 }, size: 0.1 });
+  expect(tilted.project.tracks[0]!.clips[0]).toEqual({ id: "c1", start: 0, duration: 1, rotation: -8, shadow: { blur: 0.02 }, text: { content: "tilted", size: 0.1 } });
   build.track("back").shape({ size: [1, 1] }, { duration: 1 });
   const made = build.project.tracks.flatMap((each) => each.clips.map((clip) => clip.id));
   expect(made).toEqual(["card-ff0000", "card-00ff00", "card-0000ff", "c5", "dot"]);
   // Asking for the same track twice reaches the same one.
   expect(build.track("back").end).toBe(4);
+});
+
+test("clips laid end to end can come in with a transition", async () => {
+  const build = project({ width: 320, height: 180, fps: 30 });
+  const track = build.track("v");
+  track.shape({ size: [1, 1], color: "#ff0000" }, { duration: 1 });
+  track.shape({ size: [1, 1], color: "#0000ff" }, { duration: 1, transition: { kind: "wipe", duration: 0.4, direction: "up" } });
+  track.text("end", { duration: 1, size: 0.1, transition: { kind: "dip", duration: 0.5 } });
+  expect(build.project.tracks[0]!.clips[2]).toEqual({ id: "c3", start: 2, duration: 1, transition: { kind: "dip", duration: 0.5 }, text: { content: "end", size: 0.1 } });
+  const path = await build.save(join(dir, "transitions.json"));
+  expect(await dukcut.validate(path)).toMatchObject({ clips: 3, frames: 90 });
+  expect(await dukcut.describe(path, { at: 1 })).toContain("v  c1 -> c2  wipe");
 });
 
 test("a built project validates, renders and can be edited", async () => {
@@ -58,9 +74,21 @@ test("a built project validates, renders and can be edited", async () => {
   expect(first.frames).toBe(90);
   const probe = await dukcut.probe(join(dir, "cards.mp4"));
   expect(probe.video).toMatchObject({ codec: "h264", width: 320, height: 180 });
+  expect(probe.video?.color).toEqual({
+    matrix: "bt709",
+    range: "limited",
+    primaries: "bt709",
+    transfer: "bt709",
+    bit_depth: 8,
+    hdr: null,
+    assumed: [],
+  });
   // Rendering again takes every piece from the cache.
   const second = await dukcut.render(path, join(dir, "again.mp4"));
   expect(second.cached_frames).toBe(90);
+  await dukcut.render(path, join(dir, "cards.gif"), { width: 160, fps: 10 });
+  const gif = await dukcut.probe(join(dir, "cards.gif"));
+  expect(gif.video).toMatchObject({ codec: "gif", width: 160, height: 90 });
 
   const edit = await dukcut.edit(path, [
     { op: "remove_clip", clip: "card-00ff00", ripple: true },
@@ -73,6 +101,29 @@ test("a built project validates, renders and can be edited", async () => {
   expect(await dukcut.check(path)).toEqual([]);
   // Rendering takes a few seconds, more on a busy machine.
 }, 60_000);
+
+test("tracks duck and the output sets a loudness target", async () => {
+  const build = cards();
+  build.project.output.loudness = -14;
+  build.track("music", "audio", { duck: { under: ["back"], amount_db: -9 } });
+  const path = await build.save(join(dir, "mix.json"));
+  await dukcut.validate(path);
+  const text = await dukcut.describe(path);
+  expect(text).toContain("mix loudness -14 LUFS, limiter -1dB");
+  expect(text).toContain("music audio duck under back -9dB");
+  const edit = await dukcut.edit(path, [
+    { op: "set_track", track: "music", fields: { duck: null } },
+    { op: "set_output", fields: { loudness: null, limiter: { ceiling_db: -2 } } },
+  ]);
+  expect(edit.changes).toEqual([
+    '~ output limiter default -> {"ceiling_db":-2.0}',
+    "~ output loudness -14.0 -> default",
+    '~ track music duck {"amount_db":-9.0,"under":["back"]} -> default',
+  ]);
+  const error = await dukcut.edit(path, { op: "set_track", track: "music", fields: { duck: { under: ["music"] } } }).catch((e) => e);
+  expect(error).toBeInstanceOf(DukcutError);
+  expect(error.issues[0]).toMatchObject({ code: "duck_under_itself", path: "/tracks/2/duck/under/0" });
+});
 
 test("problems come back as issues", async () => {
   const build = cards();

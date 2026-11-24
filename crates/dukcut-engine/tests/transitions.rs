@@ -248,8 +248,8 @@ fn a_transition_renders_the_same_across_pieces_workers_and_ranges() {
 fn frames_outside_a_transition_are_still_copied() {
     let dir = workspace("transition-copy");
     let source = EncodeOptions {
-        preset: "ultrafast".into(),
-        crf: 8,
+        preset: Some("ultrafast".into()),
+        crf: Some(8),
         keyframe_interval: Some(15),
         ..Default::default()
     };

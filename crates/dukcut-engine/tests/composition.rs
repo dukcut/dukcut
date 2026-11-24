@@ -173,6 +173,31 @@ fn a_steady_clip_is_still_copied_outside_its_fades() {
         luma(&mut reader, 2, 160, 90) < 25,
         "the fade in is still rendered"
     );
+
+    // A turn or a shadow changes every frame, so nothing is copied.
+    for look in [
+        r#""rotation": 0.5"#,
+        r#""rotation": [{"t": 0, "v": 0}, {"t": 3, "v": 0}]"#,
+        r#""shadow": {}"#,
+    ] {
+        let timeline = project(
+            &dir,
+            r#""a": {"path": "a.mp4"}"#,
+            &format!(
+                r#"{{"id": "v1", "kind": "video", "clips": [{{"id": "c", "asset": "a", "start": 0, "duration": 3, {look}}}]}}"#
+            ),
+        );
+        let stats = dukcut_engine::render(
+            &timeline,
+            &output,
+            &RenderOptions {
+                encode: options(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stats.copied, 0, "{look}");
+    }
 }
 
 #[test]
@@ -293,6 +318,29 @@ fn text_is_drawn_and_checked_against_the_edges() {
         codes(r#"[{"t": 0, "v": [0, 0]}, {"t": 1, "v": [0, 0.99]}]"#),
         ["text_clipped"]
     );
+    // A turned text is judged by the upright box around it: standing on
+    // end, the wide title no longer fits the picture's height.
+    let turned = |rotation: &str| {
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}}, "assets": {{}},
+                "tracks": [{{"id": "v", "kind": "video", "clips": [
+                    {{"id": "title", "text": {{"content": "HELLO", "size": 0.4}}, "start": 0, "duration": 1, "rotation": {rotation}}}]}}]}}"#
+        );
+        std::fs::write(dir.join("turned.json"), json).unwrap();
+        let timeline = dukcut_engine::load(&dir.join("turned.json")).unwrap();
+        check(&timeline, &quick)
+            .unwrap()
+            .iter()
+            .map(|finding| finding.code)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(turned("180"), Vec::<&str>::new());
+    assert_eq!(turned("90"), ["text_clipped"]);
+    assert_eq!(
+        turned(r#"[{"t": 0, "v": 0}, {"t": 1, "v": 180}]"#),
+        ["text_clipped"],
+        "an animated turn is judged on its way between keys"
+    );
 }
 
 #[test]
@@ -384,4 +432,73 @@ fn crop_shows_part_of_a_picture_and_radius_rounds_its_corners() {
         paths,
         ["/tracks/0/clips/0/crop", "/tracks/0/clips/1/radius"]
     );
+}
+
+#[test]
+fn rotation_shadow_and_outline_change_the_picture() {
+    let dir = workspace("rotation");
+    // A 64×32 opaque picture: white left half, black right half.
+    let file = std::fs::File::create(dir.join("halves.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, 64, 32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let pixels: Vec<u8> = (0..64 * 32)
+        .flat_map(|i| if i % 64 < 32 { [255; 3] } else { [0; 3] })
+        .collect();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+    // Shapes 80 px square on a 320×180 canvas.
+    let json = r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30, "background": "#808080"},
+        "assets": {"halves": {"path": "halves.png"}}, "tracks": [{"id": "v", "kind": "video", "clips": [
+            {"id": "turned", "asset": "halves", "start": 0, "duration": 1, "scale": 0.5, "rotation": 90},
+            {"id": "diamond", "shape": {"size": [0.25, 0.4444], "color": "#ffffff"}, "start": 1, "duration": 1, "rotation": 45},
+            {"id": "shaded", "shape": {"size": [0.25, 0.4444], "color": "#ffffff"}, "start": 2, "duration": 1,
+             "shadow": {"color": "#ff0000", "opacity": 1, "offset": [0.1, 0.1], "blur": 0}},
+            {"id": "framed", "shape": {"size": [0.25, 0.4444], "color": "#ffffff", "radius": 0.05,
+             "outline": 0.05, "outline_color": "#0000ff"}, "start": 3, "duration": 1},
+            {"id": "ring", "shape": {"kind": "ellipse", "size": [0.25, 0.4444], "color": "#ffffff",
+             "outline": 0.05, "outline_color": "#0000ff"}, "start": 4, "duration": 1}]}]}"##;
+    std::fs::write(dir.join("project.json"), json).unwrap();
+    let timeline = dukcut_engine::load(&dir.join("project.json")).unwrap();
+    let picture = |frame: i64| stills::frame(&timeline, frame, None).unwrap();
+    let gray = |[r, g, b]: [u8; 3]| [r, g, b].iter().all(|c| (*c as i32 - 128).abs() < 8);
+    let white = |[r, g, b]: [u8; 3]| r > 245 && g > 245 && b > 245;
+
+    // 160×80 placed, then stood up: 80 wide and 160 tall, its left half on top.
+    let turned = picture(10);
+    assert!(white(turned.pixel(160, 40)) && white(turned.pixel(125, 15)));
+    assert!(turned.pixel(160, 140)[0] < 10 && turned.pixel(195, 165)[0] < 10);
+    assert!(
+        gray(turned.pixel(110, 90)) && gray(turned.pixel(210, 90)),
+        "beside it"
+    );
+
+    // A square turned 45° leaves the corners of its upright box alone.
+    let diamond = picture(40);
+    assert!(white(diamond.pixel(160, 90)) && white(diamond.pixel(160, 40)));
+    for (x, y) in [(122, 52), (197, 52), (122, 127), (197, 127)] {
+        assert!(gray(diamond.pixel(x, y)), "corner ({x}, {y})");
+    }
+
+    // The shadow falls 18 px right and down, under the shape.
+    let shaded = picture(70);
+    assert!(white(shaded.pixel(160, 90)));
+    let [r, g, b] = shaded.pixel(205, 120);
+    assert!(r > 200 && g < 40 && b < 40, "shadow {r} {g} {b}");
+    assert!(gray(shaded.pixel(115, 60)) && gray(shaded.pixel(230, 90)));
+
+    // A 9 px border inside the edge, around a white middle.
+    for (frame, x) in [(100, 124), (130, 124)] {
+        let framed = picture(frame);
+        let [r, g, b] = framed.pixel(x, 90);
+        assert!(
+            b > 200 && r < 40 && g < 40,
+            "frame {frame}: border {r} {g} {b}"
+        );
+        assert!(white(framed.pixel(160, 90)), "frame {frame}");
+        assert!(gray(framed.pixel(118, 90)), "frame {frame}: outside");
+    }
 }

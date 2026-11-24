@@ -129,6 +129,8 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
         && media.picture == Some(canvas)
         && clip.crop.is_none()
         && clip.radius == 0.0
+        && clip.rotation.fixed() == Some(0.0)
+        && clip.shadow.is_none()
         && opacity >= 1.0
         && rect == whole
 }

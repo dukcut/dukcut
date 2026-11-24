@@ -56,6 +56,22 @@ A band, and a name over it, on two tracks above the footage:
 The image is first fitted to the canvas, then multiplied by `scale`, so
 `0.12` makes it at most 12% of the canvas wide and high.
 
+## Tilted sticker over a card
+
+A white card with a dark border, a slightly turned PNG sticker on top that
+wobbles once, and soft shadows under both so they lift off the footage:
+
+```json
+{"id": "card", "shape": {"size": [0.8, 0.22], "color": "#ffffff", "radius": 0.02, "outline": 0.006, "outline_color": "#101418"},
+ "start": 1, "duration": 4, "position": [0, 0.55], "shadow": {"opacity": 0.4, "offset": [0, 0.012], "blur": 0.03}}
+{"id": "sticker", "asset": "badge", "start": 1.3, "duration": 3.7, "scale": 0.18, "position": [0.32, 0.42],
+ "rotation": [{"t": 0, "v": -20, "ease": "out"}, {"t": 0.5, "v": -8}], "shadow": {}}
+```
+
+They go on two tracks, the sticker above. A caption gets the same lift from
+`"shadow": {"blur": 0.005}` on its text clip. Turns are clockwise in
+degrees; `check` judges turned text by the upright box around it.
+
 ## Webcam card from a stream recording
 
 When the recording has the webcam inside the gameplay (a stream layout),

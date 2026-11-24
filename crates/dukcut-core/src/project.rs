@@ -193,6 +193,12 @@ pub struct Clip {
     /// From 0 (invisible) to 1 (opaque). Can be animated.
     #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
     pub opacity: Animated<f64>,
+    /// Turns the picture about its own center, in degrees clockwise. Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub rotation: Animated<f64>,
+    /// A soft shadow cast by what the clip draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Shadow>,
     /// Seconds over which picture and sound fade in at the start of the clip.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fade_in: f64,
@@ -219,8 +225,62 @@ impl Clip {
         self.scale.shift(seconds);
         self.position.shift(seconds);
         self.opacity.shift(seconds);
+        self.rotation.shift(seconds);
         self.gain_db.shift(seconds);
     }
+}
+
+/// A soft shadow cast by a clip's visible shape: the letters of text, the
+/// outline of a shape, the rounded rectangle of a picture. Lengths are
+/// fractions of the canvas height at scale 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Shadow {
+    #[serde(default = "black", skip_serializing_if = "is_black")]
+    pub color: Color,
+    /// From 0 to 1, before the clip's own opacity.
+    #[serde(
+        default = "default_shadow_opacity",
+        skip_serializing_if = "is_default_shadow_opacity"
+    )]
+    pub opacity: f64,
+    /// How far the shadow falls from the clip, `[right, down]`. It keeps
+    /// this direction when the clip rotates.
+    #[serde(
+        default = "default_shadow_offset",
+        skip_serializing_if = "is_default_shadow_offset"
+    )]
+    pub offset: [f64; 2],
+    /// How soft its edge is, like the blur radius of a CSS shadow. 0 is a sharp copy of the shape.
+    #[serde(
+        default = "default_shadow_blur",
+        skip_serializing_if = "is_default_shadow_blur"
+    )]
+    pub blur: f64,
+}
+
+fn default_shadow_opacity() -> f64 {
+    0.5
+}
+
+fn is_default_shadow_opacity(opacity: &f64) -> bool {
+    *opacity == default_shadow_opacity()
+}
+
+fn default_shadow_offset() -> [f64; 2] {
+    [0.0, 0.01]
+}
+
+fn is_default_shadow_offset(offset: &[f64; 2]) -> bool {
+    *offset == default_shadow_offset()
+}
+
+fn default_shadow_blur() -> f64 {
+    0.01
+}
+
+fn is_default_shadow_blur(blur: &f64) -> bool {
+    *blur == default_shadow_blur()
 }
 
 fn fixed_one() -> Animated<f64> {
@@ -512,6 +572,12 @@ pub struct Shape {
     /// Corner rounding of a rectangle, as a fraction of the canvas height.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub radius: f64,
+    /// Width of a border drawn inside the shape's edge, as a fraction of
+    /// the canvas height. None when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub outline: f64,
+    #[serde(default = "black", skip_serializing_if = "is_black")]
+    pub outline_color: Color,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -47,8 +47,8 @@ export class TrackBuilder {
   }
 
   text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
-    const { id, start, duration, scale, position, opacity, fade_in, fade_out, ...style } = options;
-    return this.clip(defined({ id, start, duration, scale, position, opacity, fade_in, fade_out, text: { content, ...style } }));
+    const { id, start, duration, scale, position, opacity, rotation, shadow, fade_in, fade_out, ...style } = options;
+    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, shadow, fade_in, fade_out, text: { content, ...style } }));
   }
 
   shape(shape: Shape, options: Timing & Placement): this {

@@ -46,6 +46,22 @@ export interface Shape {
   color?: Color;
   /** Corner rounding of a rectangle, as a fraction of the canvas height. */
   radius?: number;
+  /** Width of a border drawn inside the edge, as a fraction of the canvas height. */
+  outline?: number;
+  /** Default black. */
+  outline_color?: Color;
+}
+
+/** A soft shadow cast by what a clip draws. Lengths are fractions of the canvas height at scale 1. */
+export interface Shadow {
+  /** Default black. */
+  color?: Color;
+  /** Default 0.5. */
+  opacity?: number;
+  /** `[right, down]`, default `[0, 0.01]`. Keeps its direction when the clip turns. */
+  offset?: [number, number];
+  /** Softness, like a CSS shadow's blur radius. Default 0.01; 0 is sharp. */
+  blur?: number;
 }
 
 /** What every clip can set, whatever it shows. */
@@ -57,6 +73,9 @@ export interface Placement {
   /** Center offset from the canvas center: `[1, 1]` is the bottom-right corner. */
   position?: Animated<[number, number]>;
   opacity?: Animated<number>;
+  /** Degrees clockwise about the clip's center. */
+  rotation?: Animated<number>;
+  shadow?: Shadow;
   /** Seconds. */
   fade_in?: number;
   /** Seconds. */

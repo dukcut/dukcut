@@ -74,16 +74,22 @@ pub struct Cell {
     pub label: String,
 }
 
-/// `12.500S C2`: the time and the topmost clip showing a picture.
+/// `12.500S C2`: the time and the topmost clip showing a picture, or
+/// `C1>C2` during a transition.
 fn caption(timeline: &Timeline, frame: i64) -> String {
     let seconds = timeline.fps.frame_time(frame).as_secs_f64();
     let on_top = timeline.tracks.iter().rev().find_map(|track| {
-        track
-            .clip_at(frame)
+        let names: Vec<&str> = track
+            .playing(frame)?
+            .clips()
+            .into_iter()
             .filter(|(_, clip)| clip.shows_picture())
+            .map(|(_, clip)| clip.id.as_str())
+            .collect();
+        (!names.is_empty()).then(|| names.join(">"))
     });
     match on_top {
-        Some((_, clip)) => format!("{seconds:.3}s {}", clip.id),
+        Some(names) => format!("{seconds:.3}s {names}"),
         None => format!("{seconds:.3}s -"),
     }
 }

@@ -5,8 +5,8 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use dukcut_core::project::{Align, Shape, ShapeKind, Text};
-use dukcut_core::{Clip, Fit, Source, Timeline};
+use dukcut_core::project::{Align, Direction, Shape, ShapeKind, Text, Transition};
+use dukcut_core::{Clip, Fit, Playing, Source, Timeline};
 use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::{Yuv420, shape, text};
@@ -20,8 +20,12 @@ use crate::speed::Sped;
 pub struct Compositor<'a> {
     timeline: &'a Timeline,
     background: [u8; 3],
-    /// One decoder per track at a time: clips on a track never overlap.
-    pictures: Vec<Option<(PathBuf, VideoReader)>>,
+    /// Decoders by track, each with the file it reads and the clip it last
+    /// read for. One per track, or two on a track with transitions.
+    pictures: Vec<Vec<(PathBuf, usize, VideoReader)>>,
+    /// A second canvas for transitions that combine two pictures, made the
+    /// first time one is drawn.
+    spare: Spare,
     /// Rendered text and shapes, by track, clip and canvas size.
     sprites: HashMap<(usize, usize, u32, u32), text::Sprite>,
     /// Rounded-corner masks of pictures, by track, clip and canvas size.
@@ -37,7 +41,8 @@ impl<'a> Compositor<'a> {
         Compositor {
             timeline,
             background: cpu::rgb_to_yuv709(timeline.background),
-            pictures: timeline.tracks.iter().map(|_| None).collect(),
+            pictures: timeline.tracks.iter().map(|_| Vec::new()).collect(),
+            spare: Spare::default(),
             sprites: HashMap::new(),
             corners: HashMap::new(),
             combined: Vec::new(),
@@ -54,152 +59,105 @@ impl<'a> Compositor<'a> {
 
     /// Paints output frame `frame` over the whole of `canvas`.
     pub fn draw(&mut self, frame: i64, canvas: &mut Yuv420Mut<'_>) -> Result<()> {
-        let fps = self.timeline.fps;
-        let size = (canvas.width, canvas.height);
-        let whole = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: size.0 as f32,
-            height: size.1 as f32,
-        };
         // Filling the canvas is wasted work when the first layer covers it all.
         let mut cleared = false;
         for (track_index, track) in self.timeline.tracks.iter().enumerate() {
-            let Some((clip_index, clip)) = track.clip_at(frame) else {
+            let Some(now) = track.playing(frame) else {
                 continue;
             };
-            let opacity = clip.opacity_at(frame, fps) as f32;
-            if !clip.shows_picture() || opacity <= 0.0 {
+            let Playing::Transition {
+                from,
+                to,
+                entering,
+                step,
+            } = now
+            else {
+                let Playing::Clip(clip_index, clip) = now else {
+                    unreachable!()
+                };
+                self.draw_clip(
+                    track_index,
+                    clip_index,
+                    clip,
+                    frame,
+                    canvas,
+                    &mut cleared,
+                    [0.0; 2],
+                    None,
+                )?;
+                continue;
+            };
+            if !from.1.shows_picture() && !to.1.shows_picture() {
                 continue;
             }
-            let local = clip.local_seconds(frame, fps);
-            let scale = clip.scale.at(local).unwrap_or(1.0) as f32;
-            let position = clip
-                .position
-                .at(local)
-                .unwrap_or([0.0, 0.0])
-                .map(|v| v as f32);
-            // Whole turns look like none and take the faster unturned path.
-            let angle = (clip.rotation.at(local).unwrap_or(0.0) % 360.0).to_radians() as f32;
-            // Shadow lengths are set at scale 1, like `radius`.
-            let shadow = clip.shadow.as_ref().map(|shadow| {
-                let unit = size.1 as f32 * scale;
-                cpu::Shadow {
-                    color: cpu::rgb_to_yuv709(shadow.color.0),
-                    opacity: shadow.opacity as f32 * opacity,
-                    offset: shadow.offset.map(|v| v as f32 * unit),
-                    blur: shadow.blur as f32 * unit,
-                }
-            });
-            let paint = |canvas: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect| {
-                if let Some(shadow) = &shadow {
-                    cpu::draw_shadow(
-                        canvas,
-                        layer.alpha,
-                        (layer.width, layer.height),
-                        rect,
-                        angle,
-                        shadow,
-                    );
-                }
-                match angle == 0.0 {
-                    true => cpu::draw(canvas, layer, rect, opacity),
-                    false => cpu::draw_rotated(canvas, layer, rect, angle, opacity),
-                }
+            // A transition works on the picture of everything up to its
+            // track: each clip is drawn over what is below as it would be on
+            // its own, then the two results are combined.
+            if !cleared {
+                cpu::clear(canvas, self.background);
+                cleared = true;
+            }
+            let progress = entering.progress(step) as f32;
+            let size = (canvas.width as f32, canvas.height as f32);
+            let outgoing = |me: &mut Self, canvas: &mut Yuv420Mut<'_>, shift| {
+                me.draw_clip(
+                    track_index,
+                    from.0,
+                    from.1,
+                    frame,
+                    canvas,
+                    &mut true,
+                    shift,
+                    Some(to.0),
+                )
             };
-
-            match &clip.source {
-                Source::Media(media) => {
-                    let slot = &mut self.pictures[track_index];
-                    if slot.as_ref().is_none_or(|(path, _)| *path != media.path) {
-                        *slot = Some((
-                            media.path.clone(),
-                            VideoReader::open_with_threads(&media.path, self.decoder_threads)?,
-                        ));
+            let incoming = |me: &mut Self, canvas: &mut Yuv420Mut<'_>, shift| {
+                me.draw_clip(
+                    track_index,
+                    to.0,
+                    to.1,
+                    frame,
+                    canvas,
+                    &mut true,
+                    shift,
+                    Some(from.0),
+                )
+            };
+            match &entering.style {
+                Transition::Dip { color, .. } => {
+                    let color = cpu::rgb_to_yuv709(color.0);
+                    match progress < 0.5 {
+                        true => outgoing(self, canvas, [0.0; 2])?,
+                        false => incoming(self, canvas, [0.0; 2])?,
                     }
-                    let reader = &mut slot.as_mut().unwrap().1;
-                    let picture = reader
-                        .frame_at(clip.source_time(frame, fps))
-                        .with_context(|| format!("clip {}", clip.id))?;
-                    let (x0, y0, width, height) =
-                        crop_rect(clip.crop, picture.width(), picture.height());
-                    fn offset(plane: &[u8], stride: usize, x: u32, y: u32) -> &[u8] {
-                        &plane[y as usize * stride + x as usize..]
-                    }
-                    let at =
-                        |plane, stride, shift: u32| offset(plane, stride, x0 >> shift, y0 >> shift);
-                    let strides = [0, 1, 2].map(|p| picture.stride(p));
-                    let mut layer = Yuv420 {
-                        width,
-                        height,
-                        planes: [
-                            at(picture.data(0), strides[0], 0),
-                            at(picture.data(1), strides[1], 1),
-                            at(picture.data(2), strides[2], 1),
-                        ],
-                        strides: strides.map(|stride| stride as u32),
-                        alpha: alpha_plane(picture)
-                            .map(|(plane, stride)| (at(plane, stride, 0), stride as u32)),
-                    };
-                    let rect = placement(clip.fit, scale, position, (width, height), size);
-                    if clip.radius > 0.0 {
-                        let key = (track_index, clip_index, size.0, size.1);
-                        let corners = self.corners.entry(key).or_insert_with(|| {
-                            // The radius is set at scale 1 and grows with the picture.
-                            let unscaled =
-                                placement(clip.fit, 1.0, position, (width, height), size);
-                            let radius = clip.radius as f32 * size.1 as f32 * height as f32
-                                / unscaled.height;
-                            shape::mask(shape::Kind::Rect, width, height, radius)
-                        });
-                        layer.alpha = Some(match layer.alpha {
-                            None => (corners.as_slice(), width),
-                            Some((own, stride)) => {
-                                self.combined.clear();
-                                for row in 0..height as usize {
-                                    let own = &own[row * stride as usize..][..width as usize];
-                                    let corner = &corners[row * width as usize..][..width as usize];
-                                    self.combined.extend(
-                                        own.iter().zip(corner).map(|(&a, &b)| {
-                                            ((a as u32 * b as u32 + 127) / 255) as u8
-                                        }),
-                                    );
-                                }
-                                (self.combined.as_slice(), width)
-                            }
-                        });
-                    }
-                    let covers = rect == whole
-                        && opacity >= 1.0
-                        && layer.alpha.is_none()
-                        && angle == 0.0
-                        && shadow.is_none();
-                    if !cleared && !covers {
-                        cpu::clear(canvas, self.background);
-                    }
-                    cleared = true;
-                    paint(canvas, &layer, rect);
+                    tint(canvas, color, 1.0 - (2.0 * progress - 1.0).abs());
                 }
-                Source::Text { .. } | Source::Shape(_) => {
-                    let key = (track_index, clip_index, size.0, size.1);
-                    if let Entry::Vacant(slot) = self.sprites.entry(key) {
-                        slot.insert(match &clip.source {
-                            Source::Text { text, font } => text_sprite(text, font.as_deref(), size)
-                                .with_context(|| format!("clip {}", clip.id))?,
-                            Source::Shape(shape) => shape_sprite(shape, size),
-                            Source::Media(_) => unreachable!(),
-                        });
+                Transition::Dissolve { .. } | Transition::Wipe { .. } => {
+                    let mut spare = std::mem::take(&mut self.spare);
+                    let mut other = spare.canvas(canvas);
+                    outgoing(self, canvas, [0.0; 2])?;
+                    incoming(self, &mut other, [0.0; 2])?;
+                    match &entering.style {
+                        Transition::Wipe { direction, .. } => {
+                            wipe(canvas, &other, *direction, progress)
+                        }
+                        _ => mix(canvas, &other, progress),
                     }
-                    let sprite = &self.sprites[&key];
-                    if !cleared {
-                        cpu::clear(canvas, self.background);
-                        cleared = true;
-                    }
-                    paint(
-                        canvas,
-                        &sprite.layer(),
-                        sprite_rect(sprite, scale, position, size),
-                    );
+                    self.spare = spare;
+                }
+                Transition::Slide { direction, .. } | Transition::Push { direction, .. } => {
+                    // Whole pixels, so pushed pictures meet without a seam.
+                    let (unit, extent) = match direction {
+                        Direction::Left => ([-1.0, 0.0], size.0),
+                        Direction::Right => ([1.0, 0.0], size.0),
+                        Direction::Up => ([0.0, -1.0], size.1),
+                        Direction::Down => ([0.0, 1.0], size.1),
+                    };
+                    let moved = (progress * extent).round();
+                    let at = |distance: f32| unit.map(|u: f32| u * distance);
+                    let pushed = matches!(entering.style, Transition::Push { .. });
+                    outgoing(self, canvas, at(if pushed { moved } else { 0.0 }))?;
+                    incoming(self, canvas, at(moved - extent))?;
                 }
             }
         }
@@ -208,6 +166,332 @@ impl<'a> Compositor<'a> {
         }
         Ok(())
     }
+
+    /// The decoder for clip `clip_index` among a track's `slots` (at most
+    /// `most`), reusing one that reads the same file unless clip `busy`
+    /// needs it during this frame.
+    fn reader<'s>(
+        slots: &'s mut Vec<(PathBuf, usize, VideoReader)>,
+        most: usize,
+        threads: usize,
+        clip_index: usize,
+        path: &Path,
+        busy: Option<usize>,
+    ) -> Result<&'s mut VideoReader> {
+        let found = slots
+            .iter()
+            .position(|slot| slot.1 == clip_index)
+            .or_else(|| {
+                // The one that read the latest clip is likely furthest along.
+                (0..slots.len())
+                    .filter(|&at| slots[at].0 == path && Some(slots[at].1) != busy)
+                    .max_by_key(|&at| slots[at].1)
+            });
+        let at = match found {
+            Some(at) => at,
+            None => {
+                let reader = VideoReader::open_with_threads(path, threads)?;
+                let opened = (path.to_path_buf(), clip_index, reader);
+                match slots.len() < most {
+                    true => {
+                        slots.push(opened);
+                        slots.len() - 1
+                    }
+                    false => {
+                        let free = slots
+                            .iter()
+                            .position(|slot| Some(slot.1) != busy)
+                            .expect("one decoder is never busy");
+                        slots[free] = opened;
+                        free
+                    }
+                }
+            }
+        };
+        slots[at].1 = clip_index;
+        Ok(&mut slots[at].2)
+    }
+
+    /// Draws one clip as it looks at `frame`, moved by `shift` pixels.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_clip(
+        &mut self,
+        track_index: usize,
+        clip_index: usize,
+        clip: &Clip,
+        frame: i64,
+        canvas: &mut Yuv420Mut<'_>,
+        cleared: &mut bool,
+        shift: [f32; 2],
+        busy: Option<usize>,
+    ) -> Result<()> {
+        let fps = self.timeline.fps;
+        let size = (canvas.width, canvas.height);
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: size.0 as f32,
+            height: size.1 as f32,
+        };
+        let opacity = clip.opacity_at(frame, fps) as f32;
+        if !clip.shows_picture() || opacity <= 0.0 {
+            return Ok(());
+        }
+        let local = clip.local_seconds(frame, fps);
+        let scale = clip.scale.at(local).unwrap_or(1.0) as f32;
+        let position = clip
+            .position
+            .at(local)
+            .unwrap_or([0.0, 0.0])
+            .map(|v| v as f32);
+        // Whole turns look like none and take the faster unturned path.
+        let angle = (clip.rotation.at(local).unwrap_or(0.0) % 360.0).to_radians() as f32;
+        // Shadow lengths are set at scale 1, like `radius`.
+        let shadow = clip.shadow.as_ref().map(|shadow| {
+            let unit = size.1 as f32 * scale;
+            cpu::Shadow {
+                color: cpu::rgb_to_yuv709(shadow.color.0),
+                opacity: shadow.opacity as f32 * opacity,
+                offset: shadow.offset.map(|v| v as f32 * unit),
+                blur: shadow.blur as f32 * unit,
+            }
+        });
+        let paint = |canvas: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect| {
+            let rect = Rect {
+                x: rect.x + shift[0],
+                y: rect.y + shift[1],
+                ..rect
+            };
+            if let Some(shadow) = &shadow {
+                cpu::draw_shadow(
+                    canvas,
+                    layer.alpha,
+                    (layer.width, layer.height),
+                    rect,
+                    angle,
+                    shadow,
+                );
+            }
+            match angle == 0.0 {
+                true => cpu::draw(canvas, layer, rect, opacity),
+                false => cpu::draw_rotated(canvas, layer, rect, angle, opacity),
+            }
+        };
+
+        match &clip.source {
+            Source::Media(media) => {
+                // A second decoder only for tracks with transitions.
+                let most = match self.timeline.tracks[track_index]
+                    .clips
+                    .iter()
+                    .any(|clip| clip.transition.is_some())
+                {
+                    true => 2,
+                    false => 1,
+                };
+                let reader = Self::reader(
+                    &mut self.pictures[track_index],
+                    most,
+                    self.decoder_threads,
+                    clip_index,
+                    &media.path,
+                    busy,
+                )?;
+                let picture = reader
+                    .frame_at(clip.source_time(frame, fps))
+                    .with_context(|| format!("clip {}", clip.id))?;
+                let (x0, y0, width, height) =
+                    crop_rect(clip.crop, picture.width(), picture.height());
+                fn offset(plane: &[u8], stride: usize, x: u32, y: u32) -> &[u8] {
+                    &plane[y as usize * stride + x as usize..]
+                }
+                let at =
+                    |plane, stride, shift: u32| offset(plane, stride, x0 >> shift, y0 >> shift);
+                let strides = [0, 1, 2].map(|p| picture.stride(p));
+                let mut layer = Yuv420 {
+                    width,
+                    height,
+                    planes: [
+                        at(picture.data(0), strides[0], 0),
+                        at(picture.data(1), strides[1], 1),
+                        at(picture.data(2), strides[2], 1),
+                    ],
+                    strides: strides.map(|stride| stride as u32),
+                    alpha: alpha_plane(picture)
+                        .map(|(plane, stride)| (at(plane, stride, 0), stride as u32)),
+                };
+                let rect = placement(clip.fit, scale, position, (width, height), size);
+                if clip.radius > 0.0 {
+                    let key = (track_index, clip_index, size.0, size.1);
+                    let corners = self.corners.entry(key).or_insert_with(|| {
+                        // The radius is set at scale 1 and grows with the picture.
+                        let unscaled = placement(clip.fit, 1.0, position, (width, height), size);
+                        let radius =
+                            clip.radius as f32 * size.1 as f32 * height as f32 / unscaled.height;
+                        shape::mask(shape::Kind::Rect, width, height, radius)
+                    });
+                    layer.alpha = Some(match layer.alpha {
+                        None => (corners.as_slice(), width),
+                        Some((own, stride)) => {
+                            self.combined.clear();
+                            for row in 0..height as usize {
+                                let own = &own[row * stride as usize..][..width as usize];
+                                let corner = &corners[row * width as usize..][..width as usize];
+                                self.combined.extend(
+                                    own.iter()
+                                        .zip(corner)
+                                        .map(|(&a, &b)| ((a as u32 * b as u32 + 127) / 255) as u8),
+                                );
+                            }
+                            (self.combined.as_slice(), width)
+                        }
+                    });
+                }
+                let covers = rect == whole
+                    && shift == [0.0, 0.0]
+                    && opacity >= 1.0
+                    && layer.alpha.is_none()
+                    && angle == 0.0
+                    && shadow.is_none();
+                if !*cleared && !covers {
+                    cpu::clear(canvas, self.background);
+                }
+                *cleared = true;
+                paint(canvas, &layer, rect);
+            }
+            Source::Text { .. } | Source::Shape(_) => {
+                let key = (track_index, clip_index, size.0, size.1);
+                if let Entry::Vacant(slot) = self.sprites.entry(key) {
+                    slot.insert(match &clip.source {
+                        Source::Text { text, font } => text_sprite(text, font.as_deref(), size)
+                            .with_context(|| format!("clip {}", clip.id))?,
+                        Source::Shape(shape) => shape_sprite(shape, size),
+                        Source::Media(_) => unreachable!(),
+                    });
+                }
+                let sprite = &self.sprites[&key];
+                if !*cleared {
+                    cpu::clear(canvas, self.background);
+                    *cleared = true;
+                }
+                paint(
+                    canvas,
+                    &sprite.layer(),
+                    sprite_rect(sprite, scale, position, size),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Planes the size of a canvas, kept between frames.
+#[derive(Default)]
+struct Spare {
+    planes: [Vec<u8>; 3],
+}
+
+impl Spare {
+    /// A copy of `like`, to draw on.
+    fn canvas(&mut self, like: &Yuv420Mut<'_>) -> Yuv420Mut<'_> {
+        let (width, height) = (like.width as usize, like.height as usize);
+        let sizes = [
+            (width, height),
+            (width / 2, height / 2),
+            (width / 2, height / 2),
+        ];
+        for (plane, ((w, h), (from, stride))) in self
+            .planes
+            .iter_mut()
+            .zip(sizes.into_iter().zip(like.planes.iter().zip(like.strides)))
+        {
+            plane.clear();
+            for row in 0..h {
+                plane.extend_from_slice(&from[row * stride as usize..][..w]);
+            }
+        }
+        let [y, u, v] = &mut self.planes;
+        Yuv420Mut {
+            width: like.width,
+            height: like.height,
+            planes: [y, u, v],
+            strides: [like.width, like.width / 2, like.width / 2],
+        }
+    }
+}
+
+/// Calls `each` with every row of the three planes of `canvas`, with its
+/// plane and row numbers.
+fn rows<'c>(canvas: &'c mut Yuv420Mut<'_>, mut each: impl FnMut(usize, usize, &'c mut [u8])) {
+    let (width, height) = (canvas.width as usize, canvas.height as usize);
+    let sizes = [
+        (width, height),
+        (width / 2, height / 2),
+        (width / 2, height / 2),
+    ];
+    for (p, (plane, stride)) in canvas.planes.iter_mut().zip(canvas.strides).enumerate() {
+        let (w, h) = sizes[p];
+        for (row, line) in plane.chunks_mut(stride as usize).take(h).enumerate() {
+            each(p, row, &mut line[..w]);
+        }
+    }
+}
+
+fn row<'c>(canvas: &'c Yuv420Mut<'_>, plane: usize, row: usize, width: usize) -> &'c [u8] {
+    &canvas.planes[plane][row * canvas.strides[plane] as usize..][..width]
+}
+
+/// `a` moved toward `b` by `amount` of 256.
+fn toward(a: u8, b: u8, amount: u32) -> u8 {
+    ((a as u32 * (256 - amount) + b as u32 * amount + 128) >> 8) as u8
+}
+
+/// Blends `other` over `canvas` by `amount`, from 0 to 1.
+fn mix(canvas: &mut Yuv420Mut<'_>, other: &Yuv420Mut<'_>, amount: f32) {
+    let amount = (amount.clamp(0.0, 1.0) * 256.0).round() as u32;
+    rows(canvas, |p, r, line| {
+        let from = row(other, p, r, line.len());
+        for (pixel, theirs) in line.iter_mut().zip(from) {
+            *pixel = toward(*pixel, *theirs, amount);
+        }
+    });
+}
+
+/// Moves `canvas` toward a solid Y'CbCr `color` by `amount`, from 0 to 1.
+fn tint(canvas: &mut Yuv420Mut<'_>, color: [u8; 3], amount: f32) {
+    let amount = (amount.clamp(0.0, 1.0) * 256.0).round() as u32;
+    rows(canvas, |p, _, line| {
+        for pixel in line.iter_mut() {
+            *pixel = toward(*pixel, color[p], amount);
+        }
+    });
+}
+
+/// Shows `other` on the part of `canvas` a wipe moving in `direction` has
+/// uncovered at `progress`. The edge falls on an even pixel, so the
+/// half-size chroma planes follow it exactly.
+fn wipe(canvas: &mut Yuv420Mut<'_>, other: &Yuv420Mut<'_>, direction: Direction, progress: f32) {
+    let (width, height) = (canvas.width as usize, canvas.height as usize);
+    let along = match direction {
+        Direction::Left | Direction::Right => width,
+        Direction::Up | Direction::Down => height,
+    };
+    let edge = ((progress.clamp(0.0, 1.0) * along as f32 / 2.0).round() as usize) * 2;
+    // Uncovered positions, in luma pixels, along the direction of travel.
+    let uncovered = match direction {
+        Direction::Left | Direction::Up => along - edge..along,
+        Direction::Right | Direction::Down => 0..edge,
+    };
+    rows(canvas, |p, r, line| {
+        let scale = if p == 0 { 1 } else { 2 };
+        let span = uncovered.start / scale..uncovered.end / scale;
+        let from = row(other, p, r, line.len());
+        match direction {
+            Direction::Left | Direction::Right => line[span.clone()].copy_from_slice(&from[span]),
+            Direction::Up | Direction::Down if span.contains(&r) => line.copy_from_slice(from),
+            _ => {}
+        }
+    });
 }
 
 /// The part of a `width`×`height` picture that `crop` selects, as
@@ -337,6 +621,48 @@ pub(crate) fn placement(
     centered(width * scale, height * scale, position, canvas)
 }
 
+/// How the two sounds of a transition trade places.
+#[derive(Clone, Copy)]
+enum Crossfade {
+    /// Gains add up to 1: for two parts of the same recording, whose sound
+    /// adds up in phase, so the level neither dips nor bumps.
+    Linear,
+    /// Powers add up to 1: for unrelated sounds, which add up in power.
+    EqualPower,
+    /// Out over the first half, in over the second, through silence.
+    Dip,
+}
+
+impl Crossfade {
+    fn of(style: &Transition, outgoing: &Clip, incoming: &Clip) -> Self {
+        let path = |clip: &Clip| clip.media().map(|media| media.path.clone());
+        match style {
+            Transition::Dip { .. } => Crossfade::Dip,
+            _ if path(outgoing).is_some() && path(outgoing) == path(incoming) => Crossfade::Linear,
+            _ => Crossfade::EqualPower,
+        }
+    }
+
+    /// Gain of the incoming sound when the transition is `at` of the way through.
+    fn incoming(self, at: f64) -> f32 {
+        let at = at.clamp(0.0, 1.0);
+        (match self {
+            Crossfade::Linear => at,
+            Crossfade::EqualPower => (at * std::f64::consts::FRAC_PI_2).sin(),
+            Crossfade::Dip => (2.0 * at - 1.0).max(0.0),
+        }) as f32
+    }
+
+    fn outgoing(self, at: f64) -> f32 {
+        let at = at.clamp(0.0, 1.0);
+        (match self {
+            Crossfade::Linear => 1.0 - at,
+            Crossfade::EqualPower => (at * std::f64::consts::FRAC_PI_2).cos(),
+            Crossfade::Dip => (1.0 - 2.0 * at).max(0.0),
+        }) as f32
+    }
+}
+
 /// Where a clip's sound comes from.
 enum Sound {
     /// The source as it is, read from wherever the clip was joined.
@@ -349,8 +675,8 @@ enum Sound {
 /// track on its own. [`crate::mix::Master`] combines them into the mix.
 pub struct Mixer<'a> {
     timeline: &'a Timeline,
-    /// The clip being read on each track.
-    sounds: Vec<Option<(usize, Sound)>>,
+    /// The clips being read on each track, by index: two during a transition.
+    sounds: Vec<Vec<(usize, Sound)>>,
     /// Each track's sound during the last frame mixed.
     buses: Vec<Vec<f32>>,
     scratch: Vec<f32>,
@@ -360,7 +686,7 @@ impl<'a> Mixer<'a> {
     pub fn new(timeline: &'a Timeline) -> Self {
         Mixer {
             timeline,
-            sounds: timeline.tracks.iter().map(|_| None).collect(),
+            sounds: timeline.tracks.iter().map(|_| Vec::new()).collect(),
             buses: timeline.tracks.iter().map(|_| Vec::new()).collect(),
             scratch: Vec::new(),
         }
@@ -386,7 +712,7 @@ impl<'a> Mixer<'a> {
         let samples =
             (fps.frame_time(frame + 1).sample_index(rate) - time.sample_index(rate)) as usize;
         self.scratch.resize(samples * 2, 0.0);
-        for ((track, slot), bus) in self
+        for ((track, voices), bus) in self
             .timeline
             .tracks
             .iter()
@@ -395,54 +721,87 @@ impl<'a> Mixer<'a> {
         {
             bus.clear();
             bus.resize(samples * 2, 0.0);
-            let Some((index, clip)) = track.clip_at(frame).filter(|(_, clip)| clip.plays_audio())
-            else {
-                continue;
+            let heard: Vec<((usize, &Clip), [f32; 2])> = match track.playing(frame) {
+                None => Vec::new(),
+                Some(Playing::Clip(index, clip)) => vec![((index, clip), [1.0, 1.0])],
+                Some(Playing::Transition {
+                    from,
+                    to,
+                    entering,
+                    step,
+                }) => {
+                    let curve = Crossfade::of(&entering.style, from.1, to.1);
+                    // From the start of this frame to the start of the next.
+                    let at = |step: i64| step as f64 / entering.frames() as f64;
+                    let (start, end) = (at(step), at(step + 1));
+                    vec![
+                        (from, [curve.outgoing(start), curve.outgoing(end)]),
+                        (to, [curve.incoming(start), curve.incoming(end)]),
+                    ]
+                }
             };
-            let media = clip.media().expect("only media clips play audio");
-            if slot.as_ref().is_none_or(|(open, _)| *open != index) {
-                let sound = match clip.is_sped() {
-                    false => Sound::Plain(AudioReader::open(
-                        &media.path,
-                        rate,
-                        clip.source_time(frame, fps),
-                    )?),
-                    // Always from the clip's first sample, so that it sounds
-                    // the same wherever the mix starts.
-                    true => {
-                        let mut sped =
-                            Sped::open(&media.path, rate, media.source_in, clip.speed, clip.pitch)?;
-                        let into = time.sample_index(rate)
-                            - fps.frame_time(clip.start_frame).sample_index(rate);
-                        sped.skip(into as usize)?;
-                        Sound::Sped(Box::new(sped))
+            let heard: Vec<_> = heard
+                .into_iter()
+                .filter(|((_, clip), _)| clip.plays_audio())
+                .collect();
+            voices.retain(|(open, _)| heard.iter().any(|((index, _), _)| index == open));
+            for ((index, clip), weight) in heard {
+                let media = clip.media().expect("only media clips play audio");
+                let voice = match voices.iter().position(|(open, _)| *open == index) {
+                    Some(at) => at,
+                    None => {
+                        let sound = match clip.is_sped() {
+                            false => Sound::Plain(AudioReader::open(
+                                &media.path,
+                                rate,
+                                clip.source_time(frame, fps),
+                            )?),
+                            // Always from the clip's first sample, so that it
+                            // sounds the same wherever the mix starts.
+                            true => {
+                                let first = clip.shown().start;
+                                let mut sped = Sped::open(
+                                    &media.path,
+                                    rate,
+                                    clip.source_time(first, fps),
+                                    clip.speed,
+                                    clip.pitch,
+                                )?;
+                                let into = time.sample_index(rate)
+                                    - fps.frame_time(first).sample_index(rate);
+                                sped.skip(into as usize)?;
+                                Sound::Sped(Box::new(sped))
+                            }
+                        };
+                        voices.push((index, sound));
+                        voices.len() - 1
                     }
                 };
-                *slot = Some((index, sound));
-            }
-            let read = match &mut slot.as_mut().unwrap().1 {
-                Sound::Plain(reader) => reader.read(&mut self.scratch),
-                Sound::Sped(sped) => sped.read(&mut self.scratch).map(|()| samples),
-            }
-            .with_context(|| format!("clip {}", clip.id))?;
-            // Gain is ramped across the frame so fades and animated volume
-            // change smoothly rather than in steps.
-            let position = (frame - clip.start_frame) as f64;
-            let (from, to) = (
-                clip.gain_at(position, fps) as f32,
-                clip.gain_at(position + 1.0, fps) as f32,
-            );
-            let step = (to - from) / samples.max(1) as f32;
-            for (n, (out, heard)) in bus
-                .as_chunks_mut::<2>()
-                .0
-                .iter_mut()
-                .zip(self.scratch[..read * 2].as_chunks::<2>().0)
-                .enumerate()
-            {
-                let gain = from + step * n as f32;
-                out[0] += heard[0] * gain;
-                out[1] += heard[1] * gain;
+                self.scratch.fill(0.0);
+                let read = match &mut voices[voice].1 {
+                    Sound::Plain(reader) => reader.read(&mut self.scratch),
+                    Sound::Sped(sped) => sped.read(&mut self.scratch).map(|()| samples),
+                }
+                .with_context(|| format!("clip {}", clip.id))?;
+                // Gain is ramped across the frame so fades and animated volume
+                // change smoothly rather than in steps.
+                let position = (frame - clip.start_frame) as f64;
+                let (from, to) = (
+                    clip.gain_at(position, fps) as f32 * weight[0],
+                    clip.gain_at(position + 1.0, fps) as f32 * weight[1],
+                );
+                let step = (to - from) / samples.max(1) as f32;
+                for (n, (out, heard)) in bus
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(self.scratch[..read * 2].as_chunks::<2>().0)
+                    .enumerate()
+                {
+                    let gain = from + step * n as f32;
+                    out[0] += heard[0] * gain;
+                    out[1] += heard[1] * gain;
+                }
             }
         }
         Ok(&self.buses)

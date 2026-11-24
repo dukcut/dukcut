@@ -5,7 +5,7 @@ use std::fmt::Write;
 use std::ops::Range;
 
 use crate::project::{Animated, Blend, Shape, ShapeKind};
-use crate::timeline::{Clip, Source, Timeline, Track};
+use crate::timeline::{Clip, Entering, Playing, Source, Timeline, Track};
 use crate::{Time, TrackKind};
 
 fn seconds(timeline: &Timeline, frame: i64) -> f64 {
@@ -138,6 +138,9 @@ fn settings(clip: &Clip) -> String {
     if clip.fade_in > 0 || clip.fade_out > 0 {
         write!(out, " fade {}/{} frames", clip.fade_in, clip.fade_out).unwrap();
     }
+    if let Some(entering) = &clip.transition {
+        write!(out, " {}", transition(entering)).unwrap();
+    }
     if clip
         .media()
         .is_some_and(|media| media.picture.is_some() && !media.audio && !media.still)
@@ -145,6 +148,23 @@ fn settings(clip: &Clip) -> String {
         out.push_str(" silent");
     }
     out
+}
+
+/// `dissolve 0.500s in`, `wipe left 0.300s in`, `dip #000000 1.000s in`.
+fn transition(entering: &Entering) -> String {
+    use crate::project::Transition;
+    let style = match &entering.style {
+        Transition::Dissolve { .. } => "dissolve".to_string(),
+        Transition::Dip { color, .. } => format!("dip {}", String::from(*color)),
+        Transition::Wipe { direction, .. }
+        | Transition::Slide { direction, .. }
+        | Transition::Push { direction, .. } => format!(
+            "{} {}",
+            entering.style.name(),
+            format!("{direction:?}").to_lowercase()
+        ),
+    };
+    format!("{style} {:.3}s in", entering.style.duration())
 }
 
 /// The limiter and loudness target, e.g. ` loudness -14 LUFS, limiter -1dB`.
@@ -281,40 +301,62 @@ pub fn at(timeline: &Timeline, frame: i64) -> String {
     );
     let mut any = false;
     for track in &timeline.tracks {
-        let Some((_, clip)) = track.clip_at(frame) else {
+        let Some(now) = track.playing(frame) else {
             continue;
         };
-        let playing = match &clip.source {
-            Source::Media(media) if !media.still => format!(
-                "{} @ {:.3}s",
-                media.asset,
-                clip.source_time(frame, fps).as_secs_f64()
-            ),
-            _ => source(timeline, clip),
-        };
-        // Animated settings are also reported as they are at this instant.
-        let mut now = String::new();
-        let local = clip.local_seconds(frame, fps);
-        if clip.shows_picture() {
-            if let (None, Some(scale)) = (clip.scale.fixed(), clip.scale.at(local)) {
-                write!(now, " scale={scale:.3}").unwrap();
-            }
-            if let (None, Some([x, y])) = (clip.position.fixed(), clip.position.at(local)) {
-                write!(now, " position={x:.3},{y:.3}").unwrap();
-            }
-            if clip.opacity.fixed().is_none() || clip.fade_in > 0 || clip.fade_out > 0 {
-                write!(now, " opacity={:.3}", clip.opacity_at(frame, fps)).unwrap();
-            }
+        if let Playing::Transition {
+            from,
+            to,
+            entering,
+            step,
+        } = now
+        {
+            writeln!(
+                out,
+                "{}  {} -> {}  {} {:.0}% ({} of {} frames)",
+                track.id,
+                from.1.id,
+                to.1.id,
+                entering.style.name(),
+                entering.progress(step) * 100.0,
+                step + 1,
+                entering.frames()
+            )
+            .unwrap();
         }
-        writeln!(
-            out,
-            "{}  {}  {playing}{}{now}",
-            track.id,
-            clip.id,
-            settings(clip)
-        )
-        .unwrap();
-        any = true;
+        for (_, clip) in now.clips() {
+            let playing = match &clip.source {
+                Source::Media(media) if !media.still => format!(
+                    "{} @ {:.3}s",
+                    media.asset,
+                    clip.source_time(frame, fps).as_secs_f64()
+                ),
+                _ => source(timeline, clip),
+            };
+            // Animated settings are also reported as they are at this instant.
+            let mut now = String::new();
+            let local = clip.local_seconds(frame, fps);
+            if clip.shows_picture() {
+                if let (None, Some(scale)) = (clip.scale.fixed(), clip.scale.at(local)) {
+                    write!(now, " scale={scale:.3}").unwrap();
+                }
+                if let (None, Some([x, y])) = (clip.position.fixed(), clip.position.at(local)) {
+                    write!(now, " position={x:.3},{y:.3}").unwrap();
+                }
+                if clip.opacity.fixed().is_none() || clip.fade_in > 0 || clip.fade_out > 0 {
+                    write!(now, " opacity={:.3}", clip.opacity_at(frame, fps)).unwrap();
+                }
+            }
+            writeln!(
+                out,
+                "{}  {}  {playing}{}{now}",
+                track.id,
+                clip.id,
+                settings(clip)
+            )
+            .unwrap();
+            any = true;
+        }
     }
     if !any {
         out.push_str("nothing plays here\n");
@@ -397,6 +439,29 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             writeln!(out, "picture   {width}x{height}{}", settings(clip)).unwrap()
         }
         None => writeln!(out, "settings {}", settings(clip)).unwrap(),
+    }
+    if let Some(entering) = &clip.transition {
+        writeln!(
+            out,
+            "enters    {}, frames {}-{} around its start",
+            transition(entering),
+            clip.start_frame - entering.before,
+            clip.start_frame + entering.after
+        )
+        .unwrap();
+    }
+    if let Some(entering) = track
+        .clips
+        .get(index + 1)
+        .and_then(|next| next.transition.as_ref())
+    {
+        writeln!(
+            out,
+            "leaves    {}, playing {} frames past its end",
+            transition(entering).replace(" in", " out"),
+            entering.after
+        )
+        .unwrap();
     }
     let previous = neighbours(index.checked_sub(1).and_then(|i| track.clips.get(i)));
     writeln!(

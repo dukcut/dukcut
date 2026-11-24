@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use anyhow::Result;
 use dukcut_core::describe::gaps;
-use dukcut_core::project::{Animated, Pitch};
+use dukcut_core::project::{Animated, Pitch, Transition};
 use dukcut_core::{Source, Timeline, TrackKind};
 use serde::Serialize;
 
@@ -197,8 +197,23 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         let mut compositor = Compositor::new(timeline);
         let mut canvas = Canvas::for_timeline(timeline, Some(160));
         let mut black: Vec<Range<i64>> = Vec::new();
+        // A dip through black is black on purpose.
+        let dips: Vec<Range<i64>> = timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter_map(|clip| {
+                let entering = clip.transition.as_ref()?;
+                matches!(entering.style, Transition::Dip { .. })
+                    .then(|| clip.start_frame - entering.before..clip.start_frame + entering.after)
+            })
+            .collect();
         for frame in frames.clone().step_by(step as usize) {
-            if no_picture.iter().any(|gap| gap.contains(&frame)) {
+            if no_picture
+                .iter()
+                .chain(&dips)
+                .any(|range| range.contains(&frame))
+            {
                 continue;
             }
             canvas.draw(&mut compositor, frame)?;

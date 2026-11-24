@@ -75,6 +75,7 @@ in this order:
 | `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
 | `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
+| `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
 
@@ -173,6 +174,35 @@ of what the clip draws: letters with their contour or box, a shape, a
 picture with its rounded corners and transparency. Offset and blur grow
 with `scale`, the shadow fades with the clip, and it turns with the clip
 while still falling in the same direction.
+
+## Transitions
+
+```json
+{"id": "c2", "asset": "interview", "start": 4, "in": 15, "duration": 3,
+ "transition": {"kind": "dissolve", "duration": 0.5}}
+```
+
+On the clip that comes in; the clip before it on the same track must end
+exactly where it starts. Kinds: `dissolve`; `dip` through `color` (default
+`"#000000"`); `wipe`, `slide` (the new picture over the old) and `push` (both
+move), each with `direction` `left` (default, comes in from the right),
+`right`, `up` or `down`.
+
+- Centred on the cut: the first clip plays on past its end for half the
+  duration, the second starts that much early. The timeline keeps its
+  length, but both need that much spare source; `describe --clip` shows it,
+  and `validate` names what is missing (`transition_handles`) with the
+  `trim` (`ripple: true`) that makes room. Text, shapes, images and freeze
+  frames never run out.
+- No `fade_in` on a clip with a transition, no `fade_out` on the clip before
+  it (`transition_and_fade`).
+- Each clip looks as it would alone (opacity, crop, rotation, shadow); before
+  its start its animation time is negative and the first key's value holds.
+- The sound crosses over too: linear within one file, equal power between
+  files, through silence for `dip`.
+- `remove_clip`, `move_clip`, `trim` without `ripple` and `cut` drop a
+  transition when they leave a gap before its clip; `split` leaves a plain
+  cut between the halves.
 
 ## Animation
 

@@ -220,6 +220,7 @@ to the project file. Unknown fields are rejected.
 | `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated |
 | `clip.shadow` | A soft shadow under the clip (see below) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |
+| `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](#transitions)) |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `clip.mute` | Silence the clip's own audio |
 
@@ -344,9 +345,58 @@ shapes the move from it to the next key (`linear`, `in`, `out`, `in_out`, or `ho
 "opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}]
 ```
 
-A dissolve between two clips is two clips on different tracks that overlap,
-the upper one with a `fade_in`. Edits keep animations in place on the
-timeline: trimming or splitting a clip shifts its keyframes to match.
+Edits keep animations in place on the timeline: trimming or splitting a
+clip shifts its keyframes to match.
+
+### Transitions
+
+```json
+{"id": "c1", "asset": "interview", "start": 0, "in": 5, "duration": 4},
+{"id": "c2", "asset": "interview", "start": 4, "in": 15, "duration": 3,
+ "transition": {"kind": "dissolve", "duration": 0.5}}
+```
+
+A clip's `transition` says how it takes over from the clip on the same
+track that ends where it starts. The transition is centred on the cut: for
+`duration / 2` before it the first clip plays on past its end, and for as
+long after it the second has already begun, so the timeline keeps its
+length. Both clips need that much spare source (`describe --clip` shows
+it); `validate` says how much is missing and which `trim` makes room. Text,
+shapes, images and freeze frames never run out.
+
+| `kind` | Effect |
+|---|---|
+| `dissolve` | The pictures blend into each other |
+| `dip` | The first fades to `color` (default `"#000000"`), then the second fades in from it |
+| `wipe` | A straight edge moving in `direction` uncovers the second |
+| `slide` | The second slides in over the first, moving in `direction` |
+| `push` | The second pushes the first out |
+
+`direction` is `left` (default: the new picture comes in from the right),
+`right`, `up` or `down`.
+
+Each clip is drawn as it would be on its own, crop, rotation, shadow and
+opacity included, over what the tracks below show; the transition then
+combines those two pictures. Animations keep their own clock: before a
+clip's start its time is negative, and a value holds before the first key
+and after the last. A clip with a transition cannot also have a `fade_in`,
+nor can the clip before it have a `fade_out`.
+
+The sound crosses over in the same time: linearly between two parts of the
+same file, so the level neither dips nor rises; at equal power between
+different files; through silence for `dip`. A muted clip or one without
+sound simply lets the other fade. On an `audio` track every kind is a
+crossfade.
+
+Edits keep a transition while a clip still ends where its clip starts:
+`remove_clip`, `move_clip`, `trim` without `ripple` or `cut` that open a
+gap before it drop it, and the edit's reply lists that change. The second
+half of a `split` meets the first with a plain cut. An edit that leaves a
+transition without enough spare source is refused like any other invalid
+edit.
+
+The old way, two overlapping clips on different tracks with the upper one
+fading in, still works and allows uneven overlaps.
 
 ### Sound
 
@@ -479,11 +529,11 @@ await dukcut.render(path, "out.mp4");
 When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
-no crop, rounding, turn, shadow or change of speed and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
+no crop, rounding, turn, shadow, change of speed or transition in progress and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output.
 
 Cuts stay frame-accurate: only whole groups of pictures are copied, and the
-frames between a cut and the nearest keyframe are re-encoded, as are fades. Audio is always
+frames between a cut and the nearest keyframe are re-encoded, as are fades and transitions. Audio is always
 mixed and encoded. Copied video keeps the source's quality, so `--crf` and
 `--preset` only affect the re-encoded parts. `render` reports how many frames
 were copied; `--reencode` turns copying off.

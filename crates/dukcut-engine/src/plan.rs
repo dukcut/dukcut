@@ -50,11 +50,20 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
             let Some(media) = clip.media().filter(|_| fills_canvas(clip, canvas)) else {
                 continue;
             };
-            // Stretches of the clip shown untouched: no fade in progress and
-            // no picture drawn over it.
+            // Stretches of the clip shown untouched: no fade or transition
+            // in progress and no picture drawn over it.
+            let (into, out_of) = (
+                clip.transition.as_ref().map_or(0, |t| t.after),
+                track
+                    .clips
+                    .iter()
+                    .find(|next| next.start_frame == clip.end_frame)
+                    .and_then(|next| next.transition.as_ref())
+                    .map_or(0, |t| t.before),
+            );
             let mut open = vec![
-                (clip.start_frame + clip.fade_in).max(frames.start)
-                    ..(clip.end_frame - clip.fade_out).min(frames.end),
+                (clip.start_frame + clip.fade_in + into).max(frames.start)
+                    ..(clip.end_frame - clip.fade_out - out_of).min(frames.end),
             ];
             for above in timeline.tracks[index + 1..]
                 .iter()
@@ -63,7 +72,7 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
                 if above.shows_picture() {
                     open = open
                         .into_iter()
-                        .flat_map(|range| subtract(range, above.start_frame..above.end_frame))
+                        .flat_map(|range| subtract(range, above.shown()))
                         .collect();
                 }
             }

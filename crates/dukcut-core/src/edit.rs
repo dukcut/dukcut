@@ -107,6 +107,45 @@ const EPSILON: f64 = 1e-9;
 /// Applies one edit. On error the project may be partly changed; apply to a
 /// copy when that matters.
 pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
+    apply_op(project, op)?;
+    // Moving clips around can leave a transition with nothing before it to
+    // come in from; it is dropped (the change shows in the edit's reply).
+    // Fields set directly are left for validation to judge.
+    if matches!(
+        op,
+        Op::RemoveClip { .. }
+            | Op::MoveClip { .. }
+            | Op::Trim { .. }
+            | Op::Split { .. }
+            | Op::Cut { .. }
+    ) {
+        drop_orphan_transitions(project);
+    }
+    Ok(())
+}
+
+/// Removes the transitions of clips that no clip on their track ends
+/// right before, to the output frame.
+fn drop_orphan_transitions(project: &mut Project) {
+    let fps = project.output.fps;
+    let frame = |seconds: f64| crate::Time::from_secs_f64(seconds).round_to_frame(fps);
+    for track in &mut project.tracks {
+        let ends: Vec<(i64, i64)> = track
+            .clips
+            .iter()
+            .map(|clip| (frame(clip.start), frame(clip.end())))
+            .collect();
+        for clip in &mut track.clips {
+            let start = frame(clip.start);
+            let follows = ends.iter().any(|&(from, to)| to == start && from < start);
+            if !follows {
+                clip.transition = None;
+            }
+        }
+    }
+}
+
+fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
     match op {
         Op::AddAsset { id, path } => {
             if project.assets.contains_key(id) {
@@ -284,6 +323,8 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
             second.duration = tidy(second.duration - first.duration);
             // Each half keeps the fade on its outer edge and its share of the animation.
             second.shift_keys(-first.duration);
+            // The cut between the halves is a plain one.
+            second.transition = None;
             second.fade_in = 0.0;
             second.fade_out = second.fade_out.min(second.duration);
             first.fade_out = 0.0;
@@ -353,6 +394,7 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 rest.source_in = tidy(clip.source_in + clip.source_seconds(to - start));
                 rest.duration = tidy(end - to);
                 rest.shift_keys(-(to - start));
+                rest.transition = None;
                 rest.fade_in = 0.0;
                 rest.fade_out = rest.fade_out.min(rest.duration);
                 clip.duration = tidy(from - start);
@@ -702,6 +744,85 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layout(&p, "v1")[0], "a 1 10 8");
+    }
+
+    /// The project with dissolves into b and c, after `ops`; each clip of
+    /// v1 as `id start` and whether it still has its transition.
+    fn with_transitions(ops: &str) -> Vec<String> {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"transition": {"kind": "dissolve", "duration": 0.5}}},
+                {"op": "set", "clip": "c", "fields": {"transition": {"kind": "wipe", "duration": 0.5}}}]"#,
+        )
+        .unwrap();
+        edit(&mut p, ops).unwrap();
+        let track = p.tracks.iter().find(|t| t.id == "v1").unwrap();
+        track
+            .clips
+            .iter()
+            .map(|c| {
+                let kind = c.transition.as_ref().map_or("-", |t| t.name());
+                format!("{} {} {kind}", c.id, c.start)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn edits_keep_a_transition_only_while_a_clip_ends_where_its_clip_starts() {
+        assert_eq!(
+            with_transitions("[]"),
+            ["a 0 -", "b 4 dissolve", "c 10 wipe"]
+        );
+        // Nothing left to come in from.
+        assert_eq!(
+            with_transitions(r#"[{"op": "remove_clip", "clip": "a"}]"#),
+            ["b 4 -", "c 10 wipe"]
+        );
+        // Closing the gap makes a the clip c comes in from.
+        assert_eq!(
+            with_transitions(r#"[{"op": "remove_clip", "clip": "b", "ripple": true}]"#),
+            ["a 0 -", "c 4 wipe"]
+        );
+        assert_eq!(
+            with_transitions(r#"[{"op": "move_clip", "clip": "b", "start": 4.5}]"#),
+            ["a 0 -", "b 4.5 -", "c 10 -"]
+        );
+        // Trimming a head without ripple opens a gap; with ripple it does not.
+        assert_eq!(
+            with_transitions(r#"[{"op": "trim", "clip": "b", "head": 1}]"#),
+            ["a 0 -", "b 5 -", "c 10 wipe"]
+        );
+        assert_eq!(
+            with_transitions(r#"[{"op": "trim", "clip": "b", "head": 1, "ripple": true}]"#),
+            ["a 0 -", "b 4 dissolve", "c 9 wipe"]
+        );
+        assert_eq!(
+            with_transitions(r#"[{"op": "trim", "clip": "a", "tail": 1, "ripple": true}]"#),
+            ["a 0 -", "b 3 dissolve", "c 9 wipe"]
+        );
+        // The first half of a split keeps the way in; the halves meet in a cut.
+        assert_eq!(
+            with_transitions(r#"[{"op": "split", "clip": "b", "at": 7}]"#),
+            ["a 0 -", "b 4 dissolve", "b_2 7 -", "c 10 wipe"]
+        );
+        // A cut across a transition leaves both sides meeting, with it.
+        assert_eq!(
+            with_transitions(r#"[{"op": "cut", "start": 3, "end": 5}]"#),
+            ["a 0 -", "b 3 dissolve", "c 8 wipe"]
+        );
+        // A cut that takes all of b joins a to c.
+        assert_eq!(
+            with_transitions(r#"[{"op": "cut", "start": 4, "end": 10}]"#),
+            ["a 0 -", "c 4 wipe"]
+        );
+        // Moved to another track, the transitions on both sides go.
+        assert_eq!(
+            with_transitions(
+                r#"[{"op": "add_track", "id": "v2", "kind": "video"}, {"op": "move_clip", "clip": "b", "track": "v2"}]"#
+            ),
+            ["a 0 -", "c 10 -"]
+        );
     }
 
     #[test]

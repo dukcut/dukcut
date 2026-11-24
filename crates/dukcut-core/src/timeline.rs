@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::project::{self, Animated, Blend, Pitch, Project, Shadow, Shape, Text};
+use crate::project::{self, Animated, Blend, Pitch, Project, Shadow, Shape, Text, Transition};
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
 /// A problem in a project, addressed so an agent can fix it without guessing.
@@ -87,13 +87,83 @@ pub struct Duck {
 }
 
 impl Track {
-    /// The clip covering output frame `frame`, if any.
+    /// The clip covering output frame `frame`, if any. During a transition
+    /// this is the clip whose own frames these are; see [`Track::playing`].
     pub fn clip_at(&self, frame: i64) -> Option<(usize, &Clip)> {
         let index = self.clips.partition_point(|clip| clip.end_frame <= frame);
         self.clips
             .get(index)
             .filter(|clip| clip.start_frame <= frame)
             .map(|clip| (index, clip))
+    }
+
+    /// What the track plays at `frame`: one clip, or two in a transition.
+    pub fn playing(&self, frame: i64) -> Option<Playing<'_>> {
+        let (index, clip) = self.clip_at(frame)?;
+        let blend = |from: usize, to: usize| {
+            let (outgoing, incoming) = (&self.clips[from], &self.clips[to]);
+            let entering = incoming.transition.as_ref()?;
+            let first = incoming.start_frame - entering.before;
+            (first..incoming.start_frame + entering.after)
+                .contains(&frame)
+                .then_some(Playing::Transition {
+                    from: (from, outgoing),
+                    to: (to, incoming),
+                    entering,
+                    step: frame - first,
+                })
+        };
+        let entering = index.checked_sub(1).and_then(|from| blend(from, index));
+        let leaving = (index + 1 < self.clips.len())
+            .then(|| blend(index, index + 1))
+            .flatten();
+        Some(entering.or(leaving).unwrap_or(Playing::Clip(index, clip)))
+    }
+}
+
+/// What one track plays at one frame.
+#[derive(Clone, Copy, Debug)]
+pub enum Playing<'a> {
+    Clip(usize, &'a Clip),
+    /// Two clips, each with its index on the track.
+    Transition {
+        from: (usize, &'a Clip),
+        to: (usize, &'a Clip),
+        entering: &'a Entering,
+        /// Frames since the transition began.
+        step: i64,
+    },
+}
+
+impl<'a> Playing<'a> {
+    /// The clips heard and seen, outgoing first.
+    pub fn clips(&self) -> Vec<(usize, &'a Clip)> {
+        match *self {
+            Playing::Clip(index, clip) => vec![(index, clip)],
+            Playing::Transition { from, to, .. } => vec![from, to],
+        }
+    }
+}
+
+/// How a clip takes over from the one before it, in output frames.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entering {
+    pub style: Transition,
+    /// Frames of the transition before the cut, when the previous clip
+    /// plays on past its end, and after it, when this one has started.
+    pub before: i64,
+    pub after: i64,
+}
+
+impl Entering {
+    pub fn frames(&self) -> i64 {
+        self.before + self.after
+    }
+
+    /// How far the picture has gone from the outgoing clip to the incoming
+    /// one at `step` frames in, from 0 to 1, sampled mid-frame like fades.
+    pub fn progress(&self, step: i64) -> f64 {
+        ((step as f64 + 0.5) / self.frames() as f64).clamp(0.0, 1.0)
     }
 }
 
@@ -123,6 +193,12 @@ pub struct Clip {
     /// Source seconds played per timeline second; 0 holds one frame.
     pub speed: f64,
     pub pitch: Pitch,
+    /// How it comes in from the clip that ends where it starts.
+    pub transition: Option<Entering>,
+    /// Frames it plays before `start_frame`, in its own transition, and
+    /// after `end_frame`, in the next clip's.
+    pub lead_in: i64,
+    pub lead_out: i64,
 }
 
 /// What a clip plays.
@@ -195,6 +271,27 @@ impl Clip {
         match self.speed == 1.0 {
             true => elapsed,
             false => Time((elapsed.0 as f64 * self.speed).round() as i64),
+        }
+    }
+
+    /// Every frame the clip is seen or heard in, transitions included.
+    pub fn shown(&self) -> std::ops::Range<i64> {
+        self.start_frame - self.lead_in..self.end_frame + self.lead_out
+    }
+
+    /// Seconds of the timeline the clip could be extended by at its start
+    /// and its end before it runs out of source; `None` when unlimited.
+    pub fn spare(&self, fps: FrameRate) -> (Option<f64>, Option<f64>) {
+        match self.media() {
+            Some(media) if !media.still && !self.is_frozen() => {
+                let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
+                let out = media.source_in + self.source_span(length);
+                (
+                    Some(media.source_in.as_secs_f64() / self.speed),
+                    Some((media.source_duration - out).as_secs_f64().max(0.0) / self.speed),
+                )
+            }
+            _ => (None, None),
         }
     }
 
@@ -321,6 +418,7 @@ pub fn resolve(
             );
         }
 
+        let track_start = issues.len();
         let mut clips: Vec<(usize, Clip)> = Vec::new();
         for (c, clip) in track.clips.iter().enumerate() {
             let path = format!("{track_path}/clips/{c}");
@@ -465,6 +563,16 @@ pub fn resolve(
                 gain_db: clip.gain_db.clone(),
                 speed: clip.speed,
                 pitch: clip.pitch,
+                transition: clip.transition.as_ref().map(|style| {
+                    let frames = frames_of(style.duration());
+                    Entering {
+                        style: style.clone(),
+                        before: frames / 2,
+                        after: frames - frames / 2,
+                    }
+                }),
+                lead_in: 0,
+                lead_out: 0,
             };
             let too_short = |issues: &mut Vec<Issue>| {
                 issues.push(
@@ -851,6 +959,10 @@ pub fn resolve(
                 );
             }
         }
+        // Only once every clip of the track resolved and none overlap.
+        if issues.len() == track_start {
+            issues.extend(transition_issues(&track_path, &mut clips, output.fps));
+        }
         tracks.push(Track {
             id: track.id.clone(),
             kind: track.kind,
@@ -909,6 +1021,175 @@ pub fn resolve(
             .or_else(|| output.loudness.map(|_| project::Limiter::default())),
         loudness: output.loudness,
     })
+}
+
+/// Problems with the transitions of one track's clips, sorted by start;
+/// the clips' lead-ins and lead-outs are set along the way.
+fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRate) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let one_frame = fps.frame_time(1).as_secs_f64();
+    let seconds = |frames: i64| fps.frame_time(frames).as_secs_f64();
+    for n in 0..clips.len() {
+        let (c, clip) = &clips[n];
+        let Some(entering) = &clip.transition else {
+            continue;
+        };
+        let path = format!("{track_path}/clips/{c}/transition");
+        let duration = entering.style.duration();
+        let name = entering.style.name();
+        if !(duration.is_finite() && duration > 0.0 && duration <= 60.0) {
+            issues.push(Issue::new(
+                "invalid_value",
+                format!("{path}/duration"),
+                format!(
+                    "clip {}: transition duration is {duration}, must be above 0 and at most 60",
+                    clip.id
+                ),
+            ));
+            continue;
+        }
+        if entering.frames() == 0 {
+            issues.push(
+                Issue::new(
+                    "too_short",
+                    format!("{path}/duration"),
+                    format!(
+                        "clip {}: the {name} is shorter than one output frame",
+                        clip.id
+                    ),
+                )
+                .hint(format!("use a duration of at least {one_frame:.3}")),
+            );
+            continue;
+        }
+        let previous = n
+            .checked_sub(1)
+            .map(|m| &clips[m])
+            .filter(|(_, previous)| previous.end_frame == clip.start_frame);
+        let Some((p, previous)) = previous else {
+            let hint = match n.checked_sub(1).map(|m| &clips[m].1) {
+                Some(before) => format!(
+                    "start it at {:.3}, where clip {} ends, or remove the transition",
+                    seconds(before.end_frame),
+                    before.id
+                ),
+                None => "a transition needs a clip ending where this one starts; remove it, or use fade_in".into(),
+            };
+            issues.push(
+                Issue::new(
+                    "transition_without_previous",
+                    path,
+                    format!(
+                        "clip {} has a {name} but no clip on its track ends where it starts",
+                        clip.id
+                    ),
+                )
+                .hint(hint),
+            );
+            continue;
+        };
+        if clip.fade_in > 0 {
+            issues.push(
+                Issue::new(
+                    "transition_and_fade",
+                    format!("{track_path}/clips/{c}/fade_in"),
+                    format!("clip {} has both a fade_in and a {name}", clip.id),
+                )
+                .hint("the transition already brings it in: remove fade_in"),
+            );
+        }
+        if previous.fade_out > 0 {
+            issues.push(
+                Issue::new(
+                    "transition_and_fade",
+                    format!("{track_path}/clips/{p}/fade_out"),
+                    format!(
+                        "clip {} fades out into the {name} of clip {}",
+                        previous.id, clip.id
+                    ),
+                )
+                .hint("the transition already takes it out: remove its fade_out"),
+            );
+        }
+        // The transition must fit inside both clips and clear the one
+        // before, which may itself have come in with a transition.
+        let room_before = (previous.start_frame
+            + previous.transition.as_ref().map_or(0, |t| t.after))
+        .max(previous.start_frame);
+        let fits = clip.start_frame - entering.before >= room_before
+            && entering.after <= clip.end_frame - clip.start_frame;
+        if !fits {
+            let most = (2 * (clip.start_frame - room_before) + 1)
+                .min(2 * (clip.end_frame - clip.start_frame));
+            issues.push(
+                Issue::new(
+                    "transition_too_long",
+                    format!("{path}/duration"),
+                    format!(
+                        "clip {}: the {duration:.3}s {name} does not fit between clip {} and the clip's own end",
+                        clip.id, previous.id
+                    ),
+                )
+                .hint(format!("use a duration of at most {:.3}", seconds(most.max(0)))),
+            );
+            continue;
+        }
+        // Each clip plays on into its spare source: the previous one after
+        // its end, this one before its start.
+        let (have_before, _) = clip.spare(fps);
+        let (_, have_after) = previous.spare(fps);
+        let frames_of = |spare: Option<f64>| {
+            spare.map_or(i64::MAX / 4, |s| ((s + 1e-6) / one_frame).floor() as i64)
+        };
+        let (spare_in, spare_out) = (frames_of(have_before), frames_of(have_after));
+        let most = (2 * spare_in + 1).min(2 * spare_out);
+        let shorter = match most > 0 {
+            true => format!(", or make the {name} at most {:.3}s", seconds(most)),
+            false => String::new(),
+        };
+        if entering.before > spare_in {
+            let missing = seconds(entering.before) - have_before.unwrap_or(0.0);
+            issues.push(
+                Issue::new(
+                    "transition_handles",
+                    format!("{path}/duration"),
+                    format!(
+                        "the {name} into clip {} needs {:.3}s of its source before its in, which has {:.3}s",
+                        clip.id,
+                        seconds(entering.before),
+                        have_before.unwrap_or(0.0)
+                    ),
+                )
+                .hint(format!(
+                    r#"trim {missing:.3}s off its head, keeping it in place: {{"op": "trim", "clip": "{}", "head": {missing:.3}, "ripple": true}}{shorter}"#,
+                    clip.id
+                )),
+            );
+        }
+        if entering.after > spare_out {
+            let missing = seconds(entering.after) - have_after.unwrap_or(0.0);
+            issues.push(
+                Issue::new(
+                    "transition_handles",
+                    format!("{path}/duration"),
+                    format!(
+                        "the {name} out of clip {} needs {:.3}s of its source after its end, which has {:.3}s",
+                        previous.id,
+                        seconds(entering.after),
+                        have_after.unwrap_or(0.0)
+                    ),
+                )
+                .hint(format!(
+                    r#"trim {missing:.3}s off its tail: {{"op": "trim", "clip": "{}", "tail": {missing:.3}, "ripple": true}}{shorter}"#,
+                    previous.id
+                )),
+            );
+        }
+        let (before, after) = (entering.before, entering.after);
+        clips[n - 1].1.lead_out = after;
+        clips[n].1.lead_in = before;
+    }
+    issues
 }
 
 /// Problems with the limiter, loudness and ducking settings.
@@ -1332,6 +1613,139 @@ mod tests {
             issues[0].hint.as_deref(),
             Some("set duration to at most 4.000, or speed to at most 1.600")
         );
+    }
+
+    #[test]
+    fn a_transition_is_centred_on_the_cut_and_plays_both_clips() {
+        // 0.5 s is 15 frames: 7 before the cut, 8 after.
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 1, "duration": 2},
+                    {"id": "b", "asset": "a", "start": 2, "in": 5, "duration": 2, "transition": {"kind": "dissolve", "duration": 0.5}},
+                    {"id": "c", "text": {"content": "x"}, "start": 4, "duration": 1, "transition": {"kind": "wipe", "duration": 0.2, "direction": "up"}}]}]"#,
+        )
+        .unwrap();
+        let track = &timeline.tracks[0];
+        let [a, b, c] = &track.clips[..] else {
+            panic!()
+        };
+        let entering = b.transition.as_ref().unwrap();
+        assert_eq!((entering.before, entering.after), (7, 8));
+        assert_eq!(
+            (a.shown(), b.shown(), c.shown()),
+            (0..68, 53..123, 117..150)
+        );
+        assert!(matches!(track.playing(52), Some(Playing::Clip(0, _))));
+        let Some(Playing::Transition { from, to, step, .. }) = track.playing(53) else {
+            panic!()
+        };
+        assert_eq!((from.1.id.as_str(), to.1.id.as_str(), step), ("a", "b", 0));
+        let Some(Playing::Transition { step, .. }) = track.playing(67) else {
+            panic!()
+        };
+        assert_eq!(step, 14);
+        assert!(matches!(track.playing(68), Some(Playing::Clip(1, _))));
+        assert_eq!(
+            entering.progress(7),
+            0.5,
+            "the middle frame of an odd length"
+        );
+        // The outgoing clip plays on past its end, the incoming one starts early.
+        assert_eq!(
+            a.source_time(66, timeline.fps),
+            Time::from_secs_f64(1.0) + timeline.fps.frame_time(66)
+        );
+        assert_eq!(
+            b.source_time(53, timeline.fps),
+            Time::from_secs_f64(5.0) - timeline.fps.frame_time(7)
+        );
+    }
+
+    #[test]
+    fn transitions_are_validated_with_what_to_do_about_them() {
+        let found = codes(check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 0.1, "duration": 2},
+                    {"id": "b", "asset": "a", "start": 2, "in": 0.1, "duration": 2, "fade_in": 0.2, "transition": {"kind": "dissolve", "duration": 1}},
+                    {"id": "c", "asset": "a", "start": 4.5, "in": 3, "duration": 1, "transition": {"kind": "dip", "duration": 0.5}},
+                    {"id": "d", "asset": "a", "start": 5.5, "in": 3, "duration": 0.2, "transition": {"kind": "push", "duration": 1}},
+                    {"id": "e", "asset": "a", "start": 5.7, "in": 3, "duration": 1, "transition": {"kind": "slide", "duration": 0}}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "f", "asset": "a", "start": 0, "in": 6, "duration": 3, "fade_out": 1},
+                    {"id": "g", "shape": {"size": [1, 1]}, "start": 3, "duration": 1, "transition": {"kind": "dissolve", "duration": 0.4}}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [
+                (
+                    "transition_and_fade",
+                    "/tracks/0/clips/1/fade_in".to_string()
+                ),
+                (
+                    "transition_handles",
+                    "/tracks/0/clips/1/transition/duration".to_string()
+                ),
+                (
+                    "transition_without_previous",
+                    "/tracks/0/clips/2/transition".to_string()
+                ),
+                (
+                    "transition_too_long",
+                    "/tracks/0/clips/3/transition/duration".to_string()
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/4/transition/duration".to_string()
+                ),
+                (
+                    "transition_and_fade",
+                    "/tracks/1/clips/0/fade_out".to_string()
+                ),
+            ]
+        );
+
+        // Missing spare source is measured, with the edit that makes room.
+        let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 8, "duration": 1.8},
+                    {"id": "b", "asset": "a", "start": 1.8, "in": 0.2, "duration": 2, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            issues[0].message,
+            "the dissolve into clip b needs 0.500s of its source before its in, which has 0.200s"
+        );
+        assert_eq!(
+            issues[0].hint.as_deref(),
+            Some(
+                r#"trim 0.300s off its head, keeping it in place: {"op": "trim", "clip": "b", "head": 0.300, "ripple": true}, or make the dissolve at most 0.400s"#
+            )
+        );
+        assert_eq!(
+            issues[1].message,
+            "the dissolve out of clip a needs 0.500s of its source after its end, which has 0.200s"
+        );
+        // At speed 2 the same source lasts half as long on the timeline.
+        let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "duration": 1},
+                    {"id": "b", "asset": "a", "start": 1, "in": 0.6, "duration": 1, "speed": 2, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            issues
+                .iter()
+                .map(|i| i.message.as_str())
+                .collect::<Vec<_>>(),
+            ["the dissolve into clip b needs 0.500s of its source before its in, which has 0.300s"]
+        );
+        // A freeze frame, a still, text and shapes never run out.
+        check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 9.9, "duration": 1, "speed": 0},
+                    {"id": "b", "shape": {"size": [1, 1]}, "start": 1, "duration": 1, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
+        )
+        .unwrap();
     }
 
     /// Like `check`, with extra output fields.

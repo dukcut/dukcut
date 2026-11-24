@@ -52,8 +52,7 @@ Requires Rust (stable) and, on Debian/Ubuntu:
 
 ```bash
 apt-get install -y pkg-config clang libclang-dev nasm mesa-vulkan-drivers \
-  libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libavdevice-dev \
-  libswscale-dev libswresample-dev
+  libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
 ```
 
 ```bash

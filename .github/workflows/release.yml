@@ -39,6 +39,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # First, so a tag that does not match fails before anything is built.
+      - name: Check the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
       - name: Install build tools
         run: dnf install -y ${{ matrix.packages }}
 
@@ -58,15 +68,6 @@ jobs:
         env:
           PKG_CONFIG_PATH: /opt/ffmpeg/lib/pkgconfig
         run: cargo build --profile dist --locked -p dukcut-cli --features static-ffmpeg
-
-      - name: Check the tag matches the version
-        if: github.ref_type == 'tag'
-        run: |
-          version=$(target/dist/dukcut --version | cut -d' ' -f2)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
-            exit 1
-          fi
 
       - name: Smoke test
         run: scripts/smoke-test.sh target/dist/dukcut
@@ -136,6 +137,16 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@v7
+
+      # First, so a tag that does not match fails before anything is built.
+      - name: Check the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
 
       - name: Install build tools
         run: |
@@ -215,15 +226,6 @@ jobs:
             fi
           done <"$RUNNER_TEMP/stubbed-frameworks"
           codesign -dv "$bin" 2>&1 || true
-
-      - name: Check the tag matches the version
-        if: github.ref_type == 'tag'
-        run: |
-          version=$(target/dist/dukcut --version | cut -d' ' -f2)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
-            exit 1
-          fi
 
       - name: Smoke test
         run: scripts/smoke-test.sh target/dist/dukcut

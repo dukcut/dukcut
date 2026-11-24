@@ -1,0 +1,503 @@
+//! Golden output of the CPU compositor: every public function in `cpu` is
+//! driven over a seeded spread of cases, and a hash of every output buffer
+//! (stride padding included) is compared with the hashes in `golden.txt`.
+//!
+//! The hashes were recorded from the compositor as it was before it was
+//! optimised; any change to them is a change of output. To record them
+//! again, run with `DUKCUT_BLESS=1`.
+
+use std::f32::consts::{FRAC_PI_2, PI};
+use std::fmt::Write as _;
+
+use dukcut_render::Yuv420;
+use dukcut_render::cpu::{self, Rect, Shadow, Yuv420Mut};
+
+/// SplitMix64: small, seedable, and the same everywhere.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03)
+    }
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    /// In `low..=high`.
+    fn int(&mut self, low: i64, high: i64) -> i64 {
+        low + (self.next() % (high - low + 1) as u64) as i64
+    }
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+    fn float(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.unit()
+    }
+    fn chance(&mut self, p: f32) -> bool {
+        self.unit() < p
+    }
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.int(0, items.len() as i64 - 1) as usize]
+    }
+    fn bytes(&mut self, len: usize) -> Vec<u8> {
+        (0..len).map(|_| self.next() as u8).collect()
+    }
+}
+
+fn fnv(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= b as u64;
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+}
+
+/// Plane sizes of a `width`×`height` 4:2:0 picture.
+fn sizes(width: u32, height: u32) -> [(usize, usize); 3] {
+    let chroma = (width.div_ceil(2) as usize, height.div_ceil(2) as usize);
+    [(width as usize, height as usize), chroma, chroma]
+}
+
+struct Canvas {
+    width: u32,
+    height: u32,
+    planes: [Vec<u8>; 3],
+    strides: [u32; 3],
+}
+
+impl Canvas {
+    fn random(rng: &mut Rng, width: u32, height: u32) -> Self {
+        let padded = rng.chance(0.3);
+        let short_last_row = rng.chance(0.3);
+        let strides;
+        let planes = sizes(width, height).map(|(w, h)| {
+            let stride = w + if padded { rng.int(1, 40) as usize } else { 0 };
+            let len = if short_last_row && h > 0 {
+                stride * (h - 1) + w
+            } else {
+                stride * h
+            };
+            (stride, rng.bytes(len))
+        });
+        let planes = {
+            let [(s0, p0), (s1, p1), (s2, p2)] = planes;
+            strides = [s0 as u32, s1 as u32, s2 as u32];
+            [p0, p1, p2]
+        };
+        Canvas {
+            width,
+            height,
+            planes,
+            strides,
+        }
+    }
+
+    fn target(&mut self) -> Yuv420Mut<'_> {
+        let [y, u, v] = &mut self.planes;
+        Yuv420Mut {
+            width: self.width,
+            height: self.height,
+            planes: [y, u, v],
+            strides: self.strides,
+        }
+    }
+
+    fn hash(&self) -> u64 {
+        let mut hash = 0xCBF2_9CE4_8422_2325;
+        for plane in &self.planes {
+            fnv(&mut hash, plane);
+        }
+        hash
+    }
+}
+
+/// A layer's pixels and mask, owned.
+struct Picture {
+    width: u32,
+    height: u32,
+    planes: [Vec<u8>; 3],
+    strides: [u32; 3],
+    alpha: Option<(Vec<u8>, u32)>,
+}
+
+impl Picture {
+    fn random(rng: &mut Rng, width: u32, height: u32, with_alpha: bool) -> Self {
+        let padded = rng.chance(0.3);
+        let smooth = rng.chance(0.3);
+        let mut strides = [0u32; 3];
+        let mut planes: [Vec<u8>; 3] = Default::default();
+        for (p, (w, h)) in sizes(width, height).into_iter().enumerate() {
+            let stride = w + if padded { rng.int(1, 9) as usize } else { 0 };
+            strides[p] = stride as u32;
+            planes[p] = if smooth {
+                let (a, b) = (rng.int(0, 7) as usize, rng.int(0, 7) as usize);
+                (0..stride * h)
+                    .map(|i| ((i % stride) * a + (i / stride) * b) as u8)
+                    .collect()
+            } else {
+                rng.bytes(stride * h)
+            };
+        }
+        let alpha = with_alpha.then(|| {
+            let (w, h) = (width as usize, height as usize);
+            let stride = w + if rng.chance(0.3) {
+                rng.int(1, 9) as usize
+            } else {
+                0
+            };
+            let mode = rng.int(0, 4);
+            let data = (0..stride * h)
+                .map(|i| match mode {
+                    0 => rng.next() as u8,
+                    1 => 255,
+                    2 => {
+                        if (i % stride) * 2 < w {
+                            255
+                        } else {
+                            0
+                        }
+                    }
+                    3 => {
+                        if rng.chance(0.9) {
+                            255
+                        } else {
+                            rng.next() as u8
+                        }
+                    }
+                    _ => rng.pick(&[0, 255]),
+                })
+                .collect();
+            (data, stride as u32)
+        });
+        Picture {
+            width,
+            height,
+            planes,
+            strides,
+            alpha,
+        }
+    }
+
+    fn layer(&self) -> Yuv420<'_> {
+        Yuv420 {
+            width: self.width,
+            height: self.height,
+            planes: [&self.planes[0], &self.planes[1], &self.planes[2]],
+            strides: self.strides,
+            alpha: self
+                .alpha
+                .as_ref()
+                .map(|(data, stride)| (&data[..], *stride)),
+        }
+    }
+}
+
+fn dimension(rng: &mut Rng, large: u32) -> u32 {
+    match rng.int(0, 9) {
+        0 => rng.int(1, 3) as u32,
+        1..=6 => rng.int(1, 90) as u32,
+        7 | 8 => rng.int(90, 260) as u32,
+        _ => rng.int(260, large as i64) as u32,
+    }
+}
+
+/// A position along an axis of `canvas` pixels for something `extent` long.
+fn position(rng: &mut Rng, canvas: f32, extent: f32) -> f32 {
+    let p = match rng.int(0, 7) {
+        0 => 0.0,
+        1 => (canvas - extent) / 2.0,
+        2 => rng.float(-extent * 1.2, 0.0),
+        3 => rng.float(canvas - extent, canvas + 5.0),
+        4 => rng.float(-2.0 * canvas - extent, 3.0 * canvas),
+        _ => rng.float(-extent * 0.3, canvas),
+    };
+    if rng.chance(0.4) { p.round() } else { p }
+}
+
+fn extent(rng: &mut Rng, canvas: f32, source: f32) -> f32 {
+    let e = match rng.int(0, 11) {
+        0..=2 => source,
+        3 => canvas,
+        4 => 0.0,
+        5 => rng.float(-20.0, 1.0),
+        6 => rng.float(0.5, 3.0),
+        7 => source * rng.float(0.02, 0.3),
+        8 => source * rng.float(3.0, 30.0),
+        9 => source * rng.pick(&[0.5, 2.0, 0.8, 1.5, 0.25, 4.0]),
+        _ => source * rng.float(0.3, 3.0),
+    };
+    if rng.chance(0.3) { e.round() } else { e }
+}
+
+fn opacity(rng: &mut Rng) -> f32 {
+    match rng.int(0, 9) {
+        0..=3 => 1.0,
+        4 => 0.0,
+        5 => rng.pick(&[-0.5, 1.7, 1.0 / 512.0, 0.999, 0.998, 0.5, 1.0 / 256.0]),
+        _ => rng.unit(),
+    }
+}
+
+fn angle(rng: &mut Rng) -> f32 {
+    match rng.int(0, 9) {
+        0 => 0.0,
+        1 => FRAC_PI_2,
+        2 => PI,
+        3 => -FRAC_PI_2,
+        4 => 3.0 * FRAC_PI_2,
+        5 => rng.pick(&[1e-4, -1e-4, 2.0 * PI, 10f32.to_radians(), PI / 4.0]),
+        _ => rng.float(-7.0, 7.0),
+    }
+}
+
+/// Builds a random case from `seed` and returns the canvas after it.
+fn case(seed: u64, kind: u64) -> Canvas {
+    let mut rng = Rng::new(seed);
+    let big = rng.chance(0.03);
+    let (cw, ch) = if big {
+        (rng.int(600, 1300) as u32, rng.int(300, 730) as u32)
+    } else {
+        (dimension(&mut rng, 400), dimension(&mut rng, 300))
+    };
+    let mut canvas = Canvas::random(&mut rng, cw, ch);
+    let (lw, lh) = match rng.int(0, 5) {
+        0 => (cw, ch),
+        1 => (rng.int(1, 2) as u32, rng.int(1, 2) as u32),
+        _ => (dimension(&mut rng, 500), dimension(&mut rng, 400)),
+    };
+    let with_alpha = rng.chance(0.4);
+    let picture = Picture::random(&mut rng, lw, lh, with_alpha);
+    let rect = {
+        let width = extent(&mut rng, cw as f32, lw as f32);
+        let height = if rng.chance(0.5) && lw > 0 {
+            width * lh as f32 / lw as f32
+        } else {
+            extent(&mut rng, ch as f32, lh as f32)
+        };
+        Rect {
+            x: position(&mut rng, cw as f32, width),
+            y: position(&mut rng, ch as f32, height),
+            width,
+            height,
+        }
+    };
+    // The commonest placement: the layer's own size on whole pixels.
+    let rect = if rng.chance(0.3) {
+        Rect {
+            x: rect.x.round(),
+            y: rect.y.round(),
+            width: lw as f32,
+            height: lh as f32,
+        }
+    } else {
+        rect
+    };
+    let opacity = opacity(&mut rng);
+    match kind {
+        0 => {
+            let color = [rng.next() as u8, rng.next() as u8, rng.next() as u8];
+            cpu::clear(&mut canvas.target(), color);
+        }
+        1 => cpu::draw(&mut canvas.target(), &picture.layer(), rect, opacity),
+        2 => {
+            let angle = angle(&mut rng);
+            cpu::draw_rotated(&mut canvas.target(), &picture.layer(), rect, angle, opacity);
+        }
+        _ => {
+            let angle = angle(&mut rng);
+            let shadow = Shadow {
+                color: [rng.next() as u8, rng.next() as u8, rng.next() as u8],
+                opacity: if rng.chance(0.5) { 1.0 } else { opacity },
+                offset: match rng.int(0, 3) {
+                    0 => [0.0, 0.0],
+                    1 => [rng.float(-4.0, 4.0), rng.float(-4.0, 4.0)],
+                    2 => [
+                        rng.float(-3.0, 3.0) * cw as f32,
+                        rng.float(-3.0, 3.0) * ch as f32,
+                    ],
+                    _ => [
+                        rng.float(-30.0, 30.0).round(),
+                        rng.float(-30.0, 30.0).round(),
+                    ],
+                },
+                blur: match rng.int(0, 5) {
+                    0 => 0.0,
+                    1 => rng.pick(&[0.5, 1.0, 1.5, 2.0, 3.0, -4.0]),
+                    2 => rng.float(30.0, 80.0),
+                    _ => rng.float(0.0, 25.0),
+                },
+            };
+            let alpha = picture
+                .alpha
+                .as_ref()
+                .map(|(data, stride)| (&data[..], *stride));
+            cpu::draw_shadow(&mut canvas.target(), alpha, (lw, lh), rect, angle, &shadow);
+        }
+    }
+    canvas
+}
+
+/// Cases of each kind: clear, draw, draw_rotated, draw_shadow.
+const CASES: [(u64, &str, u64); 4] = [
+    (0, "clear", 40),
+    (1, "draw", 1500),
+    (2, "rotated", 500),
+    (3, "shadow", 400),
+];
+
+/// Cases that are hand-picked rather than random: the shapes the engine
+/// draws most, on a canvas the size of a small video.
+fn fixed_cases() -> Vec<(String, Canvas)> {
+    let mut out = Vec::new();
+    let mut rng = Rng::new(7);
+    let (cw, ch) = (320u32, 180u32);
+    let pictures = [
+        Picture::random(&mut rng, cw, ch, false),
+        Picture::random(&mut rng, cw, ch, true),
+        Picture::random(&mut rng, 213, 120, false),
+        Picture::random(&mut rng, 640, 360, true),
+        Picture::random(&mut rng, 97, 31, true),
+    ];
+    let rects = [
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: cw as f32,
+            height: ch as f32,
+        },
+        Rect {
+            x: 32.0,
+            y: 18.0,
+            width: 256.0,
+            height: 144.0,
+        },
+        Rect {
+            x: -10.0,
+            y: 7.0,
+            width: cw as f32,
+            height: ch as f32,
+        },
+        Rect {
+            x: 10.25,
+            y: -3.5,
+            width: cw as f32,
+            height: ch as f32,
+        },
+        Rect {
+            x: 100.0,
+            y: 140.0,
+            width: 97.0,
+            height: 31.0,
+        },
+        Rect {
+            x: 100.5,
+            y: 140.0,
+            width: 97.0,
+            height: 31.0,
+        },
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 360.0,
+        },
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 160.0,
+            height: 90.0,
+        },
+    ];
+    for (p, picture) in pictures.iter().enumerate() {
+        for (r, &rect) in rects.iter().enumerate() {
+            for &opacity in &[1.0, 0.6] {
+                let mut canvas = Canvas::random(&mut rng, cw, ch);
+                cpu::draw(&mut canvas.target(), &picture.layer(), rect, opacity);
+                out.push((format!("fixed draw {p} {r} {opacity}"), canvas));
+                for &angle in &[FRAC_PI_2, 0.3] {
+                    let mut canvas = Canvas::random(&mut rng, cw, ch);
+                    cpu::draw_rotated(&mut canvas.target(), &picture.layer(), rect, angle, opacity);
+                    out.push((format!("fixed rotated {p} {r} {opacity} {angle}"), canvas));
+                }
+                let shadow = Shadow {
+                    color: [16, 128, 128],
+                    opacity,
+                    offset: [3.0, 4.5],
+                    blur: 9.0,
+                };
+                let mut canvas = Canvas::random(&mut rng, cw, ch);
+                let alpha = picture.alpha.as_ref().map(|(d, s)| (&d[..], *s));
+                let size = (picture.width, picture.height);
+                cpu::draw_shadow(&mut canvas.target(), alpha, size, rect, 0.2, &shadow);
+                out.push((format!("fixed shadow {p} {r} {opacity}"), canvas));
+            }
+        }
+    }
+    out
+}
+
+fn results() -> String {
+    let mut text = String::new();
+    let mut colors = 0xCBF2_9CE4_8422_2325;
+    let mut rng = Rng::new(99);
+    for _ in 0..20_000 {
+        let rgb = [rng.next() as u8, rng.next() as u8, rng.next() as u8];
+        fnv(&mut colors, &cpu::rgb_to_yuv709(rgb));
+    }
+    writeln!(text, "rgb_to_yuv709 {colors:016x}").unwrap();
+    for (kind, name, count) in CASES {
+        for n in 0..count {
+            let canvas = case(kind * 1_000_000 + n, kind);
+            writeln!(text, "{name} {n} {:016x}", canvas.hash()).unwrap();
+        }
+    }
+    for (name, canvas) in fixed_cases() {
+        writeln!(text, "{name} {:016x}", canvas.hash()).unwrap();
+    }
+    text
+}
+
+const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden.txt");
+
+fn check() {
+    let got = results();
+    if std::env::var_os("DUKCUT_BLESS").is_some() {
+        std::fs::write(GOLDEN, &got).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(GOLDEN).expect("tests/golden.txt");
+    let mismatches: Vec<_> = want
+        .lines()
+        .zip(got.lines())
+        .filter(|(a, b)| a != b)
+        .map(|(a, _)| a.rsplit_once(' ').unwrap().0.to_owned())
+        .collect();
+    assert_eq!(want.lines().count(), got.lines().count(), "number of cases");
+    assert!(
+        mismatches.is_empty(),
+        "{} of {} cases changed output: {:?}",
+        mismatches.len(),
+        want.lines().count(),
+        &mismatches[..mismatches.len().min(40)]
+    );
+}
+
+#[test]
+fn output_matches_the_recorded_hashes() {
+    check();
+}
+
+/// The same cases with the compositor confined to one thread, as the
+/// engine's piece renderer runs it.
+#[test]
+fn output_matches_the_recorded_hashes_on_one_thread() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    if std::env::var_os("DUKCUT_BLESS").is_none() {
+        pool.install(check);
+    }
+}

@@ -3,7 +3,7 @@ Blazing-fast, AI-native programmatic video rendering engine.
 
 ## Install
 
-On Linux x86_64:
+On Linux or macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
@@ -24,9 +24,27 @@ gh api -H 'Accept: application/vnd.github.raw' repos/duke3fx/dukcut/contents/ins
   GITHUB_TOKEN=$(gh auth token) sh
 ```
 
+The script picks the build for the system it runs on:
+
+| System | Needs | Archive |
+|---|---|---|
+| Linux x86_64 | glibc 2.28 or newer (Debian 10, Ubuntu 20.04, RHEL 8 and newer) | `dukcut-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux arm64 (aarch64) | the same | `dukcut-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS on Apple silicon | macOS 11 or newer | `dukcut-aarch64-apple-darwin.tar.gz` |
+| macOS on Intel | macOS 11 or newer | `dukcut-x86_64-apple-darwin.tar.gz` |
+
+There are no builds for musl systems such as Alpine, for 32-bit systems or for
+Windows (under WSL, the Linux build works); [build](#build) from source there.
+
 The binary carries its own FFmpeg and needs nothing else, except a font for
-text clips that don't name one (`fonts-dejavu-core` on Debian and Ubuntu). To
-uninstall, delete `~/.local/bin/dukcut`.
+text clips that don't name one (`fonts-dejavu-core` on Debian and Ubuntu;
+macOS has one). To uninstall, delete `~/.local/bin/dukcut`.
+
+The macOS builds are not signed with a developer ID or notarized. That does
+not matter when `install.sh` installs them, because files downloaded with
+`curl` are not quarantined. An archive downloaded with a browser is, and if
+the `dukcut` unpacked from it carries the mark too, macOS refuses to run it
+until the mark is removed with `xattr -d com.apple.quarantine dukcut`.
 
 ## Build
 
@@ -51,6 +69,13 @@ PKG_CONFIG_PATH=~/ffmpeg-static/lib/pkgconfig \
   cargo build --release -p dukcut-cli --features static-ffmpeg
 ```
 
+On macOS, `brew install pkgconf nasm` provides the tools that script needs
+(nasm only on Intel). The static link there also needs
+`RUSTFLAGS='-C link-arg=-Wl,-dead_strip_dylibs'`, so the binary does not ask
+for the frameworks `ffmpeg-sys-next` names but nothing uses, such as QTKit,
+which recent macOS no longer has. If the link stops at a framework the SDK
+lacks, see the "Set up linking" step of the release workflow.
+
 ## Releases
 
 Set the new `version` in `Cargo.toml` (`[workspace.package]`), merge it to
@@ -61,14 +86,18 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 The [Release workflow](.github/workflows/release.yml) builds dukcut against
-static FFmpeg and x264 on glibc 2.28, so it runs on Debian 10, Ubuntu 20.04,
-RHEL 8 and anything newer. It renders a test project with the binary on
-several distributions, then publishes the release with
-`dukcut-x86_64-unknown-linux-gnu.tar.gz` and its checksum, and installs it
-with `install.sh` as a last check. A tag with a suffix (`v0.2.0-rc.1`) makes a
-prerelease, which `install.sh` only takes when named. Running the workflow by
-hand from the Actions tab builds and checks without publishing. It builds
-with the `dist` profile, which is `release` without line tables or symbols.
+static FFmpeg and x264 for each system in the [table above](#install): on
+Linux in a glibc 2.28 (manylinux_2_28) container, on GitHub's x86_64 and arm64
+runners; on macOS on an Apple silicon and an Intel runner, for macOS 11
+(`MACOSX_DEPLOYMENT_TARGET=11.0`), checking that the binary links nothing
+outside macOS itself. It renders a test project with each binary on several
+distributions and macOS versions, then publishes the release with the four
+archives and their checksums, and installs it with `install.sh` on each kind
+of runner as a last check. If any build or check fails, nothing is published.
+A tag with a suffix (`v0.2.0-rc.1`) makes a prerelease, which `install.sh`
+only takes when named. Running the workflow by hand from the Actions tab
+builds and checks without publishing. It builds with the `dist` profile,
+which is `release` without line tables or symbols.
 
 The released binaries are GPL, unlike the source: see [License](#license).
 

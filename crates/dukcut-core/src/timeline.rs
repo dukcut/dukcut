@@ -755,10 +755,13 @@ pub fn resolve(
     if mixing.is_empty() {
         for (resolved, track) in tracks.iter_mut().zip(&project.tracks) {
             resolved.duck = track.duck.as_ref().map(|duck| Duck {
+                // A set: a track named twice must not count twice in the level.
                 under: duck
                     .under
                     .iter()
                     .filter_map(|id| project.tracks.iter().position(|t| t.id == *id))
+                    .collect::<std::collections::BTreeSet<usize>>()
+                    .into_iter()
                     .collect(),
                 amount_db: duck.amount_db,
                 threshold_db: duck.threshold_db,

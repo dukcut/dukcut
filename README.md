@@ -67,7 +67,8 @@ several distributions, then publishes the release with
 `dukcut-x86_64-unknown-linux-gnu.tar.gz` and its checksum, and installs it
 with `install.sh` as a last check. A tag with a suffix (`v0.2.0-rc.1`) makes a
 prerelease, which `install.sh` only takes when named. Running the workflow by
-hand from the Actions tab builds and checks without publishing.
+hand from the Actions tab builds and checks without publishing. It builds
+with the `dist` profile, which is `release` without line tables or symbols.
 
 The released binaries are GPL, unlike the source: see [License](#license).
 

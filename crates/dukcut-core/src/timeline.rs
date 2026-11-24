@@ -1335,6 +1335,7 @@ mod tests {
                 height: 720,
                 fps: FrameRate::new(30, 1),
                 pixel_format: "yuv420p".into(),
+                color: Default::default(),
             }),
             audio: audio.then(|| AudioStreamInfo {
                 codec: "aac".into(),

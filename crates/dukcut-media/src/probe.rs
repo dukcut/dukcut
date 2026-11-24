@@ -39,6 +39,7 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
                     .descriptor()
                     .map_or("unknown", |d| d.name())
                     .to_string(),
+                color: crate::color::describe(&crate::color::Tags::of_stream(&decoder)),
             })
         })
         .transpose()

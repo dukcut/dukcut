@@ -20,6 +20,25 @@ pub struct VideoStreamInfo {
     pub height: u32,
     pub fps: FrameRate,
     pub pixel_format: String,
+    pub color: VideoColor,
+}
+
+/// What a video stream's numbers mean, as dukcut reads them. Names are
+/// FFmpeg's (`bt709`, `smpte170m`, `bt2020nc`, `smpte2084`, ...).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct VideoColor {
+    /// Y'CbCr matrix, or `gbr` for R'G'B' pictures.
+    pub matrix: String,
+    /// `limited` or `full`.
+    pub range: String,
+    pub primaries: String,
+    pub transfer: String,
+    pub bit_depth: u32,
+    /// `pq` or `hlg` for HDR, which is tone mapped to SDR when rendered.
+    pub hdr: Option<String>,
+    /// Which of `matrix`, `range`, `primaries` and `transfer` the file does
+    /// not say and dukcut assumed.
+    pub assumed: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

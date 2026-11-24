@@ -48,6 +48,18 @@ test("the builder lays clips end to end", () => {
   expect(build.track("back").end).toBe(4);
 });
 
+test("clips laid end to end can come in with a transition", async () => {
+  const build = project({ width: 320, height: 180, fps: 30 });
+  const track = build.track("v");
+  track.shape({ size: [1, 1], color: "#ff0000" }, { duration: 1 });
+  track.shape({ size: [1, 1], color: "#0000ff" }, { duration: 1, transition: { kind: "wipe", duration: 0.4, direction: "up" } });
+  track.text("end", { duration: 1, size: 0.1, transition: { kind: "dip", duration: 0.5 } });
+  expect(build.project.tracks[0]!.clips[2]).toEqual({ id: "c3", start: 2, duration: 1, transition: { kind: "dip", duration: 0.5 }, text: { content: "end", size: 0.1 } });
+  const path = await build.save(join(dir, "transitions.json"));
+  expect(await dukcut.validate(path)).toMatchObject({ clips: 3, frames: 90 });
+  expect(await dukcut.describe(path, { at: 1 })).toContain("v  c1 -> c2  wipe");
+});
+
 test("a built project validates, renders and can be edited", async () => {
   const path = await cards().save(join(dir, "cards.json"));
   const summary = await dukcut.validate(path);

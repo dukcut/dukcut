@@ -42,13 +42,13 @@ export class TrackBuilder {
   }
 
   /** Plays part of an asset. */
-  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
+  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
     return this.clip({ asset, ...options });
   }
 
   text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
-    const { id, start, duration, scale, position, opacity, rotation, shadow, fade_in, fade_out, ...style } = options;
-    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, shadow, fade_in, fade_out, text: { content, ...style } }));
+    const { id, start, duration, scale, position, opacity, rotation, shadow, fade_in, fade_out, transition, ...style } = options;
+    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, shadow, fade_in, fade_out, transition, text: { content, ...style } }));
   }
 
   shape(shape: Shape, options: Timing & Placement): this {

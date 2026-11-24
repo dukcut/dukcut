@@ -125,5 +125,6 @@ project format and of the edit operations.
   `.mov --codec prores`, `.webm`, `.gif` and `.wav` (sound only) also work
   (see `references/commands.md`).
 - No speech transcription: subtitles come from an `.srt` file you are given.
-- No color correction, filters, speed changes or rotation.
-- The only transition is a fade; a dissolve is two overlapping tracks.
+- No color correction or filters. Speed is constant per clip (no ramps).
+- Transitions: dissolve, dip to a color, wipe, slide and push, between
+  clips that meet on one track. Nothing fancier (no 3D, no custom masks).

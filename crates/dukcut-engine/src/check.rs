@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use anyhow::Result;
 use dukcut_core::describe::gaps;
-use dukcut_core::project::Animated;
+use dukcut_core::project::{Animated, Pitch, Transition};
 use dukcut_core::{Source, Timeline, TrackKind};
 use serde::Serialize;
 
@@ -110,6 +110,28 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         });
     }
 
+    // Keeping the pitch far from the source's own pace cuts the sound into
+    // audibly repeated or skipped pieces.
+    for clip in timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| frames.start < clip.end_frame && clip.start_frame < frames.end)
+        .filter(|clip| clip.plays_audio() && clip.pitch == Pitch::Keep)
+        .filter(|clip| !(0.5..=2.0).contains(&clip.speed))
+    {
+        findings.push(Finding {
+            code: "stretched_audio",
+            start: seconds(clip.start_frame),
+            end: seconds(clip.end_frame),
+            message: format!(
+                "clip {} plays its sound at speed {} with its pitch kept, which can sound choppy or echoing",
+                clip.id, clip.speed
+            ),
+            hint: "keep the speed between 0.5 and 2, set pitch to shift, or mute the clip".into(),
+        });
+    }
+
     // Text is laid out for the real canvas to see where its edges fall.
     let canvas = (timeline.width, timeline.height);
     for clip in timeline
@@ -175,8 +197,23 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         let mut compositor = Compositor::new(timeline);
         let mut canvas = Canvas::for_timeline(timeline, Some(160));
         let mut black: Vec<Range<i64>> = Vec::new();
+        // A dip through black is black on purpose.
+        let dips: Vec<Range<i64>> = timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter_map(|clip| {
+                let entering = clip.transition.as_ref()?;
+                matches!(entering.style, Transition::Dip { .. })
+                    .then(|| clip.start_frame - entering.before..clip.start_frame + entering.after)
+            })
+            .collect();
         for frame in frames.clone().step_by(step as usize) {
-            if no_picture.iter().any(|gap| gap.contains(&frame)) {
+            if no_picture
+                .iter()
+                .chain(&dips)
+                .any(|range| range.contains(&frame))
+            {
                 continue;
             }
             canvas.draw(&mut compositor, frame)?;

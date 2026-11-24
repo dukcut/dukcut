@@ -24,7 +24,7 @@ silences.
 |---|---|
 | `dukcut validate PROJECT` | `ok` and a summary, or every problem |
 | `dukcut describe PROJECT` | One line per clip: `id  start-end  what it plays  settings` |
-| `dukcut describe PROJECT --at 12.5` | What is on screen and audible at that time, track by track |
+| `dukcut describe PROJECT --at 12.5` | What is on screen and audible at that time, track by track; inside a transition, both clips and how far it has gone |
 | `dukcut describe PROJECT --clip c3` | One clip in full: timeline and source range, spare footage before and after, neighbours |
 | `dukcut describe PROJECT --range 10:20` | Only clips touching that range |
 | `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
@@ -77,7 +77,11 @@ Each is written `{"op": "<name>", ...fields}`. Examples:
 
 `trim` with `head` keeps the rest of the clip where it was on the timeline
 unless `ripple` is set. Edits keep keyframe animations in place on the
-timeline.
+timeline. On a clip with a `speed`, `trim` and `split` times are timeline
+seconds and `in` moves by the source they play. An edit that leaves a gap
+before a clip with a `transition` drops the transition (the answer shows
+`~ c2 transition {...} -> default`); `split` joins its halves with a plain
+cut.
 
 Undo history is kept in `.dukcut/` beside the project. It also captures
 changes made to the file by hand, so `undo` works after those too.
@@ -105,6 +109,7 @@ at one stretch, such as an animation.
 | `clipping` | The mixed sound exceeds full scale; lower a `gain_db` or set `output.limiter` |
 | `silence` | A long stretch without sound |
 | `text_clipped` | Text extends past the edge of the picture |
+| `stretched_audio` | A clip keeps its pitch at a speed below 0.5 or above 2, which sounds choppy; set `pitch` to `shift` or `mute` it |
 | `text_near_edge` | Text sits closer to the edge than 2.5% |
 
 It also prints the loudness (LUFS) and peak of the mix as it will be

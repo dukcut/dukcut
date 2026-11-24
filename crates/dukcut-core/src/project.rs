@@ -308,6 +308,16 @@ pub struct Clip {
     pub source_in: f64,
     /// How long the clip plays, in seconds.
     pub duration: f64,
+    /// Playback speed: `2` plays the asset twice as fast, `0.5` at half
+    /// speed. `duration` stays the clip's length on the timeline, so it reads
+    /// `duration × speed` seconds of the asset from `in`. `0` holds the
+    /// frame at `in` for the whole clip, silently (a freeze frame).
+    /// Otherwise between 0.1 and 10.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub speed: f64,
+    /// How the sound of a sped-up or slowed-down clip follows `speed`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub pitch: Pitch,
     /// The part of the asset's picture to show, as `[x, y, width, height]`
     /// fractions of it: `[0.5, 0, 0.5, 1]` is its right half. The whole
     /// picture when omitted.
@@ -342,6 +352,11 @@ pub struct Clip {
     /// Seconds over which picture and sound fade out at the end of the clip.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fade_out: f64,
+    /// How the clip takes over from the clip that ends where it starts on
+    /// the same track. The transition is centred on the cut: both clips
+    /// play on into their spare source for half of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
     /// Volume change in decibels. Can be animated.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub gain_db: Animated<f64>,
@@ -356,6 +371,11 @@ impl Clip {
         self.start + self.duration
     }
 
+    /// Seconds of the asset that `seconds` of the timeline play.
+    pub fn source_seconds(&self, seconds: f64) -> f64 {
+        seconds * self.speed
+    }
+
     /// Moves every animation key by `seconds`, keeping animations in place
     /// on the timeline when the clip's start moves the other way.
     pub fn shift_keys(&mut self, seconds: f64) {
@@ -365,6 +385,74 @@ impl Clip {
         self.rotation.shift(seconds);
         self.gain_db.shift(seconds);
     }
+}
+
+/// How a clip comes in from the one before it. `duration` is in seconds,
+/// centred on the cut; the sound cross-fades over the same time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Transition {
+    /// The pictures blend into each other.
+    Dissolve { duration: f64 },
+    /// The first picture fades to `color`, then the second fades in from it.
+    Dip {
+        duration: f64,
+        #[serde(default = "black", skip_serializing_if = "is_black")]
+        color: Color,
+    },
+    /// A straight edge moving in `direction` uncovers the second picture.
+    Wipe {
+        duration: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        direction: Direction,
+    },
+    /// The second picture slides in over the first, moving in `direction`.
+    Slide {
+        duration: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        direction: Direction,
+    },
+    /// The second picture pushes the first out, both moving in `direction`.
+    Push {
+        duration: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        direction: Direction,
+    },
+}
+
+impl Transition {
+    pub fn duration(&self) -> f64 {
+        match self {
+            Transition::Dissolve { duration }
+            | Transition::Dip { duration, .. }
+            | Transition::Wipe { duration, .. }
+            | Transition::Slide { duration, .. }
+            | Transition::Push { duration, .. } => *duration,
+        }
+    }
+
+    /// `dissolve`, `wipe`, ….
+    pub fn name(&self) -> &'static str {
+        match self {
+            Transition::Dissolve { .. } => "dissolve",
+            Transition::Dip { .. } => "dip",
+            Transition::Wipe { .. } => "wipe",
+            Transition::Slide { .. } => "slide",
+            Transition::Push { .. } => "push",
+        }
+    }
+}
+
+/// Which way a wipe's edge or a sliding picture moves on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    /// Toward the left: the new picture comes in from the right.
+    #[default]
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
 /// A soft shadow cast by a clip's visible shape: the letters of text, the
@@ -446,6 +534,27 @@ fn is_fixed_origin(value: &Animated<[f64; 2]>) -> bool {
 
 fn is_zero(value: &f64) -> bool {
     *value == 0.0
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn is_one(value: &f64) -> bool {
+    *value == 1.0
+}
+
+/// How a clip's sound follows its `speed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Pitch {
+    /// The sound is stretched in time and keeps its pitch, as editors do by
+    /// default. Best between speeds 0.5 and 2.
+    #[default]
+    Keep,
+    /// The sound is resampled, so its pitch rises and falls with the speed,
+    /// like a tape played faster or slower.
+    Shift,
 }
 
 /// A value that either stays fixed or moves through keyframes:

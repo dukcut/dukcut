@@ -115,22 +115,25 @@ Set `mute` on whichever clip's sound you do not want.
 
 ## Dissolve between two clips
 
-Put the second clip on a higher track, overlapping the end of the first, and
-fade it in. On track `v1`:
+On the second clip, which must start where the first ends on the same
+track:
 
-```json
-{"id": "a", "asset": "one", "start": 0, "duration": 5, "gain_db": [{"t": 4, "v": 0}, {"t": 5, "v": -60}]}
+```sh
+dukcut edit project.json '{"op":"set","clip":"b","fields":{"transition":{"kind":"dissolve","duration":0.6}}}'
 ```
 
-On track `v2`, above it:
+The dissolve is centred on the cut, so both clips need 0.3 s of spare
+source there. If not, the edit is refused with the `trim` that makes room
+(`{"op":"trim","clip":"b","head":0.3,"ripple":true}` for instance), or use a
+shorter dissolve. Sound crosses over with it. For a dip to black between
+scenes use `"kind": "dip"`; to white add `"color": "#ffffff"`. `wipe`,
+`slide` and `push` take a `direction`.
 
-```json
-{"id": "b", "asset": "two", "start": 4, "duration": 5, "fade_in": 1}
-```
-
-The `gain_db` keys fade the first clip's sound out while the second's fades
-in. Do not use `fade_out` on the lower clip: it would also darken its
-picture and the dissolve would dip toward black.
+The manual way still works when the overlap must be uneven: put the second
+clip on a higher track overlapping the end of the first, give it `fade_in`,
+and fade the first one's sound with `gain_db` keys
+(`[{"t": 4, "v": 0}, {"t": 5, "v": -60}]`), not `fade_out`, which would
+also darken its picture.
 
 ## Music under speech
 

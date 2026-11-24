@@ -64,6 +64,24 @@ export interface Shadow {
   blur?: number;
 }
 
+/** Which way a wipe's edge or a sliding picture moves. Default `left`: the new picture comes in from the right. */
+export type Direction = "left" | "right" | "up" | "down";
+
+/**
+ * How a clip takes over from the clip that ends where it starts, on the same
+ * track. `duration` is in seconds, centred on the cut: both clips play on
+ * into their spare source for half of it. The sound crosses over too.
+ */
+export type Transition =
+  | { kind: "dissolve"; duration: number }
+  /** Through a color, default black. */
+  | { kind: "dip"; duration: number; color?: Color }
+  | { kind: "wipe"; duration: number; direction?: Direction }
+  /** The new picture slides in over the old one. */
+  | { kind: "slide"; duration: number; direction?: Direction }
+  /** The new picture pushes the old one out. */
+  | { kind: "push"; duration: number; direction?: Direction };
+
 /** What every clip can set, whatever it shows. */
 export interface Placement {
   /** Unique among all clips. Made up when omitted. */
@@ -80,6 +98,8 @@ export interface Placement {
   fade_in?: number;
   /** Seconds. */
   fade_out?: number;
+  /** How it comes in from the clip right before it on its track. */
+  transition?: Transition;
 }
 
 export interface Clip extends Placement {
@@ -93,6 +113,10 @@ export interface Clip extends Placement {
   in?: number;
   /** Seconds. */
   duration: number;
+  /** Source seconds played per timeline second: 2 is twice as fast, 0.5 half speed, 0 a freeze frame of `in`. Default 1; otherwise 0.1 to 10. */
+  speed?: number;
+  /** `keep` (default) stretches the sound and keeps its pitch; `shift` resamples it, so pitch follows speed. */
+  pitch?: "keep" | "shift";
   /** Part of the asset's picture to show: `[x, y, width, height]` fractions. */
   crop?: [number, number, number, number];
   fit?: "contain" | "cover" | "stretch";

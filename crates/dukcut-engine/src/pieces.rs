@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
-use dukcut_core::{Clip, Source, Timeline};
+use dukcut_core::{Clip, Playing, Source, Timeline, Track};
 
 use crate::plan::CopySegment;
 
@@ -48,6 +48,7 @@ pub(crate) fn split<'a>(
         .filter(|clip| clip.shows_picture())
         .flat_map(|clip| [clip.start_frame, clip.end_frame])
         .chain([0, timeline.frames])
+        .chain(transition_edges(timeline))
         .collect();
     edges.sort_unstable();
     edges.dedup();
@@ -92,17 +93,24 @@ pub(crate) fn split<'a>(
 /// Everything that determines the pictures of a piece starting at `frame`.
 fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
     let mut out = String::new();
-    for track in &timeline.tracks {
-        let Some((_, clip)) = track
-            .clip_at(frame)
-            .filter(|(_, clip)| clip.shows_picture())
-        else {
+    for (blend, clip) in timeline
+        .tracks
+        .iter()
+        .flat_map(|track| playing(track, frame))
+    {
+        if !clip.shows_picture() {
             continue;
-        };
+        }
+        out.push_str(&blend);
         let what = match &clip.source {
             Source::Media(media) => {
+                // Only written when it is not 1, so older keys stay valid.
+                let speed = match clip.is_sped() {
+                    true => format!(" speed {}", clip.speed),
+                    false => String::new(),
+                };
                 format!(
-                    "{} {:?} {} {:?}",
+                    "{} {:?} {} {:?}{speed}",
                     identity(&media.path)?,
                     media.picture,
                     media.still,
@@ -139,6 +147,43 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
         out.push_str(&format!("[{what} {look:?} {progress}]"));
     }
     Ok(out)
+}
+
+/// Where transitions begin and end: what is on screen changes there.
+fn transition_edges(timeline: &Timeline) -> impl Iterator<Item = i64> + '_ {
+    timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter_map(|clip| {
+            let entering = clip.transition.as_ref()?;
+            Some([
+                clip.start_frame - entering.before,
+                clip.start_frame + entering.after,
+            ])
+        })
+        .flatten()
+}
+
+/// The clips a track shows at `frame`, the first of a transition's two
+/// with the transition and how far it has gone, which changes every frame.
+fn playing(track: &Track, frame: i64) -> Vec<(String, &Clip)> {
+    match track.playing(frame) {
+        None => Vec::new(),
+        Some(Playing::Clip(_, clip)) => vec![(String::new(), clip)],
+        Some(Playing::Transition {
+            from,
+            to,
+            entering,
+            step,
+        }) => vec![
+            (
+                format!("[{:?} {step} of {}]", entering.style, entering.frames()),
+                from.1,
+            ),
+            (String::new(), to.1),
+        ],
+    }
 }
 
 fn looks_steady(clip: &Clip) -> bool {
@@ -294,6 +339,121 @@ mod tests {
                 Piece::Copy(_) => unreachable!(),
             })
             .collect()
+    }
+
+    /// The cache keys of a 4 s timeline playing 10 s of video with `fields`.
+    fn media_keys(fields: &str) -> Vec<String> {
+        let dir = std::env::temp_dir().join("dukcut-piece-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Written once: its modification time is part of every key.
+        if !dir.join("a.mp4").exists() {
+            std::fs::write(dir.join("a.mp4"), "not decoded").unwrap();
+        }
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                "assets": {{"a": {{"path": "a.mp4"}}}},
+                "tracks": [{{"id": "v", "kind": "video", "clips": [
+                    {{"id": "c", "asset": "a", "start": 0, "in": 1, "duration": 4{fields}}}]}}]}}"#
+        );
+        let project = dukcut_core::Project::parse(&json).unwrap();
+        let timeline = dukcut_core::resolve(&project, &dir, &mut |_| {
+            Ok(dukcut_core::MediaInfo {
+                duration: dukcut_core::Time::from_secs_f64(10.0),
+                still: false,
+                video: Some(dukcut_core::VideoStreamInfo {
+                    codec: "h264".into(),
+                    width: 320,
+                    height: 180,
+                    fps: dukcut_core::FrameRate::new(30, 1),
+                    pixel_format: "yuv420p".into(),
+                }),
+                audio: None,
+            })
+        })
+        .unwrap();
+        split(&timeline, &(0..timeline.frames), &[], "")
+            .unwrap()
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Encode { key, .. } => key,
+                Piece::Copy(_) => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn speed_is_part_of_the_key_and_a_freeze_frame_is_steady() {
+        let plain = media_keys("");
+        assert_eq!(media_keys(r#", "speed": 1"#), plain);
+        assert_ne!(plain[0], plain[1], "the source moves on");
+        let fast = media_keys(r#", "speed": 2"#);
+        assert!(fast.iter().all(|key| !plain.contains(key)));
+        assert_ne!(fast, media_keys(r#", "speed": 2.25"#));
+        // Two seconds at speed 0.5 show the first second of plain's source:
+        // same source time at the start, but not the same pictures.
+        assert_ne!(media_keys(r#", "speed": 0.5"#)[0], plain[0]);
+        let frozen = media_keys(r#", "speed": 0"#);
+        assert_eq!(
+            frozen[0], frozen[1],
+            "a freeze frame looks the same throughout"
+        );
+        assert_ne!(frozen[0], plain[0]);
+    }
+
+    /// Pieces of two 3 s shape clips that meet at 3 s, the second coming in
+    /// with `transition`, as `(frames, key)`.
+    fn transition_pieces(transition: &str) -> Vec<(Range<i64>, String)> {
+        let json = format!(
+            r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                "tracks": [{{"id": "v", "kind": "video", "clips": [
+                    {{"id": "a", "shape": {{"size": [1, 1], "color": "#ff0000"}}, "start": 0, "duration": 3}},
+                    {{"id": "b", "shape": {{"size": [1, 1], "color": "#0000ff"}}, "start": 3, "duration": 3{transition}}}]}}]}}"##
+        );
+        let project = dukcut_core::Project::parse(&json).unwrap();
+        let timeline =
+            dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+        split(&timeline, &(0..timeline.frames), &[], "")
+            .unwrap()
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Encode { frames, key } => (frames, key),
+                Piece::Copy(_) => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_transition_has_pieces_of_its_own_whose_keys_say_what_it_is() {
+        let plain = transition_pieces("");
+        let dissolve = transition_pieces(r#", "transition": {"kind": "dissolve", "duration": 1}"#);
+        let frames: Vec<Range<i64>> = dissolve.iter().map(|(frames, _)| frames.clone()).collect();
+        // Pieces break where the transition begins and ends, and at the cut.
+        assert_eq!(frames, [0..60, 60..75, 75..90, 90..105, 105..165, 165..180]);
+        // Whole pieces outside it are ones the plain cut already had;
+        // those inside are new.
+        let keys = |pieces: &[(Range<i64>, String)]| -> Vec<String> {
+            pieces.iter().map(|(_, key)| key.clone()).collect()
+        };
+        let known = keys(&plain);
+        let found: Vec<bool> = keys(&dissolve)
+            .iter()
+            .map(|key| known.contains(key))
+            .collect();
+        assert_eq!(found, [true, false, false, false, true, false]);
+        for other in [
+            r#", "transition": {"kind": "dissolve", "duration": 0.9}"#,
+            r#", "transition": {"kind": "wipe", "duration": 1}"#,
+            r#", "transition": {"kind": "wipe", "duration": 1, "direction": "up"}"#,
+            r##", "transition": {"kind": "dip", "duration": 1, "color": "#ffffff"}"##,
+        ] {
+            let changed = keys(&transition_pieces(other));
+            assert!(
+                keys(&dissolve)[2..4]
+                    .iter()
+                    .all(|key| !changed.contains(key)),
+                "{other} changes the keys inside the transition"
+            );
+        }
     }
 
     #[test]

@@ -42,25 +42,26 @@ jobs:
       - name: Build dukcut
         env:
           PKG_CONFIG_PATH: /opt/ffmpeg/lib/pkgconfig
-        run: cargo build --release --locked -p dukcut-cli --features static-ffmpeg
+        run: cargo build --profile dist --locked -p dukcut-cli --features static-ffmpeg
 
       - name: Check the tag matches the version
         if: github.ref_type == 'tag'
         run: |
-          version=$(target/release/dukcut --version | cut -d' ' -f2)
+          version=$(target/dist/dukcut --version | cut -d' ' -f2)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
             exit 1
           fi
 
       - name: Smoke test
-        run: scripts/smoke-test.sh target/release/dukcut
+        run: scripts/smoke-test.sh target/dist/dukcut
 
       - name: Package
         run: |
           mkdir -p "dist/$ARCHIVE"
-          cp target/release/dukcut README.md "dist/$ARCHIVE/"
+          cp target/dist/dukcut README.md "dist/$ARCHIVE/"
           cp -R /opt/ffmpeg/share/licenses "dist/$ARCHIVE/licenses"
+          cp LICENSE "dist/$ARCHIVE/licenses/dukcut-LICENSE"
           tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
           cd dist && sha256sum "$ARCHIVE.tar.gz" > "$ARCHIVE.tar.gz.sha256"
           ls -l

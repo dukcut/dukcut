@@ -67,10 +67,10 @@ several distributions, then publishes the release with
 `dukcut-x86_64-unknown-linux-gnu.tar.gz` and its checksum, and installs it
 with `install.sh` as a last check. A tag with a suffix (`v0.2.0-rc.1`) makes a
 prerelease, which `install.sh` only takes when named. Running the workflow by
-hand from the Actions tab builds and checks without publishing.
+hand from the Actions tab builds and checks without publishing. It builds
+with the `dist` profile, which is `release` without line tables or symbols.
 
-FFmpeg and x264 are GPL, so the released binaries are distributed under the
-GPL; the archive's `licenses` folder says which sources they were built from.
+The released binaries are GPL, unlike the source: see [License](#license).
 
 ## Usage
 
@@ -395,3 +395,11 @@ how many pieces are encoded at once.
 ```bash
 cargo run --release -p dukcut-render --example bench
 ```
+
+## License
+
+The source code is under the MIT license: see [LICENSE](LICENSE).
+
+The released binaries link FFmpeg and x264 statically, which are GPL, so they
+are distributed under the GPL. The archive's `licenses` folder holds dukcut's
+own license, FFmpeg's and x264's, and says which sources they were built from.

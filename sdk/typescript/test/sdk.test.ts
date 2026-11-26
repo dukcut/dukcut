@@ -3,7 +3,7 @@
 // @ts-ignore: provided by bun, which runs these tests.
 import { beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -66,6 +66,19 @@ test("a composition is built once and played by clips", async () => {
     { op: "group", clips: ["c4", "again"], composition: "both" },
   ]);
   expect(edited.changes).toContain("+ composition both");
+});
+
+test("adjustment clips, blend modes and chroma keys build and validate", async () => {
+  const build = cards();
+  build.track("glow").shape({ size: [1, 1], color: "#ff8040" }, { duration: 1, blend: "screen", opacity: 0.4 });
+  build.track("look").adjustment({ duration: 3, grade: { saturation: 0.5 }, mask: { kind: "ellipse" }, fade_in: 0.5 });
+  build.track("words").text("hi", { duration: 1, blend: "multiply", mask: { size: [1, 0.5] } });
+  const look = build.project.tracks[3]!.clips[0]!;
+  expect(look).toEqual({ id: "c6", start: 0, duration: 3, adjustment: {}, grade: { saturation: 0.5 }, mask: { kind: "ellipse" }, fade_in: 0.5 });
+  expect(build.project.tracks[4]!.clips[0]).toMatchObject({ blend: "multiply", mask: { size: [1, 0.5] }, text: { content: "hi" } });
+  const path = await build.save(join(dir, "adjustments.json"));
+  expect(await dukcut.validate(path)).toMatchObject({ clips: 7 });
+  expect(await dukcut.describe(path)).toContain("c6  0.000-3.000  adjustment");
 });
 
 test("clips laid end to end can come in with a transition", async () => {
@@ -143,6 +156,78 @@ test("tracks duck and the output sets a loudness target", async () => {
   const error = await dukcut.edit(path, { op: "set_track", track: "music", fields: { duck: { under: ["music"] } } }).catch((e) => e);
   expect(error).toBeInstanceOf(DukcutError);
   expect(error.issues[0]).toMatchObject({ code: "duck_under_itself", path: "/tracks/2/duck/under/0" });
+});
+
+test("clips and tracks process their sound", async () => {
+  const build = cards();
+  build.track("voice", "audio", { audio: { highpass: 80, compressor: {} } });
+  const voice = build.project.tracks[2]!;
+  expect(voice).toEqual({ id: "voice", kind: "audio", clips: [], audio: { highpass: 80, compressor: {} } });
+  const path = await build.save(join(dir, "sound.json"));
+  expect(await dukcut.describe(path)).toContain("voice audio highpass 80Hz compressor -20dB 3:1");
+  const edit = await dukcut.edit(path, { op: "set_track", track: "voice", fields: { audio: { gate: { threshold_db: -45 } } } });
+  expect(edit.changes).toEqual(['~ track voice audio {"compressor":{},"highpass":80.0} -> {"gate":{"threshold_db":-45.0}}']);
+  const error = await dukcut.edit(path, { op: "set_track", track: "voice", fields: { audio: { lowpass: 40000 } } }).catch((e) => e);
+  expect(error).toBeInstanceOf(DukcutError);
+  expect(error.issues[0]).toMatchObject({ code: "invalid_value", path: "/tracks/2/audio/lowpass" });
+});
+
+test("transcripts give the words on the timeline, to cut by and to subtitle", async () => {
+  // A silent sound file to hang a transcript on (3 s, 16 kHz mono), and subtitles of it.
+  const wav = Buffer.alloc(44 + 96_000);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + 96_000, 4);
+  wav.write("WAVEfmt ", 8);
+  [16, 0x10001, 16_000, 32_000, 0x100002].forEach((value, i) => wav.writeUInt32LE(value, 16 + 4 * i));
+  wav.write("data", 36);
+  wav.writeUInt32LE(96_000, 40);
+  await writeFile(join(dir, "talk.wav"), wav);
+  await writeFile(join(dir, "talk.srt"), "1\n00:00:00,500 --> 00:00:01,500\nHello um world\n");
+  const made = await dukcut.transcribe(join(dir, "talk.wav"), { import: join(dir, "talk.srt") });
+  expect(made).toMatchObject({ output: join(dir, "talk.wav.transcript.json"), words: 3, estimated_words: 3 });
+
+  const build = project({ width: 320, height: 180, fps: 30 }).asset("talk", "talk.wav", { transcript: "talk.wav.transcript.json" });
+  build.track("voice", "audio").media("talk", { id: "v1", duration: 3 });
+  const path = await build.save(join(dir, "talk.json"));
+  const said = await dukcut.words(path);
+  expect(said.words.map((word) => word.text)).toEqual(["Hello", "um", "world"]);
+  expect(said.words.every((word) => word.estimated && word.clip === "v1")).toBe(true);
+  expect(said.lines).toEqual([{ start: 0.5, end: 1.5, clip: "v1", text: "Hello um world" }]);
+
+  const [um] = await dukcut.find(path, "UM");
+  expect(um).toMatchObject({ clips: ["v1"], text: "um", previous_end: 0.9 });
+  await dukcut.edit(path, { op: "cut_ranges", ranges: [[um!.start, um!.end]] });
+  expect((await dukcut.words(path)).words.map((word) => word.text)).toEqual(["Hello", "world"]);
+
+  const subtitles = await dukcut.subtitles(path, undefined, { dryRun: true });
+  expect(subtitles.saved).toBe(false);
+  expect(subtitles.changes.join("\n")).toContain("Hello world");
+  expect(subtitles.notes).toEqual([]);
+
+  // Captions that follow the voice word by word; these times were guessed.
+  const captions = await dukcut.subtitles(path, undefined, { words: true, style: "pill", activeColor: "#00ff00" });
+  expect(captions.notes[0]).toContain("estimated");
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  const caption = saved.tracks[1].clips[0].text;
+  expect(caption.content).toBeUndefined();
+  expect(caption.words.map((word: { text: string }) => word.text)).toEqual(["Hello", "world"]);
+  expect(caption.karaoke).toEqual({ active_color: "#00ff00", active_background: "#7c3aed" });
+});
+
+test("a caption is text with timed words", async () => {
+  const build = project({ width: 320, height: 180, fps: 30 });
+  build.track("subs").text("", {
+    duration: 2,
+    words: [
+      { text: "Hello", start: 0, end: 0.5 },
+      { text: "world", start: 0.5, end: 1, color: "#ff0000" },
+    ],
+    karaoke: { entrance: "pop", unspoken_opacity: 0 },
+  });
+  const path = await build.save(join(dir, "caption.json"));
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  expect(saved.tracks[0].clips[0].text.content).toBeUndefined();
+  expect((await dukcut.validate(path)).clips).toBe(1);
 });
 
 test("problems come back as issues", async () => {

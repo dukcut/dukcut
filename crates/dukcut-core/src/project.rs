@@ -216,6 +216,11 @@ impl JsonSchema for Color {
 pub struct Asset {
     /// Relative to the project file.
     pub path: String,
+    /// A transcript of what is said in it (a file `dukcut transcribe`
+    /// writes), relative to the project file. Read by `dukcut words` and
+    /// `dukcut subtitles`; it changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
 }
 
 /// A lane of clips that never overlap each other.
@@ -228,8 +233,399 @@ pub struct Track {
     /// Lowers this track's sound while other tracks have sound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Duck>,
+    /// Sound processing of the track's summed sound: filters, EQ, a noise
+    /// gate and a compressor, after each clip's own `audio` and before
+    /// ducking. Unchanged when omitted.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub audio: TrackAudio,
     #[serde(default)]
     pub clips: Vec<Clip>,
+}
+
+/// Which channels of its source a clip plays, on which side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Channels {
+    /// Left on the left, right on the right, as recorded.
+    #[default]
+    Stereo,
+    /// The left channel on both sides: a microphone recorded on the left
+    /// channel only.
+    Left,
+    /// The right channel on both sides.
+    Right,
+    /// The average of both channels on both sides.
+    Mono,
+    /// Left and right swapped.
+    Swap,
+}
+
+impl Channels {
+    /// `stereo`, `left`, ….
+    pub fn name(self) -> &'static str {
+        match self {
+            Channels::Stereo => "stereo",
+            Channels::Left => "left",
+            Channels::Right => "right",
+            Channels::Mono => "mono",
+            Channels::Swap => "swap",
+        }
+    }
+}
+
+/// Sound processing of one clip. Each part is off when omitted; it applies
+/// to the clip's sound after `speed` and `pitch`, in this order: `channels`,
+/// `highpass`, `lowpass`, `eq`, `gate`, `compressor`, then the clip's
+/// `gain_db`, fades and transition, then `pan`. Only `pan` can be animated.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClipAudio {
+    /// Which channels of the source play: `stereo` (as recorded), `left`
+    /// or `right` (that channel on both sides), `mono` (the average of
+    /// both) or `swap`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub channels: Channels,
+    /// Cuts what lies below this frequency, in Hz: rumble, handling noise,
+    /// wind. A 12 dB per octave Butterworth filter: −3 dB at the cutoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highpass: Option<f64>,
+    /// Cuts what lies above this frequency, in Hz: hiss. A 12 dB per octave
+    /// Butterworth filter: −3 dB at the cutoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowpass: Option<f64>,
+    /// Bands of a parametric equalizer, applied one after the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eq: Vec<EqBand>,
+    /// A noise gate: lowers the sound while it is quieter than a threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<Gate>,
+    /// Evens out the level: lowers what is louder than a threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compressor: Option<Compressor>,
+    /// Stereo balance from −1 (left only) through 0 (as it is) to 1 (right
+    /// only). The side panned away from is lowered, to silence at ±1; the
+    /// other stays as it is. Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub pan: Animated<f64>,
+}
+
+impl Default for ClipAudio {
+    fn default() -> Self {
+        ClipAudio {
+            channels: Channels::Stereo,
+            highpass: None,
+            lowpass: None,
+            eq: Vec::new(),
+            gate: None,
+            compressor: None,
+            pan: fixed_zero(),
+        }
+    }
+}
+
+impl ClipAudio {
+    /// The filters, gate and compressor: the part with memory.
+    pub fn chain(&self) -> Chain<'_> {
+        Chain {
+            highpass: self.highpass,
+            lowpass: self.lowpass,
+            eq: &self.eq,
+            gate: self.gate.as_ref(),
+            compressor: self.compressor.as_ref(),
+        }
+    }
+
+    /// Whether it never changes the sound.
+    pub fn is_neutral(&self) -> bool {
+        self.channels == Channels::Stereo
+            && self.chain().is_empty()
+            && self.pan.values().iter().all(|pan| *pan == 0.0)
+    }
+}
+
+/// Sound processing of a track's summed sound, in this order: `highpass`,
+/// `lowpass`, `eq`, `gate`, `compressor`. Each part is off when omitted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackAudio {
+    /// Cuts what lies below this frequency, in Hz. 12 dB per octave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highpass: Option<f64>,
+    /// Cuts what lies above this frequency, in Hz. 12 dB per octave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowpass: Option<f64>,
+    /// Bands of a parametric equalizer, applied one after the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eq: Vec<EqBand>,
+    /// A noise gate on the track's sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<Gate>,
+    /// A compressor on the track's sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compressor: Option<Compressor>,
+}
+
+impl TrackAudio {
+    pub fn chain(&self) -> Chain<'_> {
+        Chain {
+            highpass: self.highpass,
+            lowpass: self.lowpass,
+            eq: &self.eq,
+            gate: self.gate.as_ref(),
+            compressor: self.compressor.as_ref(),
+        }
+    }
+}
+
+/// The filters, EQ, gate and compressor of a clip or a track, in the order
+/// they apply.
+#[derive(Clone, Copy, Debug)]
+pub struct Chain<'a> {
+    pub highpass: Option<f64>,
+    pub lowpass: Option<f64>,
+    pub eq: &'a [EqBand],
+    pub gate: Option<&'a Gate>,
+    pub compressor: Option<&'a Compressor>,
+}
+
+impl Chain<'_> {
+    /// Whether nothing is set.
+    pub fn is_empty(&self) -> bool {
+        self.highpass.is_none()
+            && self.lowpass.is_none()
+            && self.eq.is_empty()
+            && self.gate.is_none()
+            && self.compressor.is_none()
+    }
+}
+
+/// One band of a parametric equalizer: a standard biquad filter (RBJ
+/// Audio EQ Cookbook).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EqBand {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub kind: EqKind,
+    /// Center frequency of a peak, corner frequency of a shelf, in Hz.
+    pub freq: f64,
+    /// Boost (positive) or cut (negative) in dB, from −24 to 24.
+    pub gain_db: f64,
+    /// How narrow a peak is, or how steep a shelf: `1` is about an octave
+    /// and a third wide for a peak, `0.707` (the default) a shelf without
+    /// overshoot. From 0.05 to 20.
+    #[serde(default = "default_q", skip_serializing_if = "is_default_q")]
+    pub q: f64,
+}
+
+fn default_q() -> f64 {
+    std::f64::consts::FRAC_1_SQRT_2
+}
+
+fn is_default_q(q: &f64) -> bool {
+    *q == default_q()
+}
+
+/// The shape of an EQ band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EqKind {
+    /// Boosts or cuts around `freq`.
+    #[default]
+    Peak,
+    /// Boosts or cuts everything below `freq`.
+    LowShelf,
+    /// Boosts or cuts everything above `freq`.
+    HighShelf,
+}
+
+/// A noise gate (downward expander with a floor): while the sound stays
+/// below `threshold_db` it is lowered by `range_db`; when it rises above,
+/// it is let through as it is. It cannot remove noise that plays under the
+/// sound it lets through. Both channels get the same gain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    /// Peak level in dBFS below which the gate closes, from −100 to 0.
+    #[serde(
+        default = "default_gate_threshold",
+        skip_serializing_if = "is_default_gate_threshold"
+    )]
+    pub threshold_db: f64,
+    /// How much it lowers the sound when closed, in dB, from −100 to 0.
+    #[serde(
+        default = "default_gate_range",
+        skip_serializing_if = "is_default_gate_range"
+    )]
+    pub range_db: f64,
+    /// Seconds it takes to open, at most 1.
+    #[serde(
+        default = "default_gate_attack",
+        skip_serializing_if = "is_default_gate_attack"
+    )]
+    pub attack: f64,
+    /// Seconds it stays open after the sound falls below the threshold, so
+    /// it does not close between words. At most 5.
+    #[serde(
+        default = "default_gate_hold",
+        skip_serializing_if = "is_default_gate_hold"
+    )]
+    pub hold: f64,
+    /// Seconds it takes to close after the hold, at most 5.
+    #[serde(
+        default = "default_gate_release",
+        skip_serializing_if = "is_default_gate_release"
+    )]
+    pub release: f64,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Gate {
+            threshold_db: default_gate_threshold(),
+            range_db: default_gate_range(),
+            attack: default_gate_attack(),
+            hold: default_gate_hold(),
+            release: default_gate_release(),
+        }
+    }
+}
+
+fn default_gate_threshold() -> f64 {
+    -50.0
+}
+
+fn is_default_gate_threshold(value: &f64) -> bool {
+    *value == default_gate_threshold()
+}
+
+fn default_gate_range() -> f64 {
+    -40.0
+}
+
+fn is_default_gate_range(value: &f64) -> bool {
+    *value == default_gate_range()
+}
+
+fn default_gate_attack() -> f64 {
+    0.002
+}
+
+fn is_default_gate_attack(value: &f64) -> bool {
+    *value == default_gate_attack()
+}
+
+fn default_gate_hold() -> f64 {
+    0.1
+}
+
+fn is_default_gate_hold(value: &f64) -> bool {
+    *value == default_gate_hold()
+}
+
+fn default_gate_release() -> f64 {
+    0.15
+}
+
+fn is_default_gate_release(value: &f64) -> bool {
+    *value == default_gate_release()
+}
+
+/// A compressor: lowers the sound by how far its peak level goes above
+/// `threshold_db`, so that each dB above it comes out as `1 / ratio` dB.
+/// Both channels get the same gain, so the stereo image stays. `{}` suits
+/// speech.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Compressor {
+    /// Peak level in dBFS above which it lowers the sound, from −60 to 0.
+    #[serde(
+        default = "default_compressor_threshold",
+        skip_serializing_if = "is_default_compressor_threshold"
+    )]
+    pub threshold_db: f64,
+    /// Decibels in above the threshold for each decibel out, from 1 (no
+    /// change) to 20 (close to a limiter).
+    #[serde(
+        default = "default_compressor_ratio",
+        skip_serializing_if = "is_default_compressor_ratio"
+    )]
+    pub ratio: f64,
+    /// Seconds it takes to lower the sound when it gets louder, at most 1.
+    #[serde(
+        default = "default_compressor_attack",
+        skip_serializing_if = "is_default_compressor_attack"
+    )]
+    pub attack: f64,
+    /// Seconds it takes to come back up when the sound gets quieter, from
+    /// 0.001 to 5.
+    #[serde(
+        default = "default_compressor_release",
+        skip_serializing_if = "is_default_compressor_release"
+    )]
+    pub release: f64,
+    /// Gain added after compressing, in dB, from 0 to 30.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub makeup_db: f64,
+    /// Width in dB of the soft knee around the threshold, over which the
+    /// ratio comes in gradually; 0 is a hard knee. At most 24.
+    #[serde(
+        default = "default_compressor_knee",
+        skip_serializing_if = "is_default_compressor_knee"
+    )]
+    pub knee_db: f64,
+}
+
+impl Default for Compressor {
+    fn default() -> Self {
+        Compressor {
+            threshold_db: default_compressor_threshold(),
+            ratio: default_compressor_ratio(),
+            attack: default_compressor_attack(),
+            release: default_compressor_release(),
+            makeup_db: 0.0,
+            knee_db: default_compressor_knee(),
+        }
+    }
+}
+
+fn default_compressor_threshold() -> f64 {
+    -20.0
+}
+
+fn is_default_compressor_threshold(value: &f64) -> bool {
+    *value == default_compressor_threshold()
+}
+
+fn default_compressor_ratio() -> f64 {
+    3.0
+}
+
+fn is_default_compressor_ratio(value: &f64) -> bool {
+    *value == default_compressor_ratio()
+}
+
+fn default_compressor_attack() -> f64 {
+    0.01
+}
+
+fn is_default_compressor_attack(value: &f64) -> bool {
+    *value == default_compressor_attack()
+}
+
+fn default_compressor_release() -> f64 {
+    0.15
+}
+
+fn is_default_compressor_release(value: &f64) -> bool {
+    *value == default_compressor_release()
+}
+
+fn default_compressor_knee() -> f64 {
+    6.0
+}
+
+fn is_default_compressor_knee(value: &f64) -> bool {
+    *value == default_compressor_knee()
 }
 
 /// Lowers a track while the tracks in `under` play something louder than
@@ -324,33 +720,40 @@ pub enum TrackKind {
 }
 
 /// Something placed on the timeline: a stretch of an asset, a piece of
-/// text, a shape, or a composition.
+/// text, a shape, a composition, or an adjustment of what is beneath it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
     /// Unique among all clips. Stays the same across edits.
     #[serde(default)]
     pub id: String,
-    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape` and `composition`.
+    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
-    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape` and `composition`.
+    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
-    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape` and `composition`.
+    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
     /// Id of the composition to play: its clips, drawn and heard as one
     /// unit that this clip's `scale`, `position`, `opacity`, `rotation`,
-    /// `grade`, `effects`, fades, transition and `gain_db` apply to as a
-    /// whole. A clip has exactly one of `asset`, `text`, `shape` and
-    /// `composition`.
+    /// `grade`, `effects`, fades, transition, `gain_db` and `audio` apply
+    /// to as a whole. A clip has exactly one of `asset`, `text`, `shape`,
+    /// `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composition: Option<String>,
     /// Values for the composition's `params`, by name; the others keep
     /// the composition's own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
+    /// Makes the clip an adjustment clip: it draws nothing of its own and
+    /// applies its `grade` and `effects` to everything drawn beneath it,
+    /// inside its `mask`, mixed in by its `opacity` and fades. A clip has
+    /// exactly one of `asset`, `text`, `shape`, `composition` and
+    /// `adjustment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjustment: Option<Adjustment>,
     /// Where the clip begins on the timeline, in seconds.
     pub start: f64,
     /// Offset into the asset or composition where playback begins, in seconds.
@@ -412,6 +815,17 @@ pub struct Clip {
     /// omitted.
     #[serde(default, skip_serializing_if = "Effects::is_neutral")]
     pub effects: Effects,
+    /// Makes a color of the picture transparent, such as a green or blue
+    /// screen. Applies first, before `mask`, `grade` and everything else
+    /// that follows the clip's outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chroma_key: Option<ChromaKey>,
+    /// How the picture combines with what is beneath it, defined on
+    /// R'G'B': `normal` (the default) covers it, `multiply` darkens,
+    /// `screen` lightens and so on. Mixed in by the picture's own
+    /// transparency and `opacity`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub blend: BlendMode,
     /// Seconds over which picture and sound fade in at the start of the clip.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fade_in: f64,
@@ -429,6 +843,11 @@ pub struct Clip {
     /// Silences the clip's own audio.
     #[serde(default, skip_serializing_if = "is_default")]
     pub mute: bool,
+    /// Sound processing of the clip: which channels of its source it
+    /// plays, filters, EQ, a noise gate, a compressor and pan, in that
+    /// order, before the track's own `audio`. Unchanged when omitted.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub audio: ClipAudio,
 }
 
 impl Clip {
@@ -451,6 +870,7 @@ impl Clip {
         self.opacity.shift(seconds);
         self.rotation.shift(seconds);
         self.gain_db.shift(seconds);
+        self.audio.pan.shift(seconds);
         self.speed.shift(seconds);
         self.radius.shift(seconds);
         if let Some(crop) = &mut self.crop {
@@ -458,6 +878,7 @@ impl Clip {
         }
         if let Some(text) = &mut self.text {
             text.color.shift(seconds);
+            text.shift_words(seconds);
         }
         if let Some(shape) = &mut self.shape {
             shape.color.shift(seconds);
@@ -473,12 +894,169 @@ impl Clip {
             .into_iter()
             .chain(self.effects.values_mut())
             .for_each(|(_, value)| value.shift(seconds));
+        if let Some(lut) = &mut self.grade.lut {
+            lut.intensity.shift(seconds);
+        }
+        if let Some(key) = &mut self.chroma_key {
+            key.tolerance.shift(seconds);
+            key.softness.shift(seconds);
+            key.spill.shift(seconds);
+        }
+    }
+
+    /// After an edit changed where the clip begins or ends (its keys
+    /// already shifted): the timed words of its text that are no longer
+    /// inside it are dropped, see [`Text::keep_words_within`]. `false`
+    /// when none would be left.
+    pub fn keep_words(&mut self) -> bool {
+        let duration = self.duration;
+        self.text
+            .as_mut()
+            .is_none_or(|text| text.keep_words_within(duration))
     }
 }
 
-/// Color correction, in the order it applies. Every value can be animated,
-/// and the defaults leave the picture as it is.
+/// What an adjustment clip is: it has no settings of its own, `{}`. Its
+/// `grade`, `effects`, `mask`, `opacity` and fades say what it does.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Adjustment {}
+
+/// How a picture combines with what is beneath it. Every mode works on
+/// R'G'B' from 0 to 1, each component on its own, with the picture as
+/// the source and what is beneath as the backdrop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode {
+    /// The picture covers what is beneath it.
+    #[default]
+    Normal,
+    /// Source × backdrop: darkens; white changes nothing, black gives black.
+    Multiply,
+    /// 1 − (1 − source) × (1 − backdrop): lightens; black changes nothing.
+    Screen,
+    /// Multiply where the backdrop is dark, screen where it is light:
+    /// more contrast, the backdrop's lights and darks kept.
+    Overlay,
+    /// A gentler overlay led by the source, as in the W3C compositing spec.
+    SoftLight,
+    /// The darker of the two, component by component.
+    Darken,
+    /// The lighter of the two, component by component.
+    Lighten,
+    /// Source + backdrop, at most 1 (linear dodge).
+    Add,
+    /// |source − backdrop|.
+    Difference,
+}
+
+impl BlendMode {
+    /// `multiply`, `soft_light`, ….
+    pub fn name(self) -> &'static str {
+        match self {
+            BlendMode::Normal => "normal",
+            BlendMode::Multiply => "multiply",
+            BlendMode::Screen => "screen",
+            BlendMode::Overlay => "overlay",
+            BlendMode::SoftLight => "soft_light",
+            BlendMode::Darken => "darken",
+            BlendMode::Lighten => "lighten",
+            BlendMode::Add => "add",
+            BlendMode::Difference => "difference",
+        }
+    }
+}
+
+/// Makes the parts of a picture whose color is close to `color`
+/// transparent. Closeness is the distance between their chroma (Cb and
+/// Cr, as fractions of their range), so a screen's shadows and highlights
+/// go with it. Every number can be animated.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChromaKey {
+    /// The color of the screen, `"#rrggbb"`. Default `#00b140`, chroma key
+    /// green; `#0047bb` is a usual blue.
+    #[serde(default = "screen_green", skip_serializing_if = "is_screen_green")]
+    pub color: Color,
+    /// How far a color's chroma may be from the key's and still be
+    /// removed entirely, from 0 to 1. Default 0.15.
+    #[serde(
+        default = "default_key_tolerance",
+        skip_serializing_if = "is_default_key_tolerance"
+    )]
+    pub tolerance: Animated<f64>,
+    /// How much farther than `tolerance` colors fade from transparent to
+    /// opaque: the soft edge of the matte, from 0 (a hard edge) to 1.
+    /// Default 0.1.
+    #[serde(
+        default = "default_key_softness",
+        skip_serializing_if = "is_default_key_softness"
+    )]
+    pub softness: Animated<f64>,
+    /// How much of the screen's color cast to take out of what is kept,
+    /// from 0 (none) to 1 (all the chroma that leans toward the key).
+    /// Default 0.5.
+    #[serde(
+        default = "default_key_spill",
+        skip_serializing_if = "is_default_key_spill"
+    )]
+    pub spill: Animated<f64>,
+}
+
+impl ChromaKey {
+    /// Each number by name.
+    pub fn values(&self) -> [(&'static str, &Animated<f64>); 3] {
+        [
+            ("tolerance", &self.tolerance),
+            ("softness", &self.softness),
+            ("spill", &self.spill),
+        ]
+    }
+
+    /// Whether no number is animated.
+    pub fn is_fixed(&self) -> bool {
+        self.values()
+            .iter()
+            .all(|(_, value)| value.fixed().is_some())
+    }
+}
+
+fn screen_green() -> Color {
+    Color([0x00, 0xb1, 0x40])
+}
+
+fn is_screen_green(color: &Color) -> bool {
+    *color == screen_green()
+}
+
+fn default_key_tolerance() -> Animated<f64> {
+    Animated::Fixed(0.15)
+}
+
+fn is_default_key_tolerance(value: &Animated<f64>) -> bool {
+    *value == default_key_tolerance()
+}
+
+fn default_key_softness() -> Animated<f64> {
+    Animated::Fixed(0.1)
+}
+
+fn is_default_key_softness(value: &Animated<f64>) -> bool {
+    *value == default_key_softness()
+}
+
+fn default_key_spill() -> Animated<f64> {
+    Animated::Fixed(0.5)
+}
+
+fn is_default_key_spill(value: &Animated<f64>) -> bool {
+    *value == default_key_spill()
+}
+
+/// Color correction, in the order it applies: the basic corrections, then
+/// `curves`, then `lut`. Every number can be animated, apart from the
+/// points of the curves, and the defaults leave the picture as it is.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Grade {
     /// Added to every R'G'B' component, from -1 to 1: `0.1` lightens the
@@ -509,6 +1087,14 @@ pub struct Grade {
     /// other axis to `temperature`.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub tint: Animated<f64>,
+    /// Tone curves on R'G'B', after the settings above: a master curve on
+    /// all three components, then one per component. Unchanged when omitted.
+    #[serde(default, skip_serializing_if = "Curves::is_empty")]
+    pub curves: Curves,
+    /// A 3D (or 1D) LUT from a `.cube` file, applied last, to full-range
+    /// R'G'B' in BT.709.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lut: Option<Lut>,
 }
 
 impl Default for Grade {
@@ -521,8 +1107,90 @@ impl Default for Grade {
             hue: fixed_zero(),
             temperature: fixed_zero(),
             tint: fixed_zero(),
+            curves: Curves::default(),
+            lut: None,
         }
     }
+}
+
+// Written by hand so that `curves` and `lut` show only when set: piece
+// keys made before they existed stay valid.
+impl std::fmt::Debug for Grade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Grade");
+        for (name, value, _) in self.values() {
+            out.field(name, value);
+        }
+        if !self.curves.is_empty() {
+            out.field("curves", &self.curves);
+        }
+        if let Some(lut) = &self.lut {
+            out.field("lut", lut);
+        }
+        out.finish()
+    }
+}
+
+/// Tone curves, each a list of `[input, output]` points from 0 to 1 with
+/// inputs rising. Between points the curve is a smooth monotone cubic that
+/// never overshoots them; before the first point and after the last it
+/// stays level. An omitted or empty curve leaves its components alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Curves {
+    /// Applies to R', G' and B' alike, before the curve of each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub master: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub r: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub g: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub b: Vec<[f64; 2]>,
+}
+
+impl Curves {
+    /// Each curve by name.
+    pub fn all(&self) -> [(&'static str, &Vec<[f64; 2]>); 4] {
+        [
+            ("master", &self.master),
+            ("r", &self.r),
+            ("g", &self.g),
+            ("b", &self.b),
+        ]
+    }
+
+    /// Whether no curve has any points.
+    pub fn is_empty(&self) -> bool {
+        self.all().iter().all(|(_, points)| points.is_empty())
+    }
+
+    /// Whether every curve maps each value to itself.
+    pub fn is_identity(&self) -> bool {
+        self.all()
+            .iter()
+            .all(|(_, points)| is_identity_curve(points))
+    }
+}
+
+/// Whether a curve through `points` maps every value from 0 to 1 to itself.
+pub fn is_identity_curve(points: &[[f64; 2]]) -> bool {
+    points.is_empty()
+        || (points.iter().all(|[x, y]| x == y)
+            && points.first().is_some_and(|p| p[0] == 0.0)
+            && points.last().is_some_and(|p| p[0] == 1.0))
+}
+
+/// A LUT read from a `.cube` file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Lut {
+    /// The `.cube` file, relative to the project file.
+    pub path: String,
+    /// How much of the LUT's change to apply, from 0 (none) to 1 (all of
+    /// it, the default). Can be animated.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub intensity: Animated<f64>,
 }
 
 impl Grade {
@@ -554,6 +1222,11 @@ impl Grade {
     /// Whether it never changes the picture.
     pub fn is_neutral(&self) -> bool {
         all_neutral(&self.values())
+            && self.curves.is_identity()
+            && self
+                .lut
+                .as_ref()
+                .is_none_or(|lut| lut.intensity.values().iter().all(|v| *v == 0.0))
     }
 
     /// Whether no setting is animated.
@@ -561,6 +1234,10 @@ impl Grade {
         self.values()
             .iter()
             .all(|(_, value, _)| value.fixed().is_some())
+            && self
+                .lut
+                .as_ref()
+                .is_none_or(|lut| lut.intensity.fixed().is_some())
     }
 }
 
@@ -1037,10 +1714,14 @@ impl<T: Blend> Animated<T> {
 }
 
 /// Text drawn on the canvas, centered on the clip's `position`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Text {
-    /// The words to show. Line breaks are kept; long lines wrap.
+    /// The words to show. Line breaks are kept; long lines wrap. May be
+    /// left out when `words` is given: the words are then shown one after
+    /// the other, separated by a space (a line break after a word whose
+    /// text ends with one).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content: String,
     /// Letter height as a fraction of the canvas height.
     #[serde(
@@ -1087,6 +1768,294 @@ pub struct Text {
     /// `line-height`. The font's own spacing when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_height: Option<f64>,
+    /// Parts of the text with a style of their own and, for captions, the
+    /// time each is said. Each word is found in `content` after the one
+    /// before it, so they come in the order of the text; parts of
+    /// `content` between them keep the text's own style. With times, every
+    /// word must have both `start` and `end`, and `karaoke` styles them as
+    /// they are said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<Word>,
+    /// Styles the words by when they are said: the one being said, those
+    /// already said and those still to come. Needs `words` with times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub karaoke: Option<Karaoke>,
+}
+
+/// Written like the derived one, with `words` and `karaoke` only when set,
+/// so text without them describes itself as it always has (render cache
+/// keys are made of it).
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Text");
+        out.field("content", &self.content)
+            .field("size", &self.size)
+            .field("color", &self.color)
+            .field("font", &self.font)
+            .field("align", &self.align)
+            .field("max_width", &self.max_width)
+            .field("background", &self.background)
+            .field("background_opacity", &self.background_opacity)
+            .field("outline", &self.outline)
+            .field("outline_color", &self.outline_color)
+            .field("highlight", &self.highlight)
+            .field("highlight_color", &self.highlight_color)
+            .field("line_height", &self.line_height);
+        if !self.words.is_empty() {
+            out.field("words", &self.words);
+        }
+        if let Some(karaoke) = &self.karaoke {
+            out.field("karaoke", karaoke);
+        }
+        out.finish()
+    }
+}
+
+impl Text {
+    /// Whether its words say when they are said.
+    pub fn is_timed(&self) -> bool {
+        self.words.iter().any(|word| word.start.is_some())
+    }
+
+    /// The text as drawn: `content`, or the words one after the other.
+    pub fn shown(&self) -> std::borrow::Cow<'_, str> {
+        match self.content.is_empty() && !self.words.is_empty() {
+            true => joined(&self.words).into(),
+            false => self.content.as_str().into(),
+        }
+    }
+
+    /// Where each word is in [`Text::shown`], in order, or the index of the
+    /// first word that is not there.
+    pub fn word_ranges(&self) -> Result<Vec<std::ops::Range<usize>>, usize> {
+        let shown = self.shown();
+        let mut ranges = Vec::with_capacity(self.words.len());
+        let mut from = 0;
+        for (index, word) in self.words.iter().enumerate() {
+            let wanted = word.text.trim();
+            if wanted.is_empty() {
+                return Err(index);
+            }
+            let at = shown[from..].find(wanted).ok_or(index)? + from;
+            ranges.push(at..at + wanted.len());
+            from = at + wanted.len();
+        }
+        Ok(ranges)
+    }
+
+    /// The part of the text each timed word stands for: from where it
+    /// begins up to where the next begins, so punctuation and spaces after
+    /// a word go with it; the first also takes anything before it.
+    pub fn word_owners(&self) -> Vec<std::ops::Range<usize>> {
+        let Ok(ranges) = self.word_ranges() else {
+            return Vec::new();
+        };
+        let length = self.shown().len();
+        (0..ranges.len())
+            .map(|index| {
+                let start = if index == 0 { 0 } else { ranges[index].start };
+                let end = ranges.get(index + 1).map_or(length, |next| next.start);
+                start..end
+            })
+            .collect()
+    }
+
+    /// After an edit made the clip `duration` seconds long, with the word
+    /// times already moved: keeps the timed words whose middle is inside
+    /// the clip (a word cut through goes with the part that has more of
+    /// it), and cuts `content` to what they stand for. `false` when the
+    /// text had timed words and none are left.
+    pub fn keep_words_within(&mut self, duration: f64) -> bool {
+        if !self.is_timed() {
+            return true;
+        }
+        let inside = |word: &Word| {
+            let middle = (word.start.unwrap_or(0.0) + word.end.unwrap_or(0.0)) / 2.0;
+            (0.0..duration).contains(&middle)
+        };
+        let kept: Vec<usize> = (0..self.words.len())
+            .filter(|&index| inside(&self.words[index]))
+            .collect();
+        if kept.len() == self.words.len() {
+            return true;
+        }
+        if kept.is_empty() {
+            return false;
+        }
+        if !self.content.is_empty() {
+            let owners = self.word_owners();
+            if let (Some(first), Some(last)) = (
+                kept.first().and_then(|&i| owners.get(i)),
+                kept.last().and_then(|&i| owners.get(i)),
+            ) {
+                // Not the part before the first word unless it is kept.
+                let start = match kept[0] {
+                    0 => first.start,
+                    index => self.word_ranges().map_or(first.start, |r| r[index].start),
+                };
+                self.content = self.content[start..last.end].trim().to_string();
+            }
+        }
+        let words = std::mem::take(&mut self.words);
+        self.words = words
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| kept.contains(index))
+            .map(|(_, word)| word)
+            .collect();
+        true
+    }
+
+    /// The same text with the times of its words left out: what it looks
+    /// like, apart from how far its words have got.
+    pub fn without_times(&self) -> Text {
+        let mut text = self.clone();
+        for word in &mut text.words {
+            (word.start, word.end) = (None, None);
+        }
+        text
+    }
+
+    fn shift_words(&mut self, seconds: f64) {
+        let moved = |time: &mut Option<f64>| {
+            if let Some(time) = time {
+                *time = ((*time + seconds) * 1e6).round() / 1e6;
+            }
+        };
+        for word in &mut self.words {
+            moved(&mut word.start);
+            moved(&mut word.end);
+        }
+    }
+}
+
+/// The words one after the other: a space between two, or a line break
+/// when the first ends with one.
+pub fn joined(words: &[Word]) -> String {
+    let mut out = String::new();
+    for word in words {
+        let text = word.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push(' ');
+        }
+        out.push_str(text);
+        if word.text.trim_start().ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// A part of a text clip's words: one word of a caption with the time it
+/// is said, or any part with a style of its own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Word {
+    /// As it is written in `content`, matched exactly. A text that ends
+    /// with a line break (`"world\n"`) ends its line when `content` is
+    /// left out.
+    pub text: String,
+    /// Seconds from the start of the clip when it begins to be said, like
+    /// the time of a keyframe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<f64>,
+    /// Seconds from the start of the clip when it has been said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<f64>,
+    /// Its letters' color instead of the text's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+    /// Its letter height as a multiple of the text's `size`.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub size: f64,
+    /// Color of a rounded box behind just this part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Color>,
+}
+
+/// How a caption's words look as they are said. `{}` draws the word being
+/// said in yellow and the others in the text's color.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Karaoke {
+    /// Letters of the word being said, over any color of its own.
+    #[serde(default = "yellow", skip_serializing_if = "is_yellow")]
+    pub active_color: Color,
+    /// Color of a rounded box behind the word being said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_background: Option<Color>,
+    /// Size of the word being said, as a multiple of its own, from 0.5 to
+    /// 2. It grows about its middle without moving the other words.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub active_scale: f64,
+    /// Letters of the words already said; the text's color when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoken_color: Option<Color>,
+    /// Letters of the words still to come; the text's color when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unspoken_color: Option<Color>,
+    /// Opacity of the words still to come, from 0 (hidden: the line builds
+    /// up word by word) to 1.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub unspoken_opacity: f64,
+    /// How each word comes in when it starts to be said: `pop` grows it
+    /// from half its size with a little overshoot, `fade` fades it in.
+    /// Words with an entrance are hidden until then.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub entrance: Entrance,
+    /// Seconds the entrance takes.
+    #[serde(
+        default = "default_entrance_duration",
+        skip_serializing_if = "is_default_entrance_duration"
+    )]
+    pub entrance_duration: f64,
+}
+
+impl Default for Karaoke {
+    fn default() -> Self {
+        Karaoke {
+            active_color: yellow(),
+            active_background: None,
+            active_scale: 1.0,
+            spoken_color: None,
+            unspoken_color: None,
+            unspoken_opacity: 1.0,
+            entrance: Entrance::None,
+            entrance_duration: default_entrance_duration(),
+        }
+    }
+}
+
+/// How a caption's word comes in when it starts to be said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Entrance {
+    /// It is simply there.
+    #[default]
+    None,
+    /// Grows from half its size, a little past its own and back.
+    Pop,
+    /// Fades in.
+    Fade,
+}
+
+fn default_entrance_duration() -> f64 {
+    0.15
+}
+
+fn is_default_entrance_duration(seconds: &f64) -> bool {
+    *seconds == default_entrance_duration()
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn is_one(value: &f64) -> bool {
+    *value == 1.0
 }
 
 fn yellow() -> Color {

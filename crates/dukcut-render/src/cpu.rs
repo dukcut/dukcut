@@ -1002,6 +1002,221 @@ pub fn draw_shadow(
     }
 }
 
+/// How a layer combines with what is beneath it, its backdrop. Every mode
+/// but `Normal` is defined on full-range R'G'B' from 0 to 1, one component
+/// at a time, as in the W3C compositing spec.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Blend {
+    /// The layer covers the backdrop. [`draw`] does this faster.
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    SoftLight,
+    Darken,
+    Lighten,
+    /// The sum, at most 1 (linear dodge).
+    Add,
+    Difference,
+}
+
+impl Blend {
+    /// The component `source` blended onto `backdrop`, both from 0 to 1.
+    #[inline]
+    pub fn apply(self, backdrop: f32, source: f32) -> f32 {
+        let (b, s) = (backdrop, source);
+        match self {
+            Blend::Normal => s,
+            Blend::Multiply => b * s,
+            Blend::Screen => b + s - b * s,
+            Blend::Overlay if b <= 0.5 => 2.0 * b * s,
+            Blend::Overlay => 1.0 - 2.0 * (1.0 - b) * (1.0 - s),
+            Blend::SoftLight if s <= 0.5 => b - (1.0 - 2.0 * s) * b * (1.0 - b),
+            Blend::SoftLight => {
+                let d = match b <= 0.25 {
+                    true => ((16.0 * b - 12.0) * b + 4.0) * b,
+                    false => b.sqrt(),
+                };
+                b + (2.0 * s - 1.0) * (d - b)
+            }
+            Blend::Darken => b.min(s),
+            Blend::Lighten => b.max(s),
+            Blend::Add => (b + s).min(1.0),
+            Blend::Difference => (b - s).abs(),
+        }
+    }
+}
+
+/// Full-range R'G'B' of a BT.709 luma from 0 to 1 and chroma from -0.5 to 0.5.
+#[inline]
+fn to_rgb(luma: f32, [cb, cr]: [f32; 2]) -> [f32; 3] {
+    [
+        luma + 1.5748 * cr,
+        luma - 0.187_324 * cb - 0.468_124 * cr,
+        luma + 1.8556 * cb,
+    ]
+}
+
+/// BT.709 luma and chroma of full-range R'G'B'.
+#[inline]
+fn from_rgb([r, g, b]: [f32; 3]) -> (f32, [f32; 2]) {
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    (luma, [(b - luma) / 1.8556, (r - luma) / 1.5748])
+}
+
+/// Blends `layer` onto `dst` with `mode`: each pixel of the layer goes to
+/// R'G'B' with what is beneath it, the two are blended, and the result
+/// goes back, mixed in by the layer's alpha (opaque when it has none).
+/// The layer is the canvas's size and placed on it as it is.
+///
+/// `cover`, when given, says how much of each pixel of `dst` is covered
+/// at all (luma, then chroma plane, with their strides): `dst` then holds
+/// its picture composited over black, as a composition drawn apart does.
+/// Where the backdrop is only partly there, the layer shows partly as it
+/// is, as in the W3C compositing spec; `cover` itself is left alone.
+///
+/// Chroma is shared by 2×2 pixels, so each block goes through R'G'B' one
+/// pixel at a time with the block's chroma: every pixel gets its own luma,
+/// and the block the mean of their chroma. Blocks the layer does not touch
+/// stay as they are.
+pub fn blend(
+    dst: &mut Yuv420Mut<'_>,
+    layer: &Yuv420<'_>,
+    cover: Option<[(&[u8], u32); 2]>,
+    mode: Blend,
+) {
+    // One body per mode, so the mode is not chosen again for every pixel.
+    match mode {
+        Blend::Normal => blend_with(dst, layer, cover, |b, s| Blend::Normal.apply(b, s)),
+        Blend::Multiply => blend_with(dst, layer, cover, |b, s| Blend::Multiply.apply(b, s)),
+        Blend::Screen => blend_with(dst, layer, cover, |b, s| Blend::Screen.apply(b, s)),
+        Blend::Overlay => blend_with(dst, layer, cover, |b, s| Blend::Overlay.apply(b, s)),
+        Blend::SoftLight => blend_with(dst, layer, cover, |b, s| Blend::SoftLight.apply(b, s)),
+        Blend::Darken => blend_with(dst, layer, cover, |b, s| Blend::Darken.apply(b, s)),
+        Blend::Lighten => blend_with(dst, layer, cover, |b, s| Blend::Lighten.apply(b, s)),
+        Blend::Add => blend_with(dst, layer, cover, |b, s| Blend::Add.apply(b, s)),
+        Blend::Difference => blend_with(dst, layer, cover, |b, s| Blend::Difference.apply(b, s)),
+    }
+}
+
+fn blend_with<F>(
+    dst: &mut Yuv420Mut<'_>,
+    layer: &Yuv420<'_>,
+    cover: Option<[(&[u8], u32); 2]>,
+    mode: F,
+) where
+    F: Fn(f32, f32) -> f32 + Sync,
+{
+    let (w, h) = (
+        dst.width.min(layer.width) as usize,
+        dst.height.min(layer.height) as usize,
+    );
+    if w == 0 || h == 0 {
+        return;
+    }
+    let cw = w.div_ceil(2);
+    let ch = h.div_ceil(2);
+    let [s0, s1, s2] = dst.strides.map(|s| s as usize);
+    let [l0, l1, l2] = layer.strides.map(|s| s as usize);
+    let chroma = |value: u8| (value as f32 - 128.0) / 224.0;
+    let luma = |value: u8| (value as f32 - 16.0) / 219.0;
+    let unit = |rgb: [f32; 3]| rgb.map(|v| v.clamp(0.0, 1.0));
+    let work = |r: usize, ys: &mut [u8], us: &mut [u8], vs: &mut [u8]| {
+        let lines = (h - 2 * r).min(2);
+        for c in 0..cw {
+            let columns = (2 * c + 2).min(w) - 2 * c;
+            // How much of each pixel the layer covers.
+            let mut alpha = [[0f32; 2]; 2];
+            let mut any = false;
+            for (line, row) in alpha.iter_mut().enumerate().take(lines) {
+                for (dx, out) in row.iter_mut().enumerate().take(columns) {
+                    let (x, y) = (2 * c + dx, 2 * r + line);
+                    let value = layer
+                        .alpha
+                        .map_or(255, |(plane, stride)| plane[y * stride as usize + x]);
+                    *out = value as f32 / 255.0;
+                    any |= value > 0;
+                }
+            }
+            if !any {
+                continue;
+            }
+            let source_chroma = [
+                chroma(layer.planes[1][r * l1 + c]),
+                chroma(layer.planes[2][r * l2 + c]),
+            ];
+            let under = [chroma(us[c]), chroma(vs[c])];
+            // The backdrop's own chroma, where it is only partly there.
+            let block_cover =
+                cover.map(|[_, (plane, stride)]| plane[r * stride as usize + c] as f32 / 255.0);
+            let own = match block_cover {
+                Some(k) if k > 0.0 => under.map(|v| v / k),
+                Some(_) => [0.0; 2],
+                None => under,
+            };
+            let mut sum = [0f32; 2];
+            for (line, row) in alpha.iter().enumerate().take(lines) {
+                for (dx, &a) in row.iter().enumerate().take(columns) {
+                    let (x, y) = (2 * c + dx, 2 * r + line);
+                    let at = line * s0 + x;
+                    let shade = luma(ys[at]);
+                    let before = to_rgb(shade, under);
+                    let after = match a > 0.0 {
+                        false => before,
+                        true => {
+                            let source =
+                                unit(to_rgb(luma(layer.planes[0][y * l0 + x]), source_chroma));
+                            let there = cover.map_or(1.0, |[(plane, stride), _]| {
+                                plane[y * stride as usize + x] as f32 / 255.0
+                            });
+                            let mixed = match there > 0.0 {
+                                false => source,
+                                true => {
+                                    let backdrop = unit(to_rgb(shade / there, own));
+                                    std::array::from_fn(|i| {
+                                        source[i]
+                                            + there * (mode(backdrop[i], source[i]) - source[i])
+                                    })
+                                }
+                            };
+                            let after: [f32; 3] =
+                                std::array::from_fn(|i| before[i] + a * (mixed[i] - before[i]));
+                            let (shade, _) = from_rgb(after);
+                            ys[at] = round_u8((16.0 + 219.0 * shade).clamp(16.0, 235.0));
+                            after
+                        }
+                    };
+                    let (_, [cb, cr]) = from_rgb(after);
+                    sum[0] += cb;
+                    sum[1] += cr;
+                }
+            }
+            let count = (lines * columns) as f32;
+            let code = |v: f32| round_u8((128.0 + 224.0 * v / count).clamp(16.0, 240.0));
+            us[c] = code(sum[0]);
+            vs[c] = code(sum[1]);
+        }
+    };
+    let [ys, us, vs] = &mut dst.planes;
+    match w * h < PARALLEL_WORK || rayon::current_num_threads() == 1 {
+        true => ys
+            .chunks_mut(2 * s0)
+            .zip(us.chunks_mut(s1))
+            .zip(vs.chunks_mut(s2))
+            .take(ch)
+            .enumerate()
+            .for_each(|(r, ((ys, us), vs))| work(r, ys, us, vs)),
+        false => ys
+            .par_chunks_mut(2 * s0)
+            .zip(us.par_chunks_mut(s1))
+            .zip(vs.par_chunks_mut(s2))
+            .take(ch)
+            .enumerate()
+            .for_each(|(r, ((ys, us), vs))| work(r, ys, us, vs)),
+    }
+}
+
 /// Three box blurs of `radius` along `lines`, each lane on its own: every
 /// value becomes the mean of those up to `radius` away in its lane,
 /// counting what lies past the ends as 0. Each lane adds and takes away
@@ -1405,6 +1620,132 @@ mod tests {
             (canvas.planes[1][8 * 16 + 8], canvas.planes[2][8 * 16 + 8]),
             (90, 160)
         );
+    }
+
+    #[test]
+    fn blend_modes_follow_their_formulas() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        let cases = [
+            (Blend::Normal, 0.3, 0.6, 0.6),
+            (Blend::Multiply, 0.5, 0.5, 0.25),
+            (Blend::Screen, 0.5, 0.5, 0.75),
+            (Blend::Overlay, 0.25, 0.5, 0.25),
+            (Blend::Overlay, 0.75, 0.5, 0.75),
+            (Blend::Overlay, 0.25, 1.0, 0.5),
+            (Blend::SoftLight, 0.3, 0.5, 0.3),
+            (Blend::SoftLight, 0.5, 0.0, 0.25),
+            (Blend::SoftLight, 0.25, 1.0, 0.5),
+            (Blend::Darken, 0.3, 0.6, 0.3),
+            (Blend::Lighten, 0.3, 0.6, 0.6),
+            (Blend::Add, 0.3, 0.6, 0.9),
+            (Blend::Add, 0.7, 0.6, 1.0),
+            (Blend::Difference, 0.3, 0.8, 0.5),
+        ];
+        for (mode, backdrop, source, want) in cases {
+            let got = mode.apply(backdrop, source);
+            assert!(near(got, want), "{mode:?} {backdrop} {source}: {got}");
+        }
+        // White multiplies and black screens to what was there.
+        for v in [0.0, 0.2, 0.9, 1.0] {
+            assert!(near(Blend::Multiply.apply(v, 1.0), v));
+            assert!(near(Blend::Screen.apply(v, 0.0), v));
+        }
+    }
+
+    /// A layer `width`×`height` of one Y'CbCr color.
+    fn flat(width: u32, height: u32, [y, u, v]: [u8; 3]) -> [Vec<u8>; 3] {
+        let chroma = (width.div_ceil(2) * height.div_ceil(2)) as usize;
+        [
+            vec![y; (width * height) as usize],
+            vec![u; chroma],
+            vec![v; chroma],
+        ]
+    }
+
+    #[test]
+    fn blending_converts_to_rgb_and_back() {
+        // Mid gray (R'G'B' about 0.5) multiplied by itself is a quarter.
+        let mut canvas = Canvas::new(8, 8, [126, 128, 128]);
+        let planes = flat(8, 8, [126, 128, 128]);
+        // The left half covers the canvas, the right half is clear.
+        let alpha: Vec<u8> = (0..64).map(|i| if i % 8 < 4 { 255 } else { 0 }).collect();
+        let layer = Yuv420 {
+            width: 8,
+            height: 8,
+            planes: [&planes[0], &planes[1], &planes[2]],
+            strides: [8, 4, 4],
+            alpha: Some((&alpha, 8)),
+        };
+        blend(&mut canvas.target(), &layer, None, Blend::Multiply);
+        // (110/219)² of the way from 16 to 235.
+        assert_eq!((canvas.luma(1, 1), canvas.luma(6, 6)), (71, 126));
+        assert!(
+            canvas.planes[1]
+                .iter()
+                .chain(&canvas.planes[2])
+                .all(|&c| c == 128)
+        );
+
+        // Red screened onto blue is magenta; at half alpha, halfway there.
+        let red = rgb_to_yuv709([255, 0, 0]);
+        let blue = rgb_to_yuv709([0, 0, 255]);
+        let magenta = rgb_to_yuv709([255, 0, 255]);
+        let mut canvas = Canvas::new(4, 4, blue);
+        let planes = flat(4, 4, red);
+        let half = vec![128u8; 16];
+        let layer = Yuv420 {
+            width: 4,
+            height: 4,
+            planes: [&planes[0], &planes[1], &planes[2]],
+            strides: [4, 2, 2],
+            alpha: None,
+        };
+        blend(&mut canvas.target(), &layer, None, Blend::Screen);
+        let pixel = |canvas: &Canvas| [canvas.luma(0, 0), canvas.planes[1][0], canvas.planes[2][0]];
+        let close = |a: [u8; 3], b: [u8; 3]| {
+            a.iter()
+                .zip(b)
+                .all(|(x, y)| (*x as i32 - y as i32).abs() <= 1)
+        };
+        assert!(close(pixel(&canvas), magenta), "{:?}", pixel(&canvas));
+        let mut canvas = Canvas::new(4, 4, blue);
+        let layer = Yuv420 {
+            alpha: Some((&half, 4)),
+            ..layer
+        };
+        blend(&mut canvas.target(), &layer, None, Blend::Screen);
+        let midway: [u8; 3] =
+            std::array::from_fn(|i| (blue[i] as u32 + magenta[i] as u32).div_ceil(2) as u8);
+        assert!(close(pixel(&canvas), midway), "{:?}", pixel(&canvas));
+    }
+
+    #[test]
+    fn blending_onto_a_partly_covered_backdrop_shows_the_layer_where_it_is_bare() {
+        // A composition's canvas: black where nothing was drawn (cover 0),
+        // white over its right half (cover 255).
+        let mut canvas = Canvas::new(8, 4, [16, 128, 128]);
+        for row in canvas.planes[0].chunks_mut(8) {
+            row[4..].fill(235);
+        }
+        let cover: [Vec<u8>; 2] = [
+            (0..32).map(|i| if i % 8 < 4 { 0 } else { 255 }).collect(),
+            (0..8).map(|i| if i % 4 < 2 { 0 } else { 255 }).collect(),
+        ];
+        let planes = flat(8, 4, [126, 128, 128]);
+        let layer = Yuv420 {
+            width: 8,
+            height: 4,
+            planes: [&planes[0], &planes[1], &planes[2]],
+            strides: [8, 4, 4],
+            alpha: None,
+        };
+        let backdrop = Some([(&cover[0][..], 8), (&cover[1][..], 4)]);
+        blend(&mut canvas.target(), &layer, backdrop, Blend::Multiply);
+        // Over nothing the gray is itself; over white, gray times white.
+        assert_eq!((canvas.luma(1, 1), canvas.luma(6, 1)), (126, 126));
+        let mut canvas = Canvas::new(8, 4, [16, 128, 128]);
+        blend(&mut canvas.target(), &layer, None, Blend::Multiply);
+        assert_eq!(canvas.luma(1, 1), 16, "without a cover, black is black");
     }
 
     #[test]

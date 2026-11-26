@@ -3,6 +3,8 @@
 //! Like the compositor, everything works on planar BT.709 limited-range
 //! Y'CbCr. The color settings are defined on R'G'B' but each one only
 //! scales, offsets or turns luma and chroma, so none needs a round trip.
+//! Curves and LUTs do not, so [`tone`] goes to R'G'B' and back, one 2×2
+//! block of luma with its chroma sample at a time.
 
 use rayon::prelude::*;
 
@@ -125,10 +127,120 @@ impl Grade {
     }
 }
 
+/// Tone curves as `[input, output]` points from 0 to 1, inputs rising;
+/// see [`curve`]. An empty curve leaves its components alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Curves<'a> {
+    /// Applies to R', G' and B', before the curve of each.
+    pub master: &'a [[f64; 2]],
+    pub r: &'a [[f64; 2]],
+    pub g: &'a [[f64; 2]],
+    pub b: &'a [[f64; 2]],
+}
+
+impl Curves<'_> {
+    pub fn is_identity(&self) -> bool {
+        [self.master, self.r, self.g, self.b]
+            .iter()
+            .all(|points| is_identity(points))
+    }
+}
+
+fn is_identity(points: &[[f64; 2]]) -> bool {
+    points.is_empty()
+        || (points.iter().all(|[x, y]| x == y)
+            && points.first().is_some_and(|p| p[0] == 0.0)
+            && points.last().is_some_and(|p| p[0] == 1.0))
+}
+
+/// A LUT on full-range R'G'B'.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lut<'a> {
+    /// A 3D LUT, interpolated tetrahedrally, or one 1D curve per component.
+    pub three_d: bool,
+    /// Entries along each axis, at least 2.
+    pub size: usize,
+    /// Inputs that map to the first and the last entry, per component.
+    pub domain: [[f32; 3]; 2],
+    /// `size³` entries with red changing fastest, or `size` for 1D.
+    pub table: &'a [[f32; 3]],
+}
+
+impl Lut<'_> {
+    /// The LUT's output for `rgb`, inputs held inside its domain.
+    #[inline]
+    pub fn sample(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let n = self.size;
+        let last = (n - 1) as f32;
+        let mut index = [0usize; 3];
+        let mut frac = [0f32; 3];
+        for c in 0..3 {
+            let [low, high] = [self.domain[0][c], self.domain[1][c]];
+            let t = ((rgb[c] - low) / (high - low)).clamp(0.0, 1.0) * last;
+            let i = (t as usize).min(n - 2);
+            index[c] = i;
+            frac[c] = t - i as f32;
+        }
+        let t = self.table;
+        if !self.three_d {
+            return [0, 1, 2].map(|c| {
+                let (a, b) = (t[index[c]][c], t[index[c] + 1][c]);
+                a + (b - a) * frac[c]
+            });
+        }
+        let (dr, dg, db) = (1, n, n * n);
+        let base = index[0] + index[1] * dg + index[2] * db;
+        let at = |offset: usize| t[base + offset];
+        let [fr, fg, fb] = frac;
+        let c000 = at(0);
+        let c111 = at(dr + dg + db);
+        // The tetrahedron of the cell that holds the point: from c000 to
+        // c111 along the axes in order of how far the point is along each.
+        let (first, second, w) = if fr > fg {
+            if fg > fb {
+                (at(dr), at(dr + dg), [fr, fg, fb])
+            } else if fr > fb {
+                (at(dr), at(dr + db), [fr, fb, fg])
+            } else {
+                (at(db), at(dr + db), [fb, fr, fg])
+            }
+        } else if fb > fg {
+            (at(db), at(dg + db), [fb, fg, fr])
+        } else if fb > fr {
+            (at(dg), at(dg + db), [fg, fb, fr])
+        } else {
+            (at(dg), at(dr + dg), [fg, fr, fb])
+        };
+        [0, 1, 2].map(|c| {
+            c000[c]
+                + w[0] * (first[c] - c000[c])
+                + w[1] * (second[c] - first[c])
+                + w[2] * (c111[c] - second[c])
+        })
+    }
+}
+
+/// Curves, then a LUT mixed in by `intensity`. The default changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tone<'a> {
+    pub curves: Curves<'a>,
+    pub lut: Option<Lut<'a>>,
+    /// How much of the LUT's change applies, from 0 to 1.
+    pub intensity: f32,
+}
+
+impl Tone<'_> {
+    pub fn is_neutral(&self) -> bool {
+        self.curves.is_identity() && (self.lut.is_none() || self.intensity <= 0.0)
+    }
+}
+
 /// Everything [`apply`] does to a picture. The default changes nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Look {
+pub struct Look<'a> {
     pub grade: Grade,
+    /// Curves and LUT, after `grade`.
+    pub tone: Tone<'a>,
     /// Strength of [`sharpen`].
     pub sharpen: f32,
     /// Strength of [`vignette`].
@@ -137,19 +249,24 @@ pub struct Look {
     pub blur: f32,
 }
 
-impl Look {
+impl Look<'_> {
     pub fn is_neutral(&self) -> bool {
-        *self == Look::default()
+        self.grade.is_neutral()
+            && self.tone.is_neutral()
+            && self.sharpen == 0.0
+            && self.vignette == 0.0
+            && self.blur == 0.0
     }
 }
 
 /// Makes `picture` a copy of `layer` changed by `look`: the color
-/// correction, then sharpening, the vignette and the blur. Returns how many
-/// pixels the picture grew by on each side, which only a blur of a picture
-/// with transparency does.
-pub fn apply(layer: &Yuv420<'_>, look: &Look, picture: &mut Picture) -> u32 {
+/// correction, the curves and the LUT, then sharpening, the vignette and
+/// the blur. Returns how many pixels the picture grew by on each side,
+/// which only a blur of a picture with transparency does.
+pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 {
     picture.copy_from(layer);
     grade(picture, &look.grade);
+    tone(picture, &look.tone);
     sharpen(picture, look.sharpen);
     vignette(picture, look.vignette);
     blur(picture, look.blur)
@@ -235,6 +352,264 @@ pub fn grade(picture: &mut Picture, grade: &Grade) {
             .take(ch)
             .enumerate()
             .for_each(|(r, (us, vs))| row(r, us, vs)),
+    }
+}
+
+/// Samples of a curve table, from input 0 to 1.
+const CURVE_SAMPLES: usize = 1024;
+
+/// The monotone cubic through `points` (`[input, output]`, inputs rising)
+/// at `x`: Fritsch–Carlson slopes, so between two points the curve stays
+/// between their outputs and never overshoots. Level before the first
+/// point and after the last; `x` itself when there are no points.
+pub fn curve(points: &[[f64; 2]], x: f64) -> f64 {
+    match points {
+        [] => x,
+        [only] => only[1],
+        _ => {
+            let last = points.len() - 1;
+            if x <= points[0][0] {
+                return points[0][1];
+            }
+            if x >= points[last][0] {
+                return points[last][1];
+            }
+            let k = points.partition_point(|p| p[0] <= x) - 1;
+            let slopes = |k: usize| slope(points, k);
+            let ([x0, y0], [x1, y1]) = (points[k], points[k + 1]);
+            let h = x1 - x0;
+            let t = (x - x0) / h;
+            let (t2, t3) = (t * t, t * t * t);
+            (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+                + (t3 - 2.0 * t2 + t) * h * slopes(k)
+                + (-2.0 * t3 + 3.0 * t2) * y1
+                + (t3 - t2) * h * slopes(k + 1)
+        }
+    }
+}
+
+/// The curve's slope at point `k`: the secant at the ends, a weighted
+/// harmonic mean of the secants on each side inside, and flat where they
+/// differ in sign or one is level.
+fn slope(points: &[[f64; 2]], k: usize) -> f64 {
+    let secant = |k: usize| {
+        let ([x0, y0], [x1, y1]) = (points[k], points[k + 1]);
+        ((y1 - y0) / (x1 - x0), x1 - x0)
+    };
+    let last = points.len() - 1;
+    if k == 0 {
+        return secant(0).0;
+    }
+    if k == last {
+        return secant(last - 1).0;
+    }
+    let ((before, h0), (after, h1)) = (secant(k - 1), secant(k));
+    if before * after <= 0.0 {
+        return 0.0;
+    }
+    let (w1, w2) = (2.0 * h1 + h0, h1 + 2.0 * h0);
+    (w1 + w2) / (w1 / before + w2 / after)
+}
+
+/// One curve sampled evenly from input 0 to 1.
+struct Table(Vec<f32>);
+
+impl Table {
+    /// Each component's curve after the master curve, or `None` for one
+    /// left alone.
+    fn of(master: &[[f64; 2]], own: &[[f64; 2]]) -> Option<Table> {
+        if is_identity(master) && is_identity(own) {
+            return None;
+        }
+        let last = (CURVE_SAMPLES - 1) as f64;
+        Some(Table(
+            (0..CURVE_SAMPLES)
+                .map(|n| curve(own, curve(master, n as f64 / last)) as f32)
+                .collect(),
+        ))
+    }
+
+    #[inline]
+    fn at(&self, v: f32) -> f32 {
+        let t = v.clamp(0.0, 1.0) * (CURVE_SAMPLES - 1) as f32;
+        let i = (t as usize).min(CURVE_SAMPLES - 2);
+        let f = t - i as f32;
+        self.0[i] + (self.0[i + 1] - self.0[i]) * f
+    }
+}
+
+/// Applies curves and a LUT on R'G'B': the curves, then the LUT, its
+/// change scaled by `tone.intensity`. Each 2×2 block of luma goes to
+/// R'G'B' with its chroma sample and back; each pixel keeps its own luma
+/// and the block's chroma becomes the mean of its pixels'. Code values end
+/// inside the limited range; a neutral `tone` changes nothing.
+pub fn tone(picture: &mut Picture, tone: &Tone<'_>) {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if tone.is_neutral() || w == 0 || h == 0 {
+        return;
+    }
+    let (cw, ch) = picture.chroma_size();
+    let curves = &tone.curves;
+    let tables = [curves.r, curves.g, curves.b].map(|own| Table::of(curves.master, own));
+    let lut = tone.lut.filter(|_| tone.intensity > 0.0);
+    let mix = tone.intensity.min(1.0);
+    let change = |mut rgb: [f32; 3]| -> [f32; 3] {
+        for (value, table) in rgb.iter_mut().zip(&tables) {
+            if let Some(table) = table {
+                *value = table.at(*value);
+            }
+        }
+        if let Some(lut) = &lut {
+            let looked = lut.sample(rgb);
+            for (value, looked) in rgb.iter_mut().zip(looked) {
+                *value += (looked - *value) * mix;
+            }
+        }
+        rgb
+    };
+    let [y, u, v] = &mut picture.planes;
+    let rows = |(lumas, (us, vs)): (&mut [u8], (&mut [u8], &mut [u8]))| {
+        let lines = lumas.len() / w;
+        for c in 0..cw {
+            let (cb, cr) = (
+                (us[c] as f32 - 128.0) / 224.0,
+                (vs[c] as f32 - 128.0) / 224.0,
+            );
+            let (red, green, blue) = (1.5748 * cr, -0.187_324 * cb - 0.468_124 * cr, 1.8556 * cb);
+            let (mut sum_cb, mut sum_cr, mut count) = (0f32, 0f32, 0f32);
+            for line in 0..lines {
+                for x in 2 * c..(2 * c + 2).min(w) {
+                    let at = line * w + x;
+                    let luma = (lumas[at] as f32 - 16.0) / 219.0;
+                    let [r, g, b] = change([luma + red, luma + green, luma + blue]);
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    lumas[at] = code(16.0 + 219.0 * luma, 16.0, 235.0);
+                    sum_cb += (b - luma) / 1.8556;
+                    sum_cr += (r - luma) / 1.5748;
+                    count += 1.0;
+                }
+            }
+            us[c] = code(128.0 + 224.0 * sum_cb / count, 16.0, 240.0);
+            vs[c] = code(128.0 + 224.0 * sum_cr / count, 16.0, 240.0);
+        }
+    };
+    let y = &mut y[..w * h];
+    match w * h < PARALLEL_WORK {
+        true => y
+            .chunks_mut(2 * w)
+            .zip(u.chunks_mut(cw).zip(v.chunks_mut(cw)))
+            .take(ch)
+            .for_each(rows),
+        false => y
+            .par_chunks_mut(2 * w)
+            .zip(u.par_chunks_mut(cw).zip(v.par_chunks_mut(cw)))
+            .take(ch)
+            .for_each(rows),
+    }
+}
+
+/// A chroma key: which color of a picture to make transparent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChromaKey {
+    /// The screen's color, in R'G'B'.
+    pub color: [u8; 3],
+    /// Chroma distance from the key within which a pixel is removed
+    /// entirely; Cb and Cr each span 1 from one end of their range to the other.
+    pub tolerance: f32,
+    /// How much farther its opacity rises from 0 to 1. A hard edge when 0.
+    pub softness: f32,
+    /// From 0 to 1, how much of the chroma that leans toward the key's to
+    /// take out of every sample.
+    pub spill: f32,
+}
+
+/// The chroma of an R'G'B' color, from -0.5 to 0.5.
+fn chroma_of_color(color: [u8; 3]) -> [f32; 2] {
+    let [r, g, b] = color.map(|c| c as f32 / 255.0);
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    [(b - y) / 1.8556, (r - y) / 1.5748]
+}
+
+/// Keys out the color of `key.color`: each pixel's opacity is multiplied by
+/// how far its chroma is from the key's, 0 within `tolerance` and rising
+/// to 1 over `softness` beyond it. Chroma is read between the half-size
+/// samples, so the matte has the luma's resolution and a smooth edge. Then
+/// `spill` takes the part that leans toward the key out of every chroma
+/// sample, which removes the screen's cast from what is kept; luma stays.
+pub fn chroma_key(picture: &mut Picture, key: &ChromaKey) {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let (cw, ch) = picture.chroma_size();
+    let target = chroma_of_color(key.color);
+    let (tolerance, softness) = (key.tolerance.max(0.0), key.softness.max(0.0));
+    // Where between two chroma samples each pixel's center falls: chroma
+    // sits in the middle of its 2×2 block.
+    let taps = |count: usize, size: usize| -> Vec<(usize, usize, f32)> {
+        (0..count)
+            .map(|n| {
+                let at = ((n as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (size - 1) as f32);
+                let first = at as usize;
+                (first, (first + 1).min(size - 1), at - first as f32)
+            })
+            .collect()
+    };
+    let (across, down) = (taps(w, cw), taps(h, ch));
+    let [_, u, v] = &picture.planes;
+    let sample =
+        |plane: &[u8], (x0, x1, fx): (usize, usize, f32), (y0, y1, fy): (usize, usize, f32)| {
+            let at = |x: usize, y: usize| plane[y * cw + x] as f32;
+            let upper = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+            let lower = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+            (upper + (lower - upper) * fy - 128.0) / 224.0
+        };
+    let row = |y: usize, out: &mut [u8]| {
+        for (x, out) in out.iter_mut().enumerate() {
+            let cb = sample(u, across[x], down[y]) - target[0];
+            let cr = sample(v, across[x], down[y]) - target[1];
+            let distance = cb.hypot(cr);
+            let shown = match softness > 0.0 {
+                true => ((distance - tolerance) / softness).clamp(0.0, 1.0),
+                false => (distance > tolerance) as u8 as f32,
+            };
+            *out = code(shown * 255.0, 0.0, 255.0);
+        }
+    };
+    let mut matte = vec![0u8; w * h];
+    match w * h < PARALLEL_WORK {
+        true => matte
+            .chunks_mut(w)
+            .enumerate()
+            .for_each(|(y, out)| row(y, out)),
+        false => matte
+            .par_chunks_mut(w)
+            .enumerate()
+            .for_each(|(y, out)| row(y, out)),
+    }
+    match &mut picture.alpha {
+        None => picture.alpha = Some(matte),
+        Some(alpha) => {
+            for (alpha, shown) in alpha.iter_mut().zip(&matte) {
+                *alpha = ((*alpha as u32 * *shown as u32 + 127) / 255) as u8;
+            }
+        }
+    }
+    let length = target[0].hypot(target[1]);
+    let spill = key.spill.clamp(0.0, 1.0);
+    if spill <= 0.0 || length < 1e-4 {
+        return;
+    }
+    let toward = target.map(|t| t / length);
+    let [_, u, v] = &mut picture.planes;
+    for (cb, cr) in u[..cw * ch].iter_mut().zip(&mut v[..cw * ch]) {
+        let c = [(*cb as f32 - 128.0) / 224.0, (*cr as f32 - 128.0) / 224.0];
+        let along = c[0] * toward[0] + c[1] * toward[1];
+        if along > 0.0 {
+            let take = spill * along;
+            *cb = code(128.0 + 224.0 * (c[0] - take * toward[0]), 16.0, 240.0);
+            *cr = code(128.0 + 224.0 * (c[1] - take * toward[1]), 16.0, 240.0);
+        }
     }
 }
 
@@ -710,6 +1085,272 @@ mod tests {
         let row = &picture.planes[0][..8];
         assert_eq!((row[0], row[7]), (100, 140));
         assert!(row[3] < 100 && row[4] > 140, "{row:?}");
+    }
+
+    /// A LUT of `size` entries per axis made by `f` on R'G'B'.
+    fn lut_table(size: usize, f: impl Fn([f32; 3]) -> [f32; 3]) -> Vec<[f32; 3]> {
+        let step = 1.0 / (size - 1) as f32;
+        let mut table = Vec::new();
+        for b in 0..size {
+            for g in 0..size {
+                for r in 0..size {
+                    table.push(f([r as f32 * step, g as f32 * step, b as f32 * step]));
+                }
+            }
+        }
+        table
+    }
+
+    fn lut(table: &[[f32; 3]], size: usize) -> Lut<'_> {
+        Lut {
+            three_d: true,
+            size,
+            domain: [[0.0; 3], [1.0; 3]],
+            table,
+        }
+    }
+
+    #[test]
+    fn curves_pass_through_their_points_without_overshooting() {
+        let points = [
+            [0.0, 0.0],
+            [0.25, 0.1],
+            [0.5, 0.9],
+            [0.75, 0.95],
+            [1.0, 1.0],
+        ];
+        for [x, y] in points {
+            assert!((curve(&points, x) - y).abs() < 1e-12, "{x}");
+        }
+        let samples: Vec<f64> = (0..=1000)
+            .map(|n| curve(&points, n as f64 / 1000.0))
+            .collect();
+        assert!(
+            samples.windows(2).all(|pair| pair[1] >= pair[0] - 1e-12),
+            "monotone"
+        );
+        // Between two points it stays between their outputs.
+        assert!(
+            samples[500..=750]
+                .iter()
+                .all(|v| (0.9 - 1e-12..=0.95 + 1e-12).contains(v))
+        );
+        // A flat stretch stays flat: no bump past a plateau.
+        let plateau = [[0.0, 0.0], [0.3, 0.5], [0.7, 0.5], [1.0, 1.0]];
+        assert!((0..=40).all(|n| (curve(&plateau, 0.3 + n as f64 * 0.01) - 0.5).abs() < 1e-12));
+        // Two points make a straight line; outside the points it is level.
+        assert!((curve(&[[0.0, 0.2], [1.0, 0.8]], 0.5) - 0.5).abs() < 1e-12);
+        assert_eq!(curve(&[[0.2, 0.3], [0.8, 0.9]], 0.1), 0.3);
+        assert_eq!(curve(&[[0.2, 0.3], [0.8, 0.9]], 0.95), 0.9);
+        assert_eq!(curve(&[], 0.37), 0.37);
+        assert!(is_identity(&[[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]]));
+        assert!(!is_identity(&[[0.1, 0.1], [1.0, 1.0]]));
+    }
+
+    #[test]
+    fn tetrahedral_interpolation_reproduces_linear_luts() {
+        let table = lut_table(5, |[r, g, b]| [1.0 - r, 0.5 * g + 0.25, b * 0.8 + r * 0.2]);
+        let lut = lut(&table, 5);
+        for rgb in [
+            [0.13, 0.77, 0.42],
+            [0.9, 0.1, 0.5],
+            [0.33, 0.33, 0.95],
+            [1.0, 1.0, 1.0],
+        ] {
+            let [r, g, b] = rgb;
+            let want = [1.0 - r, 0.5 * g + 0.25, b * 0.8 + r * 0.2];
+            let got = lut.sample(rgb);
+            assert!(
+                got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5),
+                "{got:?}"
+            );
+        }
+        // Outside the domain the edge holds.
+        assert_eq!(lut.sample([-1.0, 2.0, 0.0])[0], 1.0);
+        let one_d = Lut {
+            three_d: false,
+            size: 2,
+            domain: [[0.0; 3], [2.0; 3]],
+            table: &[[1.0, 0.0, 0.0], [0.0, 1.0, 1.0]],
+        };
+        assert_eq!(one_d.sample([1.0, 1.0, 2.0]), [0.5, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn an_identity_tone_leaves_pictures_alone_and_a_lut_mixes_by_intensity() {
+        let mut picture = flat(6, 3, [120, 100, 150], None);
+        picture.planes[0][4] = 200;
+        let before = picture.clone();
+        let identity = lut_table(2, |rgb| rgb);
+        let neutral = Tone {
+            curves: Curves {
+                master: &[[0.0, 0.0], [1.0, 1.0]],
+                ..Curves::default()
+            },
+            lut: Some(lut(&identity, 2)),
+            intensity: 0.0,
+        };
+        tone(&mut picture, &neutral);
+        assert_eq!(picture, before, "neutral is skipped");
+        tone(
+            &mut picture,
+            &Tone {
+                intensity: 1.0,
+                ..neutral
+            },
+        );
+        let near = |a: &Picture, b: &Picture| {
+            a.planes
+                .iter()
+                .flatten()
+                .zip(b.planes.iter().flatten())
+                .all(|(x, y)| (*x as i32 - *y as i32).abs() <= 1)
+        };
+        assert!(near(&picture, &before), "{picture:?}");
+
+        // An inverting LUT takes white to black; at half intensity, gray.
+        let inverted = lut_table(2, |rgb| rgb.map(|c| 1.0 - c));
+        let mut white = flat(2, 2, [235, 128, 128], None);
+        let full = Tone {
+            lut: Some(lut(&inverted, 2)),
+            intensity: 1.0,
+            ..Tone::default()
+        };
+        tone(&mut white, &full);
+        assert_eq!(white.planes[0][0], 16);
+        let mut white = flat(2, 2, [235, 128, 128], None);
+        tone(
+            &mut white,
+            &Tone {
+                intensity: 0.5,
+                ..full
+            },
+        );
+        assert!(
+            (white.planes[0][0] as i32 - 126).abs() <= 1,
+            "{:?}",
+            white.planes
+        );
+        assert!(white.planes[1..].iter().flatten().all(|&v| v == 128));
+    }
+
+    #[test]
+    fn curves_map_levels_per_component() {
+        // Gray at 50 % through a master curve that lifts it to 75 %.
+        let mut gray = flat(2, 2, [126, 128, 128], None);
+        tone(
+            &mut gray,
+            &Tone {
+                curves: Curves {
+                    master: &[[0.0, 0.0], [0.5, 0.75], [1.0, 1.0]],
+                    ..Curves::default()
+                },
+                ..Tone::default()
+            },
+        );
+        assert!(
+            (gray.planes[0][0] as i32 - 180).abs() <= 1,
+            "{:?}",
+            gray.planes
+        );
+        // A blue curve that takes blue out turns white yellow.
+        let mut white = flat(2, 2, [235, 128, 128], None);
+        tone(
+            &mut white,
+            &Tone {
+                curves: Curves {
+                    b: &[[0.0, 0.0], [1.0, 0.0]],
+                    ..Curves::default()
+                },
+                ..Tone::default()
+            },
+        );
+        let (cb, cr) = (white.planes[1][0], white.planes[2][0]);
+        assert!(cb == 16 && cr > 128, "{cb} {cr}");
+    }
+
+    /// Y'CbCr of an R'G'B' color, as the compositor converts it.
+    fn yuv(rgb: [u8; 3]) -> [u8; 3] {
+        crate::cpu::rgb_to_yuv709(rgb)
+    }
+
+    #[test]
+    fn a_chroma_key_removes_the_screen_and_keeps_the_rest() {
+        let green = yuv([0x00, 0xb1, 0x40]);
+        let skin = yuv([220, 170, 140]);
+        // Green on the left half, skin on the right, 16 pixels each.
+        let mut picture = flat(32, 4, green, None);
+        for row in picture.planes[0].chunks_mut(32) {
+            row[16..].fill(skin[0]);
+        }
+        for plane in 1..3 {
+            for row in picture.planes[plane].chunks_mut(16) {
+                row[8..].fill(skin[plane]);
+            }
+        }
+        let key = ChromaKey {
+            color: [0x00, 0xb1, 0x40],
+            tolerance: 0.15,
+            softness: 0.1,
+            spill: 0.0,
+        };
+        chroma_key(&mut picture, &key);
+        let alpha = picture.alpha.as_ref().unwrap();
+        assert_eq!(
+            (alpha[0], alpha[14], alpha[17], alpha[31]),
+            (0, 0, 255, 255)
+        );
+        // Across the edge the opacity only rises.
+        assert!(alpha[..32].windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(
+            &picture.planes[1][8..16],
+            &[skin[1]; 8],
+            "spill 0 keeps colors"
+        );
+
+        // A picture's own transparency stays: the key only takes away.
+        let mut half = flat(4, 2, skin, Some(128));
+        chroma_key(&mut half, &key);
+        assert!(half.alpha.unwrap().iter().all(|&a| a == 128));
+
+        // Softness 0 is a hard edge.
+        let mut hard = flat(4, 2, green, None);
+        chroma_key(
+            &mut hard,
+            &ChromaKey {
+                softness: 0.0,
+                ..key
+            },
+        );
+        assert!(hard.alpha.unwrap().iter().all(|&a| a == 0));
+    }
+
+    #[test]
+    fn spill_takes_the_screens_cast_out_of_what_is_kept() {
+        // Gray with a green cast, too far from the key to be removed.
+        let tinted = [140, 118, 112];
+        let key = ChromaKey {
+            color: [0x00, 0xb1, 0x40],
+            tolerance: 0.1,
+            softness: 0.05,
+            spill: 1.0,
+        };
+        let mut picture = flat(4, 4, tinted, None);
+        chroma_key(&mut picture, &key);
+        assert!(picture.alpha.as_ref().unwrap().iter().all(|&a| a == 255));
+        let (cb, cr) = (picture.planes[1][0] as i32, picture.planes[2][0] as i32);
+        let before = (118 - 128i32).pow(2) + (112 - 128i32).pow(2);
+        let after = (cb - 128).pow(2) + (cr - 128).pow(2);
+        assert!(after < before / 4, "{cb} {cr}");
+        assert!(picture.planes[0].iter().all(|&y| y == 140), "luma stays");
+        // Chroma leaning away from the key is not touched: magenta stays.
+        let magenta = yuv([200, 60, 200]);
+        let mut picture = flat(4, 4, magenta, None);
+        chroma_key(&mut picture, &key);
+        assert_eq!(
+            (picture.planes[1][0], picture.planes[2][0]),
+            (magenta[1], magenta[2])
+        );
     }
 
     #[test]

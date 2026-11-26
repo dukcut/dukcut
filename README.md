@@ -60,6 +60,16 @@ cargo build --release
 cargo test
 ```
 
+Speech recognition for `dukcut transcribe` is an optional feature: it
+builds [whisper.cpp](https://github.com/ggml-org/whisper.cpp) from source
+through the `whisper-rs` crate, which needs `cmake` and a C++ compiler
+(`apt-get install -y cmake g++`). Without it, `transcribe` still converts
+transcripts made elsewhere (see [Transcripts](#transcripts)).
+
+```bash
+cargo build --release --features whisper
+```
+
 A build that does not depend on the system's FFmpeg, like the released one:
 
 ```bash
@@ -99,12 +109,17 @@ builds and checks without publishing. It builds with the `dist` profile,
 which is `release` without line tables or symbols.
 
 The released binaries are GPL, unlike the source: see [License](#license).
+They are built without the `whisper` feature, so their `transcribe` only
+converts transcripts (`--import`); build from source with `--features
+whisper` for speech recognition.
 
 ## Usage
 
 ```bash
 dukcut probe clip.mp4                       # duration and stream properties
 dukcut analyze clip.mp4                     # loudness, silences and shot changes
+dukcut transcribe talk.mp4                  # what is said, word by word (see Transcripts)
+dukcut words project.json --find "um"       # where it is said on the timeline
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
@@ -143,8 +158,8 @@ animation, with ordered dithering. `--width` (default 480, or the project's
 width if smaller) and `--fps` (default 15) keep it small; each GIF picture
 shows the frame on screen at its time.
 
-An audio file holds exactly the mix a video render would: ducking, loudness
-and limiter included, and `--range` works the same. Nothing is drawn or
+An audio file holds exactly the mix a video render would: clip and track
+`audio` processing, ducking, loudness and limiter included, and `--range` works the same. Nothing is drawn or
 decoded for pictures.
 
 HEVC, VP9, AV1, MP3, Opus and Vorbis need encoders that depend on how FFmpeg
@@ -211,7 +226,8 @@ dukcut frame project.json --at 12.5 -o f.png --width 640
 dukcut sheet project.json -o sheet.png --count 12       # frames spread evenly
 dukcut sheet project.json -o cuts.png --cuts            # before/after each cut
 
-# Lint: gaps, black pictures, audio clipping, long silences, text off the picture;
+# Lint: gaps, black pictures, audio clipping, long silences, text off the picture,
+# blend modes and adjustment clips with nothing beneath them;
 # also prints the loudness and peak of the mix as it will be rendered
 dukcut check project.json
 ```
@@ -227,7 +243,8 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 
 | Operation | Effect |
 |---|---|
-| `add_asset`, `remove_asset` | Register or drop a media file |
+| `add_asset`, `remove_asset` | Register (with its `transcript`, optionally) or drop a media file |
+| `set_asset` | Set asset fields, such as `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
 | `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips |
 | `add_clip` | Add a clip to a track; an id is assigned when omitted |
 | `remove_clip` | Remove a clip; `ripple` closes the gap |
@@ -235,11 +252,12 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
 | `split` | Split a clip in two at a timeline time |
 | `set` | Set any clip fields; `null` resets one to its default |
-| `set_track` | Set track fields, such as `duck` |
+| `set_track` | Set track fields, such as `duck` or `audio` |
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track of the project and close the gap |
+| `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first (see [Transcripts](#transcripts)) |
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
-| `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](#compositions)) |
+| `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](#compositions)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
 
 `dukcut schema` prints the JSON Schema of the project format and
 `dukcut schema --ops` that of the operations. Undo history lives in `.dukcut/`
@@ -283,8 +301,10 @@ to the project file. Unknown fields are rejected.
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](#sound)) |
+| `track.audio` | Filters, EQ, noise gate and compressor on the track's summed sound (see [Sound effects](#sound-effects)) |
+| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](#transcripts)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](#compositions)) |
-| `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` | What the clip plays: an asset id, text, a shape or a composition id (see below). Exactly one of the four |
+| `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](#adjustment-clips) that changes what is beneath it. Exactly one of the five |
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset or composition where playback begins, default `0` |
 | `clip.duration` | How long the clip plays |
@@ -299,12 +319,15 @@ to the project file. Unknown fields are rejected.
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
 | `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated |
 | `clip.shadow` | A soft shadow under the clip (see below) |
-| `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance (see [Color and effects](#color-and-effects)) |
+| `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](#color-and-effects)) |
 | `clip.effects` | Sharpen, vignette and blur (see [Color and effects](#color-and-effects)) |
+| `clip.chroma_key` | Makes a color of the picture transparent: a green or blue screen (see [Chroma key](#chroma-key)) |
+| `clip.blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference` (see [Blend modes](#blend-modes)) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](#transitions)) |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `clip.mute` | Silence the clip's own audio |
+| `clip.audio` | Which channels of the source play, filters, EQ, noise gate, compressor and pan of the clip's sound (see [Sound effects](#sound-effects)). `audio.pan` can be animated |
 
 Clip edges snap to the nearest output frame. The output's format is chosen
 when rendering, not in the project (see [Output formats](#output-formats)).
@@ -378,7 +401,7 @@ its `viewBox`).
 
 | Field | Meaning |
 |---|---|
-| `text.content` | The words. Line breaks are kept; long lines wrap |
+| `text.content` | The words. Line breaks are kept; long lines wrap. May be left out when `words` is given |
 | `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
 | `text.color` | `"#rrggbb"`, default white. Can be animated |
 | `text.font` | A `.ttf`/`.otf` file relative to the project; a system sans-serif font when omitted |
@@ -390,10 +413,95 @@ its `viewBox`).
 | `text.outline_color` | Color of the contour, default black |
 | `text.highlight` | A part of `content` drawn in `text.highlight_color` (default `#ffd400`), e.g. the key word of a title |
 | `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`; the font's own when omitted |
+| `text.words` | Parts of the text with a style of their own and, for captions, the time each is said; see below |
+| `text.karaoke` | How timed `words` look as they are said; see [Captions word by word](#captions-word-by-word) |
 
 Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
 and animation like any other clip. `dukcut subtitles project.json subs.srt`
-turns an `.srt` file into one text clip per subtitle on its own track.
+turns an `.srt` file into one text clip per subtitle on its own track;
+without a file it makes them from the transcripts of the project's assets,
+where the clips play them (see [Transcripts](#transcripts)).
+
+`words` styles parts of a text, each found in `content` after the one
+before it, matched exactly:
+
+```json
+"text": {"content": "This is BIG news", "size": 0.07,
+         "words": [{"text": "BIG", "color": "#ff3b30", "size": 1.4, "background": "#000000"}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `word.text` | The part, as written in `content` |
+| `word.color` | Its letters' color |
+| `word.size` | Its letter height as a multiple of the text's `size`, `0.25` to `4`, default `1` |
+| `word.background` | Color of a rounded box behind just this part |
+| `word.start`, `word.end` | Seconds from the start of the clip when it is said (captions, below) |
+
+Without `content` the text is the words one after the other, a space
+between two; a word whose text ends with a line break (`"world\n"`) ends
+its line. Parts of `content` between the words keep the text's own style.
+The whole text is laid out once, so a larger word or a box never moves the
+others out of place. `highlight` stays the simple way to color one part;
+it cannot be combined with `words` (give that word a `color` instead).
+One font per clip: a word cannot have its own `font`.
+
+#### Captions word by word
+
+With times on its words and `karaoke`, a text clip follows the voice: the
+word being said, the words said and the words still to come each look
+their own way.
+
+```json
+{"id": "cap3", "start": 4.2, "duration": 1.6, "position": [0, 0.55],
+ "text": {"size": 0.06, "outline": 0.12,
+          "words": [{"text": "this", "start": 0.0, "end": 0.32},
+                    {"text": "changes", "start": 0.32, "end": 0.8},
+                    {"text": "everything", "start": 0.8, "end": 1.6}],
+          "karaoke": {"active_color": "#ffffff", "active_background": "#7c3aed", "active_scale": 1.1}}}
+```
+
+| Field | Meaning |
+|---|---|
+| `karaoke.active_color` | Letters of the word being said, over any `color` of its own, default `#ffd400` |
+| `karaoke.active_background` | Color of a rounded box behind the word being said (the "pill") |
+| `karaoke.active_scale` | Size of the word being said, `0.5` to `2`, default `1`; it grows about its middle |
+| `karaoke.spoken_color` | Letters of the words already said; the text's `color` when omitted |
+| `karaoke.unspoken_color` | Letters of the words still to come; the text's `color` when omitted |
+| `karaoke.unspoken_opacity` | Opacity of the words still to come, default `1`; `0` builds the line up word by word |
+| `karaoke.entrance` | `none` (default), `pop` (grows from half its size with a little overshoot) or `fade`: how each word comes in when it starts; words with an entrance are hidden until then |
+| `karaoke.entrance_duration` | Seconds the entrance takes, default `0.15` |
+
+`"karaoke": {}` draws the word being said in yellow and the rest in the
+text's color. Build-up captions: `{"unspoken_opacity": 0}`, or `{"entrance":
+"pop"}` for words that pop in as they are said. Word times are seconds from
+the clip's start, like animation keys, each rounded to the nearest frame;
+a word is being said from its `start` until its `end` (between two words
+none is). Every word has both times or none does; words come in the order
+of the text and do not overlap (`words_out_of_order`); a word may end after
+the clip (as after a trim) but not lie wholly outside it
+(`word_outside_clip`); a word not found in `content` is `words_mismatch`;
+`karaoke` without times is `missing_word_times`. Times without `karaoke`
+change nothing on screen and are kept for later.
+
+Every word keeps its place on every frame: the line is laid out once, for
+all its words, and a word that grows or gets a box is drawn over its
+neighbours without moving them. The picture of the clip is as large as its
+words get, so `dukcut check` judges `text_clipped` with them at their
+largest. Words are found in the text as written, so captions in languages
+written without spaces work when `content` is given and each word is a
+part of it; letters are placed one by one, left to right, without the
+shaping that joined or right-to-left scripts need, as for any text.
+
+Edits keep the words in place like keyframes: `trim` and `split` shift
+them, and each part keeps the words whose middle it has (`content` is cut to
+match). A split that leaves one half without any word is refused; a `cut`
+removes a caption it leaves without words. `speed` does not apply to text.
+`dukcut subtitles --words` writes such captions from a transcript (see
+[Words on the timeline](#words-on-the-timeline)). Inside a composition,
+`${name}` params work in `word.text` too, so one caption composition can show
+other words at the same times; for other times, generate the clips (a
+template can fill a whole `words` list from `{{words}}`).
 
 ### Shapes
 
@@ -418,8 +526,8 @@ turns an `.srt` file into one text clip per subtitle on its own track.
 
 A shape is a solid color: a band behind a caption, a full-canvas card, a
 dot. Like text it is centered on `position` and takes `scale`, `opacity`,
-fades and animation. A clip has exactly one of `asset`, `text`, `shape` and
-`composition`.
+fades and animation. A clip has exactly one of `asset`, `text`, `shape`,
+`composition` and `adjustment`.
 The border is drawn inside the shape's edge, so it does not change the
 shape's size, and follows rounded corners and ellipses.
 
@@ -497,7 +605,8 @@ as if lit from one side.
 ```
 
 `grade` corrects the color of whatever the clip draws: footage, images,
-text or shapes. Its settings are defined on R'G'B' and apply in this order:
+text or shapes. Its settings are defined on R'G'B' and apply in this order,
+the basic corrections first, then the curves, then the LUT:
 
 | Field | Meaning |
 |---|---|
@@ -508,6 +617,47 @@ text or shapes. Its settings are defined on R'G'B' and apply in this order:
 | `grade.hue` | Turns every color around the color wheel, in degrees: `120` takes red toward green and green toward blue. Default `0` |
 | `grade.temperature` | White balance, `-1` (cooler, toward blue) to `1` (warmer, toward orange), default `0`. Black stays black, the shift grows toward white, and brightness is kept |
 | `grade.tint` | White balance on the other axis, `-1` (toward green) to `1` (toward magenta), default `0` |
+| `grade.curves` | Tone curves: `master` on R', G' and B' alike, then `r`, `g` and `b` on each (see below) |
+| `grade.lut.path` | A `.cube` LUT file, relative to the project file, applied last (see below) |
+| `grade.lut.intensity` | How much of the LUT's change to apply, `0` to `1`, default `1`. Can be animated |
+
+#### Curves and LUTs
+
+```json
+"grade": {"contrast": 1.05,
+          "curves": {"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "b": [[0, 0.04], [1, 0.96]]},
+          "lut": {"path": "looks/teal-orange.cube", "intensity": 0.7}}
+```
+
+A curve is a list of `[input, output]` points, each from `0` to `1`, with
+inputs rising and at least two points. Between points it is a smooth
+monotone cubic (Fritsch–Carlson), so it passes through every point and
+never overshoots them: between two points the output stays between theirs.
+Before the first point and after the last the curve stays level, so
+`[[0, 0.1], [1, 0.9]]` lifts black and lowers white. `master` applies to all
+three components first, then each component's own curve; a curve left out
+or empty changes nothing, and so does one whose points all lie on the
+diagonal from `[0, 0]` to `[1, 1]`. Points cannot be animated.
+
+`lut` reads an Adobe/Resolve `.cube` file: a 3D LUT (`LUT_3D_SIZE` from `2`
+to `256`, interpolated tetrahedrally) or a 1D one (`LUT_1D_SIZE`, one curve
+per component, interpolated linearly), with optional `TITLE`, `DOMAIN_MIN`,
+`DOMAIN_MAX` (or `LUT_3D_INPUT_RANGE` / `LUT_1D_INPUT_RANGE`) and `#`
+comments. Inputs outside the domain are held at its edge. The LUT works on
+full-range R'G'B' in the working space, BT.709 SDR, so a LUT made for log
+footage or another color space needs footage in that space. `intensity`
+mixes its result with what went in: `0.5` goes halfway. A file with both a
+1D and a 3D table (a shaper LUT) or other keywords is not accepted.
+
+The file is read when the project is checked: a missing file is a
+`lut_unreadable` issue and a malformed one `invalid_lut`, at
+`/…/grade/lut/path`, with the line at fault in the message. Pieces in the
+render cache are keyed by what the file holds, so editing a `.cube` file
+re-renders what uses it.
+
+Curves and the LUT go through R'G'B' one 2×2 block of pixels at a time:
+each pixel keeps its own brightness and the block shares the mean of their
+colors, as 4:2:0 pictures do.
 
 `effects` filter the picture after `grade`, in this order:
 
@@ -529,18 +679,127 @@ A blurred picture without transparency keeps its edges: its edge pixels
 are repeated outward, so full-frame footage does not darken at the borders.
 Text, shapes, images with transparency and pictures with rounded corners
 blur their outline too, which spreads past where it was; their shadow
-follows the softened outline. `{}` and the defaults change nothing, and a
-clip whose `grade` or `effects` change its picture is never copied from its
-source (see [Stream copy](#stream-copy)). There are no LUTs or curves; to
-treat part of a picture, put a copy of the clip above it, cropped or with a
-[mask](#masks).
+follows the softened outline. `{}` and the defaults change nothing (as do a LUT at
+`intensity` `0` and curves on the diagonal), and a clip whose `grade` or
+`effects` change its picture is never copied from its source (see
+[Stream copy](#stream-copy)). To treat part of the picture, or everything
+the tracks below show at once, use an [adjustment clip](#adjustment-clips)
+with a mask.
+
+### Chroma key
+
+```json
+{"id": "host", "asset": "greenscreen", "start": 0, "duration": 12,
+ "chroma_key": {"color": "#00b140", "tolerance": 0.15, "softness": 0.1, "spill": 0.5}}
+```
+
+| Field | Meaning |
+|---|---|
+| `chroma_key.color` | The screen's color, `"#rrggbb"`. Default `#00b140`, chroma key green; `#0047bb` is a usual blue |
+| `chroma_key.tolerance` | How far a color's chroma may be from the key's and still be removed entirely, `0` to `1`, default `0.15`. Can be animated |
+| `chroma_key.softness` | How much farther colors fade from transparent back to opaque: the soft edge of the matte, `0` (hard) to `1`, default `0.1`. Can be animated |
+| `chroma_key.spill` | How much of the screen's color cast to take out of what is kept, `0` (none) to `1`, default `0.5`. Can be animated |
+
+A chroma key makes the parts of a clip's picture whose color is close to
+`color` transparent, so a person filmed in front of a green screen stands
+over whatever the tracks below show. Closeness is the distance between
+chroma (Cb and Cr, each spanning `1` from one end of its range to the
+other), which leaves brightness out: the screen's shadows and bright spots
+go with it, while gray, black and white are far from any screen color.
+Each pixel's chroma is read between the half-size chroma samples, so the
+matte is as sharp as the luma and its edge is smooth. `spill` then removes
+the part of each kept color that leans toward the key's: the green a
+screen casts on hair and skin. Colors that lean away from it, such as
+skin tones, are untouched, and so is brightness.
+
+The key applies first, to the picture after `crop`: `mask`, rounded
+corners, `grade`, `effects`, the shadow and the `blend` mode all follow
+the outline it leaves. It works on clips that play an asset or a
+composition (a composition keyed as one picture); on text, shapes and
+adjustment clips it is an `invalid_value`, and a gray `color`, which no
+chroma tells apart, is one too. `{}` gives the defaults. A keyed clip is
+never copied from its source.
+
+### Blend modes
+
+```json
+{"id": "leak", "asset": "light_leak", "start": 0, "duration": 5, "blend": "screen", "opacity": 0.8}
+```
+
+`blend` says how a clip's picture combines with what is beneath it. Each
+mode works on full-range R'G'B' from `0` to `1`, component by component,
+with the picture as the source `s` and what is beneath as the backdrop `b`,
+as in the W3C compositing spec and most editors:
+
+| `blend` | Result | Use |
+|---|---|---|
+| `normal` | `s` | The picture covers what is beneath it (default) |
+| `multiply` | `s × b` | Darkens: white disappears, shadows and textures stay |
+| `screen` | `1 − (1 − s)(1 − b)` | Lightens: black disappears; light leaks, flares, glows |
+| `overlay` | `2sb` where `b ≤ 0.5`, else `1 − 2(1 − s)(1 − b)` | More contrast, the backdrop's lights and darks kept |
+| `soft_light` | The W3C soft light | A gentler overlay |
+| `darken` / `lighten` | `min(s, b)` / `max(s, b)` | |
+| `add` | `min(1, s + b)` | Linear dodge: brighter than `screen` |
+| `difference` | `abs(s − b)` | |
+
+The result is then mixed in by the picture's own transparency (a key, a
+mask, rounded corners, text's letters) times `opacity` and fades, so
+`"opacity": 0.5` goes halfway from what was beneath to the blended
+result. The clip's shadow is drawn as usual, beneath it; only the picture
+itself blends. The compositor works on 4:2:0 Y'CbCr, so each 2×2 block of
+pixels goes to R'G'B' and back with its shared chroma: every pixel keeps
+its own brightness and the block gets the mean of their colors.
+
+A clip that plays a composition can blend the whole of it. Inside a
+composition a clip blends only with the composition's own clips, and
+where none is beneath it, it shows as it is; the composition is then
+always drawn by itself. Over nothing but `output.background`, `check`
+reports `nothing_beneath`. Text and shapes can blend too. A blended clip is
+never copied from its source, nor is a clip beneath one while it plays.
+
+### Adjustment clips
+
+```json
+{"id": "look", "adjustment": {}, "start": 0, "duration": 60,
+ "grade": {"contrast": 1.1, "saturation": 0.85, "lut": {"path": "looks/film.cube", "intensity": 0.6}},
+ "effects": {"vignette": 0.25}}
+```
+
+An adjustment clip draws nothing of its own: its `grade` and `effects`
+(curves and LUTs included) apply to everything the tracks beneath it show,
+for as long as it lasts, as one picture: a look over the whole video, a
+blurred background behind a title, a graded corner. Clips on tracks above
+it are left alone. `{}` is all there is to `adjustment`; the other fields
+say what it does:
+
+- `mask` limits it to a shape, in the proportions of the canvas: a
+  `position` of `[-0.5, 0]` and a `size` of `[0.5, 1]` is the left half.
+  It can be animated and feathered like any mask.
+- `opacity`, `fade_in` and `fade_out` mix the changed picture with the
+  unchanged one, so a look can fade in.
+- `effects.blur` is measured on the canvas, and a picture with no
+  transparency keeps its edges, so a blurred adjustment does not darken
+  the frame's borders.
+
+It has no picture to place, so `scale`, `position`, `rotation`, `crop`,
+`radius`, `shadow`, `speed`, `chroma_key` and `blend` are `invalid_value`,
+as are `asset`, `text`, `shape` or `composition` beside it
+(`invalid_clip`); on an `audio` track it is a `missing_stream`. It can come
+in or go out with a `dissolve`, `dip` or `wipe`, which work on the picture
+it changes, but not with a `slide` or `push`. Inside a composition it
+changes only that composition's picture, and the colors of what its clips
+drew there, not how much of the canvas they cover; the composition is then
+always drawn by itself. An adjustment clip that changes nothing (a neutral
+`grade` and no `effects`) costs nothing. While one plays, nothing beneath
+it is copied from its source.
 
 ### Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
-`feather` of a `mask`, and every value of `grade` and
-`effects` accept keyframes instead of a single value. `t` is in seconds from
+`gain_db`, `audio.pan`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
+`feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
+included, the points of `grade.curves` not) and the `tolerance`, `softness`
+and `spill` of a `chroma_key` accept keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
 key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
 
@@ -556,7 +815,12 @@ even pixels: for a slow, smooth push-in animate `scale` and `position`
 instead. Keyframes on `speed` make a [speed ramp](#speed).
 
 Edits keep animations in place on the timeline: trimming or splitting a
-clip shifts its keyframes to match.
+clip shifts its keyframes to match, and the times of a caption's `words`
+with them.
+
+A caption's timed `words` are not keyframes but change the picture over
+time too: rendering, the cache and `diff` follow how far its words have
+got frame by frame (see [Captions word by word](#captions-word-by-word)).
 
 ### Transitions
 
@@ -585,9 +849,13 @@ shapes, images and freeze frames never run out.
 `direction` is `left` (default: the new picture comes in from the right),
 `right`, `up` or `down`.
 
-Each clip is drawn as it would be on its own, crop, color, effects,
-rotation, shadow and opacity included, over what the tracks below show; the transition then
-combines those two pictures. Animations keep their own clock: before a
+Each clip is drawn as it would be on its own, crop, key, color, effects,
+rotation, shadow, opacity and blend mode included, over what the tracks below show; the transition then
+combines those two pictures. A blended clip therefore blends with the
+tracks below, not with the other clip, except in a `slide`, where the
+incoming clip is drawn over the outgoing one and blends with both. An
+adjustment clip in a `dissolve`, `dip` or `wipe` changes what the tracks
+below show as it would on its own; it cannot `slide` or `push`. Animations keep their own clock: before a
 clip's start its time is negative, and a value holds before the first key
 and after the last. A clip with a transition cannot also have a `fade_in`,
 nor can the clip before it have a `fade_out`.
@@ -651,10 +919,11 @@ A composition is as large as the output and transparent wherever its clips
 draw nothing. The clip that plays it treats all of it as one picture and one
 sound: `scale`, `position`, `rotation`, `opacity`, `crop`, `radius`, `shadow`,
 `grade`, `effects`, fades and its `transition` apply to the whole, and
-`gain_db` and `mute` to everything it plays. A group at half opacity is half
+`gain_db`, `mute` and `audio` to everything it plays. A group at half opacity is half
 of the finished picture: clips inside that cover each other do not show
-through. On an `audio` track the clip only contributes the composition's
-sound.
+through. Clips inside with a `blend` mode and adjustment clips inside see
+only the composition's own clips, never what is under it. On an `audio`
+track the clip only contributes the composition's sound.
 
 Rules: clip and track ids are unique across the project and all its
 compositions, so edits reach a clip inside a composition by its id.
@@ -662,12 +931,15 @@ A composition can play other compositions, and pass a param on
 (`"params": {"name": "${name}"}`), but not itself. A clip can play at most as much as the
 composition holds (`in` + `duration`), and a transition needs the composition
 to go on past the clip's edge like any source. `speed` does not apply to a
-clip that plays a composition, and tracks inside one cannot `duck`. `${`
+clip that plays a composition, and tracks inside one cannot `duck` (they can
+have `audio`). `${`
 followed by a name that is not a param is an error.
 
 The `group` edit turns existing clips into a composition
 (`{"op": "group", "clips": ["band", "name"], "composition": "title"}`) and
 leaves one clip playing it in their place, on the topmost of their tracks.
+It refuses adjustment clips and clips with a `blend` mode: inside the
+composition they would see only its clips, and the picture would change.
 Templates fill a whole project file before it exists; compositions are part
 of the project, so both can be used together.
 
@@ -716,11 +988,247 @@ did before; `"limiter": {}` turns it on with the defaults.
 be rendered, and reports `clipping` only where the output would still clip.
 `dukcut analyze` reports the loudness of a media file.
 
-With ducking or the limiter, `render --range` mixes the sound from the start
-of the timeline so that the range sounds exactly as it does in a full render;
+With ducking, the limiter, or any filter, EQ, gate or compressor in `audio`
+(of a clip or a track, those inside compositions included), `render --range`
+mixes the sound from the start of the timeline so that the range sounds
+exactly as it does in a full render;
 the loudness gain is always that of the whole timeline. Mixing sound is fast
 next to encoding video, but a range near the end of a long timeline waits
 for the mix to get there.
+
+### Sound effects
+
+Clips and tracks each take an `audio` object. A clip's processes its own
+sound (for a clip that plays a composition, the composition's whole sound;
+clips inside can have their own); a track's processes the sum of its clips.
+Every part is off when omitted, so a project without `audio` sounds exactly
+as it did before.
+
+```json
+{"id": "voice", "kind": "audio",
+ "audio": {"compressor": {"threshold_db": -24, "ratio": 2}},
+ "clips": [{"id": "talk", "asset": "interview", "start": 0, "duration": 30,
+            "audio": {"channels": "left", "highpass": 80,
+                      "eq": [{"kind": "peak", "freq": 3000, "gain_db": 2, "q": 1}],
+                      "gate": {"threshold_db": -45}, "compressor": {},
+                      "pan": -0.2}}]}
+```
+
+The order is fixed. For each clip: its source at its `speed` and `pitch` →
+`channels` → `highpass` → `lowpass` → `eq` bands in order → `gate` →
+`compressor` → `gain_db`, fades and the transition's crossfade → `pan`. Then,
+on each track, the clips' sum → the track's `highpass` → `lowpass` → `eq` →
+`gate` → `compressor` → ducking; then the tracks are added, brought to
+`output.loudness` and limited. In a transition each clip goes through its
+own chain before the two are crossfaded. A clip's chain starts from silence
+where it is first heard; a track's at the start of the timeline (inside a
+composition, where the clip that plays it starts).
+
+| Field | Meaning |
+|---|---|
+| `audio.channels` | Clips only. `stereo` (default) as recorded; `left` or `right` plays that channel on both sides (a microphone recorded on one channel); `mono` the average of both; `swap` exchanges them |
+| `audio.pan` | Clips only. Balance from `-1` (left only) to `1` (right only), default `0`. The side panned toward stays as it is; the other is lowered along a quarter sine, 3 dB down at ±0.5 and silent at ±1. A stereo source loses the far channel at ±1; use `channels` first to keep both. Can be animated |
+| `audio.highpass` | Cuts below this frequency in Hz (rumble, handling noise): a 12 dB/octave Butterworth, −3 dB at the cutoff |
+| `audio.lowpass` | Cuts above this frequency in Hz (hiss), likewise |
+| `audio.eq` | A list of bands, each `{"kind", "freq", "gain_db", "q"}`: `kind` is `peak` (default), `low_shelf` or `high_shelf`; `gain_db` −24 to 24; `q` 0.05 to 20, default 0.707 |
+| `audio.gate` | A noise gate, see below |
+| `audio.compressor` | A compressor, see below |
+
+Frequencies must be above 0 and below half of `output.sample_rate`; filters
+are standard biquads (RBJ Audio EQ Cookbook) computed at that rate.
+
+**Gate.** While the peak level stays below `threshold_db` (default `-50`)
+for longer than `hold` seconds (default `0.1`), the sound is lowered by
+`range_db` (default `-40`; `-100` is silence) over `release` seconds
+(default `0.15`); it opens again over `attack` seconds (default `0.002`) as
+soon as the level rises above. Both channels get the same gain. It is a
+gate, not a denoiser: it quiets the noise in pauses between words, and
+leaves the noise under the words as it was.
+
+**Compressor.** Lowers the sound by how far its peak level is above
+`threshold_db` (default `-20`): each dB above comes out as `1 / ratio` dB
+(default `3`), with a soft knee `knee_db` wide (default `6`; `0` is hard).
+It reacts over `attack` (default `0.01`) and recovers over `release`
+(default `0.15`) seconds, then adds `makeup_db` (default `0`; `output.loudness`
+usually does that job). Stereo-linked, so the image does not move. `{}` suits
+speech.
+
+`dukcut check` and `output.loudness` measure the processed mix.
+
+## Transcripts
+
+A transcript is what is said in one media file, word by word, in that
+file's own time. dukcut keeps it in a JSON file of its own beside the
+media, and an asset names it with `transcript`. Then `dukcut words` reads
+what is said *on the timeline*, through every cut, `in`, speed, ramp and
+composition, so an agent can find a quote, cut a topic or drop filler words
+by their timeline times, and `dukcut subtitles` can caption the edited
+video.
+
+```bash
+dukcut transcribe media/talk.mp4                        # speech recognition (needs the whisper feature)
+dukcut transcribe media/talk.mp4 --import talk.srt      # or convert one made elsewhere
+dukcut edit project.json '{"op":"set_asset","id":"talk","fields":{"transcript":"media/talk.mp4.transcript.json"}}'
+dukcut words project.json                               # what is said, line by line, at timeline times
+dukcut words project.json --find "pricing" --find "um"  # where, with the clip that says it
+dukcut subtitles project.json                           # captions from the words on the timeline
+```
+
+`transcribe` writes `<media>.transcript.json` next to the media (`-o` for
+another place):
+
+```
+$ dukcut transcribe jfk.wav --model ggml-tiny.en.bin
+transcript  jfk.wav.transcript.json  2 segments, 22 words to 10.740s, language en
+origin      whisper.cpp ggml-tiny.en.bin
+     0.000  And so my fellow Americans ask not what your country can do for you
+     7.960  ask what you can do for your country.
+```
+
+With `--import FILE` it converts instead of listening: whisper.cpp's JSON
+(`whisper-cli -oj`, or `-ojf` for word times, whose sub-word tokens are
+joined into words), OpenAI Whisper's JSON (the API's `verbose_json` with
+word timestamps, or the `whisper` command's `--word_timestamps True
+--output_format json`; faster-whisper and WhisperX write the same shape),
+`.srt` and `.vtt`. Subtitles and segment-only JSON have no word times, so
+their words are **estimated**: each gets a share of its cue as long as its
+text, is marked `"estimated": true`, and the answer says how many. Cutting
+on an estimated word is a guess; look at the result.
+
+#### Speech recognition
+
+A build with the `whisper` feature (see [Build](#build)) recognizes speech
+itself with whisper.cpp. dukcut does not download models; get one from
+[huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp):
+
+```bash
+curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin   # English, 148 MB
+dukcut transcribe talk.mp4 --model ggml-base.en.bin     # or set DUKCUT_WHISPER_MODEL
+```
+
+`ggml-tiny.en.bin` (75 MB) is faster and rougher; `ggml-base.bin`,
+`ggml-small.bin` and up understand other languages too. Options:
+`--language es` (detected by default; English for `.en` models),
+`--threads N` (up to 8 by default), `--translate` (write English instead).
+The sound is decoded to 16 kHz mono with dukcut's own reader, so any file
+it can play works. Word times come from whisper's token alignment (DTW
+for the official model files, recognized by name), then each word's edges
+are pulled out of the silence around it; they are good to a few
+hundredths of a second on clear speech, coarser with noise or music
+underneath. Leave a little air when cutting.
+
+#### The format
+
+```json
+{
+  "version": 1,
+  "language": "en",
+  "origin": "whisper.cpp ggml-tiny.en.bin",
+  "segments": [
+    {"start": 0.0, "end": 7.96, "text": "And so my fellow Americans ask not",
+     "words": [{"text": "And", "start": 0.33, "end": 0.76, "probability": 0.667},
+               {"text": "so", "start": 0.76, "end": 1.06, "probability": 0.972}]}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Always `1` |
+| `language` | As the recognizer names it, usually a code such as `en`; optional |
+| `origin` | What made it; optional |
+| `segments` | Stretches of speech in order: `start`, `end` (seconds in the media file), `text` and `words` |
+| `word.text` | The word with the punctuation that follows it (`Americans,`) |
+| `word.start`, `word.end` | Seconds in the media file |
+| `word.probability` | How sure the recognizer was, `0` to `1`, when it says |
+| `word.estimated` | `true` when the times were guessed from the segment's |
+
+`dukcut schema --transcript` prints its JSON Schema. A transcript an asset
+names is read when the project is: a missing file is `transcript_unreadable`
+and a malformed one `invalid_transcript`, each at
+`/assets/<id>/transcript`. It never changes what is rendered, so it does not
+affect the cache or stream copy.
+
+#### Words on the timeline
+
+```
+$ dukcut words project.json
+    0.500  c1  Hello everyone, um welcome to the show.
+    4.100  c2  Today we talk about pricing.
+    5.300  c2  Uh, pricing matters.
+$ dukcut words project.json --find um --find pricing
+    2.000-2.300  c1  um
+    4.800-5.100  c2  pricing.
+    5.500-5.700  c2  pricing
+3 matches
+```
+
+Each line starts at its first word's timeline time and names the clip
+saying it (`outer/inner` inside a composition); a line breaks at a pause,
+at the end of a sentence and where the clip changes. A clip says the words
+of its own source range, from `in` as far as its `speed` (or speed ramp)
+takes it, between its first and last frame; a word cut by an edit belongs
+to the clip that has its middle, with its times kept inside that clip, and
+is marked `partial`. Frames a clip plays into a neighbour's transition add
+nothing, so no word is listed twice. Muted clips, freeze frames
+(`speed: 0`), clips of an asset without sound and clips playing a muted
+composition are not heard: their words are left out and listed as
+`unheard`. The picture and sound of one
+recording on two tracks say each word once.
+
+`--range START:END` and `--clip ID` narrow it; `--find PHRASE`
+(repeatable) matches words in a row, ignoring case and punctuation, even
+across a cut. `--json` gives every word with its timeline `start`/`end`,
+`clip`, `track`, `asset`, `source_start`/`source_end`, `probability`,
+`estimated` and `partial`, grouped `lines`, and `unheard` clips; with
+`--find`, `matches` each with `start`, `end`, `clips`, `text`, its `words`,
+and `previous_end`/`next_start`, the edges of the pauses around it.
+
+#### Cutting by words
+
+Timeline times from `words` go straight into edits. To remove many
+stretches, such as every filler word, use one `cut_ranges`: every range is
+given in times from before the edit, overlapping ranges are joined, and
+the latest is cut first so the earlier ones stay where they were:
+
+```bash
+dukcut edit project.json '{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5],[41.2,41.6]]}'
+```
+
+An array of `cut` operations does the same only when ordered from the
+last range to the first; in any other order each cut moves the times of
+those after it. Afterwards, `dukcut words` shows the new timeline;
+`dukcut subtitles project.json` (no file) captions it from there, which an
+`.srt` of the source no longer matches. Subtitles from a transcript break
+at a pause of `--pause 0.8` seconds, after a sentence, and at
+`--max-chars 42`; `--max-words 3` makes short captions.
+
+`--words` gives each subtitle its words, with when each is said in
+seconds from the clip's start, as [captions word by word](#captions-word-by-word),
+styled by `--style`: `karaoke` (default; the word being said in yellow),
+`pop` (words pop in one by one as they are said, the one being said a
+little larger), `pill` (a box behind the word being said) or `plain`
+(times only, to style by hand). `--active-color '#rrggbb'` sets the color
+of the word being said. Short cues suit this: `--max-words 3`.
+
+```bash
+dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07
+```
+
+```json
+{"id": "subs_2", "start": 2.0, "duration": 1.1, "position": [0, 0.8],
+ "text": {"size": 0.07, "words": [{"text": "welcome", "start": 0.0, "end": 0.5},
+                                  {"text": "to", "start": 0.5, "end": 0.7},
+                                  {"text": "the", "start": 0.7, "end": 0.8}],
+          "karaoke": {"entrance": "pop", "active_scale": 1.1}}}
+```
+
+The words are the text, so `content` is left out. Words that overlap in the
+transcript end where the next starts. Words with estimated times (imported
+from `.srt` or segment-only JSON) still work; the answer notes how many there
+are (`notes` in `--json`), since their highlighting is a guess. An `.srt` or
+`.vtt` file given to `subtitles` has no word times, so `--words` needs a
+transcript (`transcribe --import` estimates them) or the timeline.
 
 ## Generating projects
 
@@ -792,12 +1300,20 @@ const third = build.composition("lower_third", { name: "Name" });
 third.track("lt_band").shape({ size: [0.5, 0.16], color: "#101418" }, { duration: 4, position: [-0.42, 0.7] });
 third.track("lt_words").text("${name}", { duration: 4, position: [-0.42, 0.7], size: 0.05 });
 build.track("titles").composition("lower_third", { start: 1, duration: 4, params: { name: "Ana Ruiz" }, fade_out: 0.3 });
+// A look over everything below it.
+build.track("look").adjustment({ start: 0, duration: 6, grade: { saturation: 0.8 }, effects: { vignette: 0.2 } });
 
 const dukcut = new Dukcut();                                // $DUKCUT_BIN, or dukcut on the PATH
 const path = await build.save("project.json");
 await dukcut.validate(path);                                // throws DukcutError with .issues
 await dukcut.edit(path, { op: "trim", clip: "c1", tail: 0.5, ripple: true });
 await dukcut.render(path, "out.mp4");
+
+// Transcripts: what is said on the timeline, cutting by it, subtitles.
+await dukcut.transcribe("media/talk.mp4", { import: "talk.srt" });
+const fillers = await dukcut.find(path, ["um", "uh"]);     // timeline times and clips
+await dukcut.edit(path, { op: "cut_ranges", ranges: fillers.map((m) => [m.start, m.next_start ?? m.end] as [number, number]) });
+await dukcut.subtitles(path);                               // from the words on the timeline
 ```
 
 `cd sdk/typescript && bun install && bun test` runs its tests against
@@ -808,7 +1324,9 @@ await dukcut.render(path, "out.mp4");
 When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
-no crop, rounding, turn, shadow, color correction, effect, change of speed or transition in progress and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
+no crop, rounding, turn, shadow, color correction, effect, chroma key, blend
+mode other than `normal`, change of speed or transition in progress, and
+nothing drawn over it nor an adjustment clip above it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output, in the output's
 color: BT.709, limited range, SDR (see [Source color](#source-color)).
 Untagged HD video counts as that, since it is decoded as BT.709 anyway, so
@@ -876,7 +1394,11 @@ kept in `.dukcut/cache` next to the project.
 A piece is identified by what it shows (sources, settings, encoder options),
 not by where it sits on the timeline. After an edit, the next render encodes
 only the pieces whose content changed; an edit that just shifts later clips
-leaves their pieces valid. `render` reports where the frames came from:
+leaves their pieces valid. A caption with timed words is identified by how
+far its words have got on each frame of the piece, not by their times:
+moving one word encodes again only the piece it is said in, and the pieces
+after its last word are the same wherever the words fall. `render` reports
+where the frames came from:
 
 ```
 rendered  out.mp4  10.000s, 300 frames (30 encoded, 270 from cache) in 2.78s

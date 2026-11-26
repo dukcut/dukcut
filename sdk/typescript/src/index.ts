@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { Clip, Duck, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackKind } from "./types.ts";
+import type { Clip, Color, Duck, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./types.ts";
 
@@ -42,13 +42,15 @@ export class TrackBuilder {
   }
 
   /** Plays part of an asset. */
-  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
+  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "audio" | "chroma_key">): this {
     return this.clip({ asset, ...options });
   }
 
+  /** Text: `content`, or `""` with `words` to show the words themselves (a caption whose `words` carry times). */
   text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
-    const { id, start, duration, scale, position, opacity, rotation, shadow, grade, effects, fade_in, fade_out, transition, ...style } = options;
-    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, shadow, grade, effects, fade_in, fade_out, transition, text: { content, ...style } }));
+    const { id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, ...style } = options;
+    const text = content === "" && style.words?.length ? style : { content, ...style };
+    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, text }));
   }
 
   shape(shape: Shape, options: Timing & Placement): this {
@@ -56,8 +58,13 @@ export class TrackBuilder {
   }
 
   /** Plays a composition as one unit; `params` sets the words it shows. */
-  composition(composition: string, options: Timing & Placement & Pick<Clip, "params" | "in" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
+  composition(composition: string, options: Timing & Placement & Pick<Clip, "params" | "in" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "audio" | "chroma_key">): this {
     return this.clip({ composition, ...options });
+  }
+
+  /** An adjustment clip: its `grade` and `effects` change what the tracks beneath it show, inside its `mask`, mixed by its `opacity` and fades. */
+  adjustment(options: Timing & Pick<Placement, "id" | "opacity" | "mask" | "grade" | "effects" | "fade_in" | "fade_out" | "transition">): this {
+    return this.clip({ adjustment: {}, ...options });
   }
 
   /** Leaves `seconds` empty before the next clip added without a `start`. */
@@ -73,11 +80,11 @@ function defined<T extends object>(value: T): T {
 }
 
 export class CompositionBuilder {
-  constructor(private readonly trackIn: (id: string, kind: TrackKind) => TrackBuilder) {}
+  constructor(private readonly trackIn: (id: string, kind: TrackKind, audio?: TrackAudio) => TrackBuilder) {}
 
-  /** Adds a track above the composition's existing ones, or returns the one with this id. Ids are unique across the project. */
-  track(id: string, kind: TrackKind = "video"): TrackBuilder {
-    return this.trackIn(id, kind);
+  /** Adds a track above the composition's existing ones, or returns the one with this id. Ids are unique across the project. `audio` processes its summed sound. */
+  track(id: string, kind: TrackKind = "video", options: { audio?: TrackAudio } = {}): TrackBuilder {
+    return this.trackIn(id, kind, options.audio);
   }
 }
 
@@ -88,15 +95,19 @@ export class ProjectBuilder {
     this.project = { version: 1, output, assets: {}, tracks: [] };
   }
 
-  /** Registers a media file. `path` is relative to where the project is saved. */
-  asset(id: string, path: string): this {
-    this.project.assets[id] = { path };
+  /** Registers a media file. `path`, and `transcript` (what `dukcut transcribe` wrote for it), are relative to where the project is saved. */
+  asset(id: string, path: string, options: { transcript?: string } = {}): this {
+    this.project.assets[id] = options.transcript ? { path, transcript: options.transcript } : { path };
     return this;
   }
 
-  /** Adds a track above the existing ones, or returns the one with this id. `duck` lowers it while other tracks play. */
-  track(id: string, kind: TrackKind = "video", options: { duck?: Duck } = {}): TrackBuilder {
-    const builder = this.trackIn(this.project.tracks, id, kind);
+  /**
+   * Adds a track above the existing ones, or returns the one with this id.
+   * `duck` lowers it while other tracks play; `audio` processes its summed
+   * sound (filters, EQ, gate, compressor).
+   */
+  track(id: string, kind: TrackKind = "video", options: { duck?: Duck; audio?: TrackAudio } = {}): TrackBuilder {
+    const builder = this.trackIn(this.project.tracks, id, kind, options.audio);
     const track = this.project.tracks.find((existing) => existing.id === id);
     if (track && options.duck) track.duck = options.duck;
     return builder;
@@ -111,15 +122,16 @@ export class ProjectBuilder {
     const compositions = (this.project.compositions ??= {});
     const composition = (compositions[id] ??= { tracks: [] });
     if (params) composition.params = { ...composition.params, ...params };
-    return new CompositionBuilder((track, kind) => this.trackIn(composition.tracks, track, kind));
+    return new CompositionBuilder((track, kind, audio) => this.trackIn(composition.tracks, track, kind, audio));
   }
 
-  private trackIn(tracks: Track[], id: string, kind: TrackKind): TrackBuilder {
+  private trackIn(tracks: Track[], id: string, kind: TrackKind, audio?: TrackAudio): TrackBuilder {
     let track = tracks.find((existing) => existing.id === id);
     if (!track) {
       track = { id, kind, clips: [] };
       tracks.push(track);
     }
+    if (audio) track.audio = audio;
     return new TrackBuilder(track, () => {
       const all = [...this.project.tracks, ...Object.values(this.project.compositions ?? {}).flatMap((each) => each.tracks)];
       const taken = new Set(all.flatMap((each) => each.clips.map((clip) => clip.id)));
@@ -194,6 +206,8 @@ export interface EditResult {
   changes: string[];
   preview: string | null;
   summary: Summary;
+  /** Things worth knowing about the result, such as word times that were guessed. */
+  notes: string[];
 }
 
 /** What a video stream's numbers mean, as dukcut reads them. Names are FFmpeg's. */
@@ -225,6 +239,90 @@ export interface ProbeResult {
     color: VideoColor;
   } | null;
   audio: { codec: string; sample_rate: number; channels: number } | null;
+}
+
+export interface TranscribeOptions {
+  /** Convert this transcript instead of recognizing speech: whisper.cpp or OpenAI Whisper JSON, .srt or .vtt. */
+  import?: string;
+  /** Where to write it; `<media>.transcript.json` by default. */
+  output?: string;
+  language?: string;
+  /** whisper.cpp model file; `$DUKCUT_WHISPER_MODEL` by default. Only for builds with the `whisper` feature. */
+  model?: string;
+  threads?: number;
+  translate?: boolean;
+}
+
+export interface TranscribeResult {
+  output: string;
+  language: string | null;
+  origin: string | null;
+  segments: number;
+  words: number;
+  /** Words whose times were guessed from their segment's (from subtitles, for one). */
+  estimated_words: number;
+  /** Where the last word ends, in seconds of the media file. */
+  end: number;
+}
+
+/** A word said on the timeline. */
+export interface SpokenWord {
+  text: string;
+  /** Timeline seconds. */
+  start: number;
+  end: number;
+  /** The clip that plays the asset, and the track it is on. */
+  clip: string;
+  track: string;
+  /** The clips playing the compositions it is inside, outermost first. */
+  via?: string[];
+  asset: string;
+  /** Seconds in the asset. */
+  source_start: number;
+  source_end: number;
+  probability?: number;
+  estimated?: true;
+  /** An edit cut into the word. */
+  partial?: true;
+}
+
+export interface WordsResult {
+  words: SpokenWord[];
+  /** The words grouped for reading, each line led by its clip (`outer/inner` inside a composition). */
+  lines: { start: number; end: number; clip: string; text: string }[];
+  /** Clips with a transcript that are not heard: muted, frozen, or of an asset without sound. */
+  unheard: { clip: string; via: string[]; reason: "muted" | "frozen" | "no sound"; words: number }[];
+}
+
+export interface WordMatch {
+  phrase: string;
+  start: number;
+  end: number;
+  clips: string[];
+  text: string;
+  /** Where the word before it ends and the one after it starts, to cut the pause along with it. */
+  previous_end: number | null;
+  next_start: number | null;
+  words: SpokenWord[];
+}
+
+export interface SubtitlesOptions {
+  track?: string;
+  size?: number;
+  y?: number;
+  offset?: number;
+  noBackground?: boolean;
+  /** From a transcript: longest subtitle in characters (default 42), most words in one, and the pause in seconds that starts a new one (default 0.8). */
+  maxChars?: number;
+  maxWords?: number;
+  pause?: number;
+  /** From a transcript: give each subtitle its words with when they are said, styled by `style` (default `karaoke`). */
+  words?: boolean;
+  style?: "karaoke" | "pop" | "pill" | "plain";
+  /** With `words`: color of the word being said. */
+  activeColor?: Color;
+  dryRun?: boolean;
+  preview?: string;
 }
 
 export interface Finding {
@@ -271,6 +369,52 @@ export class Dukcut {
   /** Silences and shot changes in a media file. */
   analyze(file: string): Promise<Answer> {
     return this.run(["analyze", file]);
+  }
+
+  /** Writes a transcript of what is said in a media file, or converts one made elsewhere with `import`. */
+  transcribe(media: string, options: TranscribeOptions = {}): Promise<TranscribeResult> {
+    const flags = [
+      ...(options.import ? ["--import", options.import] : []),
+      ...(options.output ? ["-o", options.output] : []),
+      ...(options.language ? ["--language", options.language] : []),
+      ...(options.model ? ["--model", options.model] : []),
+      ...(options.threads ? ["--threads", options.threads] : []),
+      ...(options.translate ? ["--translate"] : []),
+    ];
+    return this.run(["transcribe", media, ...flags]) as Promise<TranscribeResult>;
+  }
+
+  /** What is said on the timeline, from the transcripts the project's assets name. */
+  words(project: string, options: { range?: [number, number]; clip?: string } = {}): Promise<WordsResult> {
+    const flags = [...(options.range ? ["--range", options.range.join(":")] : []), ...(options.clip ? ["--clip", options.clip] : [])];
+    return this.run(["words", project, ...flags]) as Promise<WordsResult>;
+  }
+
+  /** Where each phrase is said on the timeline, ignoring case and punctuation. */
+  async find(project: string, phrases: string | string[], options: { range?: [number, number]; clip?: string } = {}): Promise<WordMatch[]> {
+    const flags = [...(options.range ? ["--range", options.range.join(":")] : []), ...(options.clip ? ["--clip", options.clip] : [])];
+    const finds = [phrases].flat().flatMap((phrase) => ["--find", phrase]);
+    return (await this.run(["words", project, ...finds, ...flags])).matches;
+  }
+
+  /** Adds subtitles as text clips: from an .srt, .vtt or transcript `file`, or without one from the words on the timeline. */
+  subtitles(project: string, file?: string, options: SubtitlesOptions = {}): Promise<EditResult> {
+    const flags = [
+      ...(options.track ? ["--track", options.track] : []),
+      ...(options.size !== undefined ? ["--size", options.size] : []),
+      ...(options.y !== undefined ? ["--y", options.y] : []),
+      ...(options.offset !== undefined ? ["--offset", options.offset] : []),
+      ...(options.noBackground ? ["--no-background"] : []),
+      ...(options.maxChars ? ["--max-chars", options.maxChars] : []),
+      ...(options.maxWords ? ["--max-words", options.maxWords] : []),
+      ...(options.pause !== undefined ? ["--pause", options.pause] : []),
+      ...(options.words ? ["--words"] : []),
+      ...(options.words && options.style ? ["--style", options.style] : []),
+      ...(options.words && options.activeColor ? ["--active-color", options.activeColor] : []),
+      ...(options.dryRun ? ["--dry-run"] : []),
+      ...(options.preview ? ["--preview", options.preview] : []),
+    ];
+    return this.run(["subtitles", project, ...(file ? [file] : []), ...flags]) as Promise<EditResult>;
   }
 
   async validate(project: string): Promise<Summary> {

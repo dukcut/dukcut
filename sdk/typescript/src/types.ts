@@ -17,7 +17,8 @@ export interface Key<T> {
 export type Animated<T> = T | Key<T>[];
 
 export interface Text {
-  content: string;
+  /** The words. Line breaks are kept; long lines wrap. May be left out when `words` is given: they are then shown one after the other. */
+  content?: string;
   /** Letter height as a fraction of the canvas height. Default 0.06. */
   size?: number;
   color?: Animated<Color>;
@@ -37,6 +38,45 @@ export interface Text {
   highlight_color?: Color;
   /** Distance between lines as a multiple of `size`. */
   line_height?: number;
+  /** Parts of the text with a style of their own and, for captions, when each is said. Found in `content` in order. */
+  words?: Word[];
+  /** Styles timed `words` as they are said. `{}` draws the word being said in yellow. */
+  karaoke?: Karaoke;
+}
+
+/** A word of a caption, or any part of a text with a style of its own. */
+export interface Word {
+  /** As it is written in `content`, matched exactly. */
+  text: string;
+  /** Seconds from the start of the clip when it begins to be said. With `end`, on every word or none. */
+  start?: number;
+  /** Seconds from the start of the clip when it has been said. */
+  end?: number;
+  color?: Color;
+  /** Letter height as a multiple of the text's `size`, 0.25 to 4. Default 1. */
+  size?: number;
+  /** Color of a rounded box behind this part. */
+  background?: Color;
+}
+
+/** How a caption's words look as they are said. */
+export interface Karaoke {
+  /** Letters of the word being said. Default `#ffd400`. */
+  active_color?: Color;
+  /** Color of a rounded box behind the word being said. */
+  active_background?: Color;
+  /** Size of the word being said, as a multiple of its own, 0.5 to 2. Default 1. */
+  active_scale?: number;
+  /** Letters of the words already said; the text's color when omitted. */
+  spoken_color?: Color;
+  /** Letters of the words still to come; the text's color when omitted. */
+  unspoken_color?: Color;
+  /** Opacity of the words still to come; 0 builds the line up word by word. Default 1. */
+  unspoken_opacity?: number;
+  /** How each word comes in when it starts to be said; words with one are hidden until then. Default `none`. */
+  entrance?: "none" | "pop" | "fade";
+  /** Seconds the entrance takes. Default 0.15. */
+  entrance_duration?: number;
 }
 
 export interface Shape {
@@ -115,6 +155,33 @@ export interface Grade {
   temperature?: Animated<number>;
   /** White balance, -1 (green) to 1 (magenta). Default 0. */
   tint?: Animated<number>;
+  /** Tone curves, after the settings above. */
+  curves?: Curves;
+  /** A `.cube` LUT, applied last. */
+  lut?: Lut;
+}
+
+/** A curve's `[input, output]` points, each 0 to 1, inputs rising, at least two. */
+export type CurvePoints = [number, number][];
+
+/**
+ * Tone curves on R'G'B': smooth, monotone between points (never
+ * overshooting), level outside the first and last. `master` applies first,
+ * then each component's own. Omitted curves change nothing. Not animatable.
+ */
+export interface Curves {
+  master?: CurvePoints;
+  r?: CurvePoints;
+  g?: CurvePoints;
+  b?: CurvePoints;
+}
+
+/** A 3D or 1D LUT from a `.cube` file, on full-range BT.709 R'G'B'. */
+export interface Lut {
+  /** The `.cube` file, relative to the project file. */
+  path: string;
+  /** How much of its change to apply, 0 to 1. Default 1. */
+  intensity?: Animated<number>;
 }
 
 /** Filters over what a clip draws, after its color correction, in this order. Every value can be animated. */
@@ -126,6 +193,36 @@ export interface Effects {
   /** Softness as a fraction of the canvas height at scale 1, like `shadow.blur`; 0 to 0.5. Default 0. */
   blur?: Animated<number>;
 }
+
+/**
+ * How a clip's picture combines with what is beneath it, on R'G'B' from 0
+ * to 1, component by component, mixed in by its transparency and opacity.
+ * `normal` (the default) covers it.
+ */
+export type BlendMode = "normal" | "multiply" | "screen" | "overlay" | "soft_light" | "darken" | "lighten" | "add" | "difference";
+
+/**
+ * Makes the parts of a picture whose chroma is close to `color`'s
+ * transparent: a green or blue screen. Applies before the mask and
+ * everything else. Every number can be animated.
+ */
+export interface ChromaKey {
+  /** The screen's color. Default `#00b140` (green); `#0047bb` is a usual blue. */
+  color?: Color;
+  /** Chroma distance from `color` within which a pixel is removed, 0 to 1. Default 0.15. */
+  tolerance?: Animated<number>;
+  /** How much farther it fades back in: the matte's soft edge, 0 to 1. Default 0.1. */
+  softness?: Animated<number>;
+  /** How much of the screen's cast to take out of what is kept, 0 to 1. Default 0.5. */
+  spill?: Animated<number>;
+}
+
+/**
+ * Marks an adjustment clip, `{}`: it draws nothing and applies its `grade`
+ * and `effects` to what the tracks beneath it show, inside its `mask`,
+ * mixed by its `opacity` and fades.
+ */
+export interface Adjustment {}
 
 /** Which way a wipe's edge or a sliding picture moves. Default `left`: the new picture comes in from the right. */
 export type Direction = "left" | "right" | "up" | "down";
@@ -166,10 +263,12 @@ export interface Placement {
   fade_out?: number;
   /** How it comes in from the clip right before it on its track. */
   transition?: Transition;
+  /** How its picture combines with what is beneath it. Default `normal`. */
+  blend?: BlendMode;
 }
 
 export interface Clip extends Placement {
-  /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape` and `composition`. */
+  /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`. */
   asset?: string;
   text?: Text;
   shape?: Shape;
@@ -177,6 +276,10 @@ export interface Clip extends Placement {
   composition?: string;
   /** Values for the composition's `params`, by name. */
   params?: Record<string, string>;
+  /** Makes it an adjustment clip, which changes what is beneath it. */
+  adjustment?: Adjustment;
+  /** Keys out a color of the picture of an asset or a composition. */
+  chroma_key?: ChromaKey;
   /** Where the clip begins on the timeline, in seconds. */
   start: number;
   /** Offset into the asset or composition where playback begins, in seconds. */
@@ -194,6 +297,75 @@ export interface Clip extends Placement {
   radius?: Animated<number>;
   gain_db?: Animated<number>;
   mute?: boolean;
+  /** Sound processing of the clip's own sound: channels, filters, EQ, gate, compressor, pan. */
+  audio?: ClipAudio;
+}
+
+/** One band of a parametric EQ (RBJ cookbook biquad). */
+export interface EqBand {
+  /** `peak` (default) boosts or cuts around `freq`; `low_shelf` everything below it; `high_shelf` everything above. */
+  kind?: "peak" | "low_shelf" | "high_shelf";
+  /** Hz: the center of a peak, the corner of a shelf. Below half the sample rate. */
+  freq: number;
+  /** Boost (positive) or cut (negative), -24 to 24. */
+  gain_db: number;
+  /** Width of a peak, steepness of a shelf, 0.05 to 20. Default 0.707. */
+  q?: number;
+}
+
+/** A noise gate: while the sound stays below `threshold_db` it is lowered by `range_db`. It does not remove noise under the sound it lets through. */
+export interface Gate {
+  /** Peak level in dBFS below which it closes, -100 to 0. Default -50. */
+  threshold_db?: number;
+  /** How much it lowers the sound when closed, -100 to 0. Default -40. */
+  range_db?: number;
+  /** Seconds to open. Default 0.002. */
+  attack?: number;
+  /** Seconds it stays open after the sound falls below the threshold. Default 0.1. */
+  hold?: number;
+  /** Seconds to close after the hold. Default 0.15. */
+  release?: number;
+}
+
+/** A stereo-linked compressor on the peak level. `{}` suits speech. */
+export interface Compressor {
+  /** dBFS above which it lowers the sound, -60 to 0. Default -20. */
+  threshold_db?: number;
+  /** dB in above the threshold per dB out, 1 to 20. Default 3. */
+  ratio?: number;
+  /** Seconds to lower the sound. Default 0.01. */
+  attack?: number;
+  /** Seconds to come back up. Default 0.15. */
+  release?: number;
+  /** Gain added afterwards, 0 to 30 dB. Default 0. */
+  makeup_db?: number;
+  /** Width of the soft knee in dB, 0 (hard) to 24. Default 6. */
+  knee_db?: number;
+}
+
+/** Sound processing of a track's summed sound, in this order. Each part is off when omitted. */
+export interface TrackAudio {
+  /** Cuts below this many Hz, 12 dB per octave. */
+  highpass?: number;
+  /** Cuts above this many Hz, 12 dB per octave. */
+  lowpass?: number;
+  eq?: EqBand[];
+  gate?: Gate;
+  compressor?: Compressor;
+}
+
+/** Which channels of its source a clip plays: as recorded, one of them on both sides, their average, or swapped. */
+export type Channels = "stereo" | "left" | "right" | "mono" | "swap";
+
+/**
+ * Sound processing of a clip: `channels`, then the filters, EQ, gate and
+ * compressor, then the clip's gain, fades and transition, then `pan`.
+ */
+export interface ClipAudio extends TrackAudio {
+  /** Default `stereo`. */
+  channels?: Channels;
+  /** Balance from -1 (left only) to 1 (right only); the side panned away from is lowered. Default 0. */
+  pan?: Animated<number>;
 }
 
 export type TrackKind = "video" | "audio";
@@ -218,6 +390,8 @@ export interface Track {
   id: string;
   kind: TrackKind;
   duck?: Duck;
+  /** Sound processing of the track's summed sound, after each clip's own and before ducking. */
+  audio?: TrackAudio;
   clips: Clip[];
 }
 
@@ -254,10 +428,18 @@ export interface Composition {
   tracks: Track[];
 }
 
+/** A media file the project uses. */
+export interface Asset {
+  /** Relative to the project file. */
+  path: string;
+  /** A transcript of what is said in it (`dukcut transcribe` writes one), relative to the project file. Changes nothing rendered. */
+  transcript?: string;
+}
+
 export interface Project {
   version: 1;
   output: Output;
-  assets: Record<string, { path: string }>;
+  assets: Record<string, Asset>;
   compositions?: Record<string, Composition>;
   /** Bottom to top: later video tracks draw over earlier ones. */
   tracks: Track[];
@@ -265,7 +447,9 @@ export interface Project {
 
 /** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. */
 export type Op =
-  | { op: "add_asset"; id: string; path: string }
+  | { op: "add_asset"; id: string; path: string; transcript?: string }
+  /** `{"transcript": null}` removes the transcript. */
+  | { op: "set_asset"; id: string; fields: { path?: string; transcript?: string | null } }
   | { op: "remove_asset"; id: string }
   | { op: "add_track"; id: string; kind: TrackKind; index?: number; composition?: string }
   | { op: "remove_track"; id: string }
@@ -278,11 +462,43 @@ export type Op =
   | { op: "set_track"; track: string; fields: { [K in keyof Omit<Track, "id" | "clips">]?: Track[K] | null } }
   | { op: "set_output"; fields: { [K in keyof Output]?: Output[K] | null } }
   | { op: "cut"; start: number; end: number }
+  /** Several `[start, end]` ranges in times from before the edit; joined where they overlap and cut latest first. */
+  | { op: "cut_ranges"; ranges: [number, number][] }
   | { op: "add_composition"; id: string; params?: Record<string, string> }
   | { op: "remove_composition"; id: string }
   | { op: "set_composition"; composition: string; fields: { params?: Record<string, string> | null } }
   /** Moves clips into a new composition and leaves one clip (`clip`, default the composition's id) playing it. */
   | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string };
+
+/** What is said in one media file, as `dukcut transcribe` writes it. `dukcut schema --transcript` describes it. */
+export interface Transcript {
+  version: 1;
+  /** As the tool that made it names the language, usually a code such as `en`. */
+  language?: string;
+  /** What made it, e.g. `whisper.cpp ggml-base.en.bin`. */
+  origin?: string;
+  segments: TranscriptSegment[];
+}
+
+export interface TranscriptSegment {
+  /** Seconds in the media file. */
+  start: number;
+  end: number;
+  text: string;
+  words?: TranscriptWord[];
+}
+
+export interface TranscriptWord {
+  /** With the punctuation that follows it. */
+  text: string;
+  /** Seconds in the media file. */
+  start: number;
+  end: number;
+  /** From 0 to 1, when the recognizer gives one. */
+  probability?: number;
+  /** Times guessed from the segment's, not measured. */
+  estimated?: boolean;
+}
 
 /** Something wrong with a project or an edit, and often how to fix it. */
 export interface Issue {

@@ -66,6 +66,66 @@ fn shape_summary(shape: &Shape) -> String {
     out
 }
 
+/// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` 2 styled
+/// words` after one with parts in their own style; empty otherwise.
+fn words_summary(text: &crate::project::Text) -> String {
+    let count = text.words.len();
+    if count == 0 {
+        return String::new();
+    }
+    let plural = if count == 1 { "" } else { "s" };
+    if !text.is_timed() {
+        return format!(" {count} styled word{plural}");
+    }
+    let first = text
+        .words
+        .iter()
+        .filter_map(|w| w.start)
+        .fold(f64::INFINITY, f64::min);
+    let last = text
+        .words
+        .iter()
+        .filter_map(|w| w.end)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let style = match &text.karaoke {
+        Some(karaoke) => match karaoke.entrance {
+            crate::project::Entrance::None => " karaoke".to_string(),
+            entrance => format!(" karaoke {}", format!("{entrance:?}").to_lowercase()),
+        },
+        None => String::new(),
+    };
+    format!(" {count} word{plural} {first:.3}-{last:.3}{style}")
+}
+
+/// The karaoke settings that differ from the defaults.
+fn karaoke_summary(karaoke: &crate::project::Karaoke) -> String {
+    let defaults = crate::project::Karaoke::default();
+    let mut parts = vec![format!("active {}", String::from(karaoke.active_color))];
+    if let Some(color) = karaoke.active_background {
+        parts.push(format!("pill {}", String::from(color)));
+    }
+    if karaoke.active_scale != 1.0 {
+        parts.push(format!("scale {}", karaoke.active_scale));
+    }
+    if let Some(color) = karaoke.spoken_color {
+        parts.push(format!("spoken {}", String::from(color)));
+    }
+    if let Some(color) = karaoke.unspoken_color {
+        parts.push(format!("unspoken {}", String::from(color)));
+    }
+    if karaoke.unspoken_opacity != 1.0 {
+        parts.push(format!("unspoken opacity {}", karaoke.unspoken_opacity));
+    }
+    if karaoke.entrance != defaults.entrance {
+        parts.push(format!(
+            "entrance {} {}s",
+            format!("{:?}", karaoke.entrance).to_lowercase(),
+            karaoke.entrance_duration
+        ));
+    }
+    parts.join(", ")
+}
+
 /// What a clip plays: `long 3.700-15.700`, `logo (still)` or `text "Hello"`.
 fn source(timeline: &Timeline, clip: &Clip) -> String {
     match &clip.source {
@@ -91,13 +151,14 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            match line.chars().count() > 40 {
+            let shown = match line.chars().count() > 40 {
                 true => format!(
                     "text {:?}",
                     line.chars().take(37).collect::<String>() + "..."
                 ),
                 false => format!("text {line:?}"),
-            }
+            };
+            format!("{shown}{}", words_summary(text))
         }
         Source::Shape(shape) => shape_summary(shape),
         Source::Composition(nested) => format!(
@@ -106,6 +167,7 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
             seconds(timeline, nested.first),
             seconds(timeline, nested.first + clip.end_frame - clip.start_frame)
         ),
+        Source::Adjustment => "adjustment".into(),
     }
 }
 
@@ -118,7 +180,10 @@ fn settings(clip: &Clip) -> String {
             out.push_str(" pitch shift");
         }
     }
-    if clip.shows_picture() {
+    if clip.changes_picture() {
+        if let Some(key) = &clip.chroma_key {
+            write!(out, " chroma_key {}", String::from(key.color)).unwrap();
+        }
         if let Some(crop) = &clip.crop {
             write!(out, " crop {}", shown(crop)).unwrap();
         }
@@ -148,16 +213,51 @@ fn settings(clip: &Clip) -> String {
         if clip.shadow.is_some() {
             out.push_str(" shadow");
         }
-        for (name, value, neutral) in clip.grade.values().into_iter().chain(clip.effects.values()) {
+        for (name, value, neutral) in clip.grade.values() {
             if value.values().iter().any(|v| *v != neutral) {
                 write!(out, " {name} {}", shown(value)).unwrap();
             }
+        }
+        let curves: Vec<&str> = clip
+            .grade
+            .curves
+            .all()
+            .into_iter()
+            .filter(|(_, points)| !crate::project::is_identity_curve(points))
+            .map(|(name, _)| name)
+            .collect();
+        if !curves.is_empty() {
+            write!(out, " curves {}", curves.join("/")).unwrap();
+        }
+        if let Some(lut) = &clip.grade.lut {
+            write!(out, " lut {}", lut.path).unwrap();
+            if lut.intensity != Animated::Fixed(1.0) {
+                write!(out, " at {}", shown(&lut.intensity)).unwrap();
+            }
+        }
+        for (name, value, neutral) in clip.effects.values() {
+            if value.values().iter().any(|v| *v != neutral) {
+                write!(out, " {name} {}", shown(value)).unwrap();
+            }
+        }
+        if clip.blend != crate::project::BlendMode::Normal {
+            write!(out, " blend {}", clip.blend.name()).unwrap();
         }
     }
     if clip.plays_audio() && clip.gain_db != Animated::Fixed(0.0) {
         match clip.gain_db.fixed() {
             Some(gain) => write!(out, " gain {gain:+.1}dB").unwrap(),
             None => out.push_str(" gain animated"),
+        }
+    }
+    if clip.plays_audio() {
+        let audio = &clip.audio;
+        if audio.channels != crate::project::Channels::Stereo {
+            write!(out, " channels {}", audio.channels.name()).unwrap();
+        }
+        out.push_str(&sound(audio.chain()));
+        if audio.pan != Animated::Fixed(0.0) {
+            write!(out, " pan {}", shown(&audio.pan)).unwrap();
         }
     }
     if clip.fade_in > 0 || clip.fade_out > 0 {
@@ -202,6 +302,35 @@ fn mix(timeline: &Timeline) -> Option<String> {
         parts.push(format!(" limiter {}dB", limiter.ceiling_db));
     }
     (!parts.is_empty()).then(|| parts.join(","))
+}
+
+/// The sound processing of a clip or track, e.g. ` highpass 80Hz eq 2
+/// bands gate -50dB compressor -20dB 3:1`.
+fn sound(chain: crate::project::Chain) -> String {
+    let mut out = String::new();
+    if let Some(cutoff) = chain.highpass {
+        write!(out, " highpass {cutoff}Hz").unwrap();
+    }
+    if let Some(cutoff) = chain.lowpass {
+        write!(out, " lowpass {cutoff}Hz").unwrap();
+    }
+    match chain.eq.len() {
+        0 => {}
+        1 => out.push_str(" eq 1 band"),
+        n => write!(out, " eq {n} bands").unwrap(),
+    }
+    if let Some(gate) = chain.gate {
+        write!(out, " gate {}dB", gate.threshold_db).unwrap();
+    }
+    if let Some(compressor) = chain.compressor {
+        write!(
+            out,
+            " compressor {}dB {}:1",
+            compressor.threshold_db, compressor.ratio
+        )
+        .unwrap();
+    }
+    out
 }
 
 /// ` duck under voice -12dB`, when the track ducks.
@@ -305,9 +434,10 @@ fn tracks(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &s
     for track in &timeline.tracks {
         writeln!(
             out,
-            "{indent}{} {}{}",
+            "{indent}{} {}{}{}",
             track.id,
             kind(track),
+            sound(track.audio.chain()),
             ducking(timeline, track)
         )
         .unwrap();
@@ -394,7 +524,7 @@ fn playing(out: &mut String, timeline: &Timeline, frame: i64, indent: &str) -> b
             if let (None, Some(speed)) = (clip.speed.fixed(), clip.speed.at(local)) {
                 write!(now, " speed={speed:.3}").unwrap();
             }
-            if clip.shows_picture() {
+            if clip.changes_picture() {
                 if let (None, Some(scale)) = (clip.scale.fixed(), clip.scale.at(local)) {
                     write!(now, " scale={scale:.3}").unwrap();
                 }
@@ -415,7 +545,7 @@ fn playing(out: &mut String, timeline: &Timeline, frame: i64, indent: &str) -> b
                 let tint = match &clip.source {
                     Source::Text { text, .. } => Some(&text.color),
                     Source::Shape(shape) => Some(&shape.color),
-                    Source::Media(_) | Source::Composition(_) => None,
+                    Source::Media(_) | Source::Composition(_) | Source::Adjustment => None,
                 };
                 if let Some((None, Some(tint))) = tint.map(|tint| (tint.fixed(), tint.at(local))) {
                     write!(now, " color={}", String::from(tint)).unwrap();
@@ -538,7 +668,26 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             }
         }
         Source::Text { text, .. } => {
-            writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap()
+            writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap();
+            for word in &text.words {
+                let mut line = match (word.start, word.end) {
+                    (Some(start), Some(end)) => format!("{start:.3}-{end:.3}  {:?}", word.text),
+                    _ => format!("{:?}", word.text),
+                };
+                if let Some(color) = word.color {
+                    line.push_str(&format!(" color {}", String::from(color)));
+                }
+                if word.size != 1.0 {
+                    line.push_str(&format!(" size {}", word.size));
+                }
+                if let Some(color) = word.background {
+                    line.push_str(&format!(" background {}", String::from(color)));
+                }
+                writeln!(out, "word      {line}").unwrap();
+            }
+            if let Some(karaoke) = &text.karaoke {
+                writeln!(out, "karaoke   {}", karaoke_summary(karaoke)).unwrap();
+            }
         }
         Source::Shape(shape) => writeln!(out, "shape     {}", shape_summary(shape)).unwrap(),
         Source::Composition(nested) => {
@@ -558,6 +707,7 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             )
             .unwrap();
         }
+        Source::Adjustment => writeln!(out, "adjusts   what the tracks beneath it show").unwrap(),
     }
     match clip.media().and_then(|media| media.picture) {
         Some((width, height)) => {

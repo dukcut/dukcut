@@ -1,5 +1,7 @@
 //! Timeline model shared by every dukcut crate.
 
+pub mod caption;
+pub mod cube;
 pub mod describe;
 pub mod diff;
 pub mod edit;
@@ -10,6 +12,8 @@ pub mod srt;
 pub mod template;
 pub mod time;
 pub mod timeline;
+pub mod transcript;
+pub mod words;
 
 pub use media::{AudioStreamInfo, MediaInfo, VideoColor, VideoStreamInfo};
 pub use project::{Fit, Project, TrackKind};

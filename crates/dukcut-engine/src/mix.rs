@@ -1,11 +1,13 @@
 //! The timeline's sound as it is heard: tracks mixed and ducked, brought to
 //! the loudness target, then limited.
 //!
-//! Ducking and the limiter have memory, and both look ahead. So that a
+//! Ducking and the limiter have memory, and both look ahead; the filters,
+//! gates and compressors of clips and tracks have memory too. So that a
 //! stretch of the timeline sounds the same whether it is rendered on its own
 //! or as part of the whole, the mix always starts from the beginning of the
-//! timeline when either is used, and plays on past the end of what is asked
-//! for. Without them, it starts at the frame asked for, as it always has.
+//! timeline when any of them is used, and plays on past the end of what is
+//! asked for. Without them, it starts at the frame asked for, as it always
+//! has.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -180,7 +182,8 @@ impl<'a> Master<'a> {
         Master {
             timeline,
             remembers: timeline.limiter.is_some()
-                || timeline.tracks.iter().any(|track| track.duck.is_some()),
+                || timeline.tracks.iter().any(|track| track.duck.is_some())
+                || Mixer::remembers(timeline),
             gain,
             chain: Chain::new(timeline, 0),
             limiter: None,

@@ -6,10 +6,13 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use dukcut_core::edit::Op;
+use dukcut_core::transcript::{self, Transcript};
+use dukcut_core::words::{self, CueOptions, Spoken};
 use dukcut_core::{FrameRate, Issue, Project, Time, Timeline, describe, diff, edit, srt, template};
 use dukcut_engine::check::CheckOptions;
 use dukcut_engine::{
     EncodeOptions, ProresProfile, RenderOptions, VideoCodec, analyze, check, history, stills,
+    transcribe,
 };
 use serde_json::{Map, Value, json};
 
@@ -25,6 +28,15 @@ struct Cli {
     json: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+/// How `subtitles --words` styles its captions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum CaptionStyle {
+    Karaoke,
+    Pop,
+    Pill,
+    Plain,
 }
 
 #[derive(Subcommand)]
@@ -53,6 +65,33 @@ enum Command {
         #[arg(long)]
         no_loudness: bool,
     },
+    /// Write down what is said in a media file, word by word, as a
+    /// transcript next to it (`<media>.transcript.json`).
+    ///
+    /// Recognizes the speech with whisper.cpp in builds with the `whisper`
+    /// feature, or converts a transcript made elsewhere with --import.
+    Transcribe {
+        media: PathBuf,
+        /// Convert this transcript instead: whisper.cpp JSON (`-oj`, or
+        /// `-ojf` for word times), OpenAI Whisper JSON, .srt or .vtt.
+        #[arg(long = "import", value_name = "FILE")]
+        import: Option<PathBuf>,
+        /// Where to write it; `<media>.transcript.json` by default.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// The language spoken, e.g. `en` or `es`; detected by default.
+        #[arg(long)]
+        language: Option<String>,
+        /// whisper.cpp model file (ggml-*.bin); `$DUKCUT_WHISPER_MODEL` by default.
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Threads for speech recognition; up to 8 by default.
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Translate the speech into English instead of writing it down.
+        #[arg(long)]
+        translate: bool,
+    },
     /// Check a project without rendering it.
     Validate { project: PathBuf },
     /// Summarize a project's timeline, or one part of it.
@@ -67,6 +106,21 @@ enum Command {
         /// Only clips touching START:END, in seconds.
         #[arg(long, value_parser = parse_range)]
         range: Option<(f64, f64)>,
+    },
+    /// What is said on the timeline: the words of the assets' transcripts
+    /// where the clips play them, in timeline seconds.
+    Words {
+        project: PathBuf,
+        /// Only words within START:END, in seconds.
+        #[arg(long, value_parser = parse_range)]
+        range: Option<(f64, f64)>,
+        /// Only the words of one clip (or of the composition it plays).
+        #[arg(long)]
+        clip: Option<String>,
+        /// Where a word or phrase is said, ignoring case and punctuation.
+        /// Repeatable.
+        #[arg(long, value_name = "PHRASE")]
+        find: Vec<String>,
     },
     /// Apply edit operations to a project, all or nothing.
     ///
@@ -83,10 +137,15 @@ enum Command {
         #[arg(long)]
         preview: Option<PathBuf>,
     },
-    /// Add the subtitles of an .srt file as text clips on their own track.
+    /// Add subtitles as text clips on their own track.
+    ///
+    /// FILE is an .srt or .vtt file, or a transcript, whose times are
+    /// placed on the timeline as they are. Without FILE, the subtitles come
+    /// from the transcripts the project's assets name, where the clips
+    /// play them: right after any cut.
     Subtitles {
         project: PathBuf,
-        file: PathBuf,
+        file: Option<PathBuf>,
         /// Track to put them on; created on top when it does not exist.
         #[arg(long, default_value = "subs")]
         track: String,
@@ -102,6 +161,28 @@ enum Command {
         /// Leave out the dark box behind the words.
         #[arg(long)]
         no_background: bool,
+        /// From a transcript: most characters in one subtitle.
+        #[arg(long, default_value_t = 42)]
+        max_chars: usize,
+        /// From a transcript: most words in one subtitle.
+        #[arg(long)]
+        max_words: Option<usize>,
+        /// From a transcript: a pause this long, in seconds, starts a new subtitle.
+        #[arg(long, default_value_t = 0.8)]
+        pause: f64,
+        /// From a transcript: give each subtitle its words with when they
+        /// are said, styled by --style, for captions that follow the voice.
+        #[arg(long)]
+        words: bool,
+        /// With --words: `karaoke` draws the word being said in yellow,
+        /// `pop` shows words one by one as they are said, popping in,
+        /// `pill` puts a box behind the word being said, `plain` keeps the
+        /// times without styling.
+        #[arg(long, value_enum, default_value_t = CaptionStyle::Karaoke, requires = "words")]
+        style: CaptionStyle,
+        /// With --words: color of the word being said, `#rrggbb`.
+        #[arg(long, requires = "words")]
+        active_color: Option<String>,
         /// Report what would change without saving.
         #[arg(long)]
         dry_run: bool,
@@ -236,8 +317,11 @@ enum Command {
     /// Print the JSON Schema of the project format.
     Schema {
         /// Print the schema of edit operations instead.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "transcript")]
         ops: bool,
+        /// Print the schema of transcripts instead.
+        #[arg(long)]
+        transcript: bool,
     },
 }
 
@@ -374,6 +458,143 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
             }
         }
+        Command::Transcribe {
+            media,
+            import,
+            output,
+            language,
+            model,
+            threads,
+            translate,
+        } => {
+            anyhow::ensure!(
+                media.is_file(),
+                "cannot read {}: no such file",
+                media.display()
+            );
+            let made = match import {
+                Some(file) => {
+                    let text = std::fs::read_to_string(file)
+                        .with_context(|| format!("cannot read {}", file.display()))?;
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    let format = transcript::Format::detect(&name, &text)
+                        .map_err(|error| anyhow::anyhow!("{}: {error}", file.display()))?;
+                    let mut made = transcript::import(&text, format).map_err(|error| {
+                        anyhow::anyhow!("{} ({}): {error}", file.display(), format.name())
+                    })?;
+                    if language.is_some() {
+                        made.language = language.clone();
+                    }
+                    made
+                }
+                None => {
+                    let model = model.clone().or_else(|| {
+                        std::env::var_os(transcribe::MODEL_VARIABLE).map(PathBuf::from)
+                    });
+                    let model = match (transcribe::AVAILABLE, model) {
+                        (true, None) => anyhow::bail!(
+                            "no speech recognition model: pass --model or set {}; download one with `curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin` (English) or ggml-base.bin (any language)",
+                            transcribe::MODEL_VARIABLE
+                        ),
+                        (_, model) => model.unwrap_or_default(),
+                    };
+                    let options = transcribe::Options {
+                        model,
+                        language: language.clone(),
+                        threads: *threads,
+                        translate: *translate,
+                    };
+                    transcribe::transcribe(media, &options)?
+                }
+            };
+            let output = output.clone().unwrap_or_else(|| {
+                let mut name = media.as_os_str().to_owned();
+                name.push(".transcript.json");
+                PathBuf::from(name)
+            });
+            std::fs::write(&output, made.to_json())
+                .with_context(|| format!("cannot write {}", output.display()))?;
+            let count = made.words().count();
+            let estimated = made.words().filter(|word| word.estimated).count();
+            let end = made.words().map(|word| word.end).fold(0.0, f64::max);
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok": true, "output": output, "language": made.language, "origin": made.origin,
+                        "segments": made.segments.len(), "words": count, "estimated_words": estimated, "end": end})
+                );
+            } else {
+                println!(
+                    "transcript  {}  {} segments, {count} words to {end:.3}s{}",
+                    output.display(),
+                    made.segments.len(),
+                    made.language
+                        .as_ref()
+                        .map_or(String::new(), |language| format!(", language {language}"))
+                );
+                if let Some(origin) = &made.origin {
+                    println!("origin      {origin}");
+                }
+                if estimated > 0 {
+                    println!(
+                        "estimated   {estimated} of the words have times guessed from their segment's, not measured"
+                    );
+                }
+                for segment in made.segments.iter().take(3) {
+                    println!("{:>10.3}  {}", segment.start, segment.text);
+                }
+                if made.segments.len() > 3 {
+                    println!("       ...  `dukcut words` shows them on a project's timeline");
+                }
+            }
+        }
+        Command::Words {
+            project,
+            range,
+            clip,
+            find,
+        } => {
+            let Some(timeline) = load(project, cli.json) else {
+                return invalid;
+            };
+            let linked = dukcut_engine::read(project)
+                .map(|project| {
+                    project
+                        .assets
+                        .values()
+                        .any(|asset| asset.transcript.is_some())
+                })
+                .unwrap_or(false);
+            if !linked {
+                let issue = Issue {
+                    hint: Some(r#"make one with `dukcut transcribe <media>`, then link it: {"op": "set_asset", "id": "<asset>", "fields": {"transcript": "<media>.transcript.json"}}"#.into()),
+                    ..Issue::new("no_transcript", "/assets", "no asset of the project names a transcript")
+                };
+                report(&[issue], cli.json);
+                return invalid;
+            }
+            if let Some(id) = clip {
+                let known = timeline.all_clips().into_iter().any(|(_, c)| c.id == *id);
+                anyhow::ensure!(known, "no clip named {id:?}");
+            }
+            let (all, unheard) = words::spoken(&timeline);
+            let picked: Vec<Spoken> = all
+                .into_iter()
+                .filter(|word| range.is_none_or(|(a, b)| word.end > a && word.start < b))
+                .filter(|word| {
+                    clip.as_ref()
+                        .is_none_or(|id| word.clip == *id || word.via.contains(id))
+                })
+                .collect();
+            let unheard: Vec<_> = unheard
+                .into_iter()
+                .filter(|entry| {
+                    clip.as_ref()
+                        .is_none_or(|id| entry.clip == *id || entry.via.contains(id))
+                })
+                .collect();
+            print_words(cli.json, &picked, &unheard, find);
+        }
         Command::Validate { project } => {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
@@ -435,7 +656,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     return invalid;
                 }
             };
-            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref());
+            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref(), &[]);
         }
         Command::Subtitles {
             project,
@@ -445,14 +666,100 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             y,
             offset,
             no_background,
+            max_chars,
+            max_words,
+            pause,
+            words: with_words,
+            style: caption_style,
+            active_color,
             dry_run,
             preview,
         } => {
-            let text = std::fs::read_to_string(file)
-                .with_context(|| format!("cannot read {}", file.display()))?;
-            let cues = srt::parse(&text)
-                .map_err(|error| anyhow::anyhow!("{}: {error}", file.display()))?;
-            anyhow::ensure!(!cues.is_empty(), "{} has no subtitles", file.display());
+            let options = CueOptions {
+                max_chars: *max_chars,
+                max_words: *max_words,
+                pause: *pause,
+                ..CueOptions::default()
+            };
+            // The timed words the cues are made of, when they come from a
+            // transcript: text, start, end and whether the time is a guess.
+            let mut timed: Vec<(String, f64, f64, bool)> = Vec::new();
+            let mut from_words = |said: Vec<(String, f64, f64, bool)>| {
+                let cues =
+                    words::cues_with_words(said.iter().map(|w| (w.0.as_str(), w.1, w.2)), &options);
+                timed = said;
+                cues
+            };
+            let cues: Vec<(srt::Cue, Vec<usize>)> = match file {
+                Some(file) => {
+                    let text = std::fs::read_to_string(file)
+                        .with_context(|| format!("cannot read {}", file.display()))?;
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    let fail = |error: String| anyhow::anyhow!("{}: {error}", file.display());
+                    let plain = |cues: Vec<srt::Cue>| -> Vec<(srt::Cue, Vec<usize>)> {
+                        cues.into_iter().map(|cue| (cue, Vec::new())).collect()
+                    };
+                    match transcript::Format::detect(&name, &text) {
+                        Ok(transcript::Format::Vtt) => plain(srt::parse_vtt(&text).map_err(fail)?),
+                        Ok(transcript::Format::Dukcut) => {
+                            let made = Transcript::parse(&text).map_err(fail)?;
+                            from_words(
+                                made.words()
+                                    .map(|w| (w.text.clone(), w.start, w.end, w.estimated))
+                                    .collect(),
+                            )
+                        }
+                        Ok(transcript::Format::WhisperCpp | transcript::Format::OpenAi) => {
+                            anyhow::bail!(
+                                "{} is another tool's transcript; convert it first with `dukcut transcribe <media> --import {}`",
+                                file.display(),
+                                file.display()
+                            )
+                        }
+                        // Anything else is read as SubRip, as it always was.
+                        Ok(transcript::Format::Srt) | Err(_) => {
+                            anyhow::ensure!(
+                                !with_words,
+                                "{} has no word times; --words needs a transcript or the words on the timeline (`dukcut transcribe <media> --import {}` estimates them)",
+                                file.display(),
+                                file.display()
+                            );
+                            plain(srt::parse(&text).map_err(fail)?)
+                        }
+                    }
+                }
+                None => {
+                    let Some(timeline) = load(project, cli.json) else {
+                        return invalid;
+                    };
+                    let (said, _) = words::spoken(&timeline);
+                    anyhow::ensure!(
+                        !said.is_empty(),
+                        "nothing is said on the timeline: no clip that is heard plays an asset with a transcript; see `dukcut words`"
+                    );
+                    from_words(
+                        said.into_iter()
+                            .map(|w| (w.text, w.start, w.end, w.estimated))
+                            .collect(),
+                    )
+                }
+            };
+            if *with_words && timed.is_empty() {
+                anyhow::bail!(
+                    "--words needs word times: a transcript, or the words on the timeline (no FILE)"
+                );
+            }
+            let active = match active_color {
+                Some(color) => Some(
+                    dukcut_core::project::Color::try_from(color.clone())
+                        .map_err(|error| anyhow::anyhow!("--active-color: {error}"))?,
+                ),
+                None => None,
+            };
+            let name = file
+                .as_ref()
+                .map_or("the timeline".into(), |f| f.display().to_string());
+            anyhow::ensure!(!cues.is_empty(), "{name} has no subtitles");
             let existing = dukcut_engine::read(project)
                 .map(|project| project.tracks.iter().any(|existing| existing.id == *track))
                 .unwrap_or(true);
@@ -460,10 +767,22 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             if !existing {
                 ops.push(json!({"op": "add_track", "id": track, "kind": "video"}));
             }
-            for (number, cue) in cues.iter().enumerate() {
+            let mut estimated = 0;
+            for (number, (cue, said)) in cues.iter().enumerate() {
                 let mut style = json!({"content": cue.text, "size": size});
                 if !no_background {
                     style["background"] = json!("#000000");
+                }
+                if *with_words {
+                    let duration = round(cue.end - cue.start);
+                    let local = caption_words(&timed, said, cue.start, duration);
+                    estimated += said.iter().filter(|&&index| timed[index].3).count();
+                    // The words are the text: written once.
+                    style.as_object_mut().unwrap().remove("content");
+                    style["words"] = json!(local);
+                    if let Some(karaoke) = karaoke(*caption_style, active) {
+                        style["karaoke"] = karaoke;
+                    }
                 }
                 let clip = json!({
                     "id": format!("{track}_{}", number + 1),
@@ -475,7 +794,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 ops.push(json!({"op": "add_clip", "track": track, "clip": clip}));
             }
             let ops: Vec<Op> = serde_json::from_value(Value::Array(ops))?;
-            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref());
+            let notes: Vec<String> = match estimated {
+                0 => Vec::new(),
+                count => vec![format!(
+                    "{count} of the words have estimated times (from subtitles or segments, not measured): their highlighting is a guess"
+                )],
+            };
+            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref(), &notes);
         }
         Command::Undo { project } | Command::Redo { project } => {
             let (steps, name) = if matches!(cli.command, Command::Undo { .. }) {
@@ -738,9 +1063,11 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             output,
             list,
         } => return fill_template(cli, path, vars.as_deref(), set, output.as_deref(), *list),
-        Command::Schema { ops } => {
+        Command::Schema { ops, transcript } => {
             let schema = if *ops {
                 schemars::schema_for!(Vec<Op>)
+            } else if *transcript {
+                schemars::schema_for!(Transcript)
             } else {
                 schemars::schema_for!(Project)
             };
@@ -748,6 +1075,132 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Prints what `dukcut words` found: lines of words, or where each phrase
+/// of `find` is said.
+fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard], find: &[String]) {
+    let who = |word: &Spoken| match word.via.is_empty() {
+        true => word.clip.clone(),
+        false => format!("{}/{}", word.via.join("/"), word.clip),
+    };
+    let word_json = |word: &Spoken| {
+        let mut value = json!({"text": word.text, "start": word.start, "end": word.end, "clip": word.clip,
+            "track": word.track, "asset": word.asset, "source_start": word.source_start, "source_end": word.source_end});
+        if !word.via.is_empty() {
+            value["via"] = json!(word.via);
+        }
+        if let Some(p) = word.probability {
+            value["probability"] = json!(p);
+        }
+        if word.estimated {
+            value["estimated"] = json!(true);
+        }
+        if word.partial {
+            value["partial"] = json!(true);
+        }
+        value
+    };
+    let unheard_json: Vec<Value> = unheard
+        .iter()
+        .map(|entry| json!({"clip": entry.clip, "via": entry.via, "reason": entry.reason, "words": entry.words}))
+        .collect();
+    if !find.is_empty() {
+        let mut matches = Vec::new();
+        for phrase in find {
+            for found in words::find(said, phrase) {
+                let first = &said[found.start];
+                let last = &said[found.end - 1];
+                let mut clips: Vec<String> = said[found.clone()].iter().map(who).collect();
+                clips.dedup();
+                // The pauses around it, to cut it with the silence after it.
+                let before = found.start.checked_sub(1).map(|i| said[i].end);
+                let after = said.get(found.end).map(|word| word.start);
+                let text: Vec<&str> = said[found.clone()]
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect();
+                matches.push((
+                    first.start,
+                    last.end,
+                    phrase,
+                    clips,
+                    text.join(" "),
+                    before,
+                    after,
+                    found,
+                ));
+            }
+        }
+        matches.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if as_json {
+            let matches: Vec<Value> = matches
+                .iter()
+                .map(|(start, end, phrase, clips, text, before, after, found)| {
+                    json!({"phrase": phrase, "start": start, "end": end, "clips": clips, "text": text,
+                        "previous_end": before, "next_start": after,
+                        "words": said[found.clone()].iter().map(word_json).collect::<Vec<_>>()})
+                })
+                .collect();
+            println!("{}", json!({"ok": true, "matches": matches}));
+        } else {
+            for (start, end, _, clips, text, ..) in &matches {
+                println!("{start:>9.3}-{end:.3}  {}  {text}", clips.join(","));
+            }
+            match matches.len() {
+                0 => println!("not found"),
+                1 => println!("1 match"),
+                count => println!("{count} matches"),
+            }
+        }
+        return;
+    }
+    let lines = words::lines(said, 1.0);
+    if as_json {
+        let lines: Vec<Value> = lines
+            .iter()
+            .map(|line| {
+                let text: Vec<&str> = said[line.words.clone()].iter().map(|w| w.text.as_str()).collect();
+                json!({"start": line.start, "end": line.end, "clip": who(&said[line.words.start]), "text": text.join(" ")})
+            })
+            .collect();
+        let all: Vec<Value> = said.iter().map(word_json).collect();
+        println!(
+            "{}",
+            json!({"ok": true, "words": all, "lines": lines, "unheard": unheard_json})
+        );
+        return;
+    }
+    for line in &lines {
+        let words = &said[line.words.clone()];
+        let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        let note = match words.iter().any(|w| w.estimated) {
+            true => "  (times estimated)",
+            false => "",
+        };
+        println!(
+            "{:>9.3}  {}  {}{note}",
+            line.start,
+            who(&words[0]),
+            text.join(" ")
+        );
+    }
+    if said.is_empty() {
+        println!("no words");
+    }
+    for entry in unheard {
+        let clip = match entry.via.is_empty() {
+            true => entry.clip.clone(),
+            false => format!("{}/{}", entry.via.join("/"), entry.clip),
+        };
+        match entry.reason {
+            "frozen" => println!("  unheard  {clip}  a freeze frame says nothing"),
+            reason => println!(
+                "  unheard  {clip}  {reason}: {} words not heard",
+                entry.words
+            ),
+        }
+    }
 }
 
 /// Applies edit operations to the project at `path`: all of them, or none
@@ -758,6 +1211,7 @@ fn apply_ops(
     ops: &[Op],
     dry_run: bool,
     preview: Option<&Path>,
+    notes: &[String],
 ) -> Result<ExitCode> {
     let invalid = Ok(ExitCode::from(INVALID));
     let before_text =
@@ -805,7 +1259,7 @@ fn apply_ops(
     if cli.json {
         println!(
             "{}",
-            json!({"ok": true, "saved": saved, "changes": changes, "preview": pictured.then_some(preview), "summary": summary_json(&timeline)})
+            json!({"ok": true, "saved": saved, "changes": changes, "preview": pictured.then_some(preview), "summary": summary_json(&timeline), "notes": notes})
         );
     } else {
         // A long batch (subtitles, for instance) is summarized past its first lines.
@@ -816,6 +1270,7 @@ fn apply_ops(
         if changes.is_empty() {
             println!("no change");
         }
+        notes.iter().for_each(|note| println!("note  {note}"));
         if let Some(output) = preview {
             match pictured {
                 true => println!(
@@ -1010,6 +1465,53 @@ fn fill_template(
 
 fn round(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
+}
+
+/// The words `said` of a subtitle that starts at `start` (timeline
+/// seconds) and lasts `duration`, as a text clip's `words`: in seconds
+/// from the clip's start, each ending by the time the next starts.
+fn caption_words(
+    timed: &[(String, f64, f64, bool)],
+    said: &[usize],
+    start: f64,
+    duration: f64,
+) -> Vec<Value> {
+    let mut words: Vec<(String, f64, f64)> = Vec::new();
+    for &index in said {
+        let (text, from, to, _) = &timed[index];
+        let from = round((from - start).max(0.0));
+        let to = round(to - start).max(from);
+        if from >= duration {
+            continue;
+        }
+        if let Some(last) = words.last_mut() {
+            // Overlapping times (as recognizers sometimes give) are cut
+            // where the next word starts.
+            last.2 = last.2.min(from).max(last.1);
+            if from < last.2 {
+                continue;
+            }
+        }
+        words.push((text.trim().to_string(), from, to));
+    }
+    words
+        .into_iter()
+        .map(|(text, start, end)| json!({"text": text, "start": start, "end": end}))
+        .collect()
+}
+
+/// The `karaoke` of a caption in `style`, `None` for plain.
+fn karaoke(style: CaptionStyle, active: Option<dukcut_core::project::Color>) -> Option<Value> {
+    let mut karaoke = match style {
+        CaptionStyle::Plain => return None,
+        CaptionStyle::Karaoke => json!({}),
+        CaptionStyle::Pop => json!({"entrance": "pop", "active_scale": 1.1}),
+        CaptionStyle::Pill => json!({"active_color": "#ffffff", "active_background": "#7c3aed"}),
+    };
+    if let Some(color) = active {
+        karaoke["active_color"] = json!(String::from(color));
+    }
+    Some(karaoke)
 }
 
 /// The output frame on screen at `seconds`, kept inside the timeline.

@@ -13,8 +13,20 @@ use crate::project::{Asset, Clip, Composition, Project, Track, TrackKind};
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
-    /// Registers a media file under an id.
-    AddAsset { id: String, path: String },
+    /// Registers a media file under an id, with the transcript of what is
+    /// said in it when there is one.
+    AddAsset {
+        id: String,
+        path: String,
+        #[serde(default)]
+        transcript: Option<String>,
+    },
+    /// Sets asset fields, e.g. `{"transcript": "talk.mp4.transcript.json"}`.
+    /// `null` removes the transcript.
+    SetAsset {
+        id: String,
+        fields: Map<String, Value>,
+    },
     /// Removes an asset no clip uses.
     RemoveAsset { id: String },
     /// Adds an empty track on top, or at `index` (0 is the bottom): to
@@ -81,6 +93,11 @@ pub enum Op {
     /// Deletes the time range `start..end` from every track of the project
     /// and closes the gap.
     Cut { start: f64, end: f64 },
+    /// Deletes several time ranges, each `[start, end]` in timeline seconds
+    /// as they are before this edit, like one `cut` each. Overlapping
+    /// ranges are joined, and the latest is cut first, so no time needs
+    /// working out again after each cut.
+    CutRanges { ranges: Vec<[f64; 2]> },
     /// Adds an empty composition, to fill with `add_track` and `add_clip`.
     AddComposition {
         id: String,
@@ -152,6 +169,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
             | Op::Trim { .. }
             | Op::Split { .. }
             | Op::Cut { .. }
+            | Op::CutRanges { .. }
             | Op::Group { .. }
     ) {
         drop_orphan_transitions(project);
@@ -182,14 +200,35 @@ fn drop_orphan_transitions(project: &mut Project) {
 
 fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
     match op {
-        Op::AddAsset { id, path } => {
+        Op::AddAsset {
+            id,
+            path,
+            transcript,
+        } => {
             if project.assets.contains_key(id) {
                 return Err(EditError::new(format!("asset {id:?} already exists"))
                     .hint("pick another id, or remove_asset first"));
             }
-            project
+            project.assets.insert(
+                id.clone(),
+                Asset {
+                    path: path.clone(),
+                    transcript: transcript.clone(),
+                },
+            );
+        }
+        Op::SetAsset { id, fields } => {
+            if fields.contains_key("id") {
+                return Err(EditError::new("an asset's id cannot be set this way")
+                    .hint("add_asset under the new id, move the clips to it, then remove_asset"));
+            }
+            let target = project
                 .assets
-                .insert(id.clone(), Asset { path: path.clone() });
+                .get(id)
+                .ok_or_else(|| unknown_asset(project, id))?;
+            let changed = merged(target, fields)
+                .map_err(|error| EditError::new(format!("asset {id}: {error}")))?;
+            project.assets.insert(id.clone(), changed);
         }
         Op::RemoveAsset { id } => {
             let users: Vec<&str> = project
@@ -227,6 +266,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                     id: id.clone(),
                     kind: *kind,
                     duck: None,
+                    audio: Default::default(),
                     clips: Vec::new(),
                 },
             );
@@ -324,6 +364,12 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             // Animations stay where they were on the timeline, and a fade
             // does not survive losing the edge it was on.
             target.shift_keys(-head);
+            if !target.keep_words() {
+                return Err(EditError::new(format!(
+                    "trimming clip {clip} leaves none of the words of its text"
+                ))
+                .hint("each word stays with the part that has its middle; use remove_clip to delete it"));
+            }
             if *head > 0.0 {
                 target.fade_in = 0.0;
             }
@@ -364,6 +410,14 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             second.duration = tidy(second.duration - first.duration);
             // Each half keeps the fade on its outer edge and its share of the animation.
             second.shift_keys(-first.duration);
+            // Each half shows the words said in it; a word cut through goes
+            // with the half that has its middle.
+            if !first.keep_words() || !second.keep_words() {
+                return Err(EditError::new(format!(
+                    "splitting clip {clip} at {at:.3} leaves one half without any of the words of its text"
+                ))
+                .hint("each word stays with the half that has its middle; split between words, or trim the clip instead"));
+            }
             // The cut between the halves is a plain one.
             second.transition = None;
             second.fade_in = 0.0;
@@ -392,6 +446,33 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 )));
             }
             cut(project, *start, *end);
+        }
+        Op::CutRanges { ranges } => {
+            if ranges.is_empty() {
+                return Err(EditError::new("cut_ranges needs at least one range")
+                    .hint(r#"ranges: [[12.4, 12.9], [30.1, 30.6]]"#));
+            }
+            if let Some([start, end]) = ranges.iter().find(|[start, end]| {
+                !(start.is_finite() && end.is_finite() && 0.0 <= *start && start < end)
+            }) {
+                return Err(EditError::new(format!(
+                    "cut range {start}..{end} is empty or negative"
+                ))
+                .hint("each range is [start, end] with start before end"));
+            }
+            let mut sorted = ranges.clone();
+            sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let mut joined: Vec<[f64; 2]> = Vec::new();
+            for [start, end] in sorted {
+                match joined.last_mut() {
+                    Some(last) if start <= last[1] + EPSILON => last[1] = last[1].max(end),
+                    _ => joined.push([start, end]),
+                }
+            }
+            // From the last: a cut moves only what comes after it.
+            for [start, end] in joined.into_iter().rev() {
+                cut(project, start, end);
+            }
         }
         Op::AddComposition { id, params } => {
             if project.compositions.contains_key(id) {
@@ -485,6 +566,20 @@ fn group(
             ))
             .hint("group clips of the project, or clips of one composition"));
         }
+        // Inside a composition they would only see its own clips.
+        let found = project.clips().find(|(_, clip)| clip.id == *id);
+        if let Some((_, clip)) = found.filter(|(_, clip)| {
+            clip.adjustment.is_some() || clip.blend != crate::project::BlendMode::Normal
+        }) {
+            let what = match clip.adjustment {
+                Some(_) => "is an adjustment clip, which changes".to_string(),
+                None => format!("blends ({}) with", clip.blend.name()),
+            };
+            return Err(EditError::new(format!(
+                "clip {id} {what} what is beneath it; in a group it would only see the group's own clips"
+            ))
+            .hint("leave it out of the group, on a track above the group's clip"));
+        }
     }
     let id = match clip {
         Some(id) => id.to_string(),
@@ -504,6 +599,8 @@ fn group(
     // One track of the composition for each track the clips were on, in
     // the same order, so they keep covering each other as they did.
     let mut inside: Vec<Track> = Vec::new();
+    // The track each of them came from.
+    let mut lanes_of: Vec<String> = Vec::new();
     let mut home = None;
     for lane in tracks_mut(project, scope.as_deref())? {
         let (moved, kept): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut lane.clips)
@@ -529,10 +626,14 @@ fn group(
             .find(|name| !taken.contains(name))
             .unwrap();
         taken.push(name.clone());
+        lanes_of.push(lane.id.clone());
         inside.push(Track {
             id: name,
             kind: lane.kind,
             duck: None,
+            // Kept for the tracks other than the one the group's clip goes
+            // on, whose own processing goes on applying to them.
+            audio: lane.audio.clone(),
             clips: moved,
         });
     }
@@ -553,6 +654,11 @@ fn group(
     .expect("a clip that plays a composition");
     let home = track.map(str::to_string).or(home.map(|(id, _)| id));
     let home = home.expect("the clips were on some track");
+    for (inner, lane) in inside.iter_mut().zip(&lanes_of) {
+        if *lane == home {
+            inner.audio = Default::default();
+        }
+    }
     track_mut(project, &home)?.clips.push(playing);
     project.compositions.insert(
         composition.to_string(),
@@ -602,15 +708,18 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 rest.source_in = tidy(clip.source_in + clip.source_seconds(to - start));
                 rest.duration = tidy(end - to);
                 rest.shift_keys(-(to - start));
+                rest.keep_words();
                 rest.transition = None;
                 rest.fade_in = 0.0;
                 rest.fade_out = rest.fade_out.min(rest.duration);
                 clip.duration = tidy(from - start);
+                clip.keep_words();
                 clip.fade_out = 0.0;
                 clip.fade_in = clip.fade_in.min(clip.duration);
                 split_off.push((index, clip.id.clone(), rest));
             } else if start < from {
                 clip.duration = tidy(from - start);
+                clip.keep_words();
                 clip.fade_out = 0.0;
                 clip.fade_in = clip.fade_in.min(clip.duration);
             } else {
@@ -618,6 +727,7 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 clip.duration = tidy(end - to);
                 clip.start = tidy(from);
                 clip.shift_keys(-(to - start));
+                clip.keep_words();
                 clip.fade_in = 0.0;
                 clip.fade_out = clip.fade_out.min(clip.duration);
             }
@@ -628,6 +738,10 @@ fn cut(project: &mut Project, from: f64, to: f64) {
         let clips = &mut project.tracks[index].clips;
         let after = clips.iter().position(|clip| clip.id == original).unwrap() + 1;
         clips.insert(after, rest);
+    }
+    // A caption whose words were all cut away has nothing left to show.
+    for track in &mut project.tracks {
+        track.clips.retain_mut(|clip| clip.keep_words());
     }
 }
 
@@ -838,6 +952,84 @@ mod tests {
     }
 
     #[test]
+    fn cut_ranges_cuts_each_range_where_it_was() {
+        // In any order, two of them overlapping: 1-2, 3-5 (from 3-4 and
+        // 3.5-5), and 11-11.5, each in times from before the edit.
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "cut_ranges", "ranges": [[11, 11.5], [3, 4], [1, 2], [3.5, 5]]}]"#,
+        )
+        .unwrap();
+        let mut q = project();
+        edit(
+            &mut q,
+            r#"[{"op": "cut", "start": 11, "end": 11.5}, {"op": "cut", "start": 3, "end": 5}, {"op": "cut", "start": 1, "end": 2}]"#,
+        )
+        .unwrap();
+        assert_eq!(p, q);
+        assert_eq!(
+            layout(&p, "v1"),
+            [
+                "a 0 10 1",
+                "a_2 1 12 1",
+                "b 2 21 5",
+                "c 7 40 1",
+                "c_2 8 41.5 0.5"
+            ]
+        );
+        assert_eq!(p.tracks[1].clips.last().unwrap().end(), 8.5);
+
+        for ranges in ["[]", "[[2, 1]]", "[[-1, 1]]"] {
+            let ops = format!(r#"[{{"op": "cut_ranges", "ranges": {ranges}}}]"#);
+            assert!(edit(&mut project(), &ops).is_err(), "{ranges}");
+        }
+    }
+
+    #[test]
+    fn assets_take_a_transcript() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "add_asset", "id": "talk", "path": "talk.mp4", "transcript": "talk.mp4.transcript.json"},
+                {"op": "set_asset", "id": "x", "fields": {"transcript": "x.json"}}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            p.assets["talk"].transcript.as_deref(),
+            Some("talk.mp4.transcript.json")
+        );
+        assert_eq!(p.assets["x"].transcript.as_deref(), Some("x.json"));
+        edit(
+            &mut p,
+            r#"[{"op": "set_asset", "id": "x", "fields": {"transcript": null}}]"#,
+        )
+        .unwrap();
+        assert_eq!(p.assets["x"].transcript, None);
+        assert!(
+            edit(
+                &mut p,
+                r#"[{"op": "set_asset", "id": "nope", "fields": {}}]"#
+            )
+            .is_err()
+        );
+        assert!(
+            edit(
+                &mut p,
+                r#"[{"op": "set_asset", "id": "x", "fields": {"id": "y"}}]"#
+            )
+            .is_err()
+        );
+        assert!(
+            edit(
+                &mut p,
+                r#"[{"op": "set_asset", "id": "x", "fields": {"speakers": 2}}]"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn split_remove_move_and_set() {
         let mut p = project();
         edit(
@@ -882,6 +1074,119 @@ mod tests {
         // Two seconds into the original clip is the start of the second half.
         assert_eq!(first.opacity.at(2.0), second.opacity.at(0.0));
         assert_eq!(second.opacity.at(4.0), Some(1.0));
+    }
+
+    /// A caption of four words, a second each, from 1 s.
+    fn caption() -> Project {
+        Project::parse(
+            r#"{"version": 1, "output": {"width": 1920, "height": 1080, "fps": 30},
+                "tracks": [{"id": "subs", "kind": "video", "clips": [
+                    {"id": "t", "start": 1, "duration": 4, "text": {"content": "one two,\nthree four",
+                     "words": [{"text": "one", "start": 0, "end": 1}, {"text": "two", "start": 1, "end": 2},
+                               {"text": "three", "start": 2, "end": 3}, {"text": "four", "start": 3, "end": 4}],
+                     "karaoke": {}}}]}]}"#,
+        )
+        .unwrap()
+    }
+
+    /// `text start-end` of each word of a clip's text, and its content.
+    fn said(project: &mut Project, clip: &str) -> (String, Vec<String>) {
+        let text = project.clip_mut(clip).unwrap().text.clone().unwrap();
+        let words = text
+            .words
+            .iter()
+            .map(|w| format!("{} {}-{}", w.text, w.start.unwrap(), w.end.unwrap()))
+            .collect();
+        (text.content, words)
+    }
+
+    #[test]
+    fn splitting_and_trimming_a_caption_keep_its_words_in_place() {
+        // A cut in the middle of `two` (1–2 s of the clip): it has more of
+        // itself before, so it stays with the first half.
+        let mut p = caption();
+        edit(&mut p, r#"[{"op": "split", "clip": "t", "at": 2.6}]"#).unwrap();
+        assert_eq!(
+            said(&mut p, "t"),
+            ("one two,".into(), vec!["one 0-1".into(), "two 1-2".into()])
+        );
+        assert_eq!(
+            said(&mut p, "t_2"),
+            (
+                "three four".into(),
+                vec!["three 0.4-1.4".into(), "four 1.4-2.4".into()]
+            )
+        );
+        assert!(crate::resolve(&p, std::path::Path::new("."), &mut |_| unreachable!()).is_ok());
+
+        // Trimming the head shifts the words like keyframes and drops the
+        // one no longer said.
+        let mut p = caption();
+        edit(
+            &mut p,
+            r#"[{"op": "trim", "clip": "t", "head": 0.6, "tail": 0.6}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            said(&mut p, "t"),
+            (
+                "two,\nthree".into(),
+                vec!["two 0.4-1.4".into(), "three 1.4-2.4".into()]
+            )
+        );
+        // A word cut through stays when most of it is kept, and may end
+        // after the clip.
+        let mut p = caption();
+        edit(&mut p, r#"[{"op": "trim", "clip": "t", "tail": 0.4}]"#).unwrap();
+        assert_eq!(said(&mut p, "t").1.last().unwrap(), "four 3-4");
+        assert!(crate::resolve(&p, std::path::Path::new("."), &mut |_| unreachable!()).is_ok());
+
+        // Without any of its words a half would show nothing.
+        let mut p = caption();
+        let error = edit(&mut p, r#"[{"op": "split", "clip": "t", "at": 1.3}]"#).unwrap_err();
+        assert!(
+            error.message.contains("without any of the words"),
+            "{}",
+            error.message
+        );
+
+        // Words written without content keep no content.
+        let mut p = caption();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "t", "fields": {"text": {"words": [{"text": "a", "start": 0, "end": 2}, {"text": "b", "start": 2, "end": 4}], "karaoke": {}}}},
+                {"op": "split", "clip": "t", "at": 3}]"#,
+        )
+        .unwrap();
+        assert_eq!(said(&mut p, "t"), (String::new(), vec!["a 0-2".into()]));
+        assert_eq!(said(&mut p, "t_2"), (String::new(), vec!["b 0-2".into()]));
+
+        // A cut removes the captions it leaves without words.
+        let mut p = caption();
+        edit(
+            &mut p,
+            r#"[{"op": "add_clip", "track": "subs", "clip": {"id": "u", "start": 6, "duration": 1,
+                  "text": {"words": [{"text": "gone", "start": 0, "end": 0.4}], "karaoke": {}}}},
+                {"op": "cut", "start": 5.9, "end": 6.5}]"#,
+        )
+        .unwrap();
+        assert!(p.clip_mut("u").is_none());
+        assert_eq!(said(&mut p, "t").1.len(), 4);
+    }
+
+    #[test]
+    fn text_without_words_is_described_as_it_always_was() {
+        // Render cache keys are made of this.
+        let text: crate::project::Text =
+            serde_json::from_str(r#"{"content": "Hi", "highlight": "Hi"}"#).unwrap();
+        assert_eq!(
+            format!("{text:?}"),
+            r#"Text { content: "Hi", size: 0.06, color: Fixed(Color([255, 255, 255])), font: None, align: Center, max_width: 0.9, background: None, background_opacity: 0.6, outline: 0.0, outline_color: Color([0, 0, 0]), highlight: Some("Hi"), highlight_color: Color([255, 212, 0]), line_height: None }"#
+        );
+        assert_eq!(
+            serde_json::to_string(&text).unwrap(),
+            r#"{"content":"Hi","highlight":"Hi"}"#
+        );
     }
 
     #[test]
@@ -993,6 +1298,57 @@ mod tests {
             text.contains("\"saturation\"") && text.matches("\"grade\"").count() == 1,
             "{text}"
         );
+    }
+
+    #[test]
+    fn edits_keep_keys_in_place_and_groups_refuse_what_blends() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {
+                    "chroma_key": {"tolerance": [{"t": 0, "v": 0.1}, {"t": 6, "v": 0.4}], "spill": 1},
+                    "blend": "screen"}},
+                {"op": "trim", "clip": "b", "head": 1},
+                {"op": "split", "clip": "b", "at": 6}]"#,
+        )
+        .unwrap();
+        let (first, second) = (
+            p.clip_mut("b").unwrap().clone(),
+            p.clip_mut("b_2").unwrap().clone(),
+        );
+        let key = |clip: &Clip| clip.chroma_key.clone().unwrap();
+        assert!((key(&first).tolerance.at(0.0).unwrap() - 0.15).abs() < 1e-9);
+        assert!((key(&second).tolerance.at(0.0).unwrap() - 0.2).abs() < 1e-9);
+        assert_eq!(key(&second).spill, key(&first).spill);
+        assert_eq!(second.blend, crate::project::BlendMode::Screen);
+
+        // A clip that blends, or an adjustment, would see only the group.
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "add_track", "id": "v2", "kind": "video"},
+                {"op": "add_clip", "track": "v2", "clip": {"id": "look", "adjustment": {}, "start": 0, "duration": 2}}]"#,
+        )
+        .unwrap();
+        for ops in [
+            r#"[{"op": "group", "clips": ["a", "look"], "composition": "g"}]"#,
+            r#"[{"op": "set", "clip": "a", "fields": {"blend": "multiply"}},
+                {"op": "group", "clips": ["a"], "composition": "g"}]"#,
+        ] {
+            let error = edit(&mut p.clone(), ops).unwrap_err();
+            assert!(
+                error
+                    .message
+                    .contains("in a group it would only see the group's own clips")
+                    && error.hint.is_some(),
+                "{error:?}"
+            );
+        }
+        edit(
+            &mut p,
+            r#"[{"op": "group", "clips": ["a", "b"], "composition": "g"}]"#,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1237,6 +1593,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.compositions.keys().collect::<Vec<_>>(), ["fresh"]);
+    }
+
+    #[test]
+    fn edits_reach_sound_processing_and_keep_pan_keys_in_place() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "song", "fields": {"audio": {"channels": "mono", "highpass": 90,
+                    "pan": [{"t": 0, "v": -1}, {"t": 12, "v": 1}]}}},
+                {"op": "set_track", "track": "m", "fields": {"audio": {"compressor": {"ratio": 4}}}},
+                {"op": "split", "clip": "song", "at": 6},
+                {"op": "trim", "clip": "song_2", "head": 3}]"#,
+        )
+        .unwrap();
+        let first = p.clip_mut("song").unwrap().clone();
+        let second = p.clip_mut("song_2").unwrap().clone();
+        assert_eq!(first.audio.pan.at(6.0), Some(0.0));
+        // Nine seconds into the original clip, three into what is left of the second half.
+        assert_eq!(second.audio.pan.at(0.0), Some(0.5));
+        assert_eq!(second.audio.highpass, Some(90.0));
+        assert_eq!(p.tracks[1].audio.compressor.as_ref().unwrap().ratio, 4.0);
+        assert!(p.to_json().contains(r#""audio": {"#));
+        // Grouped, clips keep their own processing; the track the group's
+        // clip lands on keeps its own, and other tracks lend theirs.
+        edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "v1", "fields": {"audio": {"lowpass": 8000}}},
+                {"op": "group", "clips": ["c", "song_2"], "composition": "end"}]"#,
+        )
+        .unwrap();
+        let end = &p.compositions["end"];
+        let lowpass: Vec<Option<f64>> = end.tracks.iter().map(|t| t.audio.lowpass).collect();
+        let compressor: Vec<bool> = end
+            .tracks
+            .iter()
+            .map(|t| t.audio.compressor.is_some())
+            .collect();
+        assert_eq!(layout(&p, "v1").last().unwrap(), "end 9 0 3");
+        assert_eq!(
+            lowpass,
+            [None, None],
+            "the group plays on v1, under its lowpass"
+        );
+        assert_eq!(compressor, [false, true], "song_2 keeps m's compressor");
+        assert_eq!(
+            p.clip_mut("song_2").unwrap().audio.channels,
+            crate::project::Channels::Mono
+        );
+        edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "m", "fields": {"audio": null}}]"#,
+        )
+        .unwrap();
+        assert_eq!(p.tracks[1].audio, Default::default());
     }
 
     #[test]

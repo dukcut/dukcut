@@ -8,20 +8,79 @@ dukcut analyze talk.mp4 --no-scenes --json
 ```
 
 With the whole file as one clip starting at 0, timeline times equal source
-times. Cut each silence, last one first so earlier times stay valid, and
-leave a little air (0.15 s here) on each side:
+times. Cut every silence in one `cut_ranges`, in times from before the
+edit, leaving a little air (0.15 s here) on each side:
 
 ```sh
-dukcut edit project.json '[{"op":"cut","start":20.15,"end":23.35},{"op":"cut","start":4.25,"end":6.15}]'
+dukcut edit project.json '{"op":"cut_ranges","ranges":[[4.25,6.15],[20.15,23.35]]}'
 dukcut sheet project.json -o cuts.png --cuts
 ```
+
+(An array of `cut` operations works too, ordered from the last range to
+the first: each `cut` moves everything after it.)
 
 `cut` removes the range from every track, music and overlays included. Do
 the cutting first and add music, titles and logos afterwards.
 
+## Know what is said
+
+```sh
+dukcut transcribe media/talk.mp4                 # writes media/talk.mp4.transcript.json
+dukcut transcribe media/talk.mp4 --import talk.srt   # or from a transcript you were given
+dukcut edit project.json '{"op":"set_asset","id":"talk","fields":{"transcript":"media/talk.mp4.transcript.json"}}'
+dukcut words project.json
+#     0.500  c1  Hello everyone, um welcome to the show.
+#     4.100  c2  Today we talk about pricing.
+```
+
+Speech recognition needs a build with the `whisper` feature and a model
+(`--model ggml-base.en.bin` or `DUKCUT_WHISPER_MODEL`); if `transcribe`
+says it was built without it, ask for a transcript or subtitles and use
+`--import` (whisper.cpp or OpenAI Whisper JSON, `.srt`, `.vtt`). Words
+from subtitles have estimated times. Every time `words` prints is a
+timeline time, after the cuts, speeds and compositions already made.
+
+## Cut by what is said
+
+To remove "the part where she talks about pricing", find where it starts
+and ends, then look before cutting:
+
+```sh
+dukcut words project.json --find "pricing" --json    # every mention, with timeline times and clips
+dukcut words project.json --range 40:75              # read around it to find the sentence edges
+dukcut edit project.json '{"op":"cut","start":41.2,"end":68.9}' --preview cut.png
+```
+
+Cut from the start of the first word to the start of the word after the
+last one (its `next_start` in `--find --json`), so the pause that follows
+goes too and the next sentence starts cleanly. To find the best quote,
+read `dukcut words` (lines are phrases with their start time) and keep
+the clip with `trim` or `split`.
+
+## Remove filler words
+
+```sh
+dukcut words project.json --find um --find uh --find "you know" --json
+```
+
+Each match has `start`, `end` and `next_start`. Cut each from its `start`
+to `next_start` (or to `end` + 0.05 when the next word follows straight
+on), all in one `cut_ranges` with the times as `words` gave them:
+
+```sh
+dukcut edit project.json '{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5],[41.2,41.6]]}'
+dukcut words project.json --find um          # "not found"
+dukcut sheet project.json -o cuts.png --cuts
+```
+
+Check `probability`: a low one may be a misheard word, not a filler. Many
+short cuts make the picture jump; over a talking head, put a cutaway or a
+slow zoom over them, or keep the fillers that sit between sentences.
+
 ## Subtitles
 
 ```sh
+dukcut subtitles project.json --preview subs.png        # from the words on the timeline
 dukcut subtitles project.json subs.srt --preview subs.png
 ```
 
@@ -30,7 +89,20 @@ behind it. Move them with `--y`, resize with `--size`, shift their timing
 with `--offset`. Run `dukcut check` afterwards: a long line at a large size
 can reach the edge.
 
-dukcut does not transcribe speech. Without an `.srt` file, say so.
+Without a file, the subtitles come from the transcripts the assets name,
+where the clips play them, so they match the video after any cut: make
+them after editing, not before (an `.srt` of the source no longer matches
+a cut timeline). They break at pauses (`--pause 0.8`), after sentences and
+at `--max-chars 42`. If they were added before the last cuts, remove the
+`subs` track and run it again:
+
+```sh
+dukcut edit project.json '{"op":"remove_track","id":"subs"}'
+dukcut subtitles project.json
+```
+
+Without a transcript or an `.srt` file, and without speech recognition in
+this build, say so.
 
 ## Lower third
 
@@ -121,15 +193,39 @@ The gameplay below it is the same asset with `"crop"` on the game area and
 
 ## Captions, TikTok style
 
-One or two words at a time, white with a thick black contour, the key words
-in yellow:
+Make them after editing, from the words on the timeline, a few words per
+caption, each word timed:
 
-```json
-{"id": "w12", "start": 8.53, "duration": 0.26, "position": [0, -0.36],
- "text": {"content": "tengo seguro", "size": 0.04, "font": "fonts/Montserrat-Black.ttf", "outline": 0.1, "color": "#ffd400"}}
+```sh
+dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07 --y 0.55
+dukcut sheet project.json --range 10:14 --count 8 -o captions.png   # look at a few
 ```
 
-A title with one part in another color uses `highlight`:
+Styles: `karaoke` (the line shown, the word being said in yellow), `pop`
+(words pop in one by one as they are said), `pill` (a colored box behind
+the word being said), `plain` (times only). `--active-color '#rrggbb'`
+changes the word being said. Each clip comes out like this; restyle with
+`set` (all fields of `text` at once) or by hand:
+
+```json
+{"id": "subs_4", "start": 8.53, "duration": 0.9, "position": [0, 0.55],
+ "text": {"size": 0.07, "font": "fonts/Montserrat-Black.ttf", "outline": 0.12,
+          "words": [{"text": "tengo", "start": 0, "end": 0.26}, {"text": "seguro", "start": 0.26, "end": 0.7}],
+          "karaoke": {"entrance": "pop", "active_scale": 1.1}}}
+```
+
+- Pill: `"karaoke": {"active_color": "#ffffff", "active_background": "#7c3aed", "active_scale": 1.08}`.
+- Karaoke fill: `{"active_color": "#ffd400", "spoken_color": "#ffd400", "unspoken_color": "#ffffff"}`.
+- Build-up without animation: `{"unspoken_opacity": 0}`; dimmed words to come: `0.4`.
+- A key word always in color: give it `"color"` in `words`; it turns to
+  `active_color` while said. `"size": 1.3` makes it bigger, without moving the others.
+
+The words keep their places whatever they look like. Run `dukcut check`:
+it judges the edges with the words at their largest. If the transcript's
+times were estimated (from an `.srt`), the answer says so: watch a few
+captions before trusting the highlighting.
+
+A title with one part in another color still uses `highlight`:
 
 ```json
 "text": {"content": "JEFE, TENGO SEGURO", "highlight": "TENGO SEGURO", "size": 0.0625, "font": "fonts/Anton-Regular.ttf", "outline": 0.045, "line_height": 1}
@@ -212,6 +308,40 @@ The whole mix gets one gain to reach `-14` LUFS and peaks are held at
 `-1` dBFS, so there is no need to lower clips by hand when `check` reports
 `clipping`. Without a target, `{"limiter": {}}` alone only stops clipping.
 
+## Clean up a voice recording
+
+Cut rumble, quiet the room between sentences, even out the level, then
+bring the whole mix to a loudness target:
+
+```sh
+dukcut edit project.json '[{"op":"set","clip":"talk","fields":{"audio":{"highpass":80,"gate":{"threshold_db":-45,"range_db":-20},"compressor":{}}}},
+  {"op":"set_output","fields":{"loudness":-14}}]'
+dukcut check project.json --no-pictures
+```
+
+Set the gate's `threshold_db` between the noise floor and the quietest
+words: `dukcut analyze` on the source lists its silences, and the level in
+them is roughly the floor. Too high and it clips soft word endings; raise
+`hold` if it closes between words. `range_db` of `-20` sounds more natural
+than silence. The gate does nothing to noise under the words. For several
+clips of one speaker, put the same `audio` on their track instead
+(`set_track`), so one compressor works on all of them. A touch of presence:
+`"eq": [{"kind": "peak", "freq": 3000, "gain_db": 2}]`; hiss: `"lowpass": 12000`.
+
+## Microphone on one channel
+
+A lavalier recorded only on the left channel plays on one side. Play that
+channel on both:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"talk","fields":{"audio":{"channels":"left"}}}'
+```
+
+`right` does the same for the other side, `mono` averages two microphones,
+`swap` fixes swapped cables. To place a sound to one side, `"pan": -0.5`
+(left) to `0.5` (right); it can be animated to follow something across the
+picture.
+
 ## Vertical video from horizontal footage
 
 ```sh
@@ -237,7 +367,8 @@ clip on a track underneath, with the same `start`, `in` and `duration`:
 
 ## Color looks
 
-`grade` on a clip; set it on each clip that should share the look:
+`grade` on a clip, or on one adjustment clip over many (see the next
+recipe):
 
 | Look | `grade` |
 |---|---|
@@ -256,6 +387,19 @@ dukcut frame project.json --at 2 -o look.png
 ```
 
 `set` replaces the whole `grade`, so send every value you want to keep.
+
+A film look from a `.cube` file the user gives you, toned down, with an
+S-curve for contrast that keeps black and white:
+
+```json
+"grade": {"curves": {"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]]},
+          "lut": {"path": "looks/film.cube", "intensity": 0.6}}
+```
+
+Compare `intensity` values with `dukcut frame` before rendering; curves
+alone (no file) also lift shadows (`[[0, 0.06], [1, 1]]`) or cool the
+highlights (`"b": [[0, 0], [0.7, 0.74], [1, 1]]`).
+
 `"effects": {"vignette": 0.3}` darkens the corners to draw the eye in;
 keyframes make a flashback fade to gray or a title come into focus:
 
@@ -264,26 +408,77 @@ keyframes make a flashback fade to gray or a title come into focus:
 "effects": {"blur": [{"t": 0, "v": 0.03, "ease": "out"}, {"t": 0.5, "v": 0}]}
 ```
 
+## A look over the whole video
+
+One adjustment clip on a track above the footage grades everything
+beneath it, cuts and all; titles on tracks above it stay as they are:
+
+```json
+{"id": "look", "kind": "video", "clips": [
+  {"id": "film", "adjustment": {}, "start": 0, "duration": 60, "fade_in": 1,
+   "grade": {"contrast": 1.1, "saturation": 0.85, "temperature": 0.1,
+             "lut": {"path": "looks/film.cube", "intensity": 0.6}},
+   "effects": {"vignette": 0.25}}]}
+```
+
+Make it as long as the timeline (`describe` shows the length), put the
+track under the titles' tracks, and compare with `dukcut frame`. Change the
+look in one place with `set` on `film`. Several adjustment clips one after
+another give each scene its own look; a `dissolve` between two of them
+crosses from one look to the next.
+
+## Green screen
+
+Put the background on a lower track and the keyed footage above it:
+
+```json
+{"id": "bg", "kind": "video", "clips": [
+  {"id": "studio", "asset": "background", "start": 0, "duration": 12}]},
+{"id": "fg", "kind": "video", "clips": [
+  {"id": "host", "asset": "greenscreen", "start": 0, "duration": 12,
+   "chroma_key": {"color": "#00b140", "tolerance": 0.15, "softness": 0.1, "spill": 0.6}}]}
+```
+
+Check with `dukcut frame`: patches of screen left over mean `tolerance` is
+too low (or `color` is off: pick it from a frame of the footage), holes in
+the subject mean it is too high; raise `softness` for hair and motion blur,
+and `spill` if a green fringe remains. A `mask` trims away lights or
+stands at the edge of the screen. Scale and place the host like any clip;
+`"grade"` on it matches it to the background.
+
+## Light leaks and overlays
+
+Overlay footage shot on black (light leaks, flares, dust, film grain) goes
+on a track above with `screen`, which drops its black and only lightens:
+
+```json
+{"id": "fx", "kind": "video", "clips": [
+  {"id": "leak", "asset": "light_leak", "start": 3.5, "duration": 2, "blend": "screen",
+   "opacity": 0.8, "fade_in": 0.3, "fade_out": 0.5, "mute": true}]}
+```
+
+Textures on white (paper, scratches) use `multiply`, which drops the white
+and only darkens; `overlay` and `soft_light` add contrast from a gray
+texture. Lower `opacity` to tone it down. A blended clip over nothing but
+the background is reported by `check` as `nothing_beneath`.
+
 ## Blur part of the picture
 
-To hide a face, a plate or a screen, put a cropped, blurred copy of the clip
-on a track above it, over the same spot. For footage with the canvas's
-shape and the default `fit`, a region `[x, y, w, h]` (fractions of the
-picture) lands back in place with `scale` equal to the larger of `w` and
-`h` and `position` `[2x + w - 1, 2y + h - 1]`:
+To hide a face, a plate or a screen, put an adjustment clip with a blur
+and a `mask` over the spot on a track above it. The mask is placed on the
+canvas: a region `[x, y, w, h]` (fractions of the picture) is
+`"size": [w, h]` at `"position": [2x + w - 1, 2y + h - 1]`:
 
 ```json
 {"id": "hide", "kind": "video", "clips": [
-  {"id": "c1_blur", "asset": "talk", "start": 0, "in": 5, "duration": 4, "mute": true,
-   "crop": [0.6, 0.55, 0.25, 0.3], "scale": 0.3, "position": [0.45, 0.4],
+  {"id": "plate", "adjustment": {}, "start": 0, "duration": 4,
+   "mask": {"size": [0.25, 0.3], "position": [0.45, 0.4], "radius": 0.03, "feather": 0.01},
    "effects": {"blur": 0.03}}]}
 ```
 
-Keep `start`, `in` and `duration` equal to the clip below and check with
-`dukcut frame`. `crop` cannot be animated: if the subject moves, split the
-copy and give each part its own `crop` and `position`, or crop a region
-large enough for the whole move. A `radius` rounds the patch and softens
-its edge.
+If the subject moves, animate the mask's `position` (and `size`) with
+keyframes. Check with `dukcut frame`. `"kind": "ellipse"` suits a face;
+`"grade": {"brightness": -1}` instead of the blur blacks it out.
 
 ## Point at something, or spotlight it
 
@@ -299,14 +494,13 @@ a contrasting color keeps it readable over any footage:
 ```
 
 More than two points make a bent arrow; `"kind": "line"` with two points
-underlines a word. For a spotlight, dim the clip and put an unchanged copy
-above it that shows only through a soft ellipse (`size` and `position` are
-fractions of the picture, like `crop`):
+underlines a word. For a spotlight, dim everything outside a soft ellipse
+with an adjustment clip on a track above (its mask's `size` and `position`
+are fractions of the canvas):
 
 ```json
-{"id": "c1", "asset": "talk", "start": 0, "in": 5, "duration": 4, "grade": {"brightness": -0.3}}
-{"id": "c1_spot", "asset": "talk", "start": 0, "in": 5, "duration": 4, "mute": true,
- "mask": {"kind": "ellipse", "size": [0.3, 0.5], "position": [0.4, -0.2], "feather": 0.06}}
+{"id": "spot", "adjustment": {}, "start": 0, "duration": 4, "grade": {"brightness": -0.3},
+ "mask": {"kind": "ellipse", "size": [0.3, 0.5], "position": [0.4, -0.2], "feather": 0.06, "invert": true}}
 ```
 
 ## Title card

@@ -5,20 +5,27 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use dukcut_core::caption::{Timing, WordsAt};
 use dukcut_core::path;
 use dukcut_core::project::{
-    Align, Animated, Direction, FillRule, Mask, MaskKind, Shape, ShapeKind, Text, Transition,
+    Align, Animated, BlendMode, ChromaKey, Direction, Entrance, FillRule, Mask, MaskKind, Shape,
+    ShapeKind, Text, Transition,
 };
-use dukcut_core::{Clip, Fit, Playing, Source, Timeline};
+use dukcut_core::{Clip, Fit, FrameRate, Playing, Source, Timeline};
 use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
-use dukcut_render::look::{self, Grade, Look, Picture};
-use dukcut_render::{Yuv420, shape, text};
+use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
+use dukcut_render::{Yuv420, caption, shape, text};
 
+use crate::sound::{self, Processor};
 use crate::speed::{Pace, Sped};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
+
+/// What a text or shape sprite was drawn for: its color, and how far the
+/// words of a caption had got.
+type Drawn = ([u8; 3], Option<WordsAt>);
 
 /// A rounded-corner mask, with the picture width and height and the radius
 /// (as bits) it was made for.
@@ -42,7 +49,9 @@ pub struct Compositor<'a> {
     spare_cover: Spare,
     /// Rendered text and shapes, by track, clip and canvas size, each
     /// with the color it was drawn in.
-    sprites: HashMap<Slot, ([u8; 3], text::Sprite)>,
+    sprites: HashMap<Slot, (Drawn, text::Sprite)>,
+    /// Text clips with words, laid out, by track, clip and canvas size.
+    captions: HashMap<Slot, caption::Caption>,
     scratch: Scratch,
     /// Threads each decoder may use; 0 for every core.
     decoder_threads: usize,
@@ -65,6 +74,12 @@ struct Scratch {
     looked: Picture,
     /// A plane of nothing but 255: any layer, as the area it covers.
     white: Vec<u8>,
+    /// A clip's picture with its chroma key applied.
+    keyed: Picture,
+    /// A picture with a blend mode, drawn by itself first.
+    blending: Blending,
+    /// What the canvas holds, for an adjustment clip to change.
+    canvas: Picture,
 }
 
 /// What a frame is drawn on: the picture, and when the clips of a
@@ -97,6 +112,8 @@ struct Brush {
     /// Radians clockwise.
     angle: f32,
     opacity: f32,
+    /// How the layer combines with what is beneath it.
+    blend: cpu::Blend,
 }
 
 impl Brush {
@@ -106,37 +123,71 @@ impl Brush {
         layer: &Yuv420<'_>,
         rect: Rect,
         white: &mut Vec<u8>,
+        blending: &mut Blending,
     ) {
         let rect = Rect {
             x: rect.x + self.shift[0],
             y: rect.y + self.shift[1],
             ..rect
         };
-        self.draw(surface.picture, layer, rect, self.shadow.as_ref());
-        let Some(cover) = surface.cover.as_deref_mut() else {
+        if self.blend == cpu::Blend::Normal {
+            self.draw(surface.picture, layer, rect, self.shadow.as_ref());
+            if let Some(cover) = surface.cover.as_deref_mut() {
+                // The same shape in white, shadow included: what it covers.
+                let solid = solid(white, layer);
+                let shadow = self.shadow.map(white_shadow);
+                self.draw(cover, &solid, rect, shadow.as_ref());
+            }
             return;
-        };
-        // The same shape in white, shadow included: what it covers.
-        let (width, height) = (layer.width as usize, layer.height as usize);
-        if white.len() < width * height {
-            white.resize(width * height, 255);
         }
-        let solid = Yuv420 {
-            width: layer.width,
-            height: layer.height,
-            planes: [white, white, white],
-            strides: [
-                layer.width,
-                layer.width.div_ceil(2),
-                layer.width.div_ceil(2),
-            ],
-            alpha: layer.alpha,
-        };
-        let shadow = self.shadow.map(|shadow| cpu::Shadow {
-            color: [255; 3],
-            ..shadow
+        // The shadow goes on as usual, beneath the picture; only the
+        // picture itself blends.
+        if let Some(shadow) = &self.shadow {
+            self.shade(surface.picture, layer, rect, shadow);
+            if let Some(cover) = surface.cover.as_deref_mut() {
+                let solid = solid(white, layer);
+                self.shade(cover, &solid, rect, &white_shadow(*shadow));
+            }
+        }
+        // Drawn by itself over black, with what it covers, it is the
+        // layer as it lands on the canvas: placed, turned and faded.
+        let size = (surface.picture.width, surface.picture.height);
+        {
+            let solid = solid(white, layer);
+            let (mut picture, mut covered) = blending.canvases(size);
+            self.draw(&mut picture, layer, rect, None);
+            self.draw(&mut covered, &solid, rect, None);
+        }
+        own_colors(&mut blending.picture, &blending.cover);
+        let backdrop = surface.cover.as_deref().map(|cover| {
+            [
+                (&*cover.planes[0], cover.strides[0]),
+                (&*cover.planes[1], cover.strides[1]),
+            ]
         });
-        self.draw(cover, &solid, rect, shadow.as_ref());
+        cpu::blend(surface.picture, &blending.layer(), backdrop, self.blend);
+        if let Some(cover) = surface.cover.as_deref_mut() {
+            let solid = solid(white, layer);
+            self.draw(cover, &solid, rect, None);
+        }
+    }
+
+    /// Paints only the shadow `layer` casts.
+    fn shade(
+        &self,
+        canvas: &mut Yuv420Mut<'_>,
+        layer: &Yuv420<'_>,
+        rect: Rect,
+        shadow: &cpu::Shadow,
+    ) {
+        cpu::draw_shadow(
+            canvas,
+            layer.alpha,
+            (layer.width, layer.height),
+            rect,
+            self.angle,
+            shadow,
+        );
     }
 
     fn draw(
@@ -163,6 +214,104 @@ impl Brush {
     }
 }
 
+/// `layer`'s outline in white, its own transparency included: the area it
+/// covers. `white` is scratch.
+fn solid<'r>(white: &'r mut Vec<u8>, layer: &Yuv420<'r>) -> Yuv420<'r> {
+    let (width, height) = (layer.width as usize, layer.height as usize);
+    if white.len() < width * height {
+        white.resize(width * height, 255);
+    }
+    let white: &'r [u8] = white;
+    Yuv420 {
+        width: layer.width,
+        height: layer.height,
+        planes: [white, white, white],
+        strides: [
+            layer.width,
+            layer.width.div_ceil(2),
+            layer.width.div_ceil(2),
+        ],
+        alpha: layer.alpha,
+    }
+}
+
+/// The same shadow in white: the area it covers.
+fn white_shadow(shadow: cpu::Shadow) -> cpu::Shadow {
+    cpu::Shadow {
+        color: [255; 3],
+        ..shadow
+    }
+}
+
+/// A canvas the size of the frame for a picture with a blend mode, and
+/// one for what it covers.
+#[derive(Default)]
+struct Blending {
+    width: u32,
+    height: u32,
+    picture: [Vec<u8>; 3],
+    cover: [Vec<u8>; 3],
+}
+
+impl Blending {
+    /// Both canvases, cleared: black, and nothing covered.
+    fn canvases(&mut self, (width, height): (u32, u32)) -> (Yuv420Mut<'_>, Yuv420Mut<'_>) {
+        (self.width, self.height) = (width, height);
+        let chroma = width.div_ceil(2) as usize * height.div_ceil(2) as usize;
+        let sizes = [width as usize * height as usize, chroma, chroma];
+        for p in 0..3 {
+            self.picture[p].clear();
+            self.picture[p].resize(sizes[p], UNDER[p]);
+            self.cover[p].clear();
+            self.cover[p].resize(sizes[p], 0);
+        }
+        let strides = [width, width.div_ceil(2), width.div_ceil(2)];
+        let [y, u, v] = &mut self.picture;
+        let picture = Yuv420Mut {
+            width,
+            height,
+            planes: [y, u, v],
+            strides,
+        };
+        let [y, u, v] = &mut self.cover;
+        let cover = Yuv420Mut {
+            width,
+            height,
+            planes: [y, u, v],
+            strides,
+        };
+        (picture, cover)
+    }
+
+    /// The picture with its own colors, transparent where it was not drawn.
+    fn layer(&self) -> Yuv420<'_> {
+        let [y, u, v] = &self.picture;
+        Yuv420 {
+            width: self.width,
+            height: self.height,
+            planes: [y, u, v],
+            strides: [self.width, self.width.div_ceil(2), self.width.div_ceil(2)],
+            alpha: Some((&self.cover[0], self.width)),
+        }
+    }
+}
+
+/// Gives what was drawn over [`UNDER`] its own colors wherever it only
+/// partly covers a pixel, as `cover` says (unpadded planes, as made for a
+/// composition): the colors of a layer with transparency.
+fn own_colors(picture: &mut [Vec<u8>; 3], cover: &[Vec<u8>; 3]) {
+    for p in 0..3 {
+        let under = UNDER[p] as i32;
+        for (value, &cover) in picture[p].iter_mut().zip(&cover[p.min(1)]) {
+            if cover != 0 && cover != 255 {
+                let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
+                let own = under + (over + over.signum() * cover / 2) / cover;
+                *value = own.clamp(0, 255) as u8;
+            }
+        }
+    }
+}
+
 impl<'a> Compositor<'a> {
     pub fn new(timeline: &'a Timeline) -> Self {
         Compositor {
@@ -173,6 +322,7 @@ impl<'a> Compositor<'a> {
             spare: Spare::default(),
             spare_cover: Spare::default(),
             sprites: HashMap::new(),
+            captions: HashMap::new(),
             scratch: Scratch::default(),
             decoder_threads: 0,
         }
@@ -405,7 +555,7 @@ impl<'a> Compositor<'a> {
         let fps = self.timeline.fps;
         let size = (surface.picture.width, surface.picture.height);
         let opacity = clip.opacity_at(frame, fps) as f32;
-        if !clip.shows_picture() || opacity <= 0.0 {
+        if !clip.changes_picture() || opacity <= 0.0 {
             return Ok(());
         }
         let local = clip.local_seconds(frame, fps);
@@ -432,6 +582,7 @@ impl<'a> Compositor<'a> {
             shadow,
             angle,
             opacity,
+            blend: blend_of(clip.blend),
         };
         let placing = Placing {
             slot: (track_index, clip_index, size.0, size.1),
@@ -497,7 +648,16 @@ impl<'a> Compositor<'a> {
                     && clip.crop.is_none()
                     && clip.radius.at(local).unwrap_or(0.0) <= 0.0
                     && clip.mask.is_none()
-                    && look_at(clip, local, 1.0).is_neutral();
+                    && look_at(clip, local, 1.0).is_neutral()
+                    && clip.chroma_key.is_none()
+                    && clip.blend == BlendMode::Normal
+                    // Inside, they would see what is under the composition.
+                    && !nested
+                        .timeline
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.clips)
+                        .any(Clip::uses_backdrop);
                 let drawn = match as_it_is {
                     true => group.compositor.draw_on(inside, surface, cleared, shift),
                     // Otherwise they are drawn apart, on a canvas that
@@ -515,24 +675,37 @@ impl<'a> Compositor<'a> {
                 let color = match &clip.source {
                     Source::Text { text, .. } => text.color.at(local),
                     Source::Shape(shape) => shape.color.at(local),
-                    Source::Media(_) | Source::Composition(_) => unreachable!(),
+                    _ => unreachable!(),
                 }
                 .map_or([255; 3], |color| color.0);
-                // Drawn again only while the color moves.
+                // How far a caption's words have got.
+                let words = clip.words_at(frame, fps);
+                // Drawn again only while the color moves or the words change.
                 let fresh = match self.sprites.entry(key) {
-                    Entry::Occupied(slot) => slot.get().0 != color,
+                    Entry::Occupied(slot) => slot.get().0 != (color, words.clone()),
                     Entry::Vacant(_) => true,
                 };
                 if fresh {
                     let sprite = match &clip.source {
+                        // Laid out once; then only put together again.
+                        Source::Text { text, font } if !text.words.is_empty() => {
+                            let caption = match self.captions.entry(key) {
+                                Entry::Occupied(slot) => slot.into_mut(),
+                                Entry::Vacant(slot) => slot.insert(
+                                    caption_for(text, font.as_deref(), size)
+                                        .with_context(|| format!("clip {}", clip.id))?,
+                                ),
+                            };
+                            caption.draw(color, &word_looks(text, words.as_ref(), fps))
+                        }
                         Source::Text { text, font } => {
                             text_sprite(text, color, font.as_deref(), size)
                                 .with_context(|| format!("clip {}", clip.id))?
                         }
                         Source::Shape(shape) => shape_sprite(shape, color, size),
-                        Source::Media(_) | Source::Composition(_) => unreachable!(),
+                        _ => unreachable!(),
                     };
-                    self.sprites.insert(key, (color, sprite));
+                    self.sprites.insert(key, ((color, words), sprite));
                 }
                 let sprite = &self.sprites[&key].1;
                 if !*cleared {
@@ -569,11 +742,160 @@ impl<'a> Compositor<'a> {
                     rect = widened(rect, (sprite.width, sprite.height), grown);
                     layer = self.scratch.looked.layer();
                 }
-                brush.paint(surface, &layer, rect, &mut self.scratch.white);
+                brush.paint(
+                    surface,
+                    &layer,
+                    rect,
+                    &mut self.scratch.white,
+                    &mut self.scratch.blending,
+                );
+            }
+            Source::Adjustment => {
+                if !*cleared {
+                    cpu::clear(surface.picture, self.background);
+                    *cleared = true;
+                }
+                // Its picture is the canvas, at scale 1.
+                let look = look_at(clip, local, size.1 as f32);
+                if look.is_neutral() {
+                    return Ok(());
+                }
+                let key = (track_index, clip_index, size.0, size.1);
+                if let Some(mask) = &clip.mask {
+                    let made_for = mask_at(mask, local, size.0, size.1);
+                    let entry = self.scratch.masks.entry(key).or_default();
+                    if entry.0 != made_for {
+                        *entry = (made_for, mask_plane(mask, &made_for));
+                    }
+                }
+                let Scratch {
+                    masks,
+                    canvas,
+                    looked,
+                    ..
+                } = &mut self.scratch;
+                let mask = clip.mask.as_ref().map(|_| masks[&key].1.as_slice());
+                adjust(surface, &look, mask, opacity, canvas, looked);
             }
         }
         Ok(())
     }
+}
+
+/// The compositor's blend mode for a clip's.
+fn blend_of(mode: BlendMode) -> cpu::Blend {
+    match mode {
+        BlendMode::Normal => cpu::Blend::Normal,
+        BlendMode::Multiply => cpu::Blend::Multiply,
+        BlendMode::Screen => cpu::Blend::Screen,
+        BlendMode::Overlay => cpu::Blend::Overlay,
+        BlendMode::SoftLight => cpu::Blend::SoftLight,
+        BlendMode::Darken => cpu::Blend::Darken,
+        BlendMode::Lighten => cpu::Blend::Lighten,
+        BlendMode::Add => cpu::Blend::Add,
+        BlendMode::Difference => cpu::Blend::Difference,
+    }
+}
+
+/// A clip's chroma key `local` seconds into it.
+fn key_at(key: &ChromaKey, local: f64) -> look::ChromaKey {
+    let at = |value: &Animated<f64>, default: f64| value.at(local).unwrap_or(default) as f32;
+    look::ChromaKey {
+        color: key.color.0,
+        tolerance: at(&key.tolerance, 0.15),
+        softness: at(&key.softness, 0.1),
+        spill: at(&key.spill, 0.5),
+    }
+}
+
+/// What an adjustment clip does: `look` applied to everything `surface`
+/// holds, mixed back in through `mask` (one value per pixel of the
+/// canvas) and by `opacity`. Inside a composition drawn apart, it changes
+/// the colors of what its clips drew, not how much of the canvas they
+/// cover. `canvas` and `looked` are scratch.
+fn adjust(
+    surface: &mut Surface<'_, '_>,
+    look: &Look<'_>,
+    mask: Option<&[u8]>,
+    opacity: f32,
+    canvas: &mut Picture,
+    looked: &mut Picture,
+) {
+    let picture = &*surface.picture;
+    let (width, height) = (picture.width, picture.height);
+    canvas.copy_from(&Yuv420 {
+        width,
+        height,
+        planes: [
+            &*picture.planes[0],
+            &*picture.planes[1],
+            &*picture.planes[2],
+        ],
+        strides: picture.strides,
+        alpha: None,
+    });
+    let (w, h) = (width as usize, height as usize);
+    let (cw, ch) = canvas.chroma_size();
+    let sizes = [(w, h), (cw, ch), (cw, ch)];
+    // The cover of each plane's samples, row by row.
+    let covered = |cover: &Yuv420Mut<'_>, p: usize, row: usize| -> Vec<u8> {
+        let plane = p.min(1);
+        cover.planes[plane][row * cover.strides[plane] as usize..][..sizes[p].0].to_vec()
+    };
+    if let Some(cover) = surface.cover.as_deref() {
+        // Its own colors, and how much of each pixel the clips cover, so
+        // that a blur does not spread the black beneath them.
+        for (p, plane) in canvas.planes.iter_mut().enumerate() {
+            let under = UNDER[p] as i32;
+            for (row, line) in plane.chunks_mut(sizes[p].0).take(sizes[p].1).enumerate() {
+                for (value, cover) in line.iter_mut().zip(covered(cover, p, row)) {
+                    if cover != 0 && cover != 255 {
+                        let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
+                        let own = under + (over + over.signum() * cover / 2) / cover;
+                        *value = own.clamp(0, 255) as u8;
+                    }
+                }
+            }
+        }
+        canvas.alpha = Some((0..h).flat_map(|row| covered(cover, 0, row)).collect());
+    }
+    let grown = look::apply(&canvas.layer(), look, looked) as usize;
+    let (lw, lcw) = (looked.width as usize, looked.width.div_ceil(2) as usize);
+    if let Some(cover) = surface.cover.as_deref() {
+        // Back over black, as much as the clips covered each pixel.
+        for (p, plane) in looked.planes.iter_mut().enumerate() {
+            let (stride, inset) = match p {
+                0 => (lw, grown),
+                _ => (lcw, grown / 2),
+            };
+            let under = UNDER[p] as i32;
+            for row in 0..sizes[p].1 {
+                let line = &mut plane[(row + inset) * stride + inset..][..sizes[p].0];
+                for (value, cover) in line.iter_mut().zip(covered(cover, p, row)) {
+                    let over = (*value as i32 - under) * cover as i32;
+                    *value = (under + (over + over.signum() * 127) / 255).clamp(0, 255) as u8;
+                }
+            }
+        }
+    }
+    let at = |p: usize| match p {
+        0 => &looked.planes[0][grown * lw + grown..],
+        _ => &looked.planes[p][grown / 2 * lcw + grown / 2..],
+    };
+    let layer = Yuv420 {
+        width,
+        height,
+        planes: [at(0), at(1), at(2)],
+        strides: [lw as u32, lcw as u32, lcw as u32],
+        alpha: mask.map(|mask| (mask, width)),
+    };
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: width as f32,
+        height: height as f32,
+    };
+    cpu::draw(surface.picture, &layer, whole, opacity);
 }
 
 impl Group<'_> {
@@ -618,16 +940,7 @@ impl Group<'_> {
         }
         // What was drawn is blended with the black under it wherever it
         // only partly covers a pixel; as a layer, it needs its own colors.
-        for p in 0..3 {
-            let under = UNDER[p] as i32;
-            for (value, &cover) in self.picture[p].iter_mut().zip(&self.cover[p.min(1)]) {
-                if cover != 0 && cover != 255 {
-                    let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
-                    let own = under + (over + over.signum() * cover / 2) / cover;
-                    *value = own.clamp(0, 255) as u8;
-                }
-            }
-        }
+        own_colors(&mut self.picture, &self.cover);
         let [y, u, v] = &self.picture;
         Ok(Yuv420 {
             width: size.0,
@@ -688,6 +1001,13 @@ impl Placing<'_> {
                 .alpha
                 .map(|(plane, stride)| (at(plane, stride, 0), stride)),
         };
+        // The key decides the outline, so it comes before everything
+        // that follows the outline.
+        if let Some(key) = &clip.chroma_key {
+            scratch.keyed.copy_from(&layer);
+            look::chroma_key(&mut scratch.keyed, &key_at(key, local));
+            layer = scratch.keyed.layer();
+        }
         let mut rect = placement(clip.fit, self.scale, self.position, (width, height), size);
         // Picture pixels per canvas pixel at scale 1, for lengths
         // that are set at scale 1 and grow with the picture.
@@ -737,22 +1057,48 @@ impl Placing<'_> {
             && brush.opacity >= 1.0
             && layer.alpha.is_none()
             && brush.angle == 0.0
-            && brush.shadow.is_none();
+            && brush.shadow.is_none()
+            && brush.blend == cpu::Blend::Normal;
         if !*cleared && !covers {
             cpu::clear(surface.picture, self.background);
         }
         *cleared = true;
-        brush.paint(surface, &layer, rect, &mut scratch.white);
+        brush.paint(
+            surface,
+            &layer,
+            rect,
+            &mut scratch.white,
+            &mut scratch.blending,
+        );
     }
 }
 
 /// A clip's color correction and effects `local` seconds into it, for a
 /// picture with `unit` pixels per canvas height at scale 1.
-fn look_at(clip: &Clip, local: f64, unit: f32) -> Look {
+fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
     let grade = &clip.grade;
     let effects = &clip.effects;
     let at = |value: &Animated<f64>, neutral: f64| value.at(local).unwrap_or(neutral) as f32;
+    let curves = &grade.curves;
     Look {
+        tone: Tone {
+            curves: Curves {
+                master: &curves.master,
+                r: &curves.r,
+                g: &curves.g,
+                b: &curves.b,
+            },
+            lut: clip.lut.as_deref().map(|cube| Lut {
+                three_d: cube.three_d,
+                size: cube.size,
+                domain: cube.domain,
+                table: &cube.table,
+            }),
+            intensity: grade
+                .lut
+                .as_ref()
+                .map_or(0.0, |lut| at(&lut.intensity, 1.0).clamp(0.0, 1.0)),
+        },
         grade: Grade {
             brightness: at(&grade.brightness, 0.0),
             contrast: at(&grade.contrast, 1.0),
@@ -1089,14 +1435,131 @@ fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Spri
     }
 }
 
-/// Renders a text clip with its letters in `color` for a canvas of the given size.
-pub(crate) fn text_sprite(
+/// The picture a text clip shows with its letters in `color` for a canvas
+/// of the given size, its words (if it has any) as they look before the
+/// first is said.
+pub(crate) fn text_picture(
     text: &Text,
     color: [u8; 3],
     font: Option<&Path>,
     canvas: (u32, u32),
+    fps: FrameRate,
 ) -> Result<text::Sprite> {
-    text::rasterize(&text::Style {
+    match text.words.is_empty() {
+        true => text_sprite(text, color, font, canvas),
+        false => {
+            let words = Timing::of(text, fps).map(|timing| timing.at(-1));
+            Ok(
+                caption_for(text, font, canvas)?
+                    .draw(color, &word_looks(text, words.as_ref(), fps)),
+            )
+        }
+    }
+}
+
+/// Lays out a text clip that has `words` for a canvas of the given size:
+/// every word's place is fixed from then on, whatever it looks like.
+pub(crate) fn caption_for(
+    text: &Text,
+    font: Option<&Path>,
+    canvas: (u32, u32),
+) -> Result<caption::Caption> {
+    let ranges = text
+        .word_ranges()
+        .map_err(|index| anyhow::anyhow!("word {index} is not part of the text"))?;
+    let spans: Vec<caption::Span> = text
+        .words
+        .iter()
+        .zip(ranges)
+        .map(|(word, range)| caption::Span {
+            range,
+            color: word.color.map(|color| color.0),
+            size: word.size as f32,
+            background: word.background.map(|color| color.0),
+        })
+        .collect();
+    let karaoke = text.karaoke.as_ref().filter(|_| text.is_timed());
+    let owners = match karaoke {
+        Some(_) => text.word_owners(),
+        None => Vec::new(),
+    };
+    // A popping word grows at most 5% past its size.
+    let room = karaoke.map_or(caption::Room::default(), |karaoke| caption::Room {
+        scale: karaoke.active_scale.max(1.0) as f32
+            * match karaoke.entrance {
+                Entrance::Pop => 1.06,
+                Entrance::None | Entrance::Fade => 1.0,
+            },
+        pills: karaoke.active_background.is_some(),
+    });
+    caption::lay_out(
+        &text_style(text, [255; 3], font, canvas),
+        &spans,
+        &owners,
+        room,
+    )
+}
+
+/// How each word of a caption looks when its words have got to `words`.
+pub(crate) fn word_looks(
+    text: &Text,
+    words: Option<&WordsAt>,
+    fps: FrameRate,
+) -> Vec<caption::Look> {
+    let (Some(karaoke), Some(words)) = (&text.karaoke, words) else {
+        return Vec::new();
+    };
+    let entrance = Timing::of(text, fps).map_or(0, |timing| timing.entrance);
+    (0..text.words.len())
+        .map(|index| {
+            let mut look = caption::Look::default();
+            if words.active == Some(index) {
+                look.color = Some(karaoke.active_color.0);
+                look.over_spans = true;
+                look.scale = karaoke.active_scale as f32;
+                look.pill = karaoke.active_background.map(|color| color.0);
+                look.front = true;
+            } else if index < words.started {
+                look.color = karaoke.spoken_color.map(|color| color.0);
+            } else {
+                look.color = karaoke.unspoken_color.map(|color| color.0);
+                look.opacity = match karaoke.entrance {
+                    Entrance::None => karaoke.unspoken_opacity as f32,
+                    Entrance::Pop | Entrance::Fade => 0.0,
+                };
+            }
+            if let Some(&(_, step)) = words.entering.iter().find(|(word, _)| *word == index) {
+                // Sampled mid-frame, like fades.
+                let progress = ((step as f32 + 0.5) / entrance.max(1) as f32).min(1.0);
+                match karaoke.entrance {
+                    Entrance::Pop => {
+                        look.scale *= 0.5 + 0.5 * back_out(progress);
+                        look.opacity *= (2.0 * progress).min(1.0);
+                    }
+                    Entrance::Fade => look.opacity *= progress,
+                    Entrance::None => {}
+                }
+                look.front = true;
+            }
+            look
+        })
+        .collect()
+}
+
+/// An ease that overshoots its end by about 10% before settling.
+fn back_out(progress: f32) -> f32 {
+    let (c1, c3) = (1.70158, 2.70158);
+    let t = progress - 1.0;
+    1.0 + c3 * t * t * t + c1 * t * t
+}
+
+fn text_style<'a>(
+    text: &'a Text,
+    color: [u8; 3],
+    font: Option<&'a Path>,
+    canvas: (u32, u32),
+) -> text::Style<'a> {
+    text::Style {
         content: &text.content,
         size: (text.size * canvas.1 as f64) as f32,
         color,
@@ -1119,7 +1582,17 @@ pub(crate) fn text_sprite(
             (text.outline * text.size * canvas.1 as f64) as f32,
         )),
         font,
-    })
+    }
+}
+
+/// Renders a text clip with its letters in `color` for a canvas of the given size.
+pub(crate) fn text_sprite(
+    text: &Text,
+    color: [u8; 3],
+    font: Option<&Path>,
+    canvas: (u32, u32),
+) -> Result<text::Sprite> {
+    text::rasterize(&text_style(text, color, font, canvas))
 }
 
 /// Where a text or shape sprite lands: centered on `position`, at its own size times `scale`.
@@ -1227,8 +1700,11 @@ enum Sound<'a> {
 /// track on its own. [`crate::mix::Master`] combines them into the mix.
 pub struct Mixer<'a> {
     timeline: &'a Timeline,
-    /// The clips being read on each track, by index: two during a transition.
-    sounds: Vec<Vec<(usize, Sound<'a>)>>,
+    /// The clips being read on each track, by index: two during a
+    /// transition. Each with its own filters, gate and compressor.
+    sounds: Vec<Vec<(usize, Sound<'a>, Option<Processor>)>>,
+    /// Each track's own filters, gate and compressor, on its summed sound.
+    processors: Vec<Option<Processor>>,
     /// Each track's sound during the last frame mixed.
     buses: Vec<Vec<f32>>,
     scratch: Vec<f32>,
@@ -1239,9 +1715,27 @@ impl<'a> Mixer<'a> {
         Mixer {
             timeline,
             sounds: timeline.tracks.iter().map(|_| Vec::new()).collect(),
+            processors: timeline
+                .tracks
+                .iter()
+                .map(|track| Processor::new(track.audio.chain(), timeline.sample_rate))
+                .collect(),
             buses: timeline.tracks.iter().map(|_| Vec::new()).collect(),
             scratch: Vec::new(),
         }
+    }
+
+    /// Whether the timeline's sound has filters, gates or compressors,
+    /// whose state carries from one frame to the next: then what a stretch
+    /// sounds like depends on what came before it, as with ducking.
+    pub fn remembers(timeline: &Timeline) -> bool {
+        timeline.tracks.iter().any(|track| {
+            !track.audio.chain().is_empty()
+                || track.clips.iter().filter(|clip| clip.plays_audio()).any(|clip| {
+                    !clip.audio.chain().is_empty()
+                        || matches!(&clip.source, Source::Composition(nested) if Mixer::remembers(&nested.timeline))
+                })
+        })
     }
 
     /// Whether any clip of the timeline contributes sound.
@@ -1275,12 +1769,13 @@ impl<'a> Mixer<'a> {
         let time = fps.frame_time(frame);
         self.scratch.clear();
         self.scratch.resize(samples * 2, 0.0);
-        for ((track, voices), bus) in self
+        for (((track, voices), bus), processor) in self
             .timeline
             .tracks
             .iter()
             .zip(&mut self.sounds)
             .zip(&mut self.buses)
+            .zip(&mut self.processors)
         {
             bus.clear();
             bus.resize(samples * 2, 0.0);
@@ -1307,17 +1802,17 @@ impl<'a> Mixer<'a> {
                 .into_iter()
                 .filter(|((_, clip), _)| clip.plays_audio())
                 .collect();
-            voices.retain(|(open, _)| heard.iter().any(|((index, _), _)| index == open));
+            voices.retain(|(open, ..)| heard.iter().any(|((index, _), _)| index == open));
             for ((index, clip), weight) in heard {
-                let voice = match voices.iter().position(|(open, _)| *open == index) {
+                let voice = match voices.iter().position(|(open, ..)| *open == index) {
                     Some(at) => at,
                     None => {
                         let sound = match (&clip.source, clip.is_sped()) {
                             (Source::Composition(nested), _) => {
                                 Sound::Nested(Box::new(Mixer::new(&nested.timeline)))
                             }
-                            (Source::Text { .. } | Source::Shape(_), _) => {
-                                unreachable!("text and shapes play no audio")
+                            (Source::Text { .. } | Source::Shape(_) | Source::Adjustment, _) => {
+                                unreachable!("text, shapes and adjustments play no audio")
                             }
                             (Source::Media(media), false) => Sound::Plain(AudioReader::open(
                                 &media.path,
@@ -1341,12 +1836,15 @@ impl<'a> Mixer<'a> {
                                 Sound::Sped(Box::new(sped))
                             }
                         };
-                        voices.push((index, sound));
+                        // Each clip's chain starts from silence where it is first heard.
+                        let processor = Processor::new(clip.audio.chain(), rate);
+                        voices.push((index, sound, processor));
                         voices.len() - 1
                     }
                 };
                 self.scratch.fill(0.0);
-                let read = match &mut voices[voice].1 {
+                let (_, sound, own) = &mut voices[voice];
+                let read = match sound {
                     Sound::Plain(reader) => reader.read(&mut self.scratch),
                     Sound::Sped(sped) => sped.read(&mut self.scratch).map(|()| samples),
                     Sound::Nested(mixer) => {
@@ -1362,6 +1860,11 @@ impl<'a> Mixer<'a> {
                     }
                 }
                 .with_context(|| format!("clip {}", clip.id))?;
+                let heard = &mut self.scratch[..read * 2];
+                sound::select(clip.audio.channels, heard);
+                if let Some(own) = own {
+                    own.process(heard);
+                }
                 // Gain is ramped across the frame so fades and animated volume
                 // change smoothly rather than in steps.
                 let position = (frame - clip.start_frame) as f64;
@@ -1370,17 +1873,34 @@ impl<'a> Mixer<'a> {
                     clip.gain_at(position + 1.0, fps) as f32 * weight[1],
                 );
                 let step = (to - from) / samples.max(1) as f32;
-                for (n, (out, heard)) in bus
+                let pairs = bus
                     .as_chunks_mut::<2>()
                     .0
                     .iter_mut()
-                    .zip(self.scratch[..read * 2].as_chunks::<2>().0)
-                    .enumerate()
-                {
-                    let gain = from + step * n as f32;
-                    out[0] += heard[0] * gain;
-                    out[1] += heard[1] * gain;
+                    .zip(heard.as_chunks::<2>().0)
+                    .enumerate();
+                if clip.audio.pan == Animated::Fixed(0.0) {
+                    for (n, (out, heard)) in pairs {
+                        let gain = from + step * n as f32;
+                        out[0] += heard[0] * gain;
+                        out[1] += heard[1] * gain;
+                    }
+                    continue;
                 }
+                // Pan last, ramped across the frame like the gain.
+                let (start, end) = (
+                    sound::pan_gains(clip.pan_at(position, fps)),
+                    sound::pan_gains(clip.pan_at(position + 1.0, fps)),
+                );
+                let steps = [0, 1].map(|c| (end[c] - start[c]) / samples.max(1) as f32);
+                for (n, (out, heard)) in pairs {
+                    let gain = from + step * n as f32;
+                    out[0] += heard[0] * gain * (start[0] + steps[0] * n as f32);
+                    out[1] += heard[1] * gain * (start[1] + steps[1] * n as f32);
+                }
+            }
+            if let Some(processor) = processor {
+                processor.process(bus);
             }
         }
         Ok(())

@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
+use dukcut_core::caption::{self, Timing};
+use dukcut_core::project::BlendMode;
 use dukcut_core::{Clip, Playing, Source, Timeline, Track};
 
 use crate::plan::CopySegment;
@@ -75,7 +77,7 @@ pub(crate) fn split<'a>(
         let key = hash(&format!(
             "{common} {} {}",
             end - at,
-            on_screen(timeline, at)?
+            on_screen(timeline, at, end)?
         ));
         pieces.push(Piece::Encode {
             frames: at..end,
@@ -86,15 +88,18 @@ pub(crate) fn split<'a>(
     Ok(pieces)
 }
 
-/// Everything that determines the pictures of a piece starting at `frame`.
-fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
+/// Everything that determines the pictures of a piece from `frame` to
+/// `end`, during which the same clips are on screen.
+fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
     let mut out = String::new();
     for (blend, clip) in timeline
         .tracks
         .iter()
         .flat_map(|track| playing(track, frame))
     {
-        if !clip.shows_picture() {
+        // An adjustment clip changes what is beneath it, which is in the
+        // key already.
+        if !clip.changes_picture() {
             continue;
         }
         out.push_str(&blend);
@@ -114,15 +119,35 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
                 )
             }
             Source::Text { text, font } => {
-                format!("{text:?} {:?}", font.as_deref().map(identity).transpose()?)
+                let font = font.as_deref().map(identity).transpose()?;
+                match Timing::of(text, timeline.fps) {
+                    // How far its words get on each frame of the piece, not
+                    // when they are said: a piece after the last word looks
+                    // the same wherever the words fall.
+                    Some(timing) => format!(
+                        "{:?} {font:?} words {}",
+                        text.without_times(),
+                        caption::runs(&timing, frame - clip.start_frame, end - clip.start_frame)
+                    ),
+                    // Times with no karaoke change nothing.
+                    None if !text.words.is_empty() => {
+                        format!("{:?} {font:?}", text.without_times())
+                    }
+                    None => format!("{text:?} {font:?}"),
+                }
             }
             Source::Shape(shape) => format!("{shape:?}"),
             // What it shows at this frame, wherever the composition is
             // defined and whatever it is called.
             Source::Composition(nested) => format!(
                 "composition {{{}}}",
-                on_screen(&nested.timeline, frame - clip.start_frame + nested.first)?
+                on_screen(
+                    &nested.timeline,
+                    frame - clip.start_frame + nested.first,
+                    end - clip.start_frame + nested.first
+                )?
             ),
+            Source::Adjustment => "adjustment".into(),
         };
         // Only a clip that fades, moves or changes pace looks different
         // depending on how far into it the piece starts.
@@ -150,12 +175,23 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
         let mut filters = String::new();
         if !clip.grade.is_neutral() {
             filters.push_str(&format!(" {:?}", clip.grade));
+            // What the LUT file holds, not only where it is.
+            if let Some(cube) = &clip.lut {
+                filters.push_str(&format!(" lut {}", cube.digest));
+            }
         }
         if !clip.effects.is_neutral() {
             filters.push_str(&format!(" {:?}", clip.effects));
         }
         if let Some(mask) = &clip.mask {
             filters.push_str(&format!(" {mask:?}"));
+        }
+        if let Some(key) = &clip.chroma_key {
+            filters.push_str(&format!(" {key:?}"));
+        }
+        // What is beneath a blended clip is in the key before it.
+        if clip.blend != BlendMode::Normal {
+            filters.push_str(&format!(" blend {}", clip.blend.name()));
         }
         out.push_str(&format!("[{what} {look:?}{filters} {progress}]"));
     }
@@ -344,6 +380,10 @@ mod tests {
 
     /// The cache keys of a 4 s timeline playing 10 s of video with `fields`.
     fn media_keys(fields: &str) -> Vec<String> {
+        media_keys_of(r#"{"path": "a.mp4"}"#, fields)
+    }
+
+    fn media_keys_of(asset: &str, fields: &str) -> Vec<String> {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
         // Written once: its modification time is part of every key.
@@ -352,7 +392,7 @@ mod tests {
         }
         let json = format!(
             r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
-                "assets": {{"a": {{"path": "a.mp4"}}}},
+                "assets": {{"a": {asset}}},
                 "tracks": [{{"id": "v", "kind": "video", "clips": [
                     {{"id": "c", "asset": "a", "start": 0, "in": 1, "duration": 4{fields}}}]}}]}}"#
         );
@@ -381,6 +421,59 @@ mod tests {
                 Piece::Copy(_) => unreachable!(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_transcript_changes_no_key() {
+        let dir = std::env::temp_dir().join("dukcut-piece-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("a.json"),
+            r#"{"version": 1, "segments": [{"start": 1, "end": 2, "text": "Hi", "words": [{"text": "Hi", "start": 1, "end": 2}]}]}"#,
+        )
+        .unwrap();
+        let plain = media_keys("");
+        let linked = media_keys_of(r#"{"path": "a.mp4", "transcript": "a.json"}"#, "");
+        assert!(!plain.is_empty());
+        assert_eq!(plain, linked);
+    }
+
+    #[test]
+    fn keys_and_adjustments_are_part_of_the_key() {
+        let plain = media_keys("");
+        let keyed = media_keys(r#", "chroma_key": {}"#);
+        assert!(keyed.iter().all(|key| !plain.contains(key)));
+        for other in [
+            r#", "chroma_key": {"tolerance": 0.2}"#,
+            r##", "chroma_key": {"color": "#0047bb"}"##,
+            r#", "chroma_key": {"spill": 0}"#,
+        ] {
+            assert_ne!(media_keys(other)[0], keyed[0], "{other}");
+        }
+        let animated =
+            media_keys(r#", "chroma_key": {"softness": [{"t": 0, "v": 0}, {"t": 4, "v": 0.5}]}"#);
+        assert_ne!(animated[0], animated[1]);
+
+        // An adjustment over a shape: what it does and what is beneath it.
+        let adjusted = |grade: &str, color: &str| {
+            let json = format!(
+                r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "card", "shape": {{"size": [1, 1], "color": "{color}"}}, "start": 0, "duration": 2}}]}},
+                      {{"id": "look", "kind": "video", "clips": [
+                        {{"id": "grade", "adjustment": {{}}, "start": 0, "duration": 2, "grade": {grade}}}]}}]}}"##
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            match &split(&timeline, &(0..timeline.frames), &[], "").unwrap()[0] {
+                Piece::Encode { key, .. } => key.clone(),
+                Piece::Copy(_) => unreachable!(),
+            }
+        };
+        let base = adjusted(r#"{"saturation": 0}"#, "#ff0000");
+        assert_ne!(base, adjusted(r#"{"saturation": 0.5}"#, "#ff0000"));
+        assert_ne!(base, adjusted(r#"{"saturation": 0}"#, "#00ff00"));
     }
 
     #[test]
@@ -497,6 +590,20 @@ mod tests {
             assert!(!seen.contains(&key), "{shape} changes the key");
             seen.push(key);
         }
+        for fields in [
+            r#", "blend": "multiply""#,
+            r#", "blend": "screen""#,
+            r#", "blend": "screen", "opacity": 0.5"#,
+        ] {
+            let key = keys(fields)[0].clone();
+            assert!(!seen.contains(&key), "{fields} changes the key");
+            seen.push(key);
+        }
+        assert_eq!(
+            keys(r#", "blend": "normal""#),
+            plain,
+            "normal is the default"
+        );
         let steady = keys(r#", "rotation": 10"#);
         assert_eq!(steady[0], steady[1], "a fixed turn is steady");
         let turning = keys(r#", "rotation": [{"t": 0, "v": 0}, {"t": 4, "v": 90}]"#);

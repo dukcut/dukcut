@@ -1,6 +1,6 @@
 ---
 name: dukcut
-description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, add titles, captions, subtitles, logos, lower thirds or fades, color correct, blur or stylize clips, remove silences, make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
+description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, cut by what is said (a topic, a quote, filler words) using transcripts, add titles, captions, subtitles, logos, lower thirds or fades, color correct, blur or stylize clips, key out a green screen, blend overlays such as light leaks, apply a look over the whole video, remove silences, make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
 ---
 
 # dukcut
@@ -31,7 +31,11 @@ without asking.
 
 1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
    frame rate. `dukcut analyze file.mp4` lists silences and shot changes,
-   which is where to cut.
+   which is where to cut. For speech, `dukcut transcribe file.mp4` writes
+   what is said, word by word (or `--import` a transcript you were given);
+   name it in the asset (`"transcript": "file.mp4.transcript.json"`) and
+   `dukcut words project.json` shows what is said on the timeline, at
+   timeline times, with `--find "phrase"` to locate it.
 2. **Start the project.** Write the JSON file (format below), then
    `dukcut validate project.json`.
 3. **Edit.** `dukcut edit project.json '<op or array of ops>'`. The answer
@@ -40,10 +44,12 @@ without asking.
    before and after every cut. `dukcut frame project.json --at 12.5 -o f.png`
    shows one moment.
 5. **Lint.** `dukcut check project.json` reports gaps, black pictures,
-   clipped audio, long silences and text running off the picture, and
+   clipped audio, long silences, text running off the picture and blend
+   modes or adjustment clips with nothing beneath them, and
    prints the loudness of the sound. For finished sound set
-   `output.loudness` (e.g. `-14`) and `duck` the music under the voice
-   (see `references/recipes.md`).
+   `output.loudness` (e.g. `-14`) and `duck` the music under the voice;
+   clean up a voice with `audio` (highpass, gate, compressor) on its clip
+   or track (see `references/recipes.md`).
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed.
 
@@ -80,7 +86,9 @@ with `--at 12.5`, `--clip c3` or `--range 10:20`.
   source, `duration` how long it plays.
 - Tracks are listed bottom to top: later video tracks draw over earlier
   ones. Clips on one track cannot overlap.
-- A clip shows exactly one of `asset`, `text` and `shape`.
+- A clip shows exactly one of `asset`, `text`, `shape` and `composition`,
+  or is an adjustment clip (`"adjustment": {}`) that changes what is
+  beneath it.
 - Every clip needs an id that is unique in the project. Ids never change, so
   later edits can name the clip.
 
@@ -102,21 +110,27 @@ dukcut edit project.json '{"op":"remove_clip","clip":"c2","ripple":true}' --dry-
 dukcut undo project.json
 ```
 
-When cutting several ranges, send them in one array ordered from the last
-to the first: each `cut` moves everything after it. `cut` removes the range
-from every track, so cut first and add music, titles and logos afterwards.
+When cutting several ranges, use one `cut_ranges` with every range in
+times from before the edit (`{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5]]}`):
+it joins overlapping ranges and cuts the latest first. An array of `cut`
+works only ordered from the last range to the first, since each `cut`
+moves everything after it. Cutting removes the range from every track, so
+cut first and add music, titles and logos afterwards.
 
 ## Read these when you need them
 
 - [references/project-format.md](references/project-format.md): every field;
-  text, images, shapes (boxes, lines, arrows, SVG paths), masks, fades,
-  color correction and effects, keyframe animation, placement,
-  compositions (reusable blocks and groups).
+  text (with styled and timed words for captions), images, shapes (boxes, lines, arrows, SVG paths), masks, fades,
+  color correction and effects, chroma key, blend modes, adjustment clips,
+  keyframe animation, placement, compositions (reusable blocks and groups),
+  mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): removing silences,
-  subtitles, lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
-  color looks, blurring part of a picture, many videos from a template, building projects in TypeScript.
+  cutting by what is said, removing filler words, subtitles (also after
+  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
+  cleaning up a voice recording, a microphone on one channel,
+  color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
 project format and of the edit operations.
@@ -126,14 +140,32 @@ project format and of the edit operations.
 - The output's extension picks its format: `.mp4` is H.264 with AAC sound;
   `.mov --codec prores`, `.webm`, `.gif` and `.wav` (sound only) also work
   (see `references/commands.md`).
-- No speech transcription: subtitles come from an `.srt` file you are given.
+- Speech recognition (`dukcut transcribe` without `--import`) exists only in
+  builds with the `whisper` feature and needs a model file (`--model` or
+  `DUKCUT_WHISPER_MODEL`); otherwise it says so. Then convert a transcript
+  or subtitles you were given with `--import`; words from `.srt`/`.vtt` have
+  estimated times (`"estimated": true`), so look before trusting a cut on
+  them. Word times are good to a few hundredths of a second on clear
+  speech; leave a little air when cutting.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
-  saturation, hue, white balance) and filtered with `effects` (sharpen,
-  vignette, blur); no LUTs or curves. Slow motion repeats frames; nothing
+  saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
+  filtered with `effects` (sharpen, vignette, blur), or over everything
+  beneath an adjustment clip. `chroma_key` removes one color (a green or
+  blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
+  `soft_light`, `darken`, `lighten`, `add` and `difference`. Slow motion repeats frames; nothing
   is interpolated.
+- Text has one font per clip; `words` give parts of it their own color,
+  size or box, and with times (`dukcut subtitles --words`) a `karaoke`
+  style highlights, pops in or builds up the words as they are said.
+  Letters are placed left to right without complex shaping, so Arabic,
+  Hebrew and other joined or right-to-left scripts do not render correctly.
 - Shapes are rectangles, ellipses, lines, arrows and filled SVG path data
   (`shape.path`); a whole `.svg` file works as an image asset. A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and
   change size over time, but not change kind or path.
+- Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`) and
+  `audio.pan`; per clip or track `highpass`, `lowpass`, `eq` bands, a
+  noise `gate` and a `compressor`. The gate only quiets pauses; there is no
+  spectral noise reduction, reverb or de-essing.
 - Transitions: dissolve, dip to a color, wipe, slide and push, between
   clips that meet on one track. Nothing fancier (no 3D, no custom masks).

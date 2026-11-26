@@ -10,8 +10,10 @@ pub mod mix;
 mod pieces;
 mod plan;
 mod render;
+mod sound;
 mod speed;
 pub mod stills;
+pub mod transcribe;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -90,7 +92,7 @@ fn play_drawn(timeline: &mut Timeline, drawn: &HashMap<PathBuf, PathBuf>) {
                 }
             }
             Source::Composition(nested) => play_drawn(&mut nested.timeline, drawn),
-            Source::Text { .. } | Source::Shape(_) => {}
+            Source::Text { .. } | Source::Shape(_) | Source::Adjustment => {}
         }
     }
 }

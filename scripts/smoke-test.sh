@@ -44,4 +44,11 @@ EOF
 "$dukcut" frame reuse.json --at 1 -o frame.png
 [ -s frame.png ]
 
+# A transcript converted from subtitles, linked to an asset and read back.
+printf '1\n00:00:00,500 --> 00:00:01,000\nHello there\n' >cards.srt
+"$dukcut" transcribe cards.mp4 --import cards.srt
+[ -s cards.mp4.transcript.json ]
+"$dukcut" edit reuse.json '{"op": "set_asset", "id": "cards", "fields": {"transcript": "cards.mp4.transcript.json"}}'
+"$dukcut" words reuse.json
+
 echo "smoke test passed"

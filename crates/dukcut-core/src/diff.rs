@@ -16,12 +16,27 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         lines.push(format!("~ output {name} {before} -> {after}"));
     }
     for (id, asset) in &new.assets {
+        let transcript = |asset: &crate::project::Asset| match &asset.transcript {
+            Some(path) => path.clone(),
+            None => "none".into(),
+        };
         match old.assets.get(id) {
-            None => lines.push(format!("+ asset {id} {}", asset.path)),
-            Some(before) if before != asset => {
-                lines.push(format!("~ asset {id} {} -> {}", before.path, asset.path))
+            None => lines.push(match &asset.transcript {
+                Some(path) => format!("+ asset {id} {} transcript {path}", asset.path),
+                None => format!("+ asset {id} {}", asset.path),
+            }),
+            Some(before) => {
+                if before.path != asset.path {
+                    lines.push(format!("~ asset {id} {} -> {}", before.path, asset.path));
+                }
+                if before.transcript != asset.transcript {
+                    lines.push(format!(
+                        "~ asset {id} transcript {} -> {}",
+                        transcript(before),
+                        transcript(asset)
+                    ));
+                }
             }
-            _ => {}
         }
     }
     for id in old.assets.keys().filter(|id| !new.assets.contains_key(*id)) {
@@ -131,6 +146,7 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         let Some((old_track, old_clip)) = before.get(&clip.id) else {
             flush(&mut moved, &mut lines);
             let what = match (&clip.asset, &clip.text, &clip.shape) {
+                _ if clip.adjustment.is_some() => "an adjustment".into(),
                 _ if clip.composition.is_some() => format!(
                     "composition {} from {:.3}",
                     clip.composition.as_deref().unwrap_or_default(),
@@ -217,6 +233,9 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
     let mut edges: Vec<i64> = [old, new]
         .iter()
         .flat_map(|timeline| timeline.edges(false))
+        // A caption changes as its words are said, between edges too.
+        .chain(old.caption_changes())
+        .chain(new.caption_changes())
         .chain([0, old.frames, new.frames])
         .collect();
     edges.sort_unstable();
@@ -275,8 +294,14 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         &clip.speed,
                         clip.pitch,
                         &clip.grade,
+                        clip.lut.as_ref().map(|cube| &cube.digest),
                         &clip.effects,
                         &clip.mask,
+                        &clip.chroma_key,
+                        clip.blend,
+                        // The sound: the clip's own processing and its track's.
+                        &clip.audio,
+                        &track.audio,
                     ),
                 );
                 // Where the clip begins in its source is covered by `source_time`.
@@ -285,7 +310,12 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         "{:?} {:?} {} {}",
                         media.path, media.picture, media.still, media.audio
                     ),
-                    Source::Text { text, font } => format!("{text:?} {font:?}"),
+                    // Its words by how far they have got, not by their
+                    // times, so moving one word changes only its frames.
+                    Source::Text { text, font } => match clip.words_at(frame, timeline.fps) {
+                        Some(words) => format!("{:?} {font:?} words {words}", text.without_times()),
+                        None => format!("{:?} {font:?}", text.without_times()),
+                    },
                     Source::Shape(shape) => format!("{shape:?}"),
                     Source::Composition(nested) => format!(
                         "composition {} {} [{}]",
@@ -294,6 +324,7 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         playing(&nested.timeline, frame - clip.start_frame + nested.first)
                             .join(" | ")
                     ),
+                    Source::Adjustment => "adjustment".into(),
                 };
                 format!(
                     "{:?} {what} {source_time:?} {progress} {look:?} {blend}",

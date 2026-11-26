@@ -2,12 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::caption::{Timing, WordsAt};
+use crate::cube::Cube;
+use crate::transcript::Transcript;
+
 use crate::project::{
-    self, Animated, Blend, Effects, Grade, Mask, MaskKind, Pitch, Project, Shadow, Shape,
-    ShapeKind, Text, Transition,
+    self, Animated, Blend, BlendMode, ChromaKey, ClipAudio, Effects, Grade, Mask, MaskKind, Pitch,
+    Project, Shadow, Shape, ShapeKind, Text, TrackAudio, Transition,
 };
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
@@ -74,7 +79,7 @@ impl Timeline {
                     clip.start_frame + entering.after,
                 ]);
             }
-            if pictures && !clip.shows_picture() {
+            if pictures && !clip.changes_picture() {
                 continue;
             }
             edges.extend([clip.start_frame, clip.end_frame]);
@@ -92,6 +97,44 @@ impl Timeline {
             }
         }
         edges
+    }
+
+    /// Frames at which a caption's words change how it looks (see
+    /// [`crate::caption`]), those inside the compositions it plays
+    /// included. These are not [`Timeline::edges`]: render pieces run
+    /// across them and describe the words frame by frame instead, so a
+    /// caption does not cut the video into many short pieces.
+    pub fn caption_changes(&self) -> Vec<i64> {
+        let mut frames = Vec::new();
+        for clip in self.tracks.iter().flat_map(|track| &track.clips) {
+            let shown = clip.shown();
+            match &clip.source {
+                Source::Text { text, .. } => {
+                    if let Some(timing) = Timing::of(text, self.fps) {
+                        frames.extend(
+                            timing
+                                .changes()
+                                .into_iter()
+                                .map(|frame| frame + clip.start_frame)
+                                .filter(|frame| shown.contains(frame)),
+                        );
+                    }
+                }
+                Source::Composition(nested) => {
+                    let offset = clip.start_frame - nested.first;
+                    frames.extend(
+                        nested
+                            .timeline
+                            .caption_changes()
+                            .into_iter()
+                            .map(|frame| frame + offset)
+                            .filter(|frame| shown.contains(frame)),
+                    );
+                }
+                _ => {}
+            }
+        }
+        frames
     }
 
     /// Every clip with its track, those inside the compositions on the
@@ -125,6 +168,8 @@ pub struct Track {
     /// Sorted by start, never overlapping.
     pub clips: Vec<Clip>,
     pub duck: Option<Duck>,
+    /// Filters, EQ, gate and compressor of the track's summed sound.
+    pub audio: TrackAudio,
 }
 
 /// A track's ducking, with the tracks that trigger it as indices.
@@ -243,11 +288,19 @@ pub struct Clip {
     pub mask: Option<Mask>,
     pub shadow: Option<Shadow>,
     pub grade: Grade,
+    /// The LUT `grade.lut` names, read from its file.
+    pub lut: Option<Arc<Cube>>,
     pub effects: Effects,
+    /// Makes a color of the picture transparent, before anything else.
+    pub chroma_key: Option<ChromaKey>,
+    /// How the picture combines with what is beneath it.
+    pub blend: BlendMode,
     /// Frames over which the clip fades in and out.
     pub fade_in: i64,
     pub fade_out: i64,
     pub gain_db: Animated<f64>,
+    /// Channels, filters, EQ, gate, compressor and pan of its sound.
+    pub audio: ClipAudio,
     /// Source seconds played per timeline second; 0 holds one frame.
     /// Keyframes make a speed ramp.
     pub speed: Animated<f64>,
@@ -271,6 +324,9 @@ pub enum Source {
     },
     Shape(Shape),
     Composition(Nested),
+    /// Nothing of its own: the clip's grade and effects change what is
+    /// drawn beneath it.
+    Adjustment,
 }
 
 /// A composition as one clip plays it.
@@ -304,13 +360,21 @@ pub struct Media {
     pub still: bool,
     /// Whether the clip contributes sound.
     pub audio: bool,
+    /// Whether the asset has sound at all.
+    pub has_sound: bool,
+    /// What is said in the asset, when it names a transcript. It plays no
+    /// part in what is rendered.
+    pub transcript: Option<Arc<Transcript>>,
 }
 
 impl Clip {
     pub fn media(&self) -> Option<&Media> {
         match &self.source {
             Source::Media(media) => Some(media),
-            Source::Text { .. } | Source::Shape(_) | Source::Composition(_) => None,
+            Source::Text { .. }
+            | Source::Shape(_)
+            | Source::Composition(_)
+            | Source::Adjustment => None,
         }
     }
 
@@ -323,13 +387,31 @@ impl Clip {
         }
     }
 
-    /// Whether the clip draws something on the canvas.
+    /// Whether the clip draws something on the canvas. An adjustment
+    /// clip draws nothing of its own; see [`Clip::changes_picture`].
     pub fn shows_picture(&self) -> bool {
         match &self.source {
             Source::Media(media) => media.picture.is_some(),
             Source::Composition(nested) => nested.picture,
             Source::Text { .. } | Source::Shape(_) => true,
+            Source::Adjustment => false,
         }
+    }
+
+    /// Whether the clip changes the picture: it draws something, or it is
+    /// an adjustment clip that changes what is beneath it.
+    pub fn changes_picture(&self) -> bool {
+        self.shows_picture() || self.is_adjustment()
+    }
+
+    pub fn is_adjustment(&self) -> bool {
+        matches!(self.source, Source::Adjustment)
+    }
+
+    /// Whether what the clip shows depends on what is beneath it, beyond
+    /// covering it: an adjustment clip, or a picture with a blend mode.
+    pub fn uses_backdrop(&self) -> bool {
+        self.is_adjustment() || (self.blend != BlendMode::Normal && self.shows_picture())
     }
 
     /// Whether the clip contributes sound.
@@ -337,7 +419,7 @@ impl Clip {
         match &self.source {
             Source::Media(media) => media.audio,
             Source::Composition(nested) => nested.audio,
-            Source::Text { .. } | Source::Shape(_) => false,
+            Source::Text { .. } | Source::Shape(_) | Source::Adjustment => false,
         }
     }
 
@@ -453,8 +535,26 @@ impl Clip {
         10f64.powf(self.gain_db.at(seconds).unwrap_or(0.0) / 20.0) * self.fade(position)
     }
 
+    /// Stereo balance at `position` frames from the clip's start, from -1 to 1.
+    pub fn pan_at(&self, position: f64, fps: FrameRate) -> f64 {
+        let seconds = position * fps.den as f64 / fps.num as f64;
+        self.audio.pan.at(seconds).unwrap_or(0.0).clamp(-1.0, 1.0)
+    }
+
+    /// How far the words of a caption have got at `frame`; `None` for any
+    /// other clip, and for text whose look does not follow its words.
+    pub fn words_at(&self, frame: i64, fps: FrameRate) -> Option<WordsAt> {
+        match &self.source {
+            Source::Text { text, .. } => {
+                Timing::of(text, fps).map(|timing| timing.at(frame - self.start_frame))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the clip looks the same on every frame it covers, apart from
-    /// its source moving forward.
+    /// its source moving forward. The words of a caption are not counted:
+    /// see [`Clip::words_at`].
     pub fn is_steady(&self) -> bool {
         self.fade_in == 0
             && self.fade_out == 0
@@ -463,19 +563,22 @@ impl Clip {
             && self.opacity.fixed().is_some()
             && self.rotation.fixed().is_some()
             && self.gain_db.fixed().is_some()
+            && self.audio.pan.fixed().is_some()
             && self.speed.fixed().is_some()
             && self.looks_fixed()
             && self.grade.is_fixed()
             && self.effects.is_fixed()
     }
 
-    /// Whether crop, corners, mask and color stay as they are for the whole clip.
+    /// Whether crop, corners, mask, chroma key and color stay as they are
+    /// for the whole clip.
     pub fn looks_fixed(&self) -> bool {
         self.radius.fixed().is_some()
             && self.crop.as_ref().is_none_or(|crop| crop.fixed().is_some())
             && self.mask.as_ref().is_none_or(Mask::is_fixed)
+            && self.chroma_key.as_ref().is_none_or(ChromaKey::is_fixed)
             && match &self.source {
-                Source::Media(_) | Source::Composition(_) => true,
+                Source::Media(_) | Source::Composition(_) | Source::Adjustment => true,
                 Source::Text { text, .. } => text.color.fixed().is_some(),
                 Source::Shape(shape) => shape.color.fixed().is_some(),
             }
@@ -530,11 +633,14 @@ pub fn resolve(
 
     let (order, looping, cycles) = composition_order(project);
     issues.extend(cycles);
+    let transcripts = read_transcripts(project, base, &mut issues);
     let mut env = Env {
         project,
         base,
         probe,
         media: BTreeMap::new(),
+        luts: BTreeMap::new(),
+        transcripts,
         track_ids: HashSet::new(),
         clip_ids: HashSet::new(),
         issues,
@@ -652,6 +758,10 @@ struct Env<'p, 'f> {
     probe: &'f mut dyn FnMut(&Path) -> Result<MediaInfo, String>,
     /// What probing each asset gave; `None` when it could not be read.
     media: BTreeMap<&'p str, Option<MediaInfo>>,
+    /// Each LUT file read, or the issue code and message reading it gave.
+    luts: BTreeMap<PathBuf, Result<Arc<Cube>, (&'static str, String)>>,
+    /// The transcript of each asset that names a readable one.
+    transcripts: BTreeMap<&'p str, Arc<Transcript>>,
     track_ids: HashSet<&'p str>,
     clip_ids: HashSet<&'p str>,
     issues: Vec<Issue>,
@@ -689,6 +799,14 @@ fn resolve_tracks<'p>(
             );
         }
 
+        if !env.quiet {
+            env.issues.extend(audio_issues(
+                track.audio.chain(),
+                &format!("{track_path}/audio"),
+                &format!("track {}", track.id),
+                output.sample_rate,
+            ));
+        }
         let track_start = env.issues.len();
         let mut clips: Vec<(usize, Clip)> = Vec::new();
         for (c, clip) in track.clips.iter().enumerate() {
@@ -766,6 +884,12 @@ fn resolve_tracks<'p>(
                 "finite",
             );
             animated(
+                "audio/pan",
+                clip.audio.pan.problem(),
+                all(clip.audio.pan.values(), |v| (-1.0..=1.0).contains(&v)),
+                "between -1 (left) and 1 (right)",
+            );
+            animated(
                 "rotation",
                 clip.rotation.problem(),
                 all(clip.rotation.values(), |_| true),
@@ -811,6 +935,22 @@ fn resolve_tracks<'p>(
                     range,
                 );
             }
+            if let Some(lut) = &clip.grade.lut {
+                animated(
+                    "grade/lut/intensity",
+                    lut.intensity.problem(),
+                    all(lut.intensity.values(), |v| (0.0..=1.0).contains(&v)),
+                    "between 0 and 1",
+                );
+            }
+            for (name, value) in clip.chroma_key.iter().flat_map(ChromaKey::values) {
+                animated(
+                    &format!("chroma_key/{name}"),
+                    value.problem(),
+                    all(value.values(), |v| (0.0..=1.0).contains(&v)),
+                    "between 0 and 1",
+                );
+            }
             let speed_ok = match clip.speed.fixed() {
                 Some(speed) => speed == 0.0 || (0.1..=10.0).contains(&speed),
                 None => all(clip.speed.values(), |v| (0.1..=10.0).contains(&v)),
@@ -839,6 +979,92 @@ fn resolve_tracks<'p>(
                     .hint(hint),
                 );
             }
+            if let Some(key) = &clip.chroma_key {
+                // Gray has no chroma to tell the screen from anything else by.
+                let [r, g, b] = key.color.0.map(|c| c as f64 / 255.0);
+                let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                let (cb, cr) = ((b - y) / 1.8556, (r - y) / 1.5748);
+                if cb.hypot(cr) < 0.02 {
+                    env.issues.push(
+                        Issue::new(
+                            "invalid_value",
+                            format!("{path}/chroma_key/color"),
+                            format!(
+                                "clip {}: chroma key color {} is gray, so it cannot be told apart by its color",
+                                clip.id,
+                                String::from(key.color)
+                            ),
+                        )
+                        .hint("use the color of the screen: #00b140 for green, #0047bb for blue"),
+                    );
+                }
+            }
+            let lut = clip.grade.lut.as_ref().and_then(|lut| {
+                let at = format!("{path}/grade/lut/path");
+                if lut.path.trim().is_empty() {
+                    env.issues.push(
+                        Issue::new("lut_unreadable", at, format!("clip {}: grade lut path is empty", clip.id))
+                            .hint("set path to a .cube file, relative to the project file"),
+                    );
+                    return None;
+                }
+                let file = base.join(&lut.path);
+                let read = env.luts.entry(file.clone()).or_insert_with(|| {
+                    match std::fs::read(&file) {
+                        Err(error) => Err(("lut_unreadable", format!("cannot read {}: {error}", lut.path))),
+                        Ok(bytes) => Cube::parse(&bytes)
+                            .map(Arc::new)
+                            .map_err(|error| ("invalid_lut", format!("{} is not a usable .cube LUT: {error}", lut.path))),
+                    }
+                });
+                match read {
+                    Ok(cube) => Some(cube.clone()),
+                    Err((code, message)) => {
+                        let hint = match *code {
+                            "lut_unreadable" => "paths are relative to the project file",
+                            _ => "use a .cube file with LUT_3D_SIZE (2 to 256) or LUT_1D_SIZE and one line of three numbers per entry",
+                        };
+                        env.issues.push(
+                            Issue::new(code, at, format!("clip {}: {message}", clip.id)).hint(hint),
+                        );
+                        None
+                    }
+                }
+            });
+            for (name, points) in clip.grade.curves.all() {
+                let problem = if points.len() == 1 {
+                    Some("needs at least two points, or none".to_string())
+                } else if points
+                    .iter()
+                    .flatten()
+                    .any(|v| !(v.is_finite() && (0.0..=1.0).contains(v)))
+                {
+                    Some("points must be between 0 and 1".to_string())
+                } else if points.windows(2).any(|pair| pair[1][0] <= pair[0][0]) {
+                    Some(
+                        "points must be in order of rising input, no two at the same input"
+                            .to_string(),
+                    )
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    env.issues.push(
+                        Issue::new(
+                            "invalid_value",
+                            format!("{path}/grade/curves/{name}"),
+                            format!("clip {}: grade curve {name}: {problem}", clip.id),
+                        )
+                        .hint("a curve is a list of [input, output] points from 0 to 1, like [[0, 0], [0.5, 0.6], [1, 1]]"),
+                    );
+                }
+            }
+            env.issues.extend(audio_issues(
+                clip.audio.chain(),
+                &format!("{path}/audio"),
+                &format!("clip {}", clip.id),
+                output.sample_rate,
+            ));
             for (name, value) in [("fade_in", clip.fade_in), ("fade_out", clip.fade_out)] {
                 if !value.is_finite() || value < 0.0 {
                     env.issues.push(Issue::new(
@@ -881,10 +1107,14 @@ fn resolve_tracks<'p>(
                 mask: clip.mask.clone(),
                 shadow: clip.shadow.clone(),
                 grade: clip.grade.clone(),
+                lut: lut.clone(),
                 effects: clip.effects.clone(),
+                chroma_key: clip.chroma_key.clone(),
+                blend: clip.blend,
                 fade_in: frames_of(clip.fade_in),
                 fade_out: frames_of(clip.fade_out),
                 gain_db: clip.gain_db.clone(),
+                audio: clip.audio.clone(),
                 speed: clip.speed.clone(),
                 pitch: clip.pitch,
                 transition: clip.transition.as_ref().map(|style| {
@@ -1048,7 +1278,8 @@ fn resolve_tracks<'p>(
                 }
             }
 
-            if clip.asset.is_none() {
+            let adjusting = clip.adjustment.is_some();
+            if clip.asset.is_none() && !adjusting {
                 // A composition is a picture too, with a pace of its own.
                 let drawn = clip.composition.is_none();
                 for (name, set) in [
@@ -1093,19 +1324,61 @@ fn resolve_tracks<'p>(
                     .hint("remove params, or set composition to the id of a composition"),
                 );
             }
+            if adjusting {
+                // It changes the canvas where it is: there is no picture
+                // of its own to place, turn or key.
+                for (name, set) in [
+                    ("crop", clip.crop.is_some()),
+                    ("radius", clip.radius != Animated::Fixed(0.0)),
+                    ("speed", clip.speed != Animated::Fixed(1.0)),
+                    ("scale", clip.scale != Animated::Fixed(1.0)),
+                    ("position", clip.position != Animated::Fixed([0.0, 0.0])),
+                    ("rotation", clip.rotation != Animated::Fixed(0.0)),
+                    ("shadow", clip.shadow.is_some()),
+                    ("chroma_key", clip.chroma_key.is_some()),
+                    ("blend", clip.blend != BlendMode::Normal),
+                ] {
+                    if set {
+                        env.issues.push(
+                            Issue::new(
+                                "invalid_value",
+                                format!("{path}/{name}"),
+                                format!(
+                                    "clip {}: {name} does not apply to an adjustment clip",
+                                    clip.id
+                                ),
+                            )
+                            .hint("an adjustment clip changes the whole canvas in place: limit it with mask, mix it with opacity"),
+                        );
+                    }
+                }
+            } else if clip.chroma_key.is_some() && (clip.text.is_some() || clip.shape.is_some()) {
+                env.issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        format!("{path}/chroma_key"),
+                        format!(
+                            "clip {}: chroma_key applies only to clips that play an asset or a composition",
+                            clip.id
+                        ),
+                    )
+                    .hint("text and shapes have no screen to key out; use mask to cut them"),
+                );
+            }
             let invalid_clip = || {
                 Issue::new(
                     "invalid_clip",
                     path.clone(),
                     format!(
-                        "clip {} needs exactly one of asset, text, shape or composition",
+                        "clip {} needs exactly one of asset, text, shape, composition or adjustment",
                         clip.id
                     ),
                 )
-                .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}; composition: "composition": "<composition id>""#)
+                .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}; composition: "composition": "<composition id>"; adjustment: "adjustment": {}"#)
             };
             if let Some(id) = &clip.composition {
-                if clip.asset.is_some() || clip.text.is_some() || clip.shape.is_some() {
+                if clip.asset.is_some() || clip.text.is_some() || clip.shape.is_some() || adjusting
+                {
                     env.issues.push(invalid_clip());
                     continue;
                 }
@@ -1236,6 +1509,30 @@ fn resolve_tracks<'p>(
                 ));
                 continue;
             }
+            if adjusting {
+                if clip.asset.is_some() || clip.text.is_some() || clip.shape.is_some() {
+                    env.issues.push(invalid_clip());
+                    continue;
+                }
+                if track.kind != TrackKind::Video {
+                    env.issues.push(
+                        Issue::new(
+                            "missing_stream",
+                            format!("{path}/adjustment"),
+                            format!("clip {} is an adjustment clip on an audio track", clip.id),
+                        )
+                        .hint("move it to a video track, above the clips it should change"),
+                    );
+                }
+                if env.issues.len() == before {
+                    if end_frame <= start_frame {
+                        too_short(&mut env.issues);
+                    } else {
+                        clips.push((c, resolved(Source::Adjustment)));
+                    }
+                }
+                continue;
+            }
             // Text inside a composition shows the params of whoever plays it.
             let text = clip.text.clone().map(|mut text| {
                 for (name, words) in [
@@ -1247,6 +1544,17 @@ fn resolve_tracks<'p>(
                         Ok(with) => *words = with,
                         Err(unknown) => env.issues.push(unknown_param(
                             &format!("{path}/text/{name}"),
+                            &clip.id,
+                            &unknown,
+                            params,
+                        )),
+                    }
+                }
+                for (index, word) in text.words.iter_mut().enumerate() {
+                    match filled(&word.text, params) {
+                        Ok(with) => word.text = with,
+                        Err(unknown) => env.issues.push(unknown_param(
+                            &format!("{path}/text/words/{index}/text"),
                             &clip.id,
                             &unknown,
                             params,
@@ -1374,13 +1682,14 @@ fn resolve_tracks<'p>(
                             .hint("move it to a video track"),
                         );
                     }
-                    if text.content.trim().is_empty() {
+                    if text.shown().trim().is_empty() {
                         env.issues.push(Issue::new(
                             "invalid_value",
                             format!("{path}/text/content"),
                             format!("clip {}: text is empty", clip.id),
                         ));
                     }
+                    words_issues(text, clip, &path, &mut env.issues);
                     for (name, value, limit) in
                         [("size", text.size, 1.0), ("max_width", text.max_width, 4.0)]
                     {
@@ -1447,13 +1756,12 @@ fn resolve_tracks<'p>(
                         if end_frame <= start_frame {
                             too_short(&mut env.issues);
                         } else {
-                            clips.push((
-                                c,
-                                resolved(Source::Text {
-                                    text: text.clone(),
-                                    font,
-                                }),
-                            ));
+                            // Everything after this reads the words as `content`.
+                            let mut text = text.clone();
+                            if text.content.is_empty() {
+                                text.content = text.shown().into_owned();
+                            }
+                            clips.push((c, resolved(Source::Text { text, font })));
                         }
                     }
                     continue;
@@ -1582,6 +1890,8 @@ fn resolve_tracks<'p>(
                     still: info.still,
                     // A freeze frame is silent.
                     audio: info.audio.is_some() && !clip.mute && clip.speed != Animated::Fixed(0.0),
+                    has_sound: info.audio.is_some(),
+                    transcript: env.transcripts.get(asset_id.as_str()).cloned(),
                 })),
             ));
         }
@@ -1616,9 +1926,64 @@ fn resolve_tracks<'p>(
             kind: track.kind,
             clips: clips.into_iter().map(|(_, clip)| clip).collect(),
             duck: None,
+            audio: track.audio.clone(),
         });
     }
     resolved_tracks
+}
+
+/// Reads the transcript every asset names, used or not, reporting those
+/// that cannot be read or are not transcripts.
+fn read_transcripts<'p>(
+    project: &'p Project,
+    base: &Path,
+    issues: &mut Vec<Issue>,
+) -> BTreeMap<&'p str, Arc<Transcript>> {
+    let mut read: BTreeMap<PathBuf, Result<Arc<Transcript>, (&'static str, String)>> =
+        BTreeMap::new();
+    let mut transcripts = BTreeMap::new();
+    for (id, asset) in &project.assets {
+        let Some(name) = &asset.transcript else {
+            continue;
+        };
+        let at = format!("/assets/{}/transcript", pointer(id));
+        if name.trim().is_empty() {
+            issues.push(
+                Issue::new("transcript_unreadable", at, format!("asset {id}: transcript path is empty"))
+                    .hint("set it to a file `dukcut transcribe` wrote, relative to the project file, or remove it"),
+            );
+            continue;
+        }
+        let file = base.join(name);
+        let result =
+            read.entry(file.clone())
+                .or_insert_with(|| match std::fs::read_to_string(&file) {
+                    Err(error) => Err((
+                        "transcript_unreadable",
+                        format!("cannot read {name}: {error}"),
+                    )),
+                    Ok(text) => Transcript::parse(&text)
+                        .map(Arc::new)
+                        .map_err(|error| ("invalid_transcript", format!("{name}: {error}"))),
+                });
+        match result {
+            Ok(transcript) => {
+                transcripts.insert(id.as_str(), transcript.clone());
+            }
+            Err((code, message)) => {
+                let hint = match *code {
+                    "transcript_unreadable" => {
+                        "paths are relative to the project file; make one with `dukcut transcribe <media>`"
+                    }
+                    _ => {
+                        "convert it with `dukcut transcribe <media> --import <file>`, which reads whisper.cpp and OpenAI Whisper JSON, .srt and .vtt"
+                    }
+                };
+                issues.push(Issue::new(code, at, format!("asset {id}: {message}")).hint(hint));
+            }
+        }
+    }
+    transcripts
 }
 
 /// The timeline of a composition: the output's format around its tracks.
@@ -1639,6 +2004,164 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         limiter: None,
         loudness: None,
         compositions: BTreeMap::new(),
+    }
+}
+
+/// What is wrong with the `words` and `karaoke` of a text clip.
+fn words_issues(text: &Text, clip: &project::Clip, path: &str, issues: &mut Vec<Issue>) {
+    let id = &clip.id;
+    let at = |index: usize, field: &str| match field {
+        "" => format!("{path}/text/words/{index}"),
+        field => format!("{path}/text/words/{index}/{field}"),
+    };
+    if text.highlight.is_some() && !text.words.is_empty() {
+        issues.push(
+            Issue::new(
+                "highlight_with_words",
+                format!("{path}/text/highlight"),
+                format!("clip {id}: highlight and words cannot be used together"),
+            )
+            .hint(r##"give that word its own color in words instead: {"text": "...", "color": "#ffd400"}"##),
+        );
+    }
+    for (index, word) in text.words.iter().enumerate() {
+        if word.text.trim().is_empty() {
+            issues.push(Issue::new(
+                "invalid_value",
+                at(index, "text"),
+                format!("clip {id}: word {index} has no text"),
+            ));
+        }
+        if !(0.25..=4.0).contains(&word.size) {
+            issues.push(Issue::new(
+                "invalid_value",
+                at(index, "size"),
+                format!(
+                    "clip {id}: word {index} size is {}, must be from 0.25 to 4 (a multiple of the text's size)",
+                    word.size
+                ),
+            ));
+        }
+    }
+    if text.words.iter().all(|word| !word.text.trim().is_empty())
+        && let Err(index) = text.word_ranges()
+    {
+        issues.push(
+            Issue::new(
+                "words_mismatch",
+                at(index, "text"),
+                format!(
+                    "clip {id}: word {index} {:?} is not in the text after the words before it",
+                    text.words[index].text.trim()
+                ),
+            )
+            .hint("words must appear in content in order, matched exactly (case, accents and punctuation); or leave content out to show the words themselves"),
+        );
+    }
+
+    let timed = text.is_timed();
+    if timed {
+        let mut previous: Option<(usize, f64)> = None;
+        for (index, word) in text.words.iter().enumerate() {
+            let (Some(start), Some(end)) = (word.start, word.end) else {
+                issues.push(
+                    Issue::new(
+                        "word_times_missing",
+                        at(index, ""),
+                        format!("clip {id}: word {index} has no start and end, unlike other words of the clip"),
+                    )
+                    .hint("give every word both start and end, or none of them"),
+                );
+                previous = None;
+                continue;
+            };
+            if !(start.is_finite() && end.is_finite()) || end < start {
+                issues.push(Issue::new(
+                    "invalid_value",
+                    at(index, "end"),
+                    format!(
+                        "clip {id}: word {index} must end at or after it starts ({start} to {end})"
+                    ),
+                ));
+                continue;
+            }
+            if let Some((before, before_end)) = previous
+                && start < before_end - 1e-6
+            {
+                issues.push(
+                    Issue::new(
+                        "words_out_of_order",
+                        at(index, "start"),
+                        format!("clip {id}: word {index} starts at {start}, before word {before} ends at {before_end}"),
+                    )
+                    .hint("words are said one after the other, in the order of the text: sort them and end each one at or before the next starts"),
+                );
+            }
+            // A word that ends a little after the clip (as after a trim) is
+            // fine; one that is not in it at all is a mistake.
+            if start >= clip.duration || (end <= 0.0 && start < 0.0) {
+                issues.push(
+                    Issue::new(
+                        "word_outside_clip",
+                        at(index, ""),
+                        format!(
+                            "clip {id}: word {index} is said at {start}-{end}s, outside the clip (0-{}s)",
+                            clip.duration
+                        ),
+                    )
+                    .hint("word times are seconds from the start of the clip; remove the word or lengthen the clip"),
+                );
+            }
+            previous = Some((index, end));
+        }
+    } else if text.words.iter().any(|word| word.end.is_some()) {
+        let index = text
+            .words
+            .iter()
+            .position(|word| word.end.is_some())
+            .unwrap();
+        issues.push(
+            Issue::new(
+                "word_times_missing",
+                at(index, "start"),
+                format!("clip {id}: word {index} has an end but no start"),
+            )
+            .hint("give every word both start and end, or none of them"),
+        );
+    }
+
+    let Some(karaoke) = &text.karaoke else {
+        return;
+    };
+    if !timed {
+        issues.push(
+            Issue::new(
+                "missing_word_times",
+                format!("{path}/text/karaoke"),
+                format!("clip {id}: karaoke needs words with start and end times"),
+            )
+            .hint(r#"list the words with when they are said: "words": [{"text": "Hello", "start": 0, "end": 0.4}, ...], as `dukcut subtitles --words` writes them"#),
+        );
+    }
+    for (name, value, range) in [
+        ("active_scale", karaoke.active_scale, 0.5..=2.0),
+        ("unspoken_opacity", karaoke.unspoken_opacity, 0.0..=1.0),
+        ("entrance_duration", karaoke.entrance_duration, 0.001..=2.0),
+    ] {
+        if !range.contains(&value) {
+            issues.push(Issue::new(
+                "invalid_value",
+                format!("{path}/text/karaoke/{name}"),
+                format!(
+                    "clip {id}: karaoke {name} is {value}, must be from {} to {}",
+                    match name {
+                        "entrance_duration" => 0.0,
+                        _ => *range.start(),
+                    },
+                    range.end()
+                ),
+            ));
+        }
     }
 }
 
@@ -1867,6 +2390,28 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
             );
             continue;
         };
+        // An adjustment clip has no picture of its own to move.
+        let moving = matches!(
+            entering.style,
+            Transition::Slide { .. } | Transition::Push { .. }
+        );
+        if let Some(adjusting) = [previous, clip]
+            .into_iter()
+            .find(|both| moving && both.is_adjustment())
+        {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/kind"),
+                    format!(
+                        "clip {}: an adjustment clip cannot {name} in or out (clip {})",
+                        clip.id, adjusting.id
+                    ),
+                )
+                .hint("use dissolve, dip or wipe, which work on the picture it changes"),
+            );
+            continue;
+        }
         if clip.fade_in > 0 {
             issues.push(
                 Issue::new(
@@ -2099,6 +2644,155 @@ fn mixing_issues(project: &Project) -> Vec<Issue> {
     issues
 }
 
+/// Problems with the filters, EQ, gate and compressor of a clip or a track,
+/// whose `audio` is at JSON pointer `path`. `who` names it, e.g. `clip a`.
+fn audio_issues(chain: project::Chain, path: &str, who: &str, rate: u32) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let nyquist = rate as f64 / 2.0;
+    let mut range = |at: String, value: f64, (min, max): (f64, f64), what: String, hint: &str| {
+        if !(value.is_finite() && min <= value && value <= max) {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    at,
+                    format!("{who}: {what} is {value}, must be between {min} and {max}"),
+                )
+                .hint(hint),
+            );
+        }
+    };
+    // Below Nyquist, with a little room: a filter there does nothing useful.
+    let top = (nyquist * 0.98).floor();
+    let hz = format!(
+        "Hz, above 0 and below half the sample rate ({nyquist} Hz); 80 for rumble, 8000 for hiss"
+    );
+    for (name, cutoff) in [("highpass", chain.highpass), ("lowpass", chain.lowpass)] {
+        if let Some(cutoff) = cutoff {
+            range(
+                format!("{path}/{name}"),
+                cutoff,
+                (1.0, top),
+                format!("audio {name}"),
+                &hz,
+            );
+        }
+    }
+    for (n, band) in chain.eq.iter().enumerate() {
+        let at = |name: &str| format!("{path}/eq/{n}/{name}");
+        range(
+            at("freq"),
+            band.freq,
+            (1.0, top),
+            format!("audio eq {n} freq"),
+            &hz,
+        );
+        range(
+            at("gain_db"),
+            band.gain_db,
+            (-24.0, 24.0),
+            format!("audio eq {n} gain_db"),
+            "dB: positive boosts, negative cuts; a few dB is usually enough",
+        );
+        range(
+            at("q"),
+            band.q,
+            (0.05, 20.0),
+            format!("audio eq {n} q"),
+            "0.7 is broad, 1 about an octave and a third, 5 narrow",
+        );
+    }
+    if let Some(gate) = chain.gate {
+        let at = |name: &str| format!("{path}/gate/{name}");
+        range(
+            at("threshold_db"),
+            gate.threshold_db,
+            (-100.0, 0.0),
+            "audio gate threshold_db".into(),
+            "dBFS, between the noise floor and the quietest sound to keep; -50 is a start",
+        );
+        range(
+            at("range_db"),
+            gate.range_db,
+            (-100.0, 0.0),
+            "audio gate range_db".into(),
+            "how much the gate lowers the sound, negative: -40, or -100 for silence",
+        );
+        for (name, value, max) in [
+            ("attack", gate.attack, 1.0),
+            ("hold", gate.hold, 5.0),
+            ("release", gate.release, 5.0),
+        ] {
+            range(
+                at(name),
+                value,
+                (0.0, max),
+                format!("audio gate {name}"),
+                "seconds",
+            );
+        }
+    }
+    if let Some(compressor) = chain.compressor {
+        let at = |name: &str| format!("{path}/compressor/{name}");
+        range(
+            at("threshold_db"),
+            compressor.threshold_db,
+            (-60.0, 0.0),
+            "audio compressor threshold_db".into(),
+            "dBFS; -20 suits speech",
+        );
+        range(
+            at("ratio"),
+            compressor.ratio,
+            (1.0, 20.0),
+            "audio compressor ratio".into(),
+            "1 changes nothing, 3 suits speech, 10 and above is close to a limiter",
+        );
+        range(
+            at("attack"),
+            compressor.attack,
+            (0.0, 1.0),
+            "audio compressor attack".into(),
+            "seconds; 0.01 suits speech",
+        );
+        range(
+            at("release"),
+            compressor.release,
+            (0.001, 5.0),
+            "audio compressor release".into(),
+            "seconds; 0.15 suits speech",
+        );
+        range(
+            at("makeup_db"),
+            compressor.makeup_db,
+            (0.0, 30.0),
+            "audio compressor makeup_db".into(),
+            "dB added after compressing; or leave it at 0 and set output.loudness",
+        );
+        range(
+            at("knee_db"),
+            compressor.knee_db,
+            (0.0, 24.0),
+            "audio compressor knee_db".into(),
+            "dB; 0 is a hard knee, 6 a gentle one",
+        );
+    }
+    if let (Some(high), Some(low)) = (chain.highpass, chain.lowpass)
+        && high.is_finite()
+        && low.is_finite()
+        && high >= low
+    {
+        issues.push(
+            Issue::new(
+                "invalid_value",
+                format!("{path}/lowpass"),
+                format!("{who}: audio lowpass {low} Hz is not above highpass {high} Hz, so nothing would be heard"),
+            )
+            .hint("keep the band between them: highpass below lowpass, e.g. 80 and 12000"),
+        );
+    }
+    issues
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2157,6 +2851,110 @@ mod tests {
             .into_iter()
             .map(|issue| (issue.code, issue.path))
             .collect()
+    }
+
+    #[test]
+    fn caption_words_are_checked_against_the_text_and_the_clip() {
+        let words = |text: &str| {
+            check(&format!(
+                r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "t", "start": 0, "duration": 2, "text": {text}}}]}}]"#
+            ))
+        };
+        // Words alone are the text; with content they are found in it.
+        let timeline = words(
+            r#"{"words": [{"text": "Hello", "start": 0, "end": 0.5}, {"text": "world\n", "start": 0.5, "end": 1.5},
+                          {"text": "again", "start": 1.5, "end": 2.2}], "karaoke": {}}"#,
+        )
+        .unwrap();
+        let Source::Text { text, .. } = &timeline.tracks[0].clips[0].source else {
+            panic!("not text");
+        };
+        assert_eq!(text.content, "Hello world\nagain");
+        assert!(
+            words(
+                r##"{"content": "Hi, you there", "words": [{"text": "you", "color": "#ff0000"}]}"##
+            )
+            .is_ok()
+        );
+
+        let found = |text: &str| codes(words(text));
+        let at = |field: &str| format!("/tracks/0/clips/0/text/{field}");
+        assert_eq!(
+            found(r#"{"content": "one two", "words": [{"text": "two"}, {"text": "one"}]}"#),
+            [("words_mismatch", at("words/1/text"))]
+        );
+        assert_eq!(
+            found(
+                r#"{"words": [{"text": "a", "start": 0, "end": 0.5}, {"text": "b", "start": 0.4, "end": 1}]}"#
+            ),
+            [("words_out_of_order", at("words/1/start"))]
+        );
+        assert_eq!(
+            found(r#"{"words": [{"text": "a", "start": 0, "end": 0.5}, {"text": "b"}]}"#),
+            [("word_times_missing", at("words/1"))]
+        );
+        assert_eq!(
+            found(r#"{"words": [{"text": "a", "start": 0.5, "end": 0.4}]}"#),
+            [("invalid_value", at("words/0/end"))]
+        );
+        assert_eq!(
+            found(
+                r#"{"words": [{"text": "a", "start": 0, "end": 1}, {"text": "b", "start": 2, "end": 3}]}"#
+            ),
+            [("word_outside_clip", at("words/1"))]
+        );
+        assert_eq!(
+            found(
+                r#"{"words": [{"text": "a"}], "karaoke": {"active_scale": 3, "unspoken_opacity": -1}}"#
+            ),
+            [
+                ("missing_word_times", at("karaoke")),
+                ("invalid_value", at("karaoke/active_scale")),
+                ("invalid_value", at("karaoke/unspoken_opacity"))
+            ]
+        );
+        assert_eq!(
+            found(r#"{"content": "a b", "highlight": "a", "words": [{"text": "b", "size": 9}]}"#),
+            [
+                ("highlight_with_words", at("highlight")),
+                ("invalid_value", at("words/0/size"))
+            ]
+        );
+        assert_eq!(
+            found(r#"{"words": []}"#),
+            [("invalid_value", at("content"))]
+        );
+        let bad: Result<crate::project::Text, _> =
+            serde_json::from_str(r#"{"words": [{"text": "a", "color": "red"}]}"#);
+        assert!(bad.unwrap_err().to_string().contains("#rrggbb"));
+    }
+
+    #[test]
+    fn params_fill_the_words_of_a_caption() {
+        let timeline = check_with(
+            r#"{"caption": {"params": {"who": "you"}, "tracks": [{"id": "ct", "kind": "video", "clips": [
+                {"id": "line", "start": 0, "duration": 2, "text": {"content": "hello ${who}",
+                 "words": [{"text": "hello", "start": 0, "end": 0.5}, {"text": "${who}", "start": 0.5, "end": 1}],
+                 "karaoke": {}}}]}]}}"#,
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "c", "composition": "caption", "params": {"who": "Ana"}, "start": 0, "duration": 2}]}]"#,
+        )
+        .unwrap();
+        let Source::Composition(nested) = &timeline.tracks[0].clips[0].source else {
+            panic!("not a composition");
+        };
+        let Source::Text { text, .. } = &nested.timeline.tracks[0].clips[0].source else {
+            panic!("not text");
+        };
+        assert_eq!(
+            (text.content.as_str(), text.words[1].text.as_str()),
+            ("hello Ana", "Ana")
+        );
+        // Its words change what is on screen between the clip's edges.
+        let mut changes = timeline.caption_changes();
+        changes.sort_unstable();
+        assert_eq!(changes, [0, 15, 30]);
     }
 
     /// A lower third: a band and a name over it for 4 s, with a sting.
@@ -2586,6 +3384,247 @@ mod tests {
     }
 
     #[test]
+    fn luts_are_read_at_resolve_and_curves_are_validated() {
+        let dir = std::env::temp_dir().join(format!("dukcut-core-lut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.cube");
+        std::fs::write(&good, "LUT_1D_SIZE 2\n1 1 1\n0 0 0\n").unwrap();
+        let bad = dir.join("bad.cube");
+        std::fs::write(&bad, "LUT_3D_SIZE 2\n0 0 0\n").unwrap();
+        let clip = |id: &str, start: u32, grade: &str| {
+            format!(
+                r#"{{"id": "{id}", "shape": {{"size": [1, 1]}}, "start": {start}, "duration": 1, "grade": {grade}}}"#
+            )
+        };
+        let tracks = |clips: &[String]| {
+            format!(
+                r#"[{{"id": "v", "kind": "video", "clips": [{}]}}]"#,
+                clips.join(",")
+            )
+        };
+        let timeline = check(&tracks(&[
+            clip("a", 0, &format!(r#"{{"lut": {{"path": {:?}, "intensity": [{{"t": 0, "v": 0}}, {{"t": 1, "v": 1}}]}}}}"#, good)),
+            clip("b", 1, &format!(r#"{{"lut": {{"path": {:?}, "intensity": 0}}, "curves": {{"master": [[0, 0], [1, 1]]}}}}"#, good)),
+            clip("c", 2, r#"{"curves": {"r": [[0, 0.1], [0.5, 0.7], [1, 1]]}}"#),
+        ]))
+        .unwrap();
+        let clips = &timeline.tracks[0].clips;
+        let cube = clips[0].lut.as_ref().unwrap();
+        assert!(!cube.three_d && cube.size == 2);
+        assert!(
+            Arc::ptr_eq(cube, clips[1].lut.as_ref().unwrap()),
+            "read once"
+        );
+        assert!(!clips[0].grade.is_neutral() && !clips[0].grade.is_fixed());
+        assert!(!clips[0].is_steady());
+        assert!(
+            clips[1].grade.is_neutral(),
+            "intensity 0 and identity curves"
+        );
+        assert!(!clips[2].grade.is_neutral() && clips[2].is_steady());
+
+        let issues = check(&tracks(&[
+            clip("a", 0, r#"{"lut": {"path": "missing.cube"}}"#),
+            clip("b", 1, &format!(r#"{{"lut": {{"path": {:?}, "intensity": 2}}}}"#, bad)),
+            clip("c", 2, r#"{"curves": {"master": [[0, 0]], "r": [[0.5, 0], [0.2, 1]], "g": [[0, 0], [1, 1.5]]}}"#),
+        ]))
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("lut_unreadable", "/tracks/0/clips/0/grade/lut/path"),
+                ("invalid_value", "/tracks/0/clips/1/grade/lut/intensity"),
+                ("invalid_lut", "/tracks/0/clips/1/grade/lut/path"),
+                ("invalid_value", "/tracks/0/clips/2/grade/curves/master"),
+                ("invalid_value", "/tracks/0/clips/2/grade/curves/r"),
+                ("invalid_value", "/tracks/0/clips/2/grade/curves/g"),
+            ]
+        );
+        // Range checks read like every other grade value's; the rest say how to fix them.
+        assert!(
+            issues[1]
+                .message
+                .contains("grade lut intensity must be between 0 and 1")
+        );
+        assert!(
+            issues
+                .iter()
+                .enumerate()
+                .all(|(n, issue)| n == 1 || issue.hint.is_some())
+        );
+        assert!(
+            issues[2].message.contains("has 1 entries"),
+            "{}",
+            issues[2].message
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn blends_keys_and_adjustments_resolve_and_are_validated() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "shot", "asset": "a", "start": 0, "duration": 2,
+                     "chroma_key": {"tolerance": [{"t": 0, "v": 0.1}, {"t": 2, "v": 0.3}]}}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "glow", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "blend": "screen"},
+                    {"id": "look", "adjustment": {}, "start": 1, "duration": 1, "grade": {"contrast": 1.2},
+                     "mask": {"kind": "ellipse"}, "opacity": 0.5,
+                     "transition": {"kind": "dissolve", "duration": 0.5}}]}]"#,
+        )
+        .unwrap();
+        let (shot, glow, look) = (
+            &timeline.tracks[0].clips[0],
+            &timeline.tracks[1].clips[0],
+            &timeline.tracks[1].clips[1],
+        );
+        let key = shot.chroma_key.as_ref().unwrap();
+        assert_eq!(
+            key.color,
+            project::Color([0x00, 0xb1, 0x40]),
+            "defaults fill in"
+        );
+        assert_eq!(key.spill, Animated::Fixed(0.5));
+        assert!(!shot.is_steady(), "an animated key changes the picture");
+        assert_eq!(glow.blend, BlendMode::Screen);
+        assert!(glow.uses_backdrop() && !shot.uses_backdrop());
+        assert!(look.is_adjustment() && look.uses_backdrop());
+        assert!(!look.shows_picture() && look.changes_picture() && !look.plays_audio());
+        assert_eq!(look.spare(timeline.fps), (None, None), "it never runs out");
+        // It counts where the picture changes, though it shows none.
+        assert!(timeline.edges(true).contains(&60));
+
+        let issues = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "duration": 1,
+                     "chroma_key": {"color": "#808080", "softness": 2, "spill": [{"t": 1, "v": 0}, {"t": 0, "v": 1}]}},
+                    {"id": "b", "text": {"content": "Hi"}, "start": 1, "duration": 1, "chroma_key": {}},
+                    {"id": "c", "adjustment": {}, "asset": "a", "start": 2, "duration": 1},
+                    {"id": "d", "adjustment": {}, "start": 3, "duration": 1, "scale": 0.5, "crop": [0, 0, 0.5, 0.5],
+                     "blend": "multiply", "shadow": {}},
+                    {"id": "e", "shape": {"size": [1, 1]}, "start": 4, "duration": 1},
+                    {"id": "f", "adjustment": {}, "start": 5, "duration": 1,
+                     "transition": {"kind": "slide", "duration": 0.5}}]},
+                {"id": "m", "kind": "audio", "clips": [
+                    {"id": "g", "adjustment": {}, "start": 0, "duration": 1},
+                    {"id": "h", "asset": "music", "start": 1, "duration": 1, "blend": "screen", "chroma_key": {}}]}]"##,
+        )
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("invalid_value", "/tracks/0/clips/0/chroma_key/softness"),
+                ("invalid_animation", "/tracks/0/clips/0/chroma_key/spill"),
+                ("invalid_value", "/tracks/0/clips/0/chroma_key/color"),
+                ("invalid_value", "/tracks/0/clips/1/chroma_key"),
+                ("invalid_clip", "/tracks/0/clips/2"),
+                ("invalid_value", "/tracks/0/clips/3/crop"),
+                ("invalid_value", "/tracks/0/clips/3/scale"),
+                ("invalid_value", "/tracks/0/clips/3/shadow"),
+                ("invalid_value", "/tracks/0/clips/3/blend"),
+                ("missing_stream", "/tracks/1/clips/0/adjustment"),
+            ],
+            "like other picture settings, blend and chroma_key are ignored on an audio track"
+        );
+        assert!(issues.iter().skip(2).all(|issue| issue.hint.is_some()));
+        assert_eq!(
+            issues[3].message,
+            "clip b: chroma_key applies only to clips that play an asset or a composition"
+        );
+        // Once the rest is fixed, the slide is what is wrong.
+        let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "e", "shape": {"size": [1, 1]}, "start": 0, "duration": 1},
+                    {"id": "f", "adjustment": {}, "start": 1, "duration": 1,
+                     "transition": {"kind": "slide", "duration": 0.5}}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (issues[0].code, issues[0].path.as_str()),
+            ("invalid_value", "/tracks/0/clips/1/transition/kind")
+        );
+        assert!(
+            serde_json::from_str::<Project>(
+                r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                    "tracks": [{"id": "v", "kind": "video", "clips": [
+                        {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "blend": "burn"}]}]}"#
+            )
+            .is_err(),
+            "unknown blend modes are rejected"
+        );
+    }
+
+    #[test]
+    fn transcripts_are_read_at_resolve_for_every_asset_that_names_one() {
+        let dir =
+            std::env::temp_dir().join(format!("dukcut-core-transcript-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("good.json"),
+            r#"{"version": 1, "segments": [{"start": 0, "end": 1, "text": "Hi", "words": [{"text": "Hi", "start": 0.1, "end": 0.4}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("bad.json"),
+            r#"{"version": 1, "segments": [{"start": 2, "end": 1, "text": ""}]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("other.json"), r#"{"text": "hello"}"#).unwrap();
+        let project = |assets: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "assets": {{{assets}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "c", "asset": "a", "start": 0, "duration": 1}}]}}]}}"#
+            );
+            let project: Project = serde_json::from_str(&json).unwrap();
+            resolve(&project, &dir, &mut |_| Ok(media(10.0, true, true)))
+        };
+        let timeline = project(r#""a": {"path": "a.mp4", "transcript": "good.json"}"#).unwrap();
+        let transcript = timeline.tracks[0].clips[0]
+            .media()
+            .unwrap()
+            .transcript
+            .as_ref()
+            .unwrap();
+        assert_eq!(transcript.words().next().unwrap().text, "Hi");
+
+        let issues = project(
+            r#""a": {"path": "a.mp4"}, "gone": {"path": "x.mp4", "transcript": "missing.json"},
+               "bad": {"path": "x.mp4", "transcript": "bad.json"}, "other": {"path": "x.mp4", "transcript": "other.json"},
+               "empty": {"path": "x.mp4", "transcript": " "}"#,
+        )
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("invalid_transcript", "/assets/bad/transcript"),
+                ("transcript_unreadable", "/assets/empty/transcript"),
+                ("transcript_unreadable", "/assets/gone/transcript"),
+                ("invalid_transcript", "/assets/other/transcript"),
+            ]
+        );
+        assert!(
+            issues[0]
+                .message
+                .contains("segments/0: ends at 1 before it starts at 2")
+        );
+        assert!(issues[3].hint.as_deref().unwrap().contains("--import"));
+    }
+
+    #[test]
     fn hints_say_how_to_fix_an_overrun() {
         let issues = check(r#"[{"id": "v1", "kind": "video", "clips": [{"id": "c1", "asset": "a", "start": 0, "in": 8, "duration": 5}]}]"#)
             .unwrap_err();
@@ -2873,6 +3912,95 @@ mod tests {
             issues[5].hint.as_deref(),
             Some("ducking lowers the sound: use -6")
         );
+    }
+
+    #[test]
+    fn sound_processing_resolves_and_is_validated() {
+        let timeline = check_output(
+            r#", "sample_rate": 44100"#,
+            r#"[{"id": "m", "kind": "audio", "audio": {"highpass": 80, "compressor": {}},
+                 "clips": [{"id": "song", "asset": "music", "start": 0, "duration": 5,
+                            "audio": {"channels": "left", "gate": {}, "eq": [{"freq": 3000, "gain_db": 2}],
+                                      "pan": [{"t": 0, "v": -1}, {"t": 5, "v": 1}]}}]}]"#,
+        )
+        .unwrap();
+        let (track, clip) = (&timeline.tracks[0], &timeline.tracks[0].clips[0]);
+        assert_eq!(track.audio.highpass, Some(80.0));
+        assert_eq!(track.audio.compressor, Some(project::Compressor::default()));
+        assert_eq!(clip.audio.channels, project::Channels::Left);
+        assert_eq!(clip.audio.gate, Some(project::Gate::default()));
+        assert_eq!(clip.audio.eq[0].kind, project::EqKind::Peak);
+        assert_eq!(clip.pan_at(75.0, timeline.fps), 0.0);
+        assert!(!clip.is_steady(), "an animated pan");
+        let text = crate::describe::overview(&timeline, None);
+        assert!(
+            text.contains("m audio highpass 80Hz compressor -20dB 3:1\n")
+                && text.contains("channels left eq 1 band gate -50dB pan animated"),
+            "{text}"
+        );
+
+        let issues = check_output(
+            r#", "sample_rate": 44100"#,
+            r#"[{"id": "m", "kind": "audio", "audio": {"highpass": 5000, "lowpass": 4000, "gate": {"range_db": 10}},
+                 "clips": [{"id": "song", "asset": "music", "start": 0, "duration": 5,
+                            "audio": {"pan": 2, "lowpass": 30000,
+                                      "eq": [{"kind": "high_shelf", "freq": 0, "gain_db": 40, "q": 0}],
+                                      "gate": {"hold": -1},
+                                      "compressor": {"ratio": 0.5, "threshold_db": 3, "release": 0, "knee_db": 30, "makeup_db": -1}}}]}]"#,
+        )
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("invalid_value", "/tracks/0/audio/gate/range_db"),
+                ("invalid_value", "/tracks/0/audio/lowpass"),
+                ("invalid_value", "/tracks/0/clips/0/audio/pan"),
+                ("invalid_value", "/tracks/0/clips/0/audio/lowpass"),
+                ("invalid_value", "/tracks/0/clips/0/audio/eq/0/freq"),
+                ("invalid_value", "/tracks/0/clips/0/audio/eq/0/gain_db"),
+                ("invalid_value", "/tracks/0/clips/0/audio/eq/0/q"),
+                ("invalid_value", "/tracks/0/clips/0/audio/gate/hold"),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/0/audio/compressor/threshold_db"
+                ),
+                ("invalid_value", "/tracks/0/clips/0/audio/compressor/ratio"),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/0/audio/compressor/release"
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/0/audio/compressor/makeup_db"
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/0/audio/compressor/knee_db"
+                ),
+            ]
+        );
+        let lowpass = &issues[3];
+        assert!(
+            lowpass.message.contains("must be between 1 and 21609")
+                && lowpass
+                    .hint
+                    .as_deref()
+                    .is_some_and(|h| h.contains("22050 Hz")),
+            "{lowpass:?}"
+        );
+        assert!(
+            issues[1].message.contains("not above highpass"),
+            "{:?}",
+            issues[1]
+        );
+        // Unknown fields are typos, not settings.
+        let json = r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+            "tracks": [{"id": "m", "kind": "audio", "audio": {"pan": 1}, "clips": []}]}"#;
+        assert!(Project::parse(json).is_err(), "pan is for clips");
     }
 
     #[test]

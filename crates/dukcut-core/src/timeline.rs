@@ -376,10 +376,11 @@ impl Clip {
             && self.effects.is_fixed()
     }
 
-    /// Whether crop, corners and color stay as they are for the whole clip.
+    /// Whether crop, corners, mask and color stay as they are for the whole clip.
     pub fn looks_fixed(&self) -> bool {
         self.radius.fixed().is_some()
             && self.crop.as_ref().is_none_or(|crop| crop.fixed().is_some())
+            && self.mask.as_ref().is_none_or(Mask::is_fixed)
             && match &self.source {
                 Source::Media(_) => true,
                 Source::Text { text, .. } => text.color.fixed().is_some(),
@@ -732,6 +733,55 @@ pub fn resolve(
                 }
             }
             if let Some(mask) = &clip.mask {
+                let pairs = |values: Vec<[f64; 2]>, ok: fn(f64) -> bool| {
+                    values.iter().flatten().all(|v| v.is_finite() && ok(*v))
+                };
+                let numbers = |values: Vec<f64>, ok: fn(f64) -> bool| {
+                    values.into_iter().all(|v| v.is_finite() && ok(v))
+                };
+                for (field, problem, in_range, range) in [
+                    (
+                        "size",
+                        mask.size.problem(),
+                        pairs(mask.size.values(), |v| v > 0.0 && v <= 4.0),
+                        "above 0 and at most 4 on each side",
+                    ),
+                    (
+                        "position",
+                        mask.position.problem(),
+                        pairs(mask.position.values(), |v| v.abs() <= 4.0),
+                        "between -4 and 4",
+                    ),
+                    (
+                        "radius",
+                        mask.radius.problem(),
+                        numbers(mask.radius.values(), |v| (0.0..=4.0).contains(&v)),
+                        "between 0 and 4",
+                    ),
+                    (
+                        "feather",
+                        mask.feather.problem(),
+                        numbers(mask.feather.values(), |v| (0.0..=1.0).contains(&v)),
+                        "between 0 and 1",
+                    ),
+                ] {
+                    if let Some(problem) = problem {
+                        issues.push(
+                            Issue::new(
+                                "invalid_animation",
+                                format!("{path}/mask/{field}"),
+                                format!("clip {}: mask {field} {problem}", clip.id),
+                            )
+                            .hint(r#"use a value, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
+                        );
+                    } else if !in_range {
+                        issues.push(Issue::new(
+                            "invalid_value",
+                            format!("{path}/mask/{field}"),
+                            format!("clip {}: mask {field} must be {range}", clip.id),
+                        ));
+                    }
+                }
                 let mut wrong = |field: &str, message: String, hint: &str| {
                     let issue = Issue::new(
                         "invalid_value",
@@ -743,33 +793,6 @@ pub fn resolve(
                         hint => issue.hint(hint),
                     });
                 };
-                if !mask.size.iter().all(|side| *side > 0.0 && *side <= 4.0) {
-                    wrong(
-                        "size",
-                        format!(
-                            "mask size is {:?}, each side must be above 0 and at most 4",
-                            mask.size
-                        ),
-                        "",
-                    );
-                }
-                if !mask
-                    .position
-                    .iter()
-                    .all(|v| v.is_finite() && v.abs() <= 4.0)
-                {
-                    wrong(
-                        "position",
-                        "mask position must be between -4 and 4".into(),
-                        "",
-                    );
-                }
-                if !(0.0..=4.0).contains(&mask.radius) {
-                    wrong("radius", "mask radius must be between 0 and 4".into(), "");
-                }
-                if !(0.0..=1.0).contains(&mask.feather) {
-                    wrong("feather", "mask feather must be between 0 and 1".into(), "");
-                }
                 match (&mask.path, mask.kind == MaskKind::Path) {
                     (Some(data), true) => {
                         if let Some(problem) = crate::path::problem(data, mask.view) {
@@ -1676,12 +1699,15 @@ mod tests {
                     {"id": "arrow", "shape": {"kind": "arrow", "points": [[0, 0], [0.5, 0.5], [1, 0]], "width": 0.02, "outline": 0.002}, "start": 1, "duration": 1},
                     {"id": "path", "shape": {"kind": "path", "size": [0.2, 0.2], "path": "M0 0h10v10z", "view": [0, 0, 24, 24], "fill_rule": "evenodd"}, "start": 2, "duration": 1},
                     {"id": "cut", "asset": "a", "start": 3, "duration": 1, "mask": {"kind": "ellipse", "size": [0.5, 1], "feather": 0.1}},
-                    {"id": "hole", "shape": {"size": [1, 1]}, "start": 4, "duration": 1, "mask": {"kind": "path", "path": "M0 0h10v10z", "invert": true}}]}]"#,
+                    {"id": "hole", "shape": {"size": [1, 1]}, "start": 4, "duration": 1, "mask": {"kind": "path", "path": "M0 0h10v10z", "invert": true}},
+                    {"id": "opening", "asset": "a", "start": 5, "duration": 1,
+                     "mask": {"kind": "ellipse", "size": [{"t": 0, "v": [0.1, 0.1]}, {"t": 1, "v": [1, 1]}], "position": [{"t": 0, "v": [0, 0]}, {"t": 1, "v": [0.5, 0]}]}}]}]"#,
         )
         .unwrap();
         let clips = &timeline.tracks[0].clips;
         assert!(clips.iter().all(Clip::shows_picture));
         assert!(clips[3].mask.is_some() && clips[4].mask.as_ref().unwrap().invert);
+        assert!(clips[3].is_steady() && !clips[5].is_steady());
 
         let found = codes(check(
             r#"[{"id": "v1", "kind": "video", "clips": [
@@ -1694,6 +1720,8 @@ mod tests {
                     {"id": "masks", "asset": "a", "start": 6, "duration": 1,
                      "mask": {"size": [0, 1], "position": [9, 0], "radius": -1, "feather": 2, "path": "M0 0h1v1z"}},
                     {"id": "empty", "asset": "a", "start": 7, "duration": 1, "mask": {"kind": "path"}},
+                    {"id": "keys", "asset": "a", "start": 9, "duration": 1,
+                     "mask": {"size": [{"t": 0, "v": [1, 1]}, {"t": 1, "v": [0, 0]}], "feather": []}},
                     {"id": "flat", "asset": "a", "start": 8, "duration": 1, "mask": {"kind": "path", "path": "M0 0h5"}}]}]"#,
         ));
         let at = |pointer: &str| ("invalid_value", format!("/tracks/0/clips/{pointer}"));
@@ -1715,7 +1743,9 @@ mod tests {
                 at("6/mask/feather"),
                 at("6/mask/path"),
                 at("7/mask/path"),
-                at("8/mask/path"),
+                at("8/mask/size"),
+                ("invalid_animation", "/tracks/0/clips/8/mask/feather".into()),
+                at("9/mask/path"),
             ]
         );
     }

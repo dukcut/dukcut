@@ -131,7 +131,8 @@ project format and of the edit operations.
   vignette, blur); no LUTs or curves. Slow motion repeats frames; nothing
   is interpolated.
 - Shapes are rectangles, ellipses, lines, arrows and filled SVG path data
-  (`shape.path`); an `.svg` file is not an asset. A clip's `mask` cuts it
-  to a rectangle, an ellipse or a path, and cannot be animated.
+  (`shape.path`); a whole `.svg` file works as an image asset. A clip's
+  `mask` cuts it to a rectangle, an ellipse or a path; it can move and
+  change size over time, but not change kind or path.
 - Transitions: dissolve, dip to a color, wipe, slide and push, between
   clips that meet on one track. Nothing fancier (no 3D, no custom masks).

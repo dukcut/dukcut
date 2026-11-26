@@ -69,13 +69,13 @@ export type FillRule = "nonzero" | "evenodd";
 export interface Mask {
   kind?: "rect" | "ellipse" | "path";
   /** Default `[1, 1]`: the whole picture. A `path` keeps its proportions inside it. */
-  size?: [number, number];
+  size?: Animated<[number, number]>;
   /** Center offset from the picture's center: `[1, 1]` is its bottom-right corner. */
-  position?: [number, number];
+  position?: Animated<[number, number]>;
   /** Corner rounding of a `rect`, as a fraction of the picture's height. */
-  radius?: number;
+  radius?: Animated<number>;
   /** Width of a soft edge, as a fraction of the picture's height. */
-  feather?: number;
+  feather?: Animated<number>;
   /** SVG path data (the `d` of a `<path>`). */
   path?: string;
   view?: [number, number, number, number];

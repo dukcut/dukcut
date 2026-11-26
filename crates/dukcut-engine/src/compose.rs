@@ -46,8 +46,8 @@ pub struct Compositor<'a> {
     /// A picture's own transparency combined with its rounded corners.
     combined: Vec<u8>,
     /// Masks of clips, by track, clip and canvas size, each with the size
-    /// of the picture it was made for.
-    masks: HashMap<Slot, ((u32, u32), Vec<u8>)>,
+    /// of the picture and the settings it was made for.
+    masks: HashMap<Slot, (MaskAt, Vec<u8>)>,
     /// A picture's transparency and corners combined with its mask.
     masked: Vec<u8>,
     /// A clip's picture with its color correction and effects applied.
@@ -369,11 +369,12 @@ impl<'a> Compositor<'a> {
                     ));
                 }
                 if let Some(mask) = &clip.mask {
-                    // Made again only while the crop moves.
+                    // Made again only while the crop or the mask moves.
                     let key = (track_index, clip_index, size.0, size.1);
+                    let made_for = mask_at(mask, local, width, height);
                     let entry = self.masks.entry(key).or_default();
-                    if entry.0 != (width, height) {
-                        *entry = ((width, height), mask_plane(mask, width, height));
+                    if entry.0 != made_for {
+                        *entry = (made_for, mask_plane(mask, &made_for));
                     }
                     layer.alpha = Some(cut(
                         layer.alpha,
@@ -441,9 +442,10 @@ impl<'a> Compositor<'a> {
                 }
                 if let Some(mask) = &clip.mask {
                     let drawn = (sprite.width, sprite.height);
+                    let made_for = mask_at(mask, local, drawn.0, drawn.1);
                     let entry = self.masks.entry(key).or_default();
-                    if entry.0 != drawn {
-                        *entry = (drawn, mask_plane(mask, drawn.0, drawn.1));
+                    if entry.0 != made_for {
+                        *entry = (made_for, mask_plane(mask, &made_for));
                     }
                     layer.alpha = Some(cut(layer.alpha, &entry.1, drawn, &mut self.masked));
                 }
@@ -685,17 +687,33 @@ fn mapped(contours: &[path::Contour], view: [f64; 4], onto: [f32; 4]) -> Vec<Vec
         .collect()
 }
 
-/// How opaque `mask` leaves each pixel of a `width`×`height` picture, row by row.
-fn mask_plane(mask: &Mask, width: u32, height: u32) -> Vec<u8> {
+/// A mask at one moment over a picture of one size: the picture's width
+/// and height, and the mask's box (`[x, y, width, height]`), corner radius
+/// and soft edge in the picture's pixels, as bits so they compare exactly.
+type MaskAt = (u32, u32, [u32; 6]);
+
+/// Where `mask` is `local` seconds into its clip, on a `width`×`height` picture.
+fn mask_at(mask: &Mask, local: f64, width: u32, height: u32) -> MaskAt {
     let (w, h) = (width as f32, height as f32);
-    let boxed = (mask.size[0] as f32 * w, mask.size[1] as f32 * h);
-    let center = [
-        (1.0 + mask.position[0] as f32) * w / 2.0,
-        (1.0 + mask.position[1] as f32) * h / 2.0,
+    let size = mask.size.at(local).unwrap_or([1.0; 2]);
+    let position = mask.position.at(local).unwrap_or([0.0; 2]);
+    let (bw, bh) = (size[0] as f32 * w, size[1] as f32 * h);
+    let values = [
+        (1.0 + position[0] as f32) * w / 2.0 - bw / 2.0,
+        (1.0 + position[1] as f32) * h / 2.0 - bh / 2.0,
+        bw,
+        bh,
+        mask.radius.at(local).unwrap_or(0.0) as f32 * h,
+        mask.feather.at(local).unwrap_or(0.0) as f32 * h,
     ];
-    let around = |(bw, bh): (f32, f32)| [center[0] - bw / 2.0, center[1] - bh / 2.0, bw, bh];
-    let feather = mask.feather as f32 * h;
-    let radius = mask.radius as f32 * h;
+    (width, height, values.map(f32::to_bits))
+}
+
+/// How opaque `mask` leaves each pixel of a picture, row by row.
+fn mask_plane(mask: &Mask, &(width, height, values): &MaskAt) -> Vec<u8> {
+    let [x, y, bw, bh, radius, feather] = values.map(f32::from_bits);
+    let boxed = (bw, bh);
+    let around = |(w, h): (f32, f32)| [x + (bw - w) / 2.0, y + (bh - h) / 2.0, w, h];
     let depths = match mask.kind {
         MaskKind::Rect => {
             shape::box_depths(shape::Kind::Rect, width, height, around(boxed), radius)

@@ -347,7 +347,7 @@ pub struct Clip {
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub rotation: Animated<f64>,
     /// Shows only the part of what the clip draws that lies inside a
-    /// shape. It applies before `grade` and `effects`, and the shadow
+    /// shape, which can move and change size. It applies before `grade` and `effects`, and the shadow
     /// follows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Mask>,
@@ -411,6 +411,12 @@ impl Clip {
         }
         if let Some(shape) = &mut self.shape {
             shape.color.shift(seconds);
+        }
+        if let Some(mask) = &mut self.mask {
+            mask.size.shift(seconds);
+            mask.position.shift(seconds);
+            mask.radius.shift(seconds);
+            mask.feather.shift(seconds);
         }
         self.grade
             .values_mut()
@@ -1172,20 +1178,21 @@ pub struct Mask {
     pub kind: MaskKind,
     /// Width and height as fractions of the picture's: `[1, 1]`, the
     /// default, reaches its four sides. A `path` keeps its proportions and
-    /// is as large as fits.
+    /// is as large as fits. Can be animated.
     #[serde(default = "whole", skip_serializing_if = "is_whole")]
-    pub size: [f64; 2],
+    pub size: Animated<[f64; 2]>,
     /// Center offset from the picture's center: `[1, 1]` is its
-    /// bottom-right corner.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub position: [f64; 2],
+    /// bottom-right corner. Can be animated.
+    #[serde(default = "fixed_origin", skip_serializing_if = "is_fixed_origin")]
+    pub position: Animated<[f64; 2]>,
     /// Corner rounding of a `rect`, as a fraction of the picture's height.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub radius: f64,
+    /// Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub radius: Animated<f64>,
     /// Width of a soft edge, as a fraction of the picture's height. The
-    /// edge is sharp when 0.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub feather: f64,
+    /// edge is sharp when 0. Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub feather: Animated<f64>,
     /// The outline of a `path`: SVG path data, the `d` of a `<path>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -1200,11 +1207,21 @@ pub struct Mask {
     pub invert: bool,
 }
 
-fn whole() -> [f64; 2] {
-    [1.0, 1.0]
+impl Mask {
+    /// Whether it stays as it is for the whole clip.
+    pub fn is_fixed(&self) -> bool {
+        self.size.fixed().is_some()
+            && self.position.fixed().is_some()
+            && self.radius.fixed().is_some()
+            && self.feather.fixed().is_some()
+    }
 }
 
-fn is_whole(size: &[f64; 2]) -> bool {
+fn whole() -> Animated<[f64; 2]> {
+    Animated::Fixed([1.0, 1.0])
+}
+
+fn is_whole(size: &Animated<[f64; 2]>) -> bool {
     *size == whole()
 }
 

@@ -462,7 +462,10 @@ fn a_mask_cuts_a_clip_to_a_shape() {
                 {{"id": "scaled", "asset": "a", "start": 4, "duration": 1, "scale": 0.5, "position": [0.5, 0.5],
                   "mask": {{"kind": "ellipse"}}}},
                 {{"id": "shape", "shape": {{"size": [0.5, 1], "color": "#ffffff"}}, "start": 5, "duration": 1,
-                  "mask": {{"size": [1, 0.5], "position": [0, -0.5]}}}}]}}"##,
+                  "mask": {{"size": [1, 0.5], "position": [0, -0.5]}}}},
+                {{"id": "moving", "asset": "a", "start": 6, "duration": 1, "in": 0,
+                  "mask": {{"kind": "ellipse", "size": [0.25, 0.5],
+                           "position": [{{"t": 0, "v": [-0.5, 0]}}, {{"t": 1, "v": [0.5, 0]}}]}}}}]}}"##,
             clips.join(",")
         ),
     );
@@ -492,6 +495,11 @@ fn a_mask_cuts_a_clip_to_a_shape() {
     // A shape is masked in its own box: the top half of a 160×180 bar.
     assert!(lit(red(150, 160, 45)) && dark(red(150, 160, 135)) && dark(red(150, 40, 45)));
 
+    // An animated mask moves over its clip: from the left to the right.
+    assert!(lit(red(180, 80, 90)) && dark(red(180, 240, 90)));
+    assert!(lit(red(195, 160, 90)) && dark(red(195, 80, 90)));
+    assert!(lit(red(209, 236, 90)) && dark(red(209, 160, 90)));
+
     // A masked clip is drawn, never copied from its source.
     let output = dir.join("out.mp4");
     let stats = dukcut_engine::render(
@@ -507,6 +515,56 @@ fn a_mask_cuts_a_clip_to_a_shape() {
     let mut reader = VideoReader::open(&output).unwrap();
     assert!(luma(&mut reader, 15, 160, 90) > 225);
     assert!(luma(&mut reader, 15, 40, 90) < 24);
+}
+
+#[test]
+fn an_svg_file_is_an_asset_drawn_sharp_at_the_canvas_size() {
+    let dir = workspace("svg");
+    // 32×18 units: a white left half, and a ring on the right that is
+    // stroked, which only a whole SVG can be.
+    std::fs::write(
+        dir.join("logo.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="18" viewBox="0 0 32 18">
+            <rect width="16" height="18" fill="#ffffff"/>
+            <circle cx="24" cy="9" r="6" fill="none" stroke="#ffffff" stroke-width="2"/></svg>"##,
+    )
+    .unwrap();
+    let tracks = r#"{"id": "v", "kind": "video", "clips": [
+        {"id": "full", "asset": "logo", "start": 0, "duration": 1},
+        {"id": "small", "asset": "logo", "start": 1, "duration": 1, "scale": 0.5, "position": [0.5, 0.5]}]}"#;
+    let timeline = project(&dir, r#""logo": {"path": "logo.svg"}"#, tracks);
+    let red = |frame: i64, x: u32, y: u32| {
+        stills::frame(&timeline, frame, None).unwrap().pixel(x, y)[0] as i32
+    };
+    let (lit, dark) = (|v: i32| v > 247, |v: i32| v < 8);
+    // Ten canvas pixels per unit, with edges as sharp as the canvas allows.
+    assert!(lit(red(0, 40, 90)) && lit(red(0, 157, 90)) && dark(red(0, 163, 90)));
+    // The ring is 20 px wide about a circle of radius 60 centered on (240, 90),
+    // and what it leaves clear shows the background.
+    assert!(lit(red(0, 300, 90)) && lit(red(0, 240, 30)) && lit(red(0, 183, 90)));
+    assert!(dark(red(0, 240, 90)) && dark(red(0, 285, 90)) && dark(red(0, 170, 10)));
+    // It is placed like any picture.
+    assert!(lit(red(30, 200, 135)) && dark(red(30, 280, 135)) && dark(red(30, 40, 90)));
+
+    // It is drawn once, and again only when the file changes.
+    let drawn = || std::fs::read_dir(dir.join(".dukcut/svg")).unwrap().count();
+    assert_eq!(drawn(), 1);
+    project(&dir, r#""logo": {"path": "logo.svg"}"#, tracks);
+    assert_eq!(drawn(), 1);
+    std::fs::write(dir.join("logo.svg"), "<svg><rect").unwrap();
+    std::fs::write(
+        dir.join("project.json"),
+        r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30}, "assets": {"logo": {"path": "logo.svg"}},
+            "tracks": [{"id": "v", "kind": "video", "clips": [{"id": "c", "asset": "logo", "start": 0, "duration": 1}]}]}"#,
+    )
+    .unwrap();
+    let problems = dukcut_engine::load(&dir.join("project.json")).unwrap_err();
+    assert_eq!(problems[0].code, "asset_unreadable");
+    assert!(
+        problems[0].message.contains("not a valid SVG"),
+        "{}",
+        problems[0].message
+    );
 }
 
 #[test]

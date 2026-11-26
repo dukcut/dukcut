@@ -125,6 +125,13 @@ An asset can be an image (PNG, JPEG, …). It shows for as long as the clip
 lasts; `in` does not apply. Transparency is kept, so a PNG logo can sit over
 footage.
 
+An `.svg` file is an image too, with everything it holds: strokes,
+gradients, groups, text (in fonts this machine has). It is drawn once, at
+the size that covers the canvas, and kept under `.dukcut/svg` next to the
+project, so it stays sharp at any `fit` up to scale `1`; a larger `scale`
+enlarges that picture. Its size is the `width` and `height` of the SVG (or
+its `viewBox`).
+
 ## Text
 
 ```json
@@ -194,8 +201,8 @@ command, curves and arcs included), so the `d` of an icon or a logo can be
 pasted in. It keeps its proportions and is as large as fits in `size`. To
 build a drawing from several paths of one SVG, give each its own clip with
 the same `size`, `position` and `view` (the SVG's `viewBox`), so they line
-up. `outline` works on all of them. Only fills are drawn: no strokes along a
-path, no gradients, and no SVG files as assets.
+up. `outline` works on all of them. Only fills are drawn, in one color: for
+strokes, gradients or a whole drawing, use the `.svg` file as an asset.
 
 ## Masks
 
@@ -207,10 +214,10 @@ path, no gradients, and no SVG files as assets.
 | Field | Meaning |
 |---|---|
 | `mask.kind` | `rect` (default), `ellipse` or `path` |
-| `mask.size` | Width and height as fractions of the clip's picture, default `[1, 1]` |
-| `mask.position` | Center offset from the picture's center: `[1, 1]` is its bottom-right corner |
-| `mask.radius` | Corner rounding of a `rect`, as a fraction of the picture's height |
-| `mask.feather` | Width of a soft edge, as a fraction of the picture's height. Sharp when `0` |
+| `mask.size` | Width and height as fractions of the clip's picture, default `[1, 1]`. Can be animated |
+| `mask.position` | Center offset from the picture's center: `[1, 1]` is its bottom-right corner. Can be animated |
+| `mask.radius` | Corner rounding of a `rect`, as a fraction of the picture's height. Can be animated |
+| `mask.feather` | Width of a soft edge, as a fraction of the picture's height. Sharp when `0`. Can be animated |
 | `mask.path`, `mask.view`, `mask.fill_rule` | The outline of a `path` mask, as for a shape. It keeps its proportions inside `size` |
 | `mask.invert` | `true` shows what is outside the shape instead |
 
@@ -220,7 +227,9 @@ path, no gradients, and no SVG files as assets.
 - An `ellipse` of size `[1, 1]` is as wide and tall as the picture: for a
   circle on a 16:9 picture use `[0.5625, 1]`, or `crop` to a square first.
 - `shadow` follows the mask; `grade` and `effects` apply to what is left.
-- A mask cannot be animated, and a masked clip is never stream-copied.
+- `size`, `position`, `radius` and `feather` take keyframes (an iris that
+  opens, a spotlight that follows someone); the kind and the path do not.
+- A masked clip is never stream-copied.
 - To dim or blur everything but one area, put a copy of the clip above
   with a mask, or the treated copy above with `"invert": true`.
 
@@ -316,7 +325,8 @@ move), each with `direction` `left` (default, comes in from the right),
 ## Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `text.color`, `shape.color` and every value of `grade` and
+`gain_db`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
+`feather` of a `mask`, and every value of `grade` and
 `effects` take either one value or a list of keyframes:
 
 ```json

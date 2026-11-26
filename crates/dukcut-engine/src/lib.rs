@@ -13,7 +13,11 @@ mod render;
 mod speed;
 pub mod stills;
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
 
 use dukcut_core::{Issue, Project, Source, Timeline};
 
@@ -39,9 +43,30 @@ pub fn read(path: &Path) -> Result<Project, Vec<Issue>> {
 /// project file lives (or will live): asset paths are relative to it.
 pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
     let base = path.parent().unwrap_or(Path::new(""));
-    let timeline = dukcut_core::resolve(project, base, &mut |media| {
-        dukcut_media::probe(media).map_err(|error| format!("{error:#}"))
+    // SVG assets are drawn once as pictures, and those are what is played.
+    let canvas = (project.output.width, project.output.height);
+    let mut drawn: HashMap<PathBuf, PathBuf> = HashMap::new();
+    let mut timeline = dukcut_core::resolve(project, base, &mut |media| {
+        let picture = match dukcut_media::svg::is_svg(media) {
+            true => Some(svg_picture(media, base, canvas).map_err(|error| format!("{error:#}"))?),
+            false => None,
+        };
+        let info = dukcut_media::probe(picture.as_deref().unwrap_or(media))
+            .map_err(|error| format!("{error:#}"))?;
+        drawn.extend(picture.map(|picture| (media.to_path_buf(), picture)));
+        Ok(info)
     })?;
+    for clip in timeline
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.clips)
+    {
+        if let Source::Media(media) = &mut clip.source
+            && let Some(picture) = drawn.get(&media.path)
+        {
+            media.path = picture.clone();
+        }
+    }
     let needs_system_font = timeline
         .tracks
         .iter()
@@ -59,6 +84,23 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
         }]);
     }
     Ok(timeline)
+}
+
+/// The picture of the SVG file `svg`, drawn for a canvas of the given size
+/// into `.dukcut/svg` under `base` unless it is already there. Its name
+/// comes from the file's content, so an edited SVG is drawn again.
+fn svg_picture(svg: &Path, base: &Path, canvas: (u32, u32)) -> anyhow::Result<PathBuf> {
+    let data = std::fs::read(svg).with_context(|| format!("cannot read {}", svg.display()))?;
+    let mut hasher = DefaultHasher::new();
+    (&data, canvas).hash(&mut hasher);
+    let folder = base.join(".dukcut").join("svg");
+    let picture = folder.join(format!("{:016x}.png", hasher.finish()));
+    if !picture.exists() {
+        std::fs::create_dir_all(&folder)
+            .with_context(|| format!("cannot create {}", folder.display()))?;
+        dukcut_media::svg::rasterize(&data, svg.parent(), &picture, canvas)?;
+    }
+    Ok(picture)
 }
 
 /// Reads, validates and resolves the project file at `path`.

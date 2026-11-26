@@ -256,6 +256,19 @@ dukcut frame project.json --at 2 -o look.png
 ```
 
 `set` replaces the whole `grade`, so send every value you want to keep.
+
+A film look from a `.cube` file the user gives you, toned down, with an
+S-curve for contrast that keeps black and white:
+
+```json
+"grade": {"curves": {"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]]},
+          "lut": {"path": "looks/film.cube", "intensity": 0.6}}
+```
+
+Compare `intensity` values with `dukcut frame` before rendering; curves
+alone (no file) also lift shadows (`[[0, 0.06], [1, 1]]`) or cool the
+highlights (`"b": [[0, 0], [0.7, 0.74], [1, 1]]`).
+
 `"effects": {"vignette": 0.3}` darkens the corners to draw the eye in;
 keyframes make a flashback fade to gray or a title come into focus:
 

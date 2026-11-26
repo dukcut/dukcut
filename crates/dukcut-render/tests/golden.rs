@@ -440,13 +440,26 @@ fn fixed_cases() -> Vec<(String, Canvas)> {
 }
 
 /// Number of seeded cases for each `look` function.
-const LOOK_CASES: [(u64, &str, u64); 5] = [
+const LOOK_CASES: [(u64, &str, u64); 6] = [
     (0, "look::grade", 120),
     (1, "look::sharpen", 60),
     (2, "look::vignette", 60),
     (3, "look::blur", 80),
     (4, "look::apply", 40),
+    (5, "look::tone", 60),
 ];
+
+/// Random curve points: none, or two to five with rising inputs.
+fn points(rng: &mut Rng) -> Vec<[f64; 2]> {
+    if rng.chance(0.4) {
+        return Vec::new();
+    }
+    let count = rng.int(2, 5) as usize;
+    let mut xs: Vec<f64> = (0..count).map(|_| rng.unit() as f64).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    xs.into_iter().map(|x| [x, rng.unit() as f64]).collect()
+}
 
 /// A random color correction, each setting left alone half of the time.
 fn grade(rng: &mut Rng) -> look::Grade {
@@ -497,14 +510,43 @@ fn look_case(seed: u64, kind: u64) -> u64 {
             0
         }
         3 => look::blur(&mut picture, radius(&mut rng)),
-        _ => {
+        4 => {
             let changes = look::Look {
                 grade: grade(&mut rng),
                 sharpen: rng.pick(&[0.0, 0.5, 2.0]),
                 vignette: rng.pick(&[0.0, 0.3, 1.0]),
                 blur: radius(&mut rng),
+                ..Default::default()
             };
             look::apply(&source.layer(), &changes, &mut picture)
+        }
+        _ => {
+            let curves = [0; 4].map(|_| points(&mut rng));
+            let three_d = rng.chance(0.7);
+            let size = rng.int(2, 17) as usize;
+            let entries = if three_d { size * size * size } else { size };
+            let table: Vec<[f32; 3]> = (0..entries)
+                .map(|_| [0; 3].map(|_| rng.float(-0.1, 1.1)))
+                .collect();
+            let low = rng.float(-0.2, 0.2);
+            let any = rng.unit();
+            let tone = look::Tone {
+                curves: look::Curves {
+                    master: &curves[0],
+                    r: &curves[1],
+                    g: &curves[2],
+                    b: &curves[3],
+                },
+                lut: rng.chance(0.7).then_some(look::Lut {
+                    three_d,
+                    size,
+                    domain: [[low; 3], [low + rng.float(0.5, 1.5); 3]],
+                    table: &table,
+                }),
+                intensity: rng.pick(&[0.0, 0.5, 1.0, any]),
+            };
+            look::tone(&mut picture, &tone);
+            0
         }
     };
     let mut hash = 0xCBF2_9CE4_8422_2325;

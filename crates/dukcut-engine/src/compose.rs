@@ -12,7 +12,7 @@ use dukcut_core::project::{
 use dukcut_core::{Clip, Fit, Playing, Source, Timeline};
 use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
-use dukcut_render::look::{self, Grade, Look, Picture};
+use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, shape, text};
 
 use crate::speed::{Pace, Sped};
@@ -748,11 +748,30 @@ impl Placing<'_> {
 
 /// A clip's color correction and effects `local` seconds into it, for a
 /// picture with `unit` pixels per canvas height at scale 1.
-fn look_at(clip: &Clip, local: f64, unit: f32) -> Look {
+fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
     let grade = &clip.grade;
     let effects = &clip.effects;
     let at = |value: &Animated<f64>, neutral: f64| value.at(local).unwrap_or(neutral) as f32;
+    let curves = &grade.curves;
     Look {
+        tone: Tone {
+            curves: Curves {
+                master: &curves.master,
+                r: &curves.r,
+                g: &curves.g,
+                b: &curves.b,
+            },
+            lut: clip.lut.as_deref().map(|cube| Lut {
+                three_d: cube.three_d,
+                size: cube.size,
+                domain: cube.domain,
+                table: &cube.table,
+            }),
+            intensity: grade
+                .lut
+                .as_ref()
+                .map_or(0.0, |lut| at(&lut.intensity, 1.0).clamp(0.0, 1.0)),
+        },
         grade: Grade {
             brightness: at(&grade.brightness, 0.0),
             contrast: at(&grade.contrast, 1.0),

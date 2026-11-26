@@ -128,8 +128,8 @@ project format and of the edit operations.
   (see `references/commands.md`).
 - No speech transcription: subtitles come from an `.srt` file you are given.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
-  saturation, hue, white balance) and filtered with `effects` (sharpen,
-  vignette, blur); no LUTs or curves. Slow motion repeats frames; nothing
+  saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
+  filtered with `effects` (sharpen, vignette, blur). Slow motion repeats frames; nothing
   is interpolated.
 - Shapes are rectangles, ellipses, lines, arrows and filled SVG path data
   (`shape.path`); a whole `.svg` file works as an image asset. A clip's

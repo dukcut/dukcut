@@ -115,6 +115,33 @@ export interface Grade {
   temperature?: Animated<number>;
   /** White balance, -1 (green) to 1 (magenta). Default 0. */
   tint?: Animated<number>;
+  /** Tone curves, after the settings above. */
+  curves?: Curves;
+  /** A `.cube` LUT, applied last. */
+  lut?: Lut;
+}
+
+/** A curve's `[input, output]` points, each 0 to 1, inputs rising, at least two. */
+export type CurvePoints = [number, number][];
+
+/**
+ * Tone curves on R'G'B': smooth, monotone between points (never
+ * overshooting), level outside the first and last. `master` applies first,
+ * then each component's own. Omitted curves change nothing. Not animatable.
+ */
+export interface Curves {
+  master?: CurvePoints;
+  r?: CurvePoints;
+  g?: CurvePoints;
+  b?: CurvePoints;
+}
+
+/** A 3D or 1D LUT from a `.cube` file, on full-range BT.709 R'G'B'. */
+export interface Lut {
+  /** The `.cube` file, relative to the project file. */
+  path: string;
+  /** How much of its change to apply, 0 to 1. Default 1. */
+  intensity?: Animated<number>;
 }
 
 /** Filters over what a clip draws, after its color correction, in this order. Every value can be animated. */

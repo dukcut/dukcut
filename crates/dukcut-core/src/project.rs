@@ -473,12 +473,16 @@ impl Clip {
             .into_iter()
             .chain(self.effects.values_mut())
             .for_each(|(_, value)| value.shift(seconds));
+        if let Some(lut) = &mut self.grade.lut {
+            lut.intensity.shift(seconds);
+        }
     }
 }
 
-/// Color correction, in the order it applies. Every value can be animated,
-/// and the defaults leave the picture as it is.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// Color correction, in the order it applies: the basic corrections, then
+/// `curves`, then `lut`. Every number can be animated, apart from the
+/// points of the curves, and the defaults leave the picture as it is.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Grade {
     /// Added to every R'G'B' component, from -1 to 1: `0.1` lightens the
@@ -509,6 +513,14 @@ pub struct Grade {
     /// other axis to `temperature`.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub tint: Animated<f64>,
+    /// Tone curves on R'G'B', after the settings above: a master curve on
+    /// all three components, then one per component. Unchanged when omitted.
+    #[serde(default, skip_serializing_if = "Curves::is_empty")]
+    pub curves: Curves,
+    /// A 3D (or 1D) LUT from a `.cube` file, applied last, to full-range
+    /// R'G'B' in BT.709.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lut: Option<Lut>,
 }
 
 impl Default for Grade {
@@ -521,8 +533,90 @@ impl Default for Grade {
             hue: fixed_zero(),
             temperature: fixed_zero(),
             tint: fixed_zero(),
+            curves: Curves::default(),
+            lut: None,
         }
     }
+}
+
+// Written by hand so that `curves` and `lut` show only when set: piece
+// keys made before they existed stay valid.
+impl std::fmt::Debug for Grade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Grade");
+        for (name, value, _) in self.values() {
+            out.field(name, value);
+        }
+        if !self.curves.is_empty() {
+            out.field("curves", &self.curves);
+        }
+        if let Some(lut) = &self.lut {
+            out.field("lut", lut);
+        }
+        out.finish()
+    }
+}
+
+/// Tone curves, each a list of `[input, output]` points from 0 to 1 with
+/// inputs rising. Between points the curve is a smooth monotone cubic that
+/// never overshoots them; before the first point and after the last it
+/// stays level. An omitted or empty curve leaves its components alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Curves {
+    /// Applies to R', G' and B' alike, before the curve of each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub master: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub r: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub g: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub b: Vec<[f64; 2]>,
+}
+
+impl Curves {
+    /// Each curve by name.
+    pub fn all(&self) -> [(&'static str, &Vec<[f64; 2]>); 4] {
+        [
+            ("master", &self.master),
+            ("r", &self.r),
+            ("g", &self.g),
+            ("b", &self.b),
+        ]
+    }
+
+    /// Whether no curve has any points.
+    pub fn is_empty(&self) -> bool {
+        self.all().iter().all(|(_, points)| points.is_empty())
+    }
+
+    /// Whether every curve maps each value to itself.
+    pub fn is_identity(&self) -> bool {
+        self.all()
+            .iter()
+            .all(|(_, points)| is_identity_curve(points))
+    }
+}
+
+/// Whether a curve through `points` maps every value from 0 to 1 to itself.
+pub fn is_identity_curve(points: &[[f64; 2]]) -> bool {
+    points.is_empty()
+        || (points.iter().all(|[x, y]| x == y)
+            && points.first().is_some_and(|p| p[0] == 0.0)
+            && points.last().is_some_and(|p| p[0] == 1.0))
+}
+
+/// A LUT read from a `.cube` file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Lut {
+    /// The `.cube` file, relative to the project file.
+    pub path: String,
+    /// How much of the LUT's change to apply, from 0 (none) to 1 (all of
+    /// it, the default). Can be animated.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub intensity: Animated<f64>,
 }
 
 impl Grade {
@@ -554,6 +648,11 @@ impl Grade {
     /// Whether it never changes the picture.
     pub fn is_neutral(&self) -> bool {
         all_neutral(&self.values())
+            && self.curves.is_identity()
+            && self
+                .lut
+                .as_ref()
+                .is_none_or(|lut| lut.intensity.values().iter().all(|v| *v == 0.0))
     }
 
     /// Whether no setting is animated.
@@ -561,6 +660,10 @@ impl Grade {
         self.values()
             .iter()
             .all(|(_, value, _)| value.fixed().is_some())
+            && self
+                .lut
+                .as_ref()
+                .is_none_or(|lut| lut.intensity.fixed().is_some())
     }
 }
 

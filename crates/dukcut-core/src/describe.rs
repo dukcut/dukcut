@@ -148,7 +148,29 @@ fn settings(clip: &Clip) -> String {
         if clip.shadow.is_some() {
             out.push_str(" shadow");
         }
-        for (name, value, neutral) in clip.grade.values().into_iter().chain(clip.effects.values()) {
+        for (name, value, neutral) in clip.grade.values() {
+            if value.values().iter().any(|v| *v != neutral) {
+                write!(out, " {name} {}", shown(value)).unwrap();
+            }
+        }
+        let curves: Vec<&str> = clip
+            .grade
+            .curves
+            .all()
+            .into_iter()
+            .filter(|(_, points)| !crate::project::is_identity_curve(points))
+            .map(|(name, _)| name)
+            .collect();
+        if !curves.is_empty() {
+            write!(out, " curves {}", curves.join("/")).unwrap();
+        }
+        if let Some(lut) = &clip.grade.lut {
+            write!(out, " lut {}", lut.path).unwrap();
+            if lut.intensity != Animated::Fixed(1.0) {
+                write!(out, " at {}", shown(&lut.intensity)).unwrap();
+            }
+        }
+        for (name, value, neutral) in clip.effects.values() {
             if value.values().iter().any(|v| *v != neutral) {
                 write!(out, " {name} {}", shown(value)).unwrap();
             }

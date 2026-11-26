@@ -150,6 +150,10 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
         let mut filters = String::new();
         if !clip.grade.is_neutral() {
             filters.push_str(&format!(" {:?}", clip.grade));
+            // What the LUT file holds, not only where it is.
+            if let Some(cube) = &clip.lut {
+                filters.push_str(&format!(" lut {}", cube.digest));
+            }
         }
         if !clip.effects.is_neutral() {
             filters.push_str(&format!(" {:?}", clip.effects));

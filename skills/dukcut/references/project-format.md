@@ -77,7 +77,7 @@ in this order:
 | `opacity` | `0` to `1`, default `1`. Can be animated |
 | `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
 | `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
-| `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance. See [Color and effects](#color-and-effects) |
+| `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves, `.cube` LUT. See [Color and effects](#color-and-effects) |
 | `effects` | Sharpen, vignette, blur. See [Color and effects](#color-and-effects) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
@@ -262,7 +262,7 @@ while still falling in the same direction.
 ```
 
 `grade` corrects the color of whatever the clip draws (footage, images,
-text, shapes), in this order:
+text, shapes), in this order (basic corrections, then curves, then the LUT):
 
 | Field | Meaning |
 |---|---|
@@ -273,6 +273,8 @@ text, shapes), in this order:
 | `grade.hue` | Degrees around the color wheel, default `0`: `120` takes red toward green |
 | `grade.temperature` | White balance, `-1` cooler (blue) to `1` warmer (orange), default `0`. `0.2` is a gentle shift; black stays black |
 | `grade.tint` | `-1` toward green to `1` toward magenta, default `0` |
+| `grade.curves` | `{"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "r": …, "g": …, "b": …}`: `[input, output]` points in `0`–`1`, inputs rising, at least two. Smooth and never overshooting; level outside the first and last point. `master` first, then each component's. Not animatable |
+| `grade.lut` | `{"path": "looks/film.cube", "intensity": 0.7}`: a `.cube` file (3D or 1D, relative to the project file) applied last, on full-range BT.709 R'G'B'. `intensity` `0`–`1`, default `1`, can be animated |
 
 `effects` come after `grade`, in this order:
 
@@ -291,8 +293,13 @@ text, shapes), in this order:
 - `set` replaces the whole `grade` or `effects` object: send every value
   you want to keep. `null` resets it.
 - A graded or filtered clip is never stream-copied, so it renders slower.
-- No LUTs or curves. To treat part of a picture, put a copy of the clip on
-  a track above it, cropped or with a `mask` (see `references/recipes.md`).
+- A missing `.cube` file is a `lut_unreadable` issue, a malformed one
+  `invalid_lut` (the message names the line); `dukcut check` reports both.
+  Editing the file re-renders what uses it.
+- A LUT made for log footage or another color space will look wrong: the
+  LUT sees BT.709 SDR R'G'B'. Lower `intensity` to tone a look down.
+- To treat part of a picture, put a copy of the clip on a track above it,
+  cropped or with a `mask` (see `references/recipes.md`).
 
 ## Transitions
 
@@ -372,8 +379,8 @@ intro, an end card) or to move, fade or filter several clips together.
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
 `gain_db`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
-`feather` of a `mask`, and every value of `grade` and
-`effects` take either one value or a list of keyframes:
+`feather` of a `mask`, and every value of `grade` (`grade.lut.intensity`
+included, the points of `grade.curves` not) and `effects` take either one value or a list of keyframes:
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],

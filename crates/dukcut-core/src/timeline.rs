@@ -2,8 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
+
+use crate::cube::Cube;
 
 use crate::project::{
     self, Animated, Blend, Effects, Grade, Mask, MaskKind, Pitch, Project, Shadow, Shape,
@@ -243,6 +246,8 @@ pub struct Clip {
     pub mask: Option<Mask>,
     pub shadow: Option<Shadow>,
     pub grade: Grade,
+    /// The LUT `grade.lut` names, read from its file.
+    pub lut: Option<Arc<Cube>>,
     pub effects: Effects,
     /// Frames over which the clip fades in and out.
     pub fade_in: i64,
@@ -535,6 +540,7 @@ pub fn resolve(
         base,
         probe,
         media: BTreeMap::new(),
+        luts: BTreeMap::new(),
         track_ids: HashSet::new(),
         clip_ids: HashSet::new(),
         issues,
@@ -652,6 +658,8 @@ struct Env<'p, 'f> {
     probe: &'f mut dyn FnMut(&Path) -> Result<MediaInfo, String>,
     /// What probing each asset gave; `None` when it could not be read.
     media: BTreeMap<&'p str, Option<MediaInfo>>,
+    /// Each LUT file read, or the issue code and message reading it gave.
+    luts: BTreeMap<PathBuf, Result<Arc<Cube>, (&'static str, String)>>,
     track_ids: HashSet<&'p str>,
     clip_ids: HashSet<&'p str>,
     issues: Vec<Issue>,
@@ -811,6 +819,14 @@ fn resolve_tracks<'p>(
                     range,
                 );
             }
+            if let Some(lut) = &clip.grade.lut {
+                animated(
+                    "grade/lut/intensity",
+                    lut.intensity.problem(),
+                    all(lut.intensity.values(), |v| (0.0..=1.0).contains(&v)),
+                    "between 0 and 1",
+                );
+            }
             let speed_ok = match clip.speed.fixed() {
                 Some(speed) => speed == 0.0 || (0.1..=10.0).contains(&speed),
                 None => all(clip.speed.values(), |v| (0.1..=10.0).contains(&v)),
@@ -838,6 +854,66 @@ fn resolve_tracks<'p>(
                     )
                     .hint(hint),
                 );
+            }
+            let lut = clip.grade.lut.as_ref().and_then(|lut| {
+                let at = format!("{path}/grade/lut/path");
+                if lut.path.trim().is_empty() {
+                    env.issues.push(
+                        Issue::new("lut_unreadable", at, format!("clip {}: grade lut path is empty", clip.id))
+                            .hint("set path to a .cube file, relative to the project file"),
+                    );
+                    return None;
+                }
+                let file = base.join(&lut.path);
+                let read = env.luts.entry(file.clone()).or_insert_with(|| {
+                    match std::fs::read(&file) {
+                        Err(error) => Err(("lut_unreadable", format!("cannot read {}: {error}", lut.path))),
+                        Ok(bytes) => Cube::parse(&bytes)
+                            .map(Arc::new)
+                            .map_err(|error| ("invalid_lut", format!("{} is not a usable .cube LUT: {error}", lut.path))),
+                    }
+                });
+                match read {
+                    Ok(cube) => Some(cube.clone()),
+                    Err((code, message)) => {
+                        let hint = match *code {
+                            "lut_unreadable" => "paths are relative to the project file",
+                            _ => "use a .cube file with LUT_3D_SIZE (2 to 256) or LUT_1D_SIZE and one line of three numbers per entry",
+                        };
+                        env.issues.push(
+                            Issue::new(code, at, format!("clip {}: {message}", clip.id)).hint(hint),
+                        );
+                        None
+                    }
+                }
+            });
+            for (name, points) in clip.grade.curves.all() {
+                let problem = if points.len() == 1 {
+                    Some("needs at least two points, or none".to_string())
+                } else if points
+                    .iter()
+                    .flatten()
+                    .any(|v| !(v.is_finite() && (0.0..=1.0).contains(v)))
+                {
+                    Some("points must be between 0 and 1".to_string())
+                } else if points.windows(2).any(|pair| pair[1][0] <= pair[0][0]) {
+                    Some(
+                        "points must be in order of rising input, no two at the same input"
+                            .to_string(),
+                    )
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    env.issues.push(
+                        Issue::new(
+                            "invalid_value",
+                            format!("{path}/grade/curves/{name}"),
+                            format!("clip {}: grade curve {name}: {problem}", clip.id),
+                        )
+                        .hint("a curve is a list of [input, output] points from 0 to 1, like [[0, 0], [0.5, 0.6], [1, 1]]"),
+                    );
+                }
             }
             for (name, value) in [("fade_in", clip.fade_in), ("fade_out", clip.fade_out)] {
                 if !value.is_finite() || value < 0.0 {
@@ -881,6 +957,7 @@ fn resolve_tracks<'p>(
                 mask: clip.mask.clone(),
                 shadow: clip.shadow.clone(),
                 grade: clip.grade.clone(),
+                lut: lut.clone(),
                 effects: clip.effects.clone(),
                 fade_in: frames_of(clip.fade_in),
                 fade_out: frames_of(clip.fade_out),
@@ -2583,6 +2660,87 @@ mod tests {
             .is_err(),
             "unknown grade fields are rejected"
         );
+    }
+
+    #[test]
+    fn luts_are_read_at_resolve_and_curves_are_validated() {
+        let dir = std::env::temp_dir().join(format!("dukcut-core-lut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.cube");
+        std::fs::write(&good, "LUT_1D_SIZE 2\n1 1 1\n0 0 0\n").unwrap();
+        let bad = dir.join("bad.cube");
+        std::fs::write(&bad, "LUT_3D_SIZE 2\n0 0 0\n").unwrap();
+        let clip = |id: &str, start: u32, grade: &str| {
+            format!(
+                r#"{{"id": "{id}", "shape": {{"size": [1, 1]}}, "start": {start}, "duration": 1, "grade": {grade}}}"#
+            )
+        };
+        let tracks = |clips: &[String]| {
+            format!(
+                r#"[{{"id": "v", "kind": "video", "clips": [{}]}}]"#,
+                clips.join(",")
+            )
+        };
+        let timeline = check(&tracks(&[
+            clip("a", 0, &format!(r#"{{"lut": {{"path": {:?}, "intensity": [{{"t": 0, "v": 0}}, {{"t": 1, "v": 1}}]}}}}"#, good)),
+            clip("b", 1, &format!(r#"{{"lut": {{"path": {:?}, "intensity": 0}}, "curves": {{"master": [[0, 0], [1, 1]]}}}}"#, good)),
+            clip("c", 2, r#"{"curves": {"r": [[0, 0.1], [0.5, 0.7], [1, 1]]}}"#),
+        ]))
+        .unwrap();
+        let clips = &timeline.tracks[0].clips;
+        let cube = clips[0].lut.as_ref().unwrap();
+        assert!(!cube.three_d && cube.size == 2);
+        assert!(
+            Arc::ptr_eq(cube, clips[1].lut.as_ref().unwrap()),
+            "read once"
+        );
+        assert!(!clips[0].grade.is_neutral() && !clips[0].grade.is_fixed());
+        assert!(!clips[0].is_steady());
+        assert!(
+            clips[1].grade.is_neutral(),
+            "intensity 0 and identity curves"
+        );
+        assert!(!clips[2].grade.is_neutral() && clips[2].is_steady());
+
+        let issues = check(&tracks(&[
+            clip("a", 0, r#"{"lut": {"path": "missing.cube"}}"#),
+            clip("b", 1, &format!(r#"{{"lut": {{"path": {:?}, "intensity": 2}}}}"#, bad)),
+            clip("c", 2, r#"{"curves": {"master": [[0, 0]], "r": [[0.5, 0], [0.2, 1]], "g": [[0, 0], [1, 1.5]]}}"#),
+        ]))
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("lut_unreadable", "/tracks/0/clips/0/grade/lut/path"),
+                ("invalid_value", "/tracks/0/clips/1/grade/lut/intensity"),
+                ("invalid_lut", "/tracks/0/clips/1/grade/lut/path"),
+                ("invalid_value", "/tracks/0/clips/2/grade/curves/master"),
+                ("invalid_value", "/tracks/0/clips/2/grade/curves/r"),
+                ("invalid_value", "/tracks/0/clips/2/grade/curves/g"),
+            ]
+        );
+        // Range checks read like every other grade value's; the rest say how to fix them.
+        assert!(
+            issues[1]
+                .message
+                .contains("grade lut intensity must be between 0 and 1")
+        );
+        assert!(
+            issues
+                .iter()
+                .enumerate()
+                .all(|(n, issue)| n == 1 || issue.hint.is_some())
+        );
+        assert!(
+            issues[2].message.contains("has 1 entries"),
+            "{}",
+            issues[2].message
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

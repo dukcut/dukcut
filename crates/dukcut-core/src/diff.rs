@@ -293,6 +293,7 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                     (
                         &clip.speed,
                         clip.pitch,
+                        clip.frames,
                         &clip.grade,
                         clip.lut.as_ref().map(|cube| &cube.digest),
                         &clip.effects,

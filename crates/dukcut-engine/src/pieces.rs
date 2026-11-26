@@ -106,10 +106,13 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
         let what = match &clip.source {
             Source::Media(media) => {
                 // Only written when it is not 1, so older keys stay valid.
-                let speed = match clip.is_sped() {
+                let mut speed = match clip.is_sped() {
                     true => format!(" speed {:?}", clip.speed),
                     false => String::new(),
                 };
+                if clip.blends_frames() {
+                    speed.push_str(" frames blend");
+                }
                 format!(
                     "{} {:?} {} {:?}{speed}",
                     identity(&media.path)?,
@@ -507,6 +510,22 @@ mod tests {
             "a freeze frame looks the same throughout"
         );
         assert_ne!(frozen[0], plain[0]);
+    }
+
+    #[test]
+    fn blending_frames_is_part_of_the_key_where_it_can_change_the_picture() {
+        let plain = media_keys("");
+        assert_eq!(media_keys(r#", "frames": "nearest""#), plain);
+        let blended = media_keys(r#", "frames": "blend""#);
+        assert!(blended.iter().all(|key| !plain.contains(key)));
+        let slow = media_keys(r#", "speed": 0.5"#);
+        let slow_blended = media_keys(r#", "speed": 0.5, "frames": "blend""#);
+        assert!(slow_blended.iter().all(|key| !slow.contains(key)));
+        // A freeze frame has nothing to blend.
+        assert_eq!(
+            media_keys(r#", "speed": 0, "frames": "blend""#),
+            media_keys(r#", "speed": 0"#)
+        );
     }
 
     #[test]

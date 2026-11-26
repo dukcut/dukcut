@@ -12,11 +12,12 @@ use dukcut_core::project::{
     ShapeKind, Text, Transition,
 };
 use dukcut_core::{Clip, Fit, FrameRate, Playing, Source, Timeline};
-use dukcut_media::{AudioReader, ReverseAudioReader, VideoReader, alpha_plane};
+use dukcut_media::{AudioReader, ReverseAudioReader, VideoReader};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, caption, shape, text};
 
+use crate::interpolate;
 use crate::sound::{self, Processor};
 use crate::speed::{Pace, Sped};
 
@@ -80,6 +81,10 @@ struct Scratch {
     blending: Blending,
     /// What the canvas holds, for an adjustment clip to change.
     canvas: Picture,
+    /// Source frames being mixed, for a clip with `frames: blend`, and
+    /// their mix.
+    mix: cpu::Mix,
+    tween: Picture,
 }
 
 /// What a frame is drawn on: the picture, and when the clips of a
@@ -612,21 +617,38 @@ impl<'a> Compositor<'a> {
                     &media.path,
                     busy,
                 )?;
+                if clip.blends_frames() {
+                    let mut tween = std::mem::take(&mut self.scratch.tween);
+                    let mixed = interpolate::blend(
+                        reader,
+                        clip.reversed(),
+                        clip.source_frame_span(frame, fps),
+                        &mut self.scratch.mix,
+                        &mut tween,
+                    )
+                    .with_context(|| format!("clip {}", clip.id));
+                    if let Ok(true) = mixed {
+                        placing.place(&tween.layer(), &brush, surface, cleared, &mut self.scratch);
+                    }
+                    self.scratch.tween = tween;
+                    // Otherwise it is one source frame as it is, shown below.
+                    if mixed? {
+                        return Ok(());
+                    }
+                }
                 let time = clip.source_time(frame, fps);
                 let picture = match clip.reversed() {
                     true => reader.frame_at_backward(time),
                     false => reader.frame_at(time),
                 }
                 .with_context(|| format!("clip {}", clip.id))?;
-                let strides = [0, 1, 2].map(|p| picture.stride(p));
-                let whole = Yuv420 {
-                    width: picture.width(),
-                    height: picture.height(),
-                    planes: [picture.data(0), picture.data(1), picture.data(2)],
-                    strides: strides.map(|stride| stride as u32),
-                    alpha: alpha_plane(picture).map(|(plane, stride)| (plane, stride as u32)),
-                };
-                placing.place(&whole, &brush, surface, cleared, &mut self.scratch);
+                placing.place(
+                    &interpolate::view(picture),
+                    &brush,
+                    surface,
+                    cleared,
+                    &mut self.scratch,
+                );
             }
             Source::Composition(nested) => {
                 let inside = frame - clip.start_frame + nested.first;

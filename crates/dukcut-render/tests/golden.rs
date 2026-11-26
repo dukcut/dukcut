@@ -627,6 +627,62 @@ fn blend_case(seed: u64) -> Canvas {
     canvas
 }
 
+/// `cpu::Mix` of one to five random pictures of one size, with random
+/// weights, with or without transparency.
+fn mix_case(seed: u64) -> u64 {
+    let mut rng = Rng::new(seed);
+    let (w, h) = match rng.chance(0.03) {
+        true => (rng.int(600, 1300) as u32, rng.int(300, 730) as u32),
+        false => (dimension(&mut rng, 400), dimension(&mut rng, 300)),
+    };
+    let transparent = rng.chance(0.4);
+    let mut mix = cpu::Mix::default();
+    mix.start(w, h, transparent);
+    let mut left = cpu::Mix::MOST;
+    for _ in 0..rng.int(1, 5) {
+        let with_alpha = transparent && rng.chance(0.8);
+        let picture = Picture::random(&mut rng, w, h, with_alpha);
+        let weight = rng.int(0, left.min(8192) as i64) as u32;
+        left -= weight;
+        mix.add(&picture.layer(), weight);
+    }
+    let mut out = look::Picture::default();
+    mix.finish(&mut out);
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    for plane in &out.planes {
+        fnv(&mut hash, plane);
+    }
+    if let Some(alpha) = &out.alpha {
+        fnv(&mut hash, alpha);
+    }
+    hash
+}
+
+/// `cpu::mix_pair` of two random pictures of one size with random
+/// weights, each with or without transparency.
+fn mix_pair_case(seed: u64) -> u64 {
+    let mut rng = Rng::new(seed);
+    let (w, h) = match rng.chance(0.03) {
+        true => (rng.int(600, 1300) as u32, rng.int(300, 730) as u32),
+        false => (dimension(&mut rng, 400), dimension(&mut rng, 300)),
+    };
+    let alpha = [rng.chance(0.3), rng.chance(0.3)];
+    let a = Picture::random(&mut rng, w, h, alpha[0]);
+    let b = Picture::random(&mut rng, w, h, alpha[1]);
+    let first = rng.int(0, 8192) as u32;
+    let second = rng.int((first == 0) as i64, 8192) as u32;
+    let mut out = look::Picture::default();
+    cpu::mix_pair(&a.layer(), &b.layer(), (first, second), &mut out);
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    for plane in &out.planes {
+        fnv(&mut hash, plane);
+    }
+    if let Some(alpha) = &out.alpha {
+        fnv(&mut hash, alpha);
+    }
+    hash
+}
+
 fn results() -> String {
     let mut text = String::new();
     let mut colors = 0xCBF2_9CE4_8422_2325;
@@ -664,6 +720,12 @@ fn results() -> String {
     for n in 0..300 {
         let canvas = blend_case(9_000_000 + n);
         writeln!(text, "blend {n} {:016x}", canvas.hash()).unwrap();
+    }
+    for n in 0..200 {
+        writeln!(text, "mix {n} {:016x}", mix_case(10_000_000 + n)).unwrap();
+    }
+    for n in 0..200 {
+        writeln!(text, "mix_pair {n} {:016x}", mix_pair_case(11_000_000 + n)).unwrap();
     }
     text
 }

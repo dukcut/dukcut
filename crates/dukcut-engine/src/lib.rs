@@ -6,6 +6,7 @@ mod compose;
 mod dynamics;
 pub mod history;
 pub mod image;
+mod interpolate;
 pub mod mix;
 mod pieces;
 mod plan;

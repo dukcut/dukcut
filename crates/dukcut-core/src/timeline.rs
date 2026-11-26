@@ -11,8 +11,8 @@ use crate::cube::Cube;
 use crate::transcript::Transcript;
 
 use crate::project::{
-    self, Animated, Blend, BlendMode, ChromaKey, ClipAudio, Effects, Grade, Mask, MaskKind, Pitch,
-    Project, Shadow, Shape, ShapeKind, Text, TrackAudio, Transition,
+    self, Animated, Blend, BlendMode, ChromaKey, ClipAudio, Effects, Frames, Grade, Mask, MaskKind,
+    Pitch, Project, Shadow, Shape, ShapeKind, Text, TrackAudio, Transition,
 };
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
@@ -305,6 +305,8 @@ pub struct Clip {
     /// below 0 plays backwards. Keyframes make a speed ramp.
     pub speed: Animated<f64>,
     pub pitch: Pitch,
+    /// How its pictures are made between and across source frames.
+    pub frames: Frames,
     /// How it comes in from the clip that ends where it starts.
     pub transition: Option<Entering>,
     /// Frames it plays before `start_frame`, in its own transition, and
@@ -482,6 +484,30 @@ impl Clip {
     /// Whether the clip plays its source backwards: its speed is negative.
     pub fn reversed(&self) -> bool {
         self.speed.reverses()
+    }
+
+    /// The stretch of source output frame `frame` covers, from its lower
+    /// end up: from the time it shows ([`Clip::source_time`]) to where the
+    /// next frame starts, or played backwards, to where the previous one
+    /// does. At speed 1 it is one output frame long; empty for a freeze
+    /// frame or a still.
+    pub fn source_frame_span(&self, frame: i64, fps: FrameRate) -> (Time, Time) {
+        let elapsed = |frame: i64| fps.frame_time(frame) - fps.frame_time(self.start_frame);
+        let (a, b) = (
+            self.source_position(elapsed(frame), fps),
+            self.source_position(elapsed(frame + 1), fps),
+        );
+        (a.min(b), a.max(b))
+    }
+
+    /// Whether the clip mixes source frames into its pictures: it plays
+    /// moving video with `frames` set to `blend` and is no freeze frame.
+    pub fn blends_frames(&self) -> bool {
+        self.frames == Frames::Blend
+            && !self.is_frozen()
+            && self
+                .media()
+                .is_some_and(|media| !media.still && media.picture.is_some())
     }
 
     /// Every frame the clip is seen or heard in, transitions included.
@@ -1169,6 +1195,7 @@ fn resolve_tracks<'p>(
                 audio: clip.audio.clone(),
                 speed: clip.speed.clone(),
                 pitch: clip.pitch,
+                frames: clip.frames,
                 transition: clip.transition.as_ref().map(|style| {
                     let frames = frames_of(style.duration());
                     Entering {
@@ -1338,6 +1365,7 @@ fn resolve_tracks<'p>(
                     ("crop", drawn && clip.crop.is_some()),
                     ("radius", drawn && clip.radius != Animated::Fixed(0.0)),
                     ("speed", clip.speed != Animated::Fixed(1.0)),
+                    ("frames", clip.frames != Frames::Nearest),
                 ] {
                     if set {
                         env.issues.push(
@@ -1356,6 +1384,10 @@ fn resolve_tracks<'p>(
                                 "speed" => {
                                     "text and shapes have no source to play faster or slower"
                                 }
+                                "frames" if !drawn => {
+                                    "a composition plays at its own pace; set frames on the clips inside it"
+                                }
+                                "frames" => "text and shapes have no source frames to blend",
                                 _ => "a shape has its own shape.radius",
                             }),
                         );
@@ -1383,6 +1415,7 @@ fn resolve_tracks<'p>(
                     ("crop", clip.crop.is_some()),
                     ("radius", clip.radius != Animated::Fixed(0.0)),
                     ("speed", clip.speed != Animated::Fixed(1.0)),
+                    ("frames", clip.frames != Frames::Nearest),
                     ("scale", clip.scale != Animated::Fixed(1.0)),
                     ("position", clip.position != Animated::Fixed([0.0, 0.0])),
                     ("rotation", clip.rotation != Animated::Fixed(0.0)),
@@ -3900,6 +3933,92 @@ mod tests {
         assert_eq!(
             found,
             [("invalid_value", "/tracks/0/clips/0/speed".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_frame_spans_the_source_up_to_the_next_one_whichever_way_the_clip_plays() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "plain", "asset": "a", "start": 0, "in": 1, "duration": 1, "frames": "blend"},
+                    {"id": "slow", "asset": "a", "start": 1, "in": 1, "duration": 1, "speed": 0.25, "frames": "blend"},
+                    {"id": "back", "asset": "a", "start": 2, "in": 1, "duration": 1, "speed": -2, "frames": "blend"},
+                    {"id": "ramp", "asset": "a", "start": 3, "in": 1, "duration": 2, "frames": "blend",
+                     "speed": [{"t": 0, "v": 1}, {"t": 2, "v": 3}]},
+                    {"id": "hold", "asset": "a", "start": 5, "in": 1, "duration": 1, "speed": 0, "frames": "blend"},
+                    {"id": "near", "asset": "a", "start": 6, "in": 1, "duration": 1}]}]"#,
+        )
+        .unwrap();
+        let fps = timeline.fps;
+        let [plain, slow, back, ramp, hold, near] = &timeline.tracks[0].clips[..] else {
+            panic!()
+        };
+        let frame = fps.frame_time(1);
+        // At speed 1 a frame spans one frame of source from what it shows.
+        assert_eq!(
+            plain.source_frame_span(3, fps),
+            (plain.source_time(3, fps), plain.source_time(4, fps))
+        );
+        assert_eq!(
+            plain.source_frame_span(3, fps).1 - plain.source_frame_span(3, fps).0,
+            frame
+        );
+        // A quarter of one at 0.25.
+        let (from, to) = slow.source_frame_span(60 + 5, fps);
+        assert_eq!(from, slow.source_time(60 + 5, fps));
+        assert_eq!(to - from, Time(frame.0 / 4));
+        // Backwards, it starts at what the frame shows and reaches up to
+        // what the frame before it shows: two frames of source at -2.
+        let (from, to) = back.source_frame_span(120 + 7, fps);
+        assert_eq!(from, back.source_time(120 + 7, fps));
+        assert_eq!(to, back.source_time(120 + 6, fps));
+        assert_eq!(to - from, Time(frame.0 * 2));
+        // Along a ramp, the speeds added up over the frame: nearly 3 by
+        // its last frame.
+        let (from, to) = ramp.source_frame_span(180 + 59, fps);
+        assert_eq!(
+            (from, to),
+            (ramp.source_time(239, fps), ramp.source_time(240, fps))
+        );
+        assert!(to - from > Time(frame.0 * 29 / 10) && to - from <= Time(frame.0 * 3));
+        // A freeze frame spans nothing, and blends nothing.
+        let (from, to) = hold.source_frame_span(300 + 9, fps);
+        assert_eq!(from, to);
+        assert!(!hold.blends_frames() && !near.blends_frames());
+        assert!(plain.blends_frames() && slow.blends_frames() && back.blends_frames());
+        assert_eq!(near.frames, Frames::Nearest);
+
+        // Only clips that play an asset have source frames to blend.
+        let found = codes(check_with(
+            r#"{"card": {"tracks": [{"id": "inner", "kind": "video", "clips": [
+                    {"id": "x", "asset": "a", "start": 0, "duration": 2}]}]}}"#,
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "start": 0, "duration": 2, "frames": "blend"},
+                    {"id": "t", "text": {"content": "x"}, "start": 2, "duration": 1, "frames": "blend"},
+                    {"id": "n", "asset": "a", "start": 3, "duration": 1, "frames": "nearest"}]},
+                {"id": "fx", "kind": "video", "clips": [
+                    {"id": "adj", "adjustment": {}, "start": 0, "duration": 1, "frames": "blend"}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [
+                ("invalid_value", "/tracks/0/clips/0/frames".to_string()),
+                ("invalid_value", "/tracks/0/clips/1/frames".to_string()),
+                ("invalid_value", "/tracks/1/clips/0/frames".to_string()),
+            ]
+        );
+        let bad: Result<crate::Project, _> = crate::Project::parse(
+            r#"{"version": 1, "output": {"width": 64, "height": 64, "fps": 30}, "assets": {},
+                "tracks": [{"id": "v", "kind": "video", "clips": [
+                    {"id": "c", "text": {"content": "x"}, "start": 0, "duration": 1, "frames": "smooth"}]}]}"#,
+        );
+        assert!(bad.is_err(), "an unknown way of making frames is rejected");
+
+        // `describe` shows it.
+        let overview = crate::describe::overview(&timeline, None);
+        assert!(
+            overview.contains("slow  1.000-2.000  a 1.000-1.250 speed 0.25 frames blend"),
+            "{overview}"
         );
     }
 

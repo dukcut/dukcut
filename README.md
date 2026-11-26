@@ -310,6 +310,7 @@ to the project file. Unknown fields are rejected.
 | `clip.duration` | How long the clip plays |
 | `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in`, `-1` plays it backwards (see [Speed](#speed)). Can be animated for a speed ramp |
 | `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
+| `clip.frames` | How pictures are made where source and output frames do not line up: `nearest` (default) repeats or skips source frames, `blend` mixes them (see [Speed](#speed)) |
 | `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half. Can be animated |
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
 | `clip.mask` | Shows only the part of the clip inside a shape (see [Masks](#masks)) |
@@ -345,7 +346,54 @@ the timeline, so this clip plays 6 seconds of the asset, from 20 to 26, and
 
 Output frame `n` of a clip shows the source frame on screen at
 `in + n / fps × speed` seconds. Slow motion repeats frames and fast motion
-skips them; nothing is interpolated.
+skips them, unless the clip blends them:
+
+```json
+{"id": "drop", "asset": "skate", "start": 10, "in": 4, "duration": 4, "speed": 0.25, "frames": "blend"}
+```
+
+`"frames": "blend"` makes each picture from the source frames around the
+moment it shows, in the working color space, on every plane including
+transparency:
+
+- A moment between two source frames shows both, weighted by how close
+  each is: at `0.25` the pictures are 100/0, 75/25, 50/50 and 25/75 mixes of
+  each frame and the next. A moment on a source frame (within 1.4 µs)
+  shows it untouched, so a clip at speed `1` from a source of the output's
+  frame rate, starting on one of its frames, is exactly what it is without
+  blending.
+- A frame that spans several source frames, faster than `1` or from a
+  source with more frames per second than the output, is their average: it
+  looks at as many evenly spaced moments across the source it covers (from
+  what it shows up to what the next frame shows) as that holds source
+  frames, rounded, at most 8, each mixed as above. At `2`, or 60 fps footage
+  on a 30 fps timeline, each picture is the mean of two frames; at `10`,
+  eight moments spread over ten frames. Up to 1.5 frames per frame it is a
+  single mix, so 30 fps footage on a 24 fps timeline gets no averaging.
+- The same goes for ramps, clips played backwards (whose frame covers the
+  source from what it shows up to what the frame before it showed) and
+  frame-rate conversion at any speed: 24 fps footage on a 30 fps timeline
+  is mixed on four frames out of five.
+
+With transparency, colors are weighted by opacity, so a clear pixel lends
+no color. `frames` applies to clips that play video; it changes nothing on
+images and freeze frames, and a composition's clips set it for
+themselves. Everything else that applies to the clip's picture (crop,
+grade, effects, chroma key, mask, blend mode, transitions) applies to the
+mixed picture. A blended picture depends only on the clip and the frame,
+never on what was decoded before, so ranges and pieces render it the same.
+Blending reads the frames it needs as it plays on (backwards, from the
+frames kept for reading backwards), so it decodes no more than `nearest`
+does. Mixing two 1080p frames takes about 2 ms on one core, averaging
+several about 10 ms, and both several times that for a source with
+transparency; 10 s of 1080p at `0.25` rendered in about 3.2 s instead of
+2.8 s on six cores.
+
+Blending is a cross-fade of whole frames, not motion-compensated
+interpolation: something that moves far between two frames shows twice,
+faded, rather than halfway. That is the smoother choice for slow motion down
+to about `0.25` and for frame-rate conversion, but there is no optical-flow
+mode; for smooth slow motion of fast action, shoot at a higher frame rate.
 
 `"speed": 0` is a freeze frame: the frame at `in` for the whole clip, with
 no sound.
@@ -415,7 +463,8 @@ second `in` 20). Either way each half shows the frames it showed before.
 In a transition a clip played backwards plays on into the source above its
 stretch before its start, and below its `in` after its end. Animation keys
 are in timeline seconds too and are not affected by `speed`. A clip with a
-speed other than `1` is never copied from its source (see
+speed other than `1` is never copied from its source, and one with
+`"frames": "blend"` only where its frames fall exactly on the source's (see
 [Stream copy](#stream-copy)).
 
 Reading backwards, each decoder keeps up to 256 MB of decoded frames (about
@@ -1372,6 +1421,8 @@ would show a source's frames unchanged are copied instead of re-encoded. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
 no crop, rounding, turn, shadow, color correction, effect, chroma key, blend
 mode other than `normal`, change of speed (including playing backwards) or transition in progress, and
+with `"frames": "blend"` only where each output frame asks for a source frame's own time (within 1.4 µs; one
+that falls between two frames would be mixed), and
 nothing drawn over it nor an adjustment clip above it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output, in the output's
 color: BT.709, limited range, SDR (see [Source color](#source-color)).

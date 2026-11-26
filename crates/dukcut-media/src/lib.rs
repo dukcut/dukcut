@@ -21,7 +21,7 @@ pub use format::{
 };
 pub use gif::GifWriter;
 pub use probe::probe;
-pub use video::{VideoReader, alpha_plane};
+pub use video::{Around, VideoReader, alpha_plane};
 pub use writer::{AudioWriter, EncodeOptions, Writer, pcm24};
 
 use dukcut_core::Time;

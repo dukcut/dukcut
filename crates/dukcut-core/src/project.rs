@@ -776,6 +776,11 @@ pub struct Clip {
     /// How the sound of a sped-up or slowed-down clip follows `speed`.
     #[serde(default, skip_serializing_if = "is_default")]
     pub pitch: Pitch,
+    /// How the pictures of an asset are made where output frames and
+    /// source frames do not line up one to one: in slow motion, along a
+    /// ramp, played faster, or from a source with another frame rate.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub frames: Frames,
     /// The part of the asset's picture, or of a composition, to show, as
     /// `[x, y, width, height]` fractions of it: `[0.5, 0, 0.5, 1]` is its
     /// right half. The whole picture when omitted. Can be animated; its
@@ -1499,6 +1504,30 @@ pub enum Pitch {
     /// The sound is resampled, so its pitch rises and falls with the speed,
     /// like a tape played faster or slower.
     Shift,
+}
+
+/// How a clip's pictures follow its `speed` and its source's frame rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Frames {
+    /// Each output frame shows the source frame on screen at its time:
+    /// slow motion repeats frames and fast motion skips them.
+    #[default]
+    Nearest,
+    /// Between two source frames, a mix of both weighted by how close
+    /// each is; an output frame that spans several source frames (fast
+    /// motion, a source with more frames per second) is their average,
+    /// of at most 8. A time on a source frame shows that frame as it is.
+    Blend,
+}
+
+impl Frames {
+    pub fn name(self) -> &'static str {
+        match self {
+            Frames::Nearest => "nearest",
+            Frames::Blend => "blend",
+        }
+    }
 }
 
 /// A value that either stays fixed or moves through keyframes:

@@ -263,6 +263,29 @@ and fade the first one's sound with `gain_db` keys
 (`[{"t": 4, "v": 0}, {"t": 5, "v": -60}]`), not `fade_out`, which would
 also darken its picture.
 
+## Slow motion
+
+`speed` below `1` slows a clip down; `"frames": "blend"` makes the frames in
+between by mixing the two source frames around each moment instead of
+showing each one several times, which stutters:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"jump","fields":{"speed":0.25,"frames":"blend","pitch":"shift"}}'
+```
+
+`duration` stays the clip's length on the timeline, so it now plays a
+quarter as much source: `dukcut describe project.json --clip jump` shows the
+stretch. Its sound is slowed with it; `pitch` `shift` turns it into a deep
+rumble, `mute` silences it, and below `0.5` with the pitch kept `check`
+warns that it sounds choppy. Blending is a cross-fade of whole frames, not
+optical flow: something moving fast looks doubled between frames, so it
+suits `0.5` to `0.25` best; footage shot at a high frame rate (60, 120 fps)
+slowed by its own factor needs no blending at all. The same setting turns
+24 fps footage on a 30 fps timeline, or 60 fps footage on a 30 fps one,
+into smooth motion, and averages the frames a sped-up clip skips (a speed
+ramp with `blend` gets motion blur in its fast part). A clip at speed `1`
+from a source of the output's rate is unchanged by it and still copied.
+
 ## Play it backwards, or rewind
 
 A negative `speed` plays a clip backwards. Flip the sign to reverse a clip

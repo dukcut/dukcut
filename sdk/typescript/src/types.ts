@@ -290,6 +290,8 @@ export interface Clip extends Placement {
   speed?: Animated<number>;
   /** `keep` (default) stretches the sound and keeps its pitch; `shift` resamples it, so pitch follows speed. */
   pitch?: "keep" | "shift";
+  /** How pictures are made where source and output frames do not line up one to one (slow or fast motion, a source of another frame rate): `nearest` (default) shows the source frame on screen, repeating or skipping frames; `blend` mixes the two frames around each moment, and averages the frames an output frame spans (at most 8) when faster. Assets only; no effect on images and freeze frames. */
+  frames?: "nearest" | "blend";
   /** Part of the picture of the asset or composition to show: `[x, y, width, height]` fractions. */
   crop?: Animated<[number, number, number, number]>;
   fit?: "contain" | "cover" | "stretch";

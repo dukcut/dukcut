@@ -183,6 +183,9 @@ fn settings(clip: &Clip) -> String {
             out.push_str(" pitch shift");
         }
     }
+    if clip.frames != crate::project::Frames::Nearest {
+        write!(out, " frames {}", clip.frames.name()).unwrap();
+    }
     if clip.changes_picture() {
         if let Some(key) = &clip.chroma_key {
             write!(out, " chroma_key {}", String::from(key.color)).unwrap();

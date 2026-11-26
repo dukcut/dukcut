@@ -10,6 +10,7 @@ use std::path::Path;
 use common::{make_clip, make_source, options, workspace};
 use dukcut_core::Timeline;
 use dukcut_core::edit::{Op, apply};
+use dukcut_core::project::CheckRule;
 use dukcut_engine::RenderOptions;
 use dukcut_engine::check::{CheckOptions, Finding, Level, inspect};
 use dukcut_engine::image::Image;
@@ -103,7 +104,12 @@ fn project(dir: &Path, output: &str, assets: &str, tracks: &str, top: &str) -> T
 
 fn only(codes: &[&str]) -> CheckOptions {
     CheckOptions {
-        only: Some(codes.iter().map(|code| code.to_string()).collect()),
+        only: Some(
+            codes
+                .iter()
+                .map(|code| CheckRule::parse(code).unwrap())
+                .collect(),
+        ),
         ..Default::default()
     }
 }
@@ -267,7 +273,7 @@ fn short_clip_reports_flashes_and_slivers_but_not_shapes() {
     let skipping = CheckOptions {
         pictures: false,
         audio: false,
-        skip: vec!["short_clip".into()],
+        skip: vec![CheckRule::ShortClip],
         ..Default::default()
     };
     assert!(

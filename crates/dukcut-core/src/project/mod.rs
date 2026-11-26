@@ -24,7 +24,7 @@ pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
 pub use audio::{
     Chain, Channels, ClipAudio, Compressor, Duck, EqBand, EqKind, Gate, Limiter, TrackAudio,
 };
-pub use check::{CHECK_CODES, CheckSettings, check_ignore_entry};
+pub use check::{CheckRule, CheckSettings, check_ignore_entry};
 pub use clip::{Adjustment, Clip, Fit, Frames, Pitch, Shadow};
 pub use color::{Background, Color, ColorStop, Gradient, GradientKind, GradientStop};
 pub use look::{BlendMode, ChromaKey, Curves, Effects, Grade, Lut, is_identity_curve};

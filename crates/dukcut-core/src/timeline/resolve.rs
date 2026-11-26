@@ -87,7 +87,7 @@ pub fn resolve(
                 )
                 .hint(format!(
                     "use a code, or a code and a clip or track id as in \"upscaled:logo\"; the codes are {}",
-                    project::CHECK_CODES.join(", ")
+                    project::CheckRule::codes()
                 )),
             );
         }

@@ -1,0 +1,437 @@
+//! The command line: commands, their flags and how flag values are read.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+use dukcut_core::FrameRate;
+use dukcut_core::beats::Pick;
+use dukcut_engine::{ProresProfile, VideoCodec};
+
+#[derive(Parser)]
+#[command(
+    name = "dukcut",
+    version,
+    about = "AI-native programmatic video engine"
+)]
+pub struct Cli {
+    /// Print machine-readable JSON instead of text.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// What `beats --what` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum BeatPick {
+    Beats,
+    Bars,
+    Accents,
+    Onsets,
+}
+
+impl BeatPick {
+    pub fn pick(self) -> Pick {
+        match self {
+            BeatPick::Beats => Pick::Beats,
+            BeatPick::Bars => Pick::Bars,
+            BeatPick::Accents => Pick::Accents,
+            BeatPick::Onsets => Pick::Onsets,
+        }
+    }
+}
+
+/// How `subtitles --words` styles its captions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum CaptionStyle {
+    Karaoke,
+    Pop,
+    Pill,
+    Plain,
+}
+
+// The commands with many flags keep them in a struct of their own, which
+// their function takes whole.
+#[derive(Subcommand)]
+pub enum Command {
+    /// Show a media file's duration and stream properties.
+    Probe { file: PathBuf },
+    /// Find silences, shot changes, loudness and the rhythm (tempo, beats,
+    /// bars, onsets) of a media file.
+    Analyze(AnalyzeArgs),
+    /// Write down what is said in a media file, word by word, as a
+    /// transcript next to it (`<media>.transcript.json`).
+    ///
+    /// Recognizes the speech with whisper.cpp in builds with the `whisper`
+    /// feature, or converts a transcript made elsewhere with --import.
+    Transcribe(TranscribeArgs),
+    /// Check a project without rendering it.
+    Validate { project: PathBuf },
+    /// Summarize a project's timeline, or one part of it.
+    ///
+    /// Times and ranges take markers too: --at @hook_end, --range
+    /// @intro:@outro, --range @b_roll (a marker that spans a stretch).
+    Describe {
+        project: PathBuf,
+        /// What plays at this time: seconds, or a marker (@id, @id.end, @id+0.5).
+        #[arg(long, value_name = "TIME")]
+        at: Option<String>,
+        /// Everything about one clip.
+        #[arg(long)]
+        clip: Option<String>,
+        /// Only clips and markers touching START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
+    },
+    /// The beats of a clip's sound where the clip plays them: in seconds
+    /// of the timeline it is on, through its start, in, speed and
+    /// direction, with the tempo, bars and accents.
+    ///
+    /// The rhythm of each media file is found once and kept in
+    /// `.dukcut/beats` next to the project.
+    Beats {
+        project: PathBuf,
+        /// The clip that plays the music.
+        #[arg(long)]
+        clip: String,
+        /// Only those within START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
+        /// What to list: beats, bars (first beats of bars), accents or
+        /// onsets.
+        #[arg(long, value_enum, default_value_t = BeatPick::Beats)]
+        what: BeatPick,
+        /// Only every Nth, counted in the file (beats 1, 5, 9 … for 4).
+        #[arg(long, default_value_t = 1)]
+        every: u32,
+    },
+    /// List the markers: where each is on the timeline (seconds and
+    /// frames), its note, what plays there, and for a clip's marker the
+    /// clip and whether it is trimmed away.
+    Markers { project: PathBuf },
+    /// What is said on the timeline: the words of the assets' transcripts
+    /// where the clips play them, in timeline seconds.
+    Words {
+        project: PathBuf,
+        /// Only words within START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
+        /// Only the words of one clip (or of the composition it plays).
+        #[arg(long)]
+        clip: Option<String>,
+        /// Where a word or phrase is said, ignoring case and punctuation.
+        /// Repeatable.
+        #[arg(long, value_name = "PHRASE")]
+        find: Vec<String>,
+    },
+    /// Apply edit operations to a project, all or nothing.
+    ///
+    /// OPS is one JSON operation or an array of them, e.g.
+    /// '{"op":"trim","clip":"c3","tail":0.4,"ripple":true}'. Use - to read
+    /// them from standard input, and `dukcut schema --ops` to list them.
+    Edit {
+        project: PathBuf,
+        ops: String,
+        /// Report what would change without saving.
+        #[arg(long)]
+        dry_run: bool,
+        /// Write a before/after picture of what changed to this PNG file.
+        #[arg(long)]
+        preview: Option<PathBuf>,
+    },
+    /// Add subtitles as text clips on their own track.
+    ///
+    /// FILE is an .srt or .vtt file, or a transcript, whose times are
+    /// placed on the timeline as they are. Without FILE, the subtitles come
+    /// from the transcripts the project's assets name, where the clips
+    /// play them: right after any cut.
+    Subtitles(SubtitlesArgs),
+    /// Revert a project to its state before the last change.
+    Undo { project: PathBuf },
+    /// Reapply the change the last undo reverted.
+    Redo { project: PathBuf },
+    /// List what changed between two versions of a project.
+    Diff {
+        old: PathBuf,
+        new: PathBuf,
+        /// Write a before/after picture of what changed to this PNG file.
+        #[arg(long)]
+        image: Option<PathBuf>,
+    },
+    /// Render one frame to a PNG file.
+    Frame {
+        project: PathBuf,
+        /// Time of the frame: seconds, or a marker (@id, @id.end, @id+0.5).
+        #[arg(long, value_name = "TIME")]
+        at: String,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Scale the picture down to this width.
+        #[arg(long)]
+        width: Option<u32>,
+    },
+    /// Render a contact sheet: many labelled frames in one PNG file.
+    Sheet(SheetArgs),
+    /// Look for likely mistakes: gaps, black pictures, flashes, soft
+    /// footage, text that is too small, brief, faint or near the edge,
+    /// clipping, silence, clicks, cuts inside words, music over speech.
+    Check(CheckArgs),
+    /// Render a project to a video, GIF or audio file.
+    ///
+    /// The extension picks the format: .mp4, .mov, .mkv, .webm, .gif, or
+    /// .wav, .flac, .m4a, .mp3, .opus, .ogg for the sound alone.
+    Render(RenderArgs),
+    /// Make a project from a template by filling in its `{{placeholders}}`.
+    ///
+    /// The template is a project file whose strings may hold placeholders;
+    /// see the README. With a list of value sets, one project is made per set.
+    Template {
+        template: PathBuf,
+        /// JSON file with the values: an object, or a list of objects to
+        /// make one project from each.
+        #[arg(long)]
+        vars: Option<PathBuf>,
+        /// One value as NAME=VALUE; VALUE is JSON, or plain text. Repeatable.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Where to save the project. May hold placeholders, and `{{index}}`
+        /// (from 1) when making several. Printed when omitted.
+        #[arg(short, long)]
+        output: Option<String>,
+        /// Show the variables the template declares instead.
+        #[arg(long)]
+        list: bool,
+    },
+    /// Print the JSON Schema of the project format.
+    Schema {
+        /// Print the schema of edit operations instead.
+        #[arg(long, conflicts_with_all = ["transcript", "answers"])]
+        ops: bool,
+        /// Print the schema of transcripts instead.
+        #[arg(long, conflicts_with = "answers")]
+        transcript: bool,
+        /// Print the schema of what each command prints with --json instead.
+        #[arg(long)]
+        answers: bool,
+    },
+}
+
+#[derive(Args)]
+pub struct AnalyzeArgs {
+    pub file: PathBuf,
+    /// Audio below this level, in dB relative to full scale, is silence.
+    #[arg(long, default_value_t = -35.0, allow_negative_numbers = true)]
+    pub silence_db: f64,
+    /// Shortest silence to report, in seconds.
+    #[arg(long, default_value_t = 0.5)]
+    pub min_silence: f64,
+    /// How different consecutive frames must be to count as a new shot (0–1).
+    #[arg(long, default_value_t = 0.3)]
+    pub scene_threshold: f64,
+    /// Skip silence detection.
+    #[arg(long)]
+    pub no_silence: bool,
+    /// Skip shot detection, which decodes the whole video.
+    #[arg(long)]
+    pub no_scenes: bool,
+    /// Skip measuring loudness.
+    #[arg(long)]
+    pub no_loudness: bool,
+    /// Skip finding the tempo, beats and onsets.
+    #[arg(long)]
+    pub no_beats: bool,
+    /// List every beat and accent, not only the first ones.
+    #[arg(long)]
+    pub all: bool,
+}
+
+#[derive(Args)]
+pub struct TranscribeArgs {
+    pub media: PathBuf,
+    /// Convert this transcript instead: whisper.cpp JSON (`-oj`, or
+    /// `-ojf` for word times), OpenAI Whisper JSON, .srt or .vtt.
+    #[arg(long = "import", value_name = "FILE")]
+    pub import: Option<PathBuf>,
+    /// Where to write it; `<media>.transcript.json` by default.
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    /// The language spoken, e.g. `en` or `es`; detected by default.
+    #[arg(long)]
+    pub language: Option<String>,
+    /// whisper.cpp model file (ggml-*.bin); `$DUKCUT_WHISPER_MODEL` by default.
+    #[arg(long)]
+    pub model: Option<PathBuf>,
+    /// Threads for speech recognition; up to 8 by default.
+    #[arg(long)]
+    pub threads: Option<usize>,
+    /// Translate the speech into English instead of writing it down.
+    #[arg(long)]
+    pub translate: bool,
+}
+
+#[derive(Args)]
+pub struct SubtitlesArgs {
+    pub project: PathBuf,
+    pub file: Option<PathBuf>,
+    /// Track to put them on; created on top when it does not exist.
+    #[arg(long, default_value = "subs")]
+    pub track: String,
+    /// Letter height as a fraction of the picture height.
+    #[arg(long, default_value_t = 0.05)]
+    pub size: f64,
+    /// Vertical position: 0 is the middle, 1 the bottom edge.
+    #[arg(long, default_value_t = 0.8, allow_negative_numbers = true)]
+    pub y: f64,
+    /// Seconds to shift every subtitle by.
+    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+    pub offset: f64,
+    /// Leave out the dark box behind the words.
+    #[arg(long)]
+    pub no_background: bool,
+    /// From a transcript: most characters in one subtitle.
+    #[arg(long, default_value_t = 42)]
+    pub max_chars: usize,
+    /// From a transcript: most words in one subtitle.
+    #[arg(long)]
+    pub max_words: Option<usize>,
+    /// From a transcript: a pause this long, in seconds, starts a new subtitle.
+    #[arg(long, default_value_t = 0.8)]
+    pub pause: f64,
+    /// From a transcript: give each subtitle its words with when they
+    /// are said, styled by --style, for captions that follow the voice.
+    #[arg(long)]
+    pub words: bool,
+    /// With --words: `karaoke` draws the word being said in yellow,
+    /// `pop` shows words one by one as they are said, popping in,
+    /// `pill` puts a box behind the word being said, `plain` keeps the
+    /// times without styling.
+    #[arg(long, value_enum, default_value_t = CaptionStyle::Karaoke, requires = "words")]
+    pub style: CaptionStyle,
+    /// With --words: color of the word being said, `#rrggbb`.
+    #[arg(long, requires = "words")]
+    pub active_color: Option<String>,
+    /// Report what would change without saving.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Write a before/after picture of what changed to this PNG file.
+    #[arg(long)]
+    pub preview: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct SheetArgs {
+    pub project: PathBuf,
+    #[arg(short, long)]
+    pub output: PathBuf,
+    /// Only frames within START:END, in seconds or markers.
+    #[arg(long)]
+    pub range: Option<String>,
+    /// How many frames to show, spread evenly.
+    #[arg(long, default_value_t = 12)]
+    pub count: usize,
+    /// Show the frame before and after every cut instead.
+    #[arg(long)]
+    pub cuts: bool,
+    /// Show the frame at every marker instead, labelled with its id (a
+    /// marker that spans a stretch: its first and last frames).
+    #[arg(long, conflicts_with = "cuts")]
+    pub markers: bool,
+    #[arg(long, default_value_t = 4)]
+    pub columns: usize,
+    /// Width of each frame in the sheet.
+    #[arg(long, default_value_t = 480)]
+    pub width: u32,
+}
+
+#[derive(Args)]
+pub struct CheckArgs {
+    pub project: PathBuf,
+    /// Only inspect START:END, in seconds or markers.
+    #[arg(long)]
+    pub range: Option<String>,
+    /// Skip looking at pictures (black, low_contrast_text), the slowest check.
+    #[arg(long)]
+    pub no_pictures: bool,
+    /// Skip mixing the sound (clipping, silence and the other sound rules).
+    #[arg(long)]
+    pub no_audio: bool,
+    /// Only these codes, comma-separated.
+    #[arg(long, value_delimiter = ',', value_parser = parse_check_code)]
+    pub only: Option<Vec<String>>,
+    /// Not these codes, comma-separated.
+    #[arg(long, value_delimiter = ',', value_parser = parse_check_code)]
+    pub skip: Vec<String>,
+    /// List every finding; by default many of one kind on one track are
+    /// summed up after the first two.
+    #[arg(long)]
+    pub all: bool,
+}
+
+#[derive(Args)]
+pub struct RenderArgs {
+    pub project: PathBuf,
+    #[arg(short, long)]
+    pub output: PathBuf,
+    /// Render only START:END, in seconds or markers (@intro:@outro,
+    /// or @id for a marker that spans a stretch).
+    #[arg(long)]
+    pub range: Option<String>,
+    /// Video codec: h264, hevc, prores, vp9, av1 or gif; by default
+    /// h264, or vp9 for .webm and gif for .gif.
+    #[arg(long, value_parser = parse_codec)]
+    pub codec: Option<VideoCodec>,
+    /// Speed/size trade-off, ultrafast … veryslow (default veryfast),
+    /// mapped onto each encoder's own scale.
+    #[arg(long)]
+    pub preset: Option<String>,
+    /// Quality on the codec's own scale, lower is better; by default 23
+    /// for h264, 28 for hevc, 33 for vp9, 35 for av1.
+    #[arg(long)]
+    pub crf: Option<u8>,
+    /// Maximum frames between keyframes.
+    #[arg(long)]
+    pub keyint: Option<u32>,
+    /// ProRes profile: proxy, lt, standard or hq (default).
+    #[arg(long, value_parser = parse_profile)]
+    pub profile: Option<ProresProfile>,
+    /// GIF width in pixels, the height following; default 480 or the
+    /// project's width if smaller.
+    #[arg(long)]
+    pub width: Option<u32>,
+    /// GIF frames per second; default 15 or the project's rate if lower.
+    #[arg(long, value_parser = parse_fps)]
+    pub fps: Option<FrameRate>,
+    /// Encode every frame, even those that could be copied from their source.
+    #[arg(long)]
+    pub reencode: bool,
+    /// Do not reuse or keep encoded pieces in `.dukcut/cache`.
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Pieces to encode at once; one per core by default.
+    #[arg(long)]
+    pub workers: Option<usize>,
+}
+
+fn parse_check_code(code: &str) -> Result<String, String> {
+    match dukcut_core::project::CHECK_CODES.contains(&code) {
+        true => Ok(code.to_string()),
+        false => Err(format!(
+            "not a check code; the codes are {}",
+            dukcut_core::project::CHECK_CODES.join(", ")
+        )),
+    }
+}
+
+fn parse_codec(text: &str) -> Result<VideoCodec, String> {
+    VideoCodec::parse(text).ok_or_else(|| "expected h264, hevc, prores, vp9, av1 or gif".into())
+}
+
+fn parse_profile(text: &str) -> Result<ProresProfile, String> {
+    ProresProfile::parse(text).ok_or_else(|| "expected proxy, lt, standard or hq".into())
+}
+
+fn parse_fps(text: &str) -> Result<FrameRate, String> {
+    FrameRate::parse(text)
+        .or_else(|| text.parse().ok().and_then(FrameRate::from_f64))
+        .ok_or_else(|| "expected frames per second, e.g. 12 or 25/2".into())
+}

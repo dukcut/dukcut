@@ -1,0 +1,1638 @@
+use std::path::Path;
+
+use super::*;
+use crate::project::Project;
+use crate::{AudioStreamInfo, MediaInfo, VideoStreamInfo};
+
+fn media(seconds: f64, video: bool, audio: bool) -> MediaInfo {
+    MediaInfo {
+        duration: Time::from_secs_f64(seconds),
+        still: false,
+        video: video.then(|| VideoStreamInfo {
+            codec: "h264".into(),
+            width: 1280,
+            height: 720,
+            fps: FrameRate::new(30, 1),
+            pixel_format: "yuv420p".into(),
+            color: Default::default(),
+        }),
+        audio: audio.then(|| AudioStreamInfo {
+            codec: "aac".into(),
+            sample_rate: 48_000,
+            channels: 2,
+        }),
+    }
+}
+
+/// `a.mp4` has 10 s of video and audio, `music.mp3` 60 s of audio only.
+fn check(tracks: &str) -> Result<Timeline, Vec<Issue>> {
+    check_with("{}", tracks)
+}
+
+/// Like [`check`], with `compositions` too.
+fn check_with(compositions: &str, tracks: &str) -> Result<Timeline, Vec<Issue>> {
+    let json = format!(
+        r#"{{"version": 1,
+                "output": {{"width": 1920, "height": 1080, "fps": 30}},
+                "assets": {{"a": {{"path": "a.mp4"}}, "music": {{"path": "music.mp3"}}, "gone": {{"path": "gone.mp4"}}}},
+                "compositions": {compositions},
+                "tracks": {tracks}}}"#
+    );
+    let project: Project = serde_json::from_str(&json).unwrap();
+    resolve(&project, Path::new("/proj"), &mut |path| match path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+    {
+        "a.mp4" => Ok(media(10.0, true, true)),
+        "music.mp3" => Ok(media(60.0, false, true)),
+        _ => Err("No such file or directory".into()),
+    })
+}
+
+fn codes(result: Result<Timeline, Vec<Issue>>) -> Vec<(&'static str, String)> {
+    result
+        .unwrap_err()
+        .into_iter()
+        .map(|issue| (issue.code, issue.path))
+        .collect()
+}
+
+#[test]
+fn caption_words_are_checked_against_the_text_and_the_clip() {
+    let words = |text: &str| {
+        check(&format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "t", "start": 0, "duration": 2, "text": {text}}}]}}]"#
+        ))
+    };
+    // Words alone are the text; with content they are found in it.
+    let timeline = words(
+            r#"{"words": [{"text": "Hello", "start": 0, "end": 0.5}, {"text": "world\n", "start": 0.5, "end": 1.5},
+                          {"text": "again", "start": 1.5, "end": 2.2}], "karaoke": {}}"#,
+        )
+        .unwrap();
+    let Source::Text { text, .. } = &timeline.tracks[0].clips[0].source else {
+        panic!("not text");
+    };
+    assert_eq!(text.content, "Hello world\nagain");
+    assert!(
+        words(r##"{"content": "Hi, you there", "words": [{"text": "you", "color": "#ff0000"}]}"##)
+            .is_ok()
+    );
+
+    let found = |text: &str| codes(words(text));
+    let at = |field: &str| format!("/tracks/0/clips/0/text/{field}");
+    assert_eq!(
+        found(r#"{"content": "one two", "words": [{"text": "two"}, {"text": "one"}]}"#),
+        [("words_mismatch", at("words/1/text"))]
+    );
+    assert_eq!(
+        found(
+            r#"{"words": [{"text": "a", "start": 0, "end": 0.5}, {"text": "b", "start": 0.4, "end": 1}]}"#
+        ),
+        [("words_out_of_order", at("words/1/start"))]
+    );
+    assert_eq!(
+        found(r#"{"words": [{"text": "a", "start": 0, "end": 0.5}, {"text": "b"}]}"#),
+        [("word_times_missing", at("words/1"))]
+    );
+    assert_eq!(
+        found(r#"{"words": [{"text": "a", "start": 0.5, "end": 0.4}]}"#),
+        [("invalid_value", at("words/0/end"))]
+    );
+    assert_eq!(
+        found(
+            r#"{"words": [{"text": "a", "start": 0, "end": 1}, {"text": "b", "start": 2, "end": 3}]}"#
+        ),
+        [("word_outside_clip", at("words/1"))]
+    );
+    assert_eq!(
+        found(
+            r#"{"words": [{"text": "a"}], "karaoke": {"active_scale": 3, "unspoken_opacity": -1}}"#
+        ),
+        [
+            ("missing_word_times", at("karaoke")),
+            ("invalid_value", at("karaoke/active_scale")),
+            ("invalid_value", at("karaoke/unspoken_opacity"))
+        ]
+    );
+    assert_eq!(
+        found(r#"{"content": "a b", "highlight": "a", "words": [{"text": "b", "size": 9}]}"#),
+        [
+            ("highlight_with_words", at("highlight")),
+            ("invalid_value", at("words/0/size"))
+        ]
+    );
+    assert_eq!(
+        found(r#"{"words": []}"#),
+        [("invalid_value", at("content"))]
+    );
+    let bad: Result<crate::project::Text, _> =
+        serde_json::from_str(r#"{"words": [{"text": "a", "color": "red"}]}"#);
+    assert!(bad.unwrap_err().to_string().contains("#rrggbb"));
+}
+
+#[test]
+fn params_fill_the_words_of_a_caption() {
+    let timeline = check_with(
+            r#"{"caption": {"params": {"who": "you"}, "tracks": [{"id": "ct", "kind": "video", "clips": [
+                {"id": "line", "start": 0, "duration": 2, "text": {"content": "hello ${who}",
+                 "words": [{"text": "hello", "start": 0, "end": 0.5}, {"text": "${who}", "start": 0.5, "end": 1}],
+                 "karaoke": {}}}]}]}}"#,
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "c", "composition": "caption", "params": {"who": "Ana"}, "start": 0, "duration": 2}]}]"#,
+        )
+        .unwrap();
+    let Source::Composition(nested) = &timeline.tracks[0].clips[0].source else {
+        panic!("not a composition");
+    };
+    let Source::Text { text, .. } = &nested.timeline.tracks[0].clips[0].source else {
+        panic!("not text");
+    };
+    assert_eq!(
+        (text.content.as_str(), text.words[1].text.as_str()),
+        ("hello Ana", "Ana")
+    );
+    // Its words change what is on screen between the clip's edges.
+    let mut changes = timeline.caption_changes();
+    changes.sort_unstable();
+    assert_eq!(changes, [0, 15, 30]);
+}
+
+/// A lower third: a band and a name over it for 4 s, with a sting.
+const LOWER_THIRD: &str = r##"{"lower": {"params": {"name": "Name", "role": ""}, "tracks": [
+        {"id": "lt_band", "kind": "video", "clips": [
+            {"id": "band", "shape": {"size": [1, 0.2], "color": "#102030"}, "start": 0, "duration": 4}]},
+        {"id": "lt_words", "kind": "video", "clips": [
+            {"id": "name", "text": {"content": "${name}\n${role}", "highlight": "${name}"}, "start": 0.5, "duration": 3.5}]},
+        {"id": "lt_sound", "kind": "audio", "clips": [
+            {"id": "sting", "asset": "music", "start": 0, "duration": 1}]}]}}"##;
+
+#[test]
+fn a_clip_plays_a_composition_with_its_own_params() {
+    let timeline = check_with(
+            LOWER_THIRD,
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c1", "asset": "a", "start": 0, "duration": 10}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "ana", "composition": "lower", "params": {"name": "Ana"}, "start": 1, "duration": 4},
+                    {"id": "luis", "composition": "lower", "params": {"name": "Luis", "role": "CTO"},
+                     "start": 6, "in": 1, "duration": 2, "mute": true}]},
+                {"id": "a1", "kind": "audio", "clips": [
+                    {"id": "only_sound", "composition": "lower", "start": 0, "duration": 1}]}]"#,
+        )
+        .unwrap();
+    assert_eq!(timeline.frames, 300);
+    let words = |clip: &Clip| {
+        let Source::Composition(nested) = &clip.source else {
+            panic!("{} plays no composition", clip.id);
+        };
+        let Source::Text { text, .. } = &nested.timeline.tracks[1].clips[0].source else {
+            panic!("not text");
+        };
+        (text.content.clone(), text.highlight.clone().unwrap())
+    };
+    let (ana, luis) = (&timeline.tracks[1].clips[0], &timeline.tracks[1].clips[1]);
+    assert_eq!(words(ana), ("Ana\n".to_string(), "Ana".to_string()));
+    assert_eq!(words(luis), ("Luis\nCTO".to_string(), "Luis".to_string()));
+    assert!(ana.shows_picture() && ana.plays_audio());
+    assert!(luis.shows_picture() && !luis.plays_audio(), "muted");
+    let sound = &timeline.tracks[2].clips[0];
+    assert!(!sound.shows_picture() && sound.plays_audio());
+
+    // Frame 190 is 10 frames into luis, which starts 1 s into the
+    // composition: frame 40 of it.
+    let (nested, inside) = luis.nested(190).unwrap();
+    assert_eq!(
+        (nested.id.as_str(), inside, nested.timeline.frames),
+        ("lower", 40, 120)
+    );
+    // It has a second of the composition before its in and one after
+    // its end to play in a transition.
+    assert_eq!(luis.spare(timeline.fps), (Some(1.0), Some(1.0)));
+    assert_eq!(ana.spare(timeline.fps), (Some(0.0), Some(0.0)));
+
+    // What is on screen changes where the clips inside begin and end,
+    // seen from the timeline: name comes in half a second into ana.
+    let mut edges = timeline.edges(true);
+    edges.sort_unstable();
+    edges.dedup();
+    assert_eq!(edges, [0, 30, 45, 150, 180, 240, 300]);
+    // The composition itself is kept as it plays with its own params.
+    assert_eq!(timeline.compositions["lower"].frames, 120);
+    assert_eq!(timeline.all_clips().len(), 4 + 3 * 3);
+}
+
+#[test]
+fn compositions_are_validated_where_they_are_defined_and_where_they_are_played() {
+    let found = codes(check_with(
+        r#"{"empty": {},
+                "loop": {"tracks": [{"id": "l", "kind": "video", "clips": [
+                    {"id": "again", "composition": "outer", "start": 0, "duration": 1}]}]},
+                "outer": {"tracks": [{"id": "o", "kind": "video", "clips": [
+                    {"id": "inner", "composition": "loop", "start": 0, "duration": 1}]}]},
+                "words": {"params": {"title": "Title"}, "tracks": [{"id": "w", "kind": "video", "duck": {"under": ["v"]}, "clips": [
+                    {"id": "typo", "text": {"content": "${titel}"}, "start": 0, "duration": 2},
+                    {"id": "c1", "text": {"content": "${title}"}, "start": 2, "duration": 2}]}]},
+                "card": {"params": {"title": "Title"}, "tracks": [{"id": "v", "kind": "video", "clips": [
+                    {"id": "line", "text": {"content": "${title}"}, "start": 0, "duration": 2}]}]}}"#,
+        r#"[{"id": "v", "kind": "video", "clips": [
+                    {"id": "c1", "composition": "nope", "start": 0, "duration": 1},
+                    {"id": "c2", "composition": "card", "start": 1, "duration": 3},
+                    {"id": "c3", "composition": "card", "start": 4, "duration": 1, "speed": 2, "params": {"titel": "x"}},
+                    {"id": "c4", "composition": "card", "start": 5, "duration": 1, "params": {"title": " "}},
+                    {"id": "c5", "composition": "card", "asset": "a", "start": 6, "duration": 1},
+                    {"id": "c6", "asset": "a", "start": 7, "duration": 1, "params": {"title": "x"}},
+                    {"id": "c7", "composition": "outer", "start": 8, "duration": 1},
+                    {"id": "c8", "composition": "card", "start": 9, "duration": 1, "crop": [0, 0, 0.5, 1], "radius": 0.1}]},
+                {"id": "a", "kind": "audio", "clips": [
+                    {"id": "c9", "composition": "card", "start": 0, "duration": 1}]}]"#,
+    ));
+    let at = |path: &str| path.to_string();
+    assert_eq!(
+        found,
+        [
+            (
+                "composition_cycle",
+                at("/compositions/outer/tracks/0/clips/0/composition")
+            ),
+            ("empty_composition", at("/compositions/empty/tracks")),
+            (
+                "unknown_param",
+                at("/compositions/words/tracks/0/clips/0/text/content")
+            ),
+            ("invalid_value", at("/compositions/words/tracks/0/duck")),
+            ("duplicate_id", at("/tracks/0/id")),
+            ("duplicate_id", at("/tracks/0/clips/0/id")),
+            ("unknown_composition", at("/tracks/0/clips/0/composition")),
+            ("source_overrun", at("/tracks/0/clips/1/duration")),
+            ("invalid_value", at("/tracks/0/clips/2/speed")),
+            ("unknown_param", at("/tracks/0/clips/2/params/titel")),
+            ("invalid_value", at("/tracks/0/clips/3/params")),
+            ("invalid_clip", at("/tracks/0/clips/4")),
+            ("invalid_value", at("/tracks/0/clips/5/params")),
+            ("missing_stream", at("/tracks/1/clips/0/composition")),
+        ]
+    );
+}
+
+#[test]
+fn a_composition_can_play_another_and_pass_its_params_on() {
+    let timeline = check_with(
+            r#"{"line": {"params": {"words": "?"}, "tracks": [{"id": "l", "kind": "video", "clips": [
+                    {"id": "t", "text": {"content": "<${words}>"}, "start": 0, "duration": 2}]}]},
+                "card": {"params": {"title": "Title"}, "tracks": [{"id": "k", "kind": "video", "clips": [
+                    {"id": "top", "composition": "line", "params": {"words": "${title}!"}, "start": 1, "duration": 2}]}]}}"#,
+            r#"[{"id": "v", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "params": {"title": "Hola"}, "start": 0, "duration": 3}]}]"#,
+        )
+        .unwrap();
+    let clips = timeline.all_clips();
+    let ids: Vec<&str> = clips.iter().map(|(_, clip)| clip.id.as_str()).collect();
+    assert_eq!(ids, ["c", "top", "t"]);
+    let Source::Text { text, .. } = &clips[2].1.source else {
+        panic!("not text");
+    };
+    assert_eq!(text.content, "<Hola!>");
+    let mut edges = timeline.edges(true);
+    edges.sort_unstable();
+    edges.dedup();
+    assert_eq!(edges, [0, 30, 90]);
+}
+
+#[test]
+fn resolves_clips_to_frames() {
+    let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c2", "asset": "a", "start": 2.5, "in": 4, "duration": 3},
+                    {"id": "c1", "asset": "a", "start": 0, "in": 1, "duration": 2.5, "mute": true}]},
+                {"id": "a1", "kind": "audio", "clips": [
+                    {"id": "m", "asset": "music", "start": 0, "duration": 5.5, "gain_db": -6}]}]"#,
+        )
+        .unwrap();
+
+    assert_eq!(timeline.frames, 165);
+    let video = &timeline.tracks[0];
+    assert_eq!(
+        video
+            .clips
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["c1", "c2"],
+        "sorted by start"
+    );
+    assert_eq!(
+        (video.clips[1].start_frame, video.clips[1].end_frame),
+        (75, 165)
+    );
+    let shown = video.clips[1].media().unwrap();
+    assert_eq!(shown.path, Path::new("/proj/a.mp4"));
+    assert_eq!(shown.picture, Some((1280, 720)));
+    assert!(!video.clips[0].plays_audio() && video.clips[1].plays_audio());
+    assert_eq!(video.clip_at(74).unwrap().1.id, "c1");
+    assert_eq!(video.clip_at(75).unwrap().1.id, "c2");
+    assert!(video.clip_at(165).is_none());
+
+    let music = &timeline.tracks[1].clips[0];
+    assert!(!music.shows_picture());
+    assert!((music.gain_at(0.0, timeline.fps) - 0.501).abs() < 0.001);
+}
+
+#[test]
+fn reports_every_problem_with_its_location() {
+    let found = codes(check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c1", "asset": "a", "start": 0, "duration": 4},
+                    {"id": "c2", "asset": "a", "start": 3, "duration": 2},
+                    {"id": "c3", "asset": "a", "start": 6, "in": 8, "duration": 5},
+                    {"id": "c4", "asset": "nope", "start": 20, "duration": 1},
+                    {"id": "c5", "asset": "music", "start": 30, "duration": 1},
+                    {"id": "c1", "asset": "gone", "start": 40, "duration": -1, "opacity": 2}]}]"#,
+    ));
+    assert_eq!(
+        found,
+        [
+            ("source_overrun", "/tracks/0/clips/2/duration".to_string()),
+            ("unknown_asset", "/tracks/0/clips/3/asset".to_string()),
+            ("missing_stream", "/tracks/0/clips/4/asset".to_string()),
+            ("duplicate_id", "/tracks/0/clips/5/id".to_string()),
+            ("invalid_time", "/tracks/0/clips/5/duration".to_string()),
+            ("invalid_value", "/tracks/0/clips/5/opacity".to_string()),
+            ("asset_unreadable", "/assets/gone/path".to_string()),
+            ("overlap", "/tracks/0/clips/1/start".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn lines_paths_and_masks_resolve_and_are_validated() {
+    let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "line", "shape": {"kind": "line", "points": [[-0.5, 0], [0.5, 0]]}, "start": 0, "duration": 1},
+                    {"id": "arrow", "shape": {"kind": "arrow", "points": [[0, 0], [0.5, 0.5], [1, 0]], "width": 0.02, "outline": 0.002}, "start": 1, "duration": 1},
+                    {"id": "path", "shape": {"kind": "path", "size": [0.2, 0.2], "path": "M0 0h10v10z", "view": [0, 0, 24, 24], "fill_rule": "evenodd"}, "start": 2, "duration": 1},
+                    {"id": "cut", "asset": "a", "start": 3, "duration": 1, "mask": {"kind": "ellipse", "size": [0.5, 1], "feather": 0.1}},
+                    {"id": "hole", "shape": {"size": [1, 1]}, "start": 4, "duration": 1, "mask": {"kind": "path", "path": "M0 0h10v10z", "invert": true}},
+                    {"id": "opening", "asset": "a", "start": 5, "duration": 1,
+                     "mask": {"kind": "ellipse", "size": [{"t": 0, "v": [0.1, 0.1]}, {"t": 1, "v": [1, 1]}], "position": [{"t": 0, "v": [0, 0]}, {"t": 1, "v": [0.5, 0]}]}}]}]"#,
+        )
+        .unwrap();
+    let clips = &timeline.tracks[0].clips;
+    assert!(clips.iter().all(Clip::shows_picture));
+    assert!(clips[3].mask.is_some() && clips[4].mask.as_ref().unwrap().invert);
+    assert!(clips[3].is_steady() && !clips[5].is_steady());
+
+    let found = codes(check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "dot", "shape": {"kind": "line", "points": [[0, 0]]}, "start": 0, "duration": 1},
+                    {"id": "far", "shape": {"kind": "arrow", "points": [[0, 0], [3, 0]], "width": 0, "size": [1, 1]}, "start": 1, "duration": 1},
+                    {"id": "box", "shape": {"size": [1, 1], "points": [[0, 0], [1, 1]], "path": "M0 0h1v1z"}, "start": 2, "duration": 1},
+                    {"id": "none", "shape": {"kind": "path", "size": [1, 1]}, "start": 3, "duration": 1},
+                    {"id": "bad", "shape": {"kind": "path", "size": [1, 1], "path": "M0 0 L 5"}, "start": 4, "duration": 1},
+                    {"id": "unsized", "shape": {"kind": "path", "path": "M0 0h1v1z"}, "start": 5, "duration": 1},
+                    {"id": "masks", "asset": "a", "start": 6, "duration": 1,
+                     "mask": {"size": [0, 1], "position": [9, 0], "radius": -1, "feather": 2, "path": "M0 0h1v1z"}},
+                    {"id": "empty", "asset": "a", "start": 7, "duration": 1, "mask": {"kind": "path"}},
+                    {"id": "keys", "asset": "a", "start": 9, "duration": 1,
+                     "mask": {"size": [{"t": 0, "v": [1, 1]}, {"t": 1, "v": [0, 0]}], "feather": []}},
+                    {"id": "flat", "asset": "a", "start": 8, "duration": 1, "mask": {"kind": "path", "path": "M0 0h5"}}]}]"#,
+    ));
+    let at = |pointer: &str| ("invalid_value", format!("/tracks/0/clips/{pointer}"));
+    assert_eq!(
+        found,
+        [
+            at("0/shape/points"),
+            at("1/shape/points"),
+            at("1/shape/width"),
+            at("1/shape/size"),
+            at("2/shape/points"),
+            at("2/shape/path"),
+            at("3/shape/path"),
+            at("4/shape/path"),
+            at("5/shape/size"),
+            at("6/mask/size"),
+            at("6/mask/position"),
+            at("6/mask/radius"),
+            at("6/mask/feather"),
+            at("6/mask/path"),
+            at("7/mask/path"),
+            at("8/mask/size"),
+            ("invalid_animation", "/tracks/0/clips/8/mask/feather".into()),
+            at("9/mask/path"),
+        ]
+    );
+}
+
+#[test]
+fn gradients_polygons_and_stars_resolve_and_are_validated() {
+    let timeline = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "two", "shape": {"size": [1, 1], "gradient": {"stops": ["#ff512f", "#dd2476"]}}, "start": 0, "duration": 1},
+                    {"id": "round", "shape": {"kind": "ellipse", "size": [0.2, 0.2],
+                     "gradient": {"kind": "radial", "center": [0.3, 0.3], "radius": 0.8,
+                                  "stops": ["#ffffff", {"color": "#000000", "opacity": 0}]}}, "start": 1, "duration": 1},
+                    {"id": "turning", "shape": {"kind": "star", "size": [0.2, 0.2], "sides": 7, "inner": 0.3, "radius": 0.01,
+                     "gradient": {"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 360}], "stops": ["#ff0000", "#00ff00", "#0000ff"]}}, "start": 2, "duration": 1},
+                    {"id": "hex", "shape": {"kind": "polygon", "size": [0.2, 0.2]}, "start": 3, "duration": 1}]}]"##,
+        )
+        .unwrap();
+    let clips = &timeline.tracks[0].clips;
+    assert!(clips[0].is_steady() && clips[1].is_steady() && clips[3].is_steady());
+    assert!(!clips[2].is_steady(), "a turning gradient moves");
+    let Source::Shape(shape) = &clips[2].source else {
+        panic!()
+    };
+    assert_eq!(
+        shape.gradient.as_ref().unwrap().positions(),
+        [0.0, 0.5, 1.0]
+    );
+
+    let found = codes(check(
+        r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "one", "shape": {"size": [1, 1], "gradient": {"stops": ["#ff0000"]}}, "start": 0, "duration": 1},
+                    {"id": "order", "shape": {"size": [1, 1], "gradient": {"stops": [{"at": 0.6, "color": "#ff0000"}, {"at": 0.4, "color": "#00ff00"}]}}, "start": 1, "duration": 1},
+                    {"id": "outside", "shape": {"size": [1, 1], "gradient": {"stops": ["#ff0000", {"at": 1.5, "color": "#00ff00", "opacity": 2}]}}, "start": 2, "duration": 1},
+                    {"id": "both", "shape": {"size": [1, 1], "color": "#ff0000", "gradient": {"stops": ["#ff0000", "#00ff00"]}}, "start": 3, "duration": 1},
+                    {"id": "mixed", "shape": {"size": [1, 1], "gradient": {"angle": 90, "center": [0, 0], "radius": 1, "stops": ["#ff0000", "#00ff00"]}}, "start": 4, "duration": 1},
+                    {"id": "sides", "shape": {"kind": "polygon", "size": [1, 1], "sides": 2}, "start": 5, "duration": 1},
+                    {"id": "inner", "shape": {"kind": "star", "size": [1, 1], "inner": 1.2, "sides": 101}, "start": 6, "duration": 1},
+                    {"id": "misplaced", "shape": {"size": [1, 1], "sides": 5, "inner": 0.5}, "start": 7, "duration": 1},
+                    {"id": "keys", "shape": {"size": [1, 1], "gradient": {"angle": [], "stops": ["#ff0000", {"color": []}]}}, "start": 8, "duration": 1}]}]"##,
+    ));
+    let at = |code: &'static str, pointer: &str| (code, format!("/tracks/0/clips/{pointer}"));
+    assert_eq!(
+        found,
+        [
+            at("invalid_gradient", "0/shape/gradient/stops"),
+            at("invalid_gradient", "1/shape/gradient/stops/1/at"),
+            at("invalid_gradient", "2/shape/gradient/stops/1/at"),
+            at("invalid_value", "2/shape/gradient/stops/1/opacity"),
+            at("color_and_gradient", "3/shape/gradient"),
+            at("invalid_value", "4/shape/gradient/center"),
+            at("invalid_value", "4/shape/gradient/radius"),
+            at("invalid_value", "5/shape/sides"),
+            at("invalid_value", "6/shape/sides"),
+            at("invalid_value", "6/shape/inner"),
+            at("invalid_value", "7/shape/sides"),
+            at("invalid_value", "7/shape/inner"),
+            at("invalid_animation", "8/shape/gradient/stops/1/color"),
+            at("invalid_animation", "8/shape/gradient/angle"),
+        ]
+    );
+
+    // The background takes a gradient, which cannot move.
+    let background = |gradient: &str| {
+        let json = format!(
+            r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": {gradient}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "c", "shape": {{"size": [0.5, 0.5]}}, "start": 0, "duration": 1}}]}}]}}"##
+        );
+        let project: Project = serde_json::from_str(&json).unwrap();
+        resolve(&project, Path::new("/proj"), &mut |_| unreachable!())
+    };
+    let timeline = background(r##"{"angle": 45, "stops": ["#000000", "#ffffff"]}"##).unwrap();
+    assert!(timeline.background_gradient.is_some());
+    assert_eq!(
+        background(r##""#102030""##).unwrap().background,
+        [0x10, 0x20, 0x30]
+    );
+    assert_eq!(
+        codes(background(
+            r##"{"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 90}], "stops": ["#000000"]}"##
+        )),
+        [
+            ("invalid_gradient", "/output/background/stops".to_string()),
+            ("invalid_animation", "/output/background/angle".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn text_fades_and_animation_resolve_and_are_validated() {
+    let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "title", "text": {"content": "Hello"}, "start": 0, "duration": 2, "fade_in": 0.5, "fade_out": 1,
+                     "opacity": [{"t": 0, "v": 0.5, "ease": "hold"}, {"t": 2, "v": 1}],
+                     "position": [{"t": 0, "v": [0, 0]}, {"t": 1, "v": [1, 0.5]}]}]}]"#,
+        )
+        .unwrap();
+    let title = &timeline.tracks[0].clips[0];
+    assert!(title.shows_picture() && !title.plays_audio() && !title.is_steady());
+    assert_eq!((title.fade_in, title.fade_out), (15, 30));
+    assert_eq!(title.position.at(0.5), Some([0.5, 0.25]));
+    // Mid-clip no fade is active and the held opacity key applies.
+    assert_eq!(title.opacity_at(20, timeline.fps), 0.5);
+    // The first frame of the fade-in is sampled at its middle.
+    assert!((title.opacity_at(0, timeline.fps) - 0.5 * 0.5 / 15.0).abs() < 1e-9);
+    assert_eq!(title.fade(59.5), 0.5 / 30.0);
+
+    let found = codes(check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "both", "asset": "a", "text": {"content": "x"}, "start": 0, "duration": 1},
+                    {"id": "keys", "asset": "a", "start": 1, "duration": 1, "opacity": [{"t": 1, "v": 1}, {"t": 0, "v": 2}], "scale": []},
+                    {"id": "fades", "asset": "a", "start": 2, "duration": 1, "fade_in": 0.8, "fade_out": 0.8},
+                    {"id": "blank", "text": {"content": " ", "size": 0}, "start": 3, "duration": 1}]},
+                {"id": "m", "kind": "audio", "clips": [{"id": "words", "text": {"content": "x"}, "start": 0, "duration": 1}]}]"#,
+    ));
+    assert_eq!(
+        found,
+        [
+            ("invalid_clip", "/tracks/0/clips/0".to_string()),
+            ("invalid_animation", "/tracks/0/clips/1/opacity".to_string()),
+            ("invalid_animation", "/tracks/0/clips/1/scale".to_string()),
+            ("invalid_time", "/tracks/0/clips/2/fade_out".to_string()),
+            (
+                "invalid_value",
+                "/tracks/0/clips/3/text/content".to_string()
+            ),
+            ("invalid_value", "/tracks/0/clips/3/text/size".to_string()),
+            ("missing_stream", "/tracks/1/clips/0/text".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn rotation_shadow_and_outline_are_validated() {
+    let timeline = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "tilted", "asset": "a", "start": 0, "duration": 1, "rotation": -8,
+                     "shadow": {"color": "#102030", "blur": 0}},
+                    {"id": "spin", "shape": {"size": [0.2, 0.2], "outline": 0.01}, "start": 1, "duration": 1,
+                     "rotation": [{"t": 0, "v": 0}, {"t": 1, "v": 360}]}]}]"##,
+        )
+        .unwrap();
+    let (tilted, spin) = (&timeline.tracks[0].clips[0], &timeline.tracks[0].clips[1]);
+    assert_eq!(tilted.rotation, Animated::Fixed(-8.0));
+    let shadow = tilted.shadow.as_ref().unwrap();
+    assert_eq!(
+        (shadow.opacity, shadow.offset, shadow.blur),
+        (0.5, [0.0, 0.01], 0.0),
+        "defaults fill in what is left out"
+    );
+    assert!(tilted.is_steady() && !spin.is_steady());
+    assert_eq!(spin.rotation.at(0.5), Some(180.0));
+
+    let found = codes(check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "keys", "asset": "a", "start": 0, "duration": 1, "rotation": [{"t": 1, "v": 0}, {"t": 0, "v": 9}]},
+                    {"id": "dark", "asset": "a", "start": 1, "duration": 1, "shadow": {"opacity": 2, "offset": [0, 3], "blur": -1}},
+                    {"id": "line", "shape": {"size": [0.5, 0.5], "outline": 1.5}, "start": 2, "duration": 1}]}]"#,
+    ));
+    assert_eq!(
+        found,
+        [
+            (
+                "invalid_animation",
+                "/tracks/0/clips/0/rotation".to_string()
+            ),
+            (
+                "invalid_value",
+                "/tracks/0/clips/1/shadow/opacity".to_string()
+            ),
+            (
+                "invalid_value",
+                "/tracks/0/clips/1/shadow/offset".to_string()
+            ),
+            ("invalid_value", "/tracks/0/clips/1/shadow/blur".to_string()),
+            (
+                "invalid_value",
+                "/tracks/0/clips/2/shape/outline".to_string()
+            ),
+        ]
+    );
+    assert!(
+            serde_json::from_str::<Project>(
+                r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                    "tracks": [{"id": "v", "kind": "video", "clips": [
+                        {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "shadow": {"spread": 1}}]}]}"#
+            )
+            .is_err(),
+            "unknown shadow fields are rejected"
+        );
+}
+
+#[test]
+fn grade_and_effects_resolve_and_are_validated() {
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "graded", "asset": "a", "start": 0, "duration": 1,
+                     "grade": {"saturation": 0, "temperature": 0.3}, "effects": {"blur": 0.02}},
+                    {"id": "fading", "shape": {"size": [1, 1]}, "start": 1, "duration": 1,
+                     "grade": {"saturation": [{"t": 0, "v": 1}, {"t": 1, "v": 0}]}}]}]"#,
+    )
+    .unwrap();
+    let (graded, fading) = (&timeline.tracks[0].clips[0], &timeline.tracks[0].clips[1]);
+    assert_eq!(graded.grade.saturation, Animated::Fixed(0.0));
+    assert_eq!(
+        graded.grade.contrast,
+        Animated::Fixed(1.0),
+        "defaults fill in"
+    );
+    assert!(!graded.grade.is_neutral() && !graded.effects.is_neutral());
+    assert!(graded.is_steady() && !fading.is_steady());
+    assert_eq!(fading.grade.saturation.at(0.25), Some(0.75));
+
+    let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "asset": "a", "start": 0, "duration": 1,
+                     "grade": {"gamma": 0, "saturation": 5, "hue": 400},
+                     "effects": {"vignette": -1, "blur": [{"t": 1, "v": 0}, {"t": 0, "v": 0.1}]}}]}]"#,
+        )
+        .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/clips/0/grade/gamma"),
+            ("invalid_value", "/tracks/0/clips/0/grade/saturation"),
+            ("invalid_value", "/tracks/0/clips/0/effects/vignette"),
+            ("invalid_animation", "/tracks/0/clips/0/effects/blur"),
+        ],
+        "any number of degrees turns the hue"
+    );
+    assert_eq!(
+        issues[1].message,
+        "clip c: grade saturation must be between 0 and 4"
+    );
+    assert!(
+            serde_json::from_str::<Project>(
+                r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                    "tracks": [{"id": "v", "kind": "video", "clips": [
+                        {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "grade": {"exposure": 1}}]}]}"#
+            )
+            .is_err(),
+            "unknown grade fields are rejected"
+        );
+}
+
+#[test]
+fn luts_are_read_at_resolve_and_curves_are_validated() {
+    let dir = std::env::temp_dir().join(format!("dukcut-core-lut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("good.cube");
+    std::fs::write(&good, "LUT_1D_SIZE 2\n1 1 1\n0 0 0\n").unwrap();
+    let bad = dir.join("bad.cube");
+    std::fs::write(&bad, "LUT_3D_SIZE 2\n0 0 0\n").unwrap();
+    let clip = |id: &str, start: u32, grade: &str| {
+        format!(
+            r#"{{"id": "{id}", "shape": {{"size": [1, 1]}}, "start": {start}, "duration": 1, "grade": {grade}}}"#
+        )
+    };
+    let tracks = |clips: &[String]| {
+        format!(
+            r#"[{{"id": "v", "kind": "video", "clips": [{}]}}]"#,
+            clips.join(",")
+        )
+    };
+    let timeline = check(&tracks(&[
+            clip("a", 0, &format!(r#"{{"lut": {{"path": {:?}, "intensity": [{{"t": 0, "v": 0}}, {{"t": 1, "v": 1}}]}}}}"#, good)),
+            clip("b", 1, &format!(r#"{{"lut": {{"path": {:?}, "intensity": 0}}, "curves": {{"master": [[0, 0], [1, 1]]}}}}"#, good)),
+            clip("c", 2, r#"{"curves": {"r": [[0, 0.1], [0.5, 0.7], [1, 1]]}}"#),
+        ]))
+        .unwrap();
+    let clips = &timeline.tracks[0].clips;
+    let cube = clips[0].lut.as_ref().unwrap();
+    assert!(!cube.three_d && cube.size == 2);
+    assert!(
+        Arc::ptr_eq(cube, clips[1].lut.as_ref().unwrap()),
+        "read once"
+    );
+    assert!(!clips[0].grade.is_neutral() && !clips[0].grade.is_fixed());
+    assert!(!clips[0].is_steady());
+    assert!(
+        clips[1].grade.is_neutral(),
+        "intensity 0 and identity curves"
+    );
+    assert!(!clips[2].grade.is_neutral() && clips[2].is_steady());
+
+    let issues = check(&tracks(&[
+            clip("a", 0, r#"{"lut": {"path": "missing.cube"}}"#),
+            clip("b", 1, &format!(r#"{{"lut": {{"path": {:?}, "intensity": 2}}}}"#, bad)),
+            clip("c", 2, r#"{"curves": {"master": [[0, 0]], "r": [[0.5, 0], [0.2, 1]], "g": [[0, 0], [1, 1.5]]}}"#),
+        ]))
+        .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("lut_unreadable", "/tracks/0/clips/0/grade/lut/path"),
+            ("invalid_value", "/tracks/0/clips/1/grade/lut/intensity"),
+            ("invalid_lut", "/tracks/0/clips/1/grade/lut/path"),
+            ("invalid_value", "/tracks/0/clips/2/grade/curves/master"),
+            ("invalid_value", "/tracks/0/clips/2/grade/curves/r"),
+            ("invalid_value", "/tracks/0/clips/2/grade/curves/g"),
+        ]
+    );
+    // Range checks read like every other grade value's; the rest say how to fix them.
+    assert!(
+        issues[1]
+            .message
+            .contains("grade lut intensity must be between 0 and 1")
+    );
+    assert!(
+        issues
+            .iter()
+            .enumerate()
+            .all(|(n, issue)| n == 1 || issue.hint.is_some())
+    );
+    assert!(
+        issues[2].message.contains("has 1 entries"),
+        "{}",
+        issues[2].message
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn blends_keys_and_adjustments_resolve_and_are_validated() {
+    let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "shot", "asset": "a", "start": 0, "duration": 2,
+                     "chroma_key": {"tolerance": [{"t": 0, "v": 0.1}, {"t": 2, "v": 0.3}]}}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "glow", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "blend": "screen"},
+                    {"id": "look", "adjustment": {}, "start": 1, "duration": 1, "grade": {"contrast": 1.2},
+                     "mask": {"kind": "ellipse"}, "opacity": 0.5,
+                     "transition": {"kind": "dissolve", "duration": 0.5}}]}]"#,
+        )
+        .unwrap();
+    let (shot, glow, look) = (
+        &timeline.tracks[0].clips[0],
+        &timeline.tracks[1].clips[0],
+        &timeline.tracks[1].clips[1],
+    );
+    let key = shot.chroma_key.as_ref().unwrap();
+    assert_eq!(
+        key.color,
+        project::Color([0x00, 0xb1, 0x40]),
+        "defaults fill in"
+    );
+    assert_eq!(key.spill, Animated::Fixed(0.5));
+    assert!(!shot.is_steady(), "an animated key changes the picture");
+    assert_eq!(glow.blend, BlendMode::Screen);
+    assert!(glow.uses_backdrop() && !shot.uses_backdrop());
+    assert!(look.is_adjustment() && look.uses_backdrop());
+    assert!(!look.shows_picture() && look.changes_picture() && !look.plays_audio());
+    assert_eq!(look.spare(timeline.fps), (None, None), "it never runs out");
+    // It counts where the picture changes, though it shows none.
+    assert!(timeline.edges(true).contains(&60));
+
+    let issues = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "duration": 1,
+                     "chroma_key": {"color": "#808080", "softness": 2, "spill": [{"t": 1, "v": 0}, {"t": 0, "v": 1}]}},
+                    {"id": "b", "text": {"content": "Hi"}, "start": 1, "duration": 1, "chroma_key": {}},
+                    {"id": "c", "adjustment": {}, "asset": "a", "start": 2, "duration": 1},
+                    {"id": "d", "adjustment": {}, "start": 3, "duration": 1, "scale": 0.5, "crop": [0, 0, 0.5, 0.5],
+                     "blend": "multiply", "shadow": {}},
+                    {"id": "e", "shape": {"size": [1, 1]}, "start": 4, "duration": 1},
+                    {"id": "f", "adjustment": {}, "start": 5, "duration": 1,
+                     "transition": {"kind": "slide", "duration": 0.5}}]},
+                {"id": "m", "kind": "audio", "clips": [
+                    {"id": "g", "adjustment": {}, "start": 0, "duration": 1},
+                    {"id": "h", "asset": "music", "start": 1, "duration": 1, "blend": "screen", "chroma_key": {}}]}]"##,
+        )
+        .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/clips/0/chroma_key/softness"),
+            ("invalid_animation", "/tracks/0/clips/0/chroma_key/spill"),
+            ("invalid_value", "/tracks/0/clips/0/chroma_key/color"),
+            ("invalid_value", "/tracks/0/clips/1/chroma_key"),
+            ("invalid_clip", "/tracks/0/clips/2"),
+            ("invalid_value", "/tracks/0/clips/3/crop"),
+            ("invalid_value", "/tracks/0/clips/3/scale"),
+            ("invalid_value", "/tracks/0/clips/3/shadow"),
+            ("invalid_value", "/tracks/0/clips/3/blend"),
+            ("missing_stream", "/tracks/1/clips/0/adjustment"),
+        ],
+        "like other picture settings, blend and chroma_key are ignored on an audio track"
+    );
+    assert!(issues.iter().skip(2).all(|issue| issue.hint.is_some()));
+    assert_eq!(
+        issues[3].message,
+        "clip b: chroma_key applies only to clips that play an asset or a composition"
+    );
+    // Once the rest is fixed, the slide is what is wrong.
+    let issues = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "e", "shape": {"size": [1, 1]}, "start": 0, "duration": 1},
+                    {"id": "f", "adjustment": {}, "start": 1, "duration": 1,
+                     "transition": {"kind": "slide", "duration": 0.5}}]}]"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (issues[0].code, issues[0].path.as_str()),
+        ("invalid_value", "/tracks/0/clips/1/transition/kind")
+    );
+    assert!(
+            serde_json::from_str::<Project>(
+                r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                    "tracks": [{"id": "v", "kind": "video", "clips": [
+                        {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "blend": "burn"}]}]}"#
+            )
+            .is_err(),
+            "unknown blend modes are rejected"
+        );
+}
+
+#[test]
+fn transcripts_are_read_at_resolve_for_every_asset_that_names_one() {
+    let dir = std::env::temp_dir().join(format!("dukcut-core-transcript-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+            dir.join("good.json"),
+            r#"{"version": 1, "segments": [{"start": 0, "end": 1, "text": "Hi", "words": [{"text": "Hi", "start": 0.1, "end": 0.4}]}]}"#,
+        )
+        .unwrap();
+    std::fs::write(
+        dir.join("bad.json"),
+        r#"{"version": 1, "segments": [{"start": 2, "end": 1, "text": ""}]}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("other.json"), r#"{"text": "hello"}"#).unwrap();
+    let project = |assets: &str| {
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "assets": {{{assets}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "c", "asset": "a", "start": 0, "duration": 1}}]}}]}}"#
+        );
+        let project: Project = serde_json::from_str(&json).unwrap();
+        resolve(&project, &dir, &mut |_| Ok(media(10.0, true, true)))
+    };
+    let timeline = project(r#""a": {"path": "a.mp4", "transcript": "good.json"}"#).unwrap();
+    let transcript = timeline.tracks[0].clips[0]
+        .media()
+        .unwrap()
+        .transcript
+        .as_ref()
+        .unwrap();
+    assert_eq!(transcript.words().next().unwrap().text, "Hi");
+
+    let issues = project(
+            r#""a": {"path": "a.mp4"}, "gone": {"path": "x.mp4", "transcript": "missing.json"},
+               "bad": {"path": "x.mp4", "transcript": "bad.json"}, "other": {"path": "x.mp4", "transcript": "other.json"},
+               "empty": {"path": "x.mp4", "transcript": " "}"#,
+        )
+        .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_transcript", "/assets/bad/transcript"),
+            ("transcript_unreadable", "/assets/empty/transcript"),
+            ("transcript_unreadable", "/assets/gone/transcript"),
+            ("invalid_transcript", "/assets/other/transcript"),
+        ]
+    );
+    assert!(
+        issues[0]
+            .message
+            .contains("segments/0: ends at 1 before it starts at 2")
+    );
+    assert!(issues[3].hint.as_deref().unwrap().contains("--import"));
+}
+
+#[test]
+fn hints_say_how_to_fix_an_overrun() {
+    let issues = check(r#"[{"id": "v1", "kind": "video", "clips": [{"id": "c1", "asset": "a", "start": 0, "in": 8, "duration": 5}]}]"#)
+            .unwrap_err();
+    assert_eq!(
+        issues[0].message,
+        "clip c1 reads asset a up to 13.000s but it lasts 10.000s"
+    );
+    assert_eq!(
+        issues[0].hint.as_deref(),
+        Some("set duration to at most 2.000")
+    );
+}
+
+#[test]
+fn speed_scales_the_source_a_clip_reads() {
+    let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "fast", "asset": "a", "start": 0, "in": 1, "duration": 4, "speed": 2},
+                    {"id": "slow", "asset": "a", "start": 4, "in": 1, "duration": 2, "speed": 0.5, "pitch": "shift"},
+                    {"id": "odd", "asset": "a", "start": 6, "in": 0, "duration": 2, "speed": 1.5},
+                    {"id": "hold", "asset": "a", "start": 8, "in": 9.5, "duration": 30, "speed": 0}]}]"#,
+        )
+        .unwrap();
+    let fps = timeline.fps;
+    let [fast, slow, odd, hold] = &timeline.tracks[0].clips[..] else {
+        panic!()
+    };
+    // Output frame n shows source time in + n / fps × speed.
+    assert_eq!(fast.source_time(0, fps), Time::from_secs_f64(1.0));
+    assert_eq!(fast.source_time(15, fps), Time::from_secs_f64(2.0));
+    assert_eq!(slow.source_time(120 + 3, fps), Time::from_secs_f64(1.05));
+    assert_eq!(slow.pitch, Pitch::Shift);
+    assert_eq!(
+        odd.source_time(180 + 3, fps),
+        fps.frame_time(4) + Time(fps.frame_time(1).0 / 2)
+    );
+    assert_eq!(hold.source_time(500, fps), Time::from_secs_f64(9.5));
+    assert!(
+        fast.plays_audio() && !hold.plays_audio(),
+        "a freeze frame is silent"
+    );
+    assert!(hold.is_frozen() && fast.is_sped() && !fast.is_frozen());
+
+    let found = codes(check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "over", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": 2},
+                    {"id": "neg", "asset": "a", "start": 5, "duration": 1, "speed": -0.05},
+                    {"id": "tiny", "asset": "a", "start": 6, "duration": 1, "speed": 0.05},
+                    {"id": "words", "text": {"content": "x"}, "start": 7, "duration": 1, "speed": 2},
+                    {"id": "ok", "asset": "a", "start": 8, "in": 2, "duration": 4, "speed": 2}]}]"#,
+    ));
+    assert_eq!(
+        found,
+        [
+            ("source_overrun", "/tracks/0/clips/0/duration".to_string()),
+            ("invalid_value", "/tracks/0/clips/1/speed".to_string()),
+            ("invalid_value", "/tracks/0/clips/2/speed".to_string()),
+            ("invalid_value", "/tracks/0/clips/3/speed".to_string()),
+        ]
+    );
+    let issues = check(r#"[{"id": "v1", "kind": "video", "clips": [{"id": "c1", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": 2}]}]"#)
+            .unwrap_err();
+    assert_eq!(
+        issues[0].message,
+        "clip c1 reads asset a up to 12.000s at speed 2 but it lasts 10.000s"
+    );
+    assert_eq!(
+        issues[0].hint.as_deref(),
+        Some("set duration to at most 4.000, or speed to at most 1.600")
+    );
+}
+
+#[test]
+fn a_reversed_clip_plays_the_same_stretch_of_source_from_its_end() {
+    let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "back", "asset": "a", "start": 0, "in": 1, "duration": 2, "speed": -1},
+                    {"id": "fast", "asset": "a", "start": 2, "in": 1, "duration": 2, "speed": -2},
+                    {"id": "ramp", "asset": "a", "start": 4, "in": 1, "duration": 2,
+                     "speed": [{"t": 0, "v": -1}, {"t": 2, "v": -3}]}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "ahead", "asset": "a", "start": 0, "in": 1, "duration": 2, "speed": 1},
+                    {"id": "fast_ahead", "asset": "a", "start": 2, "in": 1, "duration": 2, "speed": 2}]}]"#,
+        )
+        .unwrap();
+    let fps = timeline.fps;
+    let [back, fast, ramp] = &timeline.tracks[0].clips[..] else {
+        panic!()
+    };
+    let [ahead, fast_ahead] = &timeline.tracks[1].clips[..] else {
+        panic!()
+    };
+    assert!(back.reversed() && fast.reversed() && ramp.reversed() && !ahead.reversed());
+    // Flipping the sign shows the same frames in reverse order.
+    for n in 0..60 {
+        assert_eq!(back.source_time(n, fps), ahead.source_time(59 - n, fps));
+        assert_eq!(
+            fast.source_time(60 + n, fps),
+            fast_ahead.source_time(60 + 59 - n, fps)
+        );
+    }
+    // 1 to 3 s from 3 s down: the last frame shows the one at `in`.
+    assert_eq!(back.source_time(0, fps), fps.frame_time(89));
+    assert_eq!(back.source_time(59, fps), Time::from_secs_f64(1.0));
+    assert_eq!(fast.source_time(60, fps), fps.frame_time(148));
+    // The ramp plays 1 + 2 = 4 s of source in 2 s: 1 to 5 s, from the top.
+    assert_eq!(
+        ramp.source_span(Time::from_secs_f64(2.0)),
+        Time::from_secs_f64(4.0)
+    );
+    assert_eq!(
+        ramp.source_position(Time::ZERO, fps),
+        Time::from_secs_f64(5.0)
+    );
+    // After 1 s it has played 1.5 s; frame n shows where it is at its end.
+    assert_eq!(
+        ramp.source_position(Time::from_secs_f64(1.0), fps),
+        Time::from_secs_f64(3.5)
+    );
+    assert_eq!(ramp.source_time(120 + 29, fps), Time::from_secs_f64(3.5));
+    assert_eq!(ramp.source_time(120 + 59, fps), Time::from_secs_f64(1.0));
+    // Before its start it plays on above its stretch, after its end
+    // below `in`: 5 s above and 1 s below at speed 2, 2.5 s and 0.5 s.
+    assert_eq!(back.source_time(-1, fps), fps.frame_time(90));
+    assert_eq!(fast.spare(fps), (Some(2.5), Some(0.5)));
+    assert_eq!(back.spare(fps), (Some(7.0), Some(1.0)));
+    assert_eq!(ahead.spare(fps), (Some(1.0), Some(7.0)));
+    // The ramp starts at 1× and ends at 3×.
+    let (start, end) = ramp.spare(fps);
+    assert!((start.unwrap() - 5.0).abs() < 1e-6 && (end.unwrap() - 1.0 / 3.0).abs() < 1e-6);
+
+    // `describe` names the stretch, the way it plays it and its handles.
+    let text = crate::describe::clip(&timeline, "fast").unwrap();
+    assert!(
+        text.contains(
+            "source    a 1.000-5.000 of 10.000s, played backwards from 5.000 to 1.000\n\
+                 handles   5.000s after it at the clip's start, 1.000s before it at its end; \
+                 at speed -2 that is 2.500s and 0.500s of timeline\n"
+        ),
+        "{text}"
+    );
+    let overview = crate::describe::overview(&timeline, None);
+    assert!(
+        overview.contains("back  0.000-2.000  a 3.000-1.000 reversed speed -1"),
+        "{overview}"
+    );
+
+    // Backwards, too, it cannot read past the asset's end.
+    let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c1", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": -2}]}]"#,
+        )
+        .unwrap_err();
+    assert_eq!(issues[0].code, "source_overrun");
+    assert_eq!(
+        issues[0].message,
+        "clip c1 plays asset a backwards from 12.000s at speed -2 but it lasts 10.000s"
+    );
+    assert_eq!(
+        issues[0].hint.as_deref(),
+        Some("set duration to at most 4.000, or speed to at least -1.600")
+    );
+    // Speeds between -0.1 and 0.1, and ramps that change direction.
+    let found = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "slow", "asset": "a", "start": 0, "duration": 1, "speed": -0.05},
+                    {"id": "turn", "asset": "a", "start": 1, "duration": 1,
+                     "speed": [{"t": 0, "v": 1}, {"t": 1, "v": -1}]},
+                    {"id": "ok", "asset": "a", "start": 2, "in": 5, "duration": 1,
+                     "speed": [{"t": 0, "v": -0.1}, {"t": 1, "v": -10}]}]}]"#,
+    )
+    .unwrap_err();
+    let found: Vec<_> = found
+        .iter()
+        .map(|issue| (issue.path.as_str(), issue.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "/tracks/0/clips/0/speed",
+                "clip slow: speed is -0.05, must be 0 (a freeze frame), between 0.1 and 10, or between -10 and -0.1 (backwards)"
+            ),
+            (
+                "/tracks/0/clips/1/speed",
+                "clip turn: a speed ramp cannot change direction: its keyframes must all be between 0.1 and 10 or all between -10 and -0.1"
+            )
+        ]
+    );
+    // A composition still plays at its own pace, either way.
+    let found = codes(check_with(
+        r#"{"card": {"tracks": [{"id": "inner", "kind": "video", "clips": [
+                    {"id": "x", "asset": "a", "start": 0, "duration": 2}]}]}}"#,
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "start": 0, "duration": 2, "speed": -1}]}]"#,
+    ));
+    assert_eq!(
+        found,
+        [("invalid_value", "/tracks/0/clips/0/speed".to_string())]
+    );
+}
+
+#[test]
+fn describe_lists_keys_and_their_eases() {
+    let timeline = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "card", "shape": {"size": [0.2, 0.2], "color": [{"t": 0, "v": "#ff0000", "ease": "hold"}, {"t": 1, "v": "#00ff00"}]},
+                     "start": 0, "duration": 2,
+                     "position": [{"t": 0, "v": [-1.2, 0], "ease": "out_back"}, {"t": 0.8, "v": [0, 0], "ease": [0.2, 0.8, 0.2, 1]}, {"t": 1.5, "v": [0.1, 0]}],
+                     "scale": [{"t": 0, "v": 0.01, "ease": {"kind": "spring"}}, {"t": 0.6, "v": 1, "ease": {"kind": "steps", "count": 3}}],
+                     "opacity": [{"t": 0, "v": 0}, {"t": 0.3, "v": 1}]}]}]"##,
+        )
+        .unwrap();
+    let text = crate::describe::clip(&timeline, "card").unwrap();
+    let keys: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("keys"))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "keys      scale 0s 0.01 spring(0.3), 0.6s 1",
+            "keys      position 0s -1.2,0 out_back, 0.8s 0,0 bezier(0.2,0.8,0.2,1), 1.5s 0.1,0",
+            "keys      opacity 0s 0, 0.3s 1",
+            "keys      color 0s #ff0000 hold, 1s #00ff00",
+        ],
+        "{text}"
+    );
+}
+
+#[test]
+fn speed_ramps_take_only_eases_that_stay_between_their_keys() {
+    let ramp = |ease: &str| {
+        check(&format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "r", "asset": "a", "start": 0, "duration": 2,
+                     "speed": [{{"t": 0, "v": 0.2, "ease": {ease}}}, {{"t": 2, "v": 2}}]}}]}}]"#
+        ))
+    };
+    for fine in [
+        r#""out_bounce""#,
+        r#""in_out_expo""#,
+        "[0.2, 0.8, 0.2, 1]",
+        r#"{"kind": "spring", "bounce": 0}"#,
+        r#"{"kind": "steps", "count": 3}"#,
+    ] {
+        assert!(ramp(fine).is_ok(), "{fine}");
+    }
+    for overshooting in [
+        r#""out_back""#,
+        r#""in_elastic""#,
+        "[0.3, -0.5, 0.7, 1]",
+        r#"{"kind": "spring"}"#,
+    ] {
+        let issues = ramp(overshooting).unwrap_err();
+        assert_eq!(issues.len(), 1, "{overshooting}");
+        assert_eq!(issues[0].code, "invalid_value");
+        assert_eq!(issues[0].path, "/tracks/0/clips/0/speed");
+        assert!(
+            issues[0]
+                .message
+                .contains("must stay between its keyframes")
+        );
+        assert!(issues[0].hint.as_deref().unwrap().contains("in_out_cubic"));
+    }
+    // Elsewhere they overshoot freely, and a bad ease says what is wrong.
+    let found = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "s", "asset": "a", "start": 0, "duration": 2,
+                     "opacity": [{"t": 0, "v": 0, "ease": "out_elastic"}, {"t": 1, "v": 1}],
+                     "scale": [{"t": 0, "v": 0.1, "ease": [1.5, 0, 0.5, 1]}, {"t": 1, "v": 1}]}]}]"#,
+        )
+        .unwrap_err();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].code, "invalid_animation");
+    assert_eq!(found[0].path, "/tracks/0/clips/0/scale");
+    assert!(
+        found[0].message.contains("x1 or x2 is outside 0 to 1"),
+        "{}",
+        found[0].message
+    );
+}
+
+#[test]
+fn a_frame_spans_the_source_up_to_the_next_one_whichever_way_the_clip_plays() {
+    let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "plain", "asset": "a", "start": 0, "in": 1, "duration": 1, "frames": "blend"},
+                    {"id": "slow", "asset": "a", "start": 1, "in": 1, "duration": 1, "speed": 0.25, "frames": "blend"},
+                    {"id": "back", "asset": "a", "start": 2, "in": 1, "duration": 1, "speed": -2, "frames": "blend"},
+                    {"id": "ramp", "asset": "a", "start": 3, "in": 1, "duration": 2, "frames": "blend",
+                     "speed": [{"t": 0, "v": 1}, {"t": 2, "v": 3}]},
+                    {"id": "hold", "asset": "a", "start": 5, "in": 1, "duration": 1, "speed": 0, "frames": "blend"},
+                    {"id": "near", "asset": "a", "start": 6, "in": 1, "duration": 1}]}]"#,
+        )
+        .unwrap();
+    let fps = timeline.fps;
+    let [plain, slow, back, ramp, hold, near] = &timeline.tracks[0].clips[..] else {
+        panic!()
+    };
+    let frame = fps.frame_time(1);
+    // At speed 1 a frame spans one frame of source from what it shows.
+    assert_eq!(
+        plain.source_frame_span(3, fps),
+        (plain.source_time(3, fps), plain.source_time(4, fps))
+    );
+    assert_eq!(
+        plain.source_frame_span(3, fps).1 - plain.source_frame_span(3, fps).0,
+        frame
+    );
+    // A quarter of one at 0.25.
+    let (from, to) = slow.source_frame_span(60 + 5, fps);
+    assert_eq!(from, slow.source_time(60 + 5, fps));
+    assert_eq!(to - from, Time(frame.0 / 4));
+    // Backwards, it starts at what the frame shows and reaches up to
+    // what the frame before it shows: two frames of source at -2.
+    let (from, to) = back.source_frame_span(120 + 7, fps);
+    assert_eq!(from, back.source_time(120 + 7, fps));
+    assert_eq!(to, back.source_time(120 + 6, fps));
+    assert_eq!(to - from, Time(frame.0 * 2));
+    // Along a ramp, the speeds added up over the frame: nearly 3 by
+    // its last frame.
+    let (from, to) = ramp.source_frame_span(180 + 59, fps);
+    assert_eq!(
+        (from, to),
+        (ramp.source_time(239, fps), ramp.source_time(240, fps))
+    );
+    assert!(to - from > Time(frame.0 * 29 / 10) && to - from <= Time(frame.0 * 3));
+    // A freeze frame spans nothing, and blends nothing.
+    let (from, to) = hold.source_frame_span(300 + 9, fps);
+    assert_eq!(from, to);
+    assert!(!hold.blends_frames() && !near.blends_frames());
+    assert!(plain.blends_frames() && slow.blends_frames() && back.blends_frames());
+    assert_eq!(near.frames, Frames::Nearest);
+
+    // Only clips that play an asset have source frames to blend.
+    let found = codes(check_with(
+        r#"{"card": {"tracks": [{"id": "inner", "kind": "video", "clips": [
+                    {"id": "x", "asset": "a", "start": 0, "duration": 2}]}]}}"#,
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "start": 0, "duration": 2, "frames": "blend"},
+                    {"id": "t", "text": {"content": "x"}, "start": 2, "duration": 1, "frames": "blend"},
+                    {"id": "n", "asset": "a", "start": 3, "duration": 1, "frames": "nearest"}]},
+                {"id": "fx", "kind": "video", "clips": [
+                    {"id": "adj", "adjustment": {}, "start": 0, "duration": 1, "frames": "blend"}]}]"#,
+    ));
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/clips/0/frames".to_string()),
+            ("invalid_value", "/tracks/0/clips/1/frames".to_string()),
+            ("invalid_value", "/tracks/1/clips/0/frames".to_string()),
+        ]
+    );
+    let bad: Result<crate::Project, _> = crate::Project::parse(
+        r#"{"version": 1, "output": {"width": 64, "height": 64, "fps": 30}, "assets": {},
+                "tracks": [{"id": "v", "kind": "video", "clips": [
+                    {"id": "c", "text": {"content": "x"}, "start": 0, "duration": 1, "frames": "smooth"}]}]}"#,
+    );
+    assert!(bad.is_err(), "an unknown way of making frames is rejected");
+
+    // `describe` shows it.
+    let overview = crate::describe::overview(&timeline, None);
+    assert!(
+        overview.contains("slow  1.000-2.000  a 1.000-1.250 speed 0.25 frames blend"),
+        "{overview}"
+    );
+}
+
+#[test]
+fn a_transition_needs_source_on_the_side_a_reversed_clip_plays_into() {
+    // 0.4 s is 12 frames: 6 each side of the cut.
+    let messages = |b: &str, c: &str| -> Vec<String> {
+        check(&format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "a", "asset": "a", "start": 0, "in": 1, "duration": 2}},
+                    {{"id": "b", "asset": "a", "start": 2, "duration": 2, "speed": -1, {b},
+                      "transition": {{"kind": "dissolve", "duration": 0.4}}}},
+                    {{"id": "c", "asset": "a", "start": 4, "in": 5, "duration": 1, {c}
+                      "transition": {{"kind": "dissolve", "duration": 0.4}}}}]}}]"#
+        ))
+        .err()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|issue| issue.message)
+        .collect()
+    };
+    // 3 to 5 s backwards: 5 s above it and 3 s below.
+    assert!(messages(r#""in": 3"#, "").is_empty());
+    // Ending at 10 s, it has nothing above to come in with; starting
+    // at 0 s, nothing below to go out with.
+    assert_eq!(
+        messages(r#""in": 8"#, ""),
+        [
+            "the dissolve into clip b needs 0.200s of its source above the stretch it plays backwards, which has 0.000s"
+        ]
+    );
+    assert_eq!(
+        messages(r#""in": 0"#, ""),
+        [
+            "the dissolve out of clip b needs 0.200s of its source below its in, as it plays backwards, which has 0.000s"
+        ]
+    );
+}
+
+#[test]
+fn a_transition_is_centred_on_the_cut_and_plays_both_clips() {
+    // 0.5 s is 15 frames: 7 before the cut, 8 after.
+    let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 1, "duration": 2},
+                    {"id": "b", "asset": "a", "start": 2, "in": 5, "duration": 2, "transition": {"kind": "dissolve", "duration": 0.5}},
+                    {"id": "c", "text": {"content": "x"}, "start": 4, "duration": 1, "transition": {"kind": "wipe", "duration": 0.2, "direction": "up"}}]}]"#,
+        )
+        .unwrap();
+    let track = &timeline.tracks[0];
+    let [a, b, c] = &track.clips[..] else {
+        panic!()
+    };
+    let entering = b.transition.as_ref().unwrap();
+    assert_eq!((entering.before, entering.after), (7, 8));
+    assert_eq!(
+        (a.shown(), b.shown(), c.shown()),
+        (0..68, 53..123, 117..150)
+    );
+    assert!(matches!(track.playing(52), Some(Playing::Clip(0, _))));
+    let Some(Playing::Transition { from, to, step, .. }) = track.playing(53) else {
+        panic!()
+    };
+    assert_eq!((from.1.id.as_str(), to.1.id.as_str(), step), ("a", "b", 0));
+    let Some(Playing::Transition { step, .. }) = track.playing(67) else {
+        panic!()
+    };
+    assert_eq!(step, 14);
+    assert!(matches!(track.playing(68), Some(Playing::Clip(1, _))));
+    assert_eq!(
+        entering.progress(7),
+        0.5,
+        "the middle frame of an odd length"
+    );
+    // The outgoing clip plays on past its end, the incoming one starts early.
+    assert_eq!(
+        a.source_time(66, timeline.fps),
+        Time::from_secs_f64(1.0) + timeline.fps.frame_time(66)
+    );
+    assert_eq!(
+        b.source_time(53, timeline.fps),
+        Time::from_secs_f64(5.0) - timeline.fps.frame_time(7)
+    );
+}
+
+#[test]
+fn transitions_are_validated_with_what_to_do_about_them() {
+    let found = codes(check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 0.1, "duration": 2},
+                    {"id": "b", "asset": "a", "start": 2, "in": 0.1, "duration": 2, "fade_in": 0.2, "transition": {"kind": "dissolve", "duration": 1}},
+                    {"id": "c", "asset": "a", "start": 4.5, "in": 3, "duration": 1, "transition": {"kind": "dip", "duration": 0.5}},
+                    {"id": "d", "asset": "a", "start": 5.5, "in": 3, "duration": 0.2, "transition": {"kind": "push", "duration": 1}},
+                    {"id": "e", "asset": "a", "start": 5.7, "in": 3, "duration": 1, "transition": {"kind": "slide", "duration": 0}}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "f", "asset": "a", "start": 0, "in": 6, "duration": 3, "fade_out": 1},
+                    {"id": "g", "shape": {"size": [1, 1]}, "start": 3, "duration": 1, "transition": {"kind": "dissolve", "duration": 0.4}}]}]"#,
+    ));
+    assert_eq!(
+        found,
+        [
+            (
+                "transition_and_fade",
+                "/tracks/0/clips/1/fade_in".to_string()
+            ),
+            (
+                "transition_handles",
+                "/tracks/0/clips/1/transition/duration".to_string()
+            ),
+            (
+                "transition_without_previous",
+                "/tracks/0/clips/2/transition".to_string()
+            ),
+            (
+                "transition_too_long",
+                "/tracks/0/clips/3/transition/duration".to_string()
+            ),
+            (
+                "invalid_value",
+                "/tracks/0/clips/4/transition/duration".to_string()
+            ),
+            (
+                "transition_and_fade",
+                "/tracks/1/clips/0/fade_out".to_string()
+            ),
+        ]
+    );
+
+    // Missing spare source is measured, with the edit that makes room.
+    let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 8, "duration": 1.8},
+                    {"id": "b", "asset": "a", "start": 1.8, "in": 0.2, "duration": 2, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
+        )
+        .unwrap_err();
+    assert_eq!(
+        issues[0].message,
+        "the dissolve into clip b needs 0.500s of its source before its in, which has 0.200s"
+    );
+    assert_eq!(
+        issues[0].hint.as_deref(),
+        Some(
+            r#"trim 0.300s off its head, keeping it in place: {"op": "trim", "clip": "b", "head": 0.300, "ripple": true}, or make the dissolve at most 0.400s"#
+        )
+    );
+    assert_eq!(
+        issues[1].message,
+        "the dissolve out of clip a needs 0.500s of its source after its end, which has 0.200s"
+    );
+    // At speed 2 the same source lasts half as long on the timeline.
+    let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "duration": 1},
+                    {"id": "b", "asset": "a", "start": 1, "in": 0.6, "duration": 1, "speed": 2, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
+        )
+        .unwrap_err();
+    assert_eq!(
+        issues
+            .iter()
+            .map(|i| i.message.as_str())
+            .collect::<Vec<_>>(),
+        ["the dissolve into clip b needs 0.500s of its source before its in, which has 0.300s"]
+    );
+    // A freeze frame, a still, text and shapes never run out.
+    check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "in": 9.9, "duration": 1, "speed": 0},
+                    {"id": "b", "shape": {"size": [1, 1]}, "start": 1, "duration": 1, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
+        )
+        .unwrap();
+}
+
+/// Like `check`, with extra output fields.
+fn check_output(output: &str, tracks: &str) -> Result<Timeline, Vec<Issue>> {
+    let json = format!(
+        r#"{{"version": 1, "output": {{"width": 1920, "height": 1080, "fps": 30{output}}},
+                "assets": {{"music": {{"path": "music.mp3"}}}}, "tracks": {tracks}}}"#
+    );
+    let project: Project = serde_json::from_str(&json).unwrap();
+    resolve(&project, Path::new("/proj"), &mut |_| {
+        Ok(media(60.0, false, true))
+    })
+}
+
+#[test]
+fn ducking_limiter_and_loudness_resolve_and_are_validated() {
+    let song = r#"[{"id": "song", "asset": "music", "start": 0, "duration": 5}]"#;
+    let timeline = check_output(
+            r#", "loudness": -14"#,
+            &format!(
+                r#"[{{"id": "voice", "kind": "audio", "clips": []}},
+                    {{"id": "m", "kind": "audio", "duck": {{"under": ["voice"], "amount_db": -9}}, "clips": {song}}}]"#
+            ),
+        )
+        .unwrap();
+    assert_eq!(timeline.loudness, Some(-14.0));
+    assert_eq!(
+        timeline.limiter,
+        Some(project::Limiter::default()),
+        "a loudness target brings the limiter with it"
+    );
+    let duck = timeline.tracks[1].duck.as_ref().unwrap();
+    assert_eq!(
+        (
+            duck.under.as_slice(),
+            duck.amount_db,
+            duck.attack,
+            duck.hold,
+            duck.release
+        ),
+        (&[0][..], -9.0, 0.1, 0.25, 0.5)
+    );
+    assert!(timeline.tracks[0].duck.is_none());
+    assert_eq!(
+        check_output(
+            "",
+            &format!(r#"[{{"id": "m", "kind": "audio", "clips": {song}}}]"#)
+        )
+        .unwrap()
+        .limiter,
+        None
+    );
+
+    let issues = check_output(
+            r#", "loudness": 3, "limiter": {"ceiling_db": 0.5, "release": 0}"#,
+            &format!(
+                r#"[{{"id": "m", "kind": "audio", "duck": {{"under": ["m", "nope"], "amount_db": 6, "attack": -1, "threshold_db": 5}}, "clips": {song}}},
+                    {{"id": "n", "kind": "audio", "duck": {{"under": []}}, "clips": []}}]"#
+            ),
+        )
+        .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/output/limiter/ceiling_db"),
+            ("invalid_value", "/output/limiter/release"),
+            ("invalid_value", "/output/loudness"),
+            ("duck_under_itself", "/tracks/0/duck/under/0"),
+            ("unknown_track", "/tracks/0/duck/under/1"),
+            ("invalid_value", "/tracks/0/duck/amount_db"),
+            ("invalid_value", "/tracks/0/duck/threshold_db"),
+            ("invalid_value", "/tracks/0/duck/attack"),
+            ("invalid_value", "/tracks/1/duck/under"),
+        ]
+    );
+    assert_eq!(issues[4].hint.as_deref(), Some("tracks: n"));
+    assert_eq!(
+        issues[5].hint.as_deref(),
+        Some("ducking lowers the sound: use -6")
+    );
+}
+
+#[test]
+fn sound_processing_resolves_and_is_validated() {
+    let timeline = check_output(
+            r#", "sample_rate": 44100"#,
+            r#"[{"id": "m", "kind": "audio", "audio": {"highpass": 80, "compressor": {}},
+                 "clips": [{"id": "song", "asset": "music", "start": 0, "duration": 5,
+                            "audio": {"channels": "left", "gate": {}, "eq": [{"freq": 3000, "gain_db": 2}],
+                                      "pan": [{"t": 0, "v": -1}, {"t": 5, "v": 1}]}}]}]"#,
+        )
+        .unwrap();
+    let (track, clip) = (&timeline.tracks[0], &timeline.tracks[0].clips[0]);
+    assert_eq!(track.audio.highpass, Some(80.0));
+    assert_eq!(track.audio.compressor, Some(project::Compressor::default()));
+    assert_eq!(clip.audio.channels, project::Channels::Left);
+    assert_eq!(clip.audio.gate, Some(project::Gate::default()));
+    assert_eq!(clip.audio.eq[0].kind, project::EqKind::Peak);
+    assert_eq!(clip.pan_at(75.0, timeline.fps), 0.0);
+    assert!(!clip.is_steady(), "an animated pan");
+    let text = crate::describe::overview(&timeline, None);
+    assert!(
+        text.contains("m audio highpass 80Hz compressor -20dB 3:1\n")
+            && text.contains("channels left eq 1 band gate -50dB pan animated"),
+        "{text}"
+    );
+
+    let issues = check_output(
+            r#", "sample_rate": 44100"#,
+            r#"[{"id": "m", "kind": "audio", "audio": {"highpass": 5000, "lowpass": 4000, "gate": {"range_db": 10}},
+                 "clips": [{"id": "song", "asset": "music", "start": 0, "duration": 5,
+                            "audio": {"pan": 2, "lowpass": 30000,
+                                      "eq": [{"kind": "high_shelf", "freq": 0, "gain_db": 40, "q": 0}],
+                                      "gate": {"hold": -1},
+                                      "compressor": {"ratio": 0.5, "threshold_db": 3, "release": 0, "knee_db": 30, "makeup_db": -1}}}]}]"#,
+        )
+        .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/audio/gate/range_db"),
+            ("invalid_value", "/tracks/0/audio/lowpass"),
+            ("invalid_value", "/tracks/0/clips/0/audio/pan"),
+            ("invalid_value", "/tracks/0/clips/0/audio/lowpass"),
+            ("invalid_value", "/tracks/0/clips/0/audio/eq/0/freq"),
+            ("invalid_value", "/tracks/0/clips/0/audio/eq/0/gain_db"),
+            ("invalid_value", "/tracks/0/clips/0/audio/eq/0/q"),
+            ("invalid_value", "/tracks/0/clips/0/audio/gate/hold"),
+            (
+                "invalid_value",
+                "/tracks/0/clips/0/audio/compressor/threshold_db"
+            ),
+            ("invalid_value", "/tracks/0/clips/0/audio/compressor/ratio"),
+            (
+                "invalid_value",
+                "/tracks/0/clips/0/audio/compressor/release"
+            ),
+            (
+                "invalid_value",
+                "/tracks/0/clips/0/audio/compressor/makeup_db"
+            ),
+            (
+                "invalid_value",
+                "/tracks/0/clips/0/audio/compressor/knee_db"
+            ),
+        ]
+    );
+    let lowpass = &issues[3];
+    assert!(
+        lowpass.message.contains("must be between 1 and 21609")
+            && lowpass
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("22050 Hz")),
+        "{lowpass:?}"
+    );
+    assert!(
+        issues[1].message.contains("not above highpass"),
+        "{:?}",
+        issues[1]
+    );
+    // Unknown fields are typos, not settings.
+    let json = r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+            "tracks": [{"id": "m", "kind": "audio", "audio": {"pan": 1}, "clips": []}]}"#;
+    assert!(Project::parse(json).is_err(), "pan is for clips");
+}
+
+#[test]
+fn rejects_an_empty_project_and_unknown_fields() {
+    assert_eq!(
+        codes(check("[]")),
+        [("empty_timeline", "/tracks".to_string())]
+    );
+    let error = serde_json::from_str::<Project>(
+        r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30, "frames": 3}}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("unknown field `frames`"), "{error}");
+}

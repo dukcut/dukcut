@@ -1,0 +1,10 @@
+//! One function per command, grouped by what they work on.
+
+pub mod check;
+pub mod edit;
+pub mod info;
+pub mod render;
+pub mod rhythm;
+pub mod stills;
+pub mod template;
+pub mod words;

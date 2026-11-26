@@ -1,7 +1,8 @@
 # Commands
 
-Every command takes `--json` for a machine-readable answer. Exit code `0` is
-success, `2` means the project or the edit is invalid, `1` is anything else.
+Every command takes `--json` for a machine-readable answer (`dukcut schema
+--answers` describes each). Exit code `0` is success, `2` means the project
+or the edit is invalid, `1` is anything else.
 Ranges are written `START:END` in seconds, e.g. `--range 2.5:10`.
 
 Wherever a command takes a time (`--at`) or a range (`--range`), a marker
@@ -342,6 +343,7 @@ is tone mapped to SDR; there is no HDR output.
 | `dukcut template TEMPLATE --set name=Ana -o out.json` | One project |
 | `dukcut template TEMPLATE --vars rows.json -o '{{index}}.json'` | One project per row |
 | `dukcut schema` / `dukcut schema --ops` | JSON Schema of the project format / of the operations |
+| `dukcut schema --answers` | JSON Schema of what each command prints with `--json`, by command |
 
 `subtitles` options: `--track subs`, `--size 0.05`, `--y 0.8` (0 is the
 middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,

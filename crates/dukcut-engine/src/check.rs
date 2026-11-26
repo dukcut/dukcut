@@ -14,6 +14,7 @@ use dukcut_core::describe::gaps;
 use dukcut_core::project::{Animated, Channels, Pitch, Transition};
 use dukcut_core::words::spoken;
 use dukcut_core::{Clip, Source, Timeline, TrackKind};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::compose::{Compositor, Mixer, placement, sprite_rect, text_picture};
@@ -22,7 +23,7 @@ use crate::mix::{Master, TrackEnergy};
 use crate::stills::Canvas;
 
 /// How much a finding matters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     /// Probably a mistake: look at it.
@@ -32,7 +33,7 @@ pub enum Level {
 }
 
 /// Something in the rendered result that is probably not intended.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Finding {
     /// Stable machine-readable identifier.
     pub code: &'static str,

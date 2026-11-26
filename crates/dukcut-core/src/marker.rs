@@ -51,7 +51,7 @@ pub enum Span {
 }
 
 /// A marker where it falls on one timeline.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Placed {
     pub id: String,
     /// Seconds on the timeline where it begins and ends (the same for a

@@ -1,0 +1,605 @@
+//! Checks of one clip's own settings, whatever it plays.
+
+use super::{ClipAt, look_range};
+use crate::project::{self, Animated, Blend, BlendMode, ChromaKey, Frames, MaskKind};
+use crate::timeline::{Clip, Issue};
+use crate::{FrameRate, MediaInfo};
+
+/// Problems with when a clip starts, where in its source, and how long.
+pub(in crate::timeline) fn time_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    for (name, value, min) in [
+        ("start", clip.start, 0.0),
+        ("in", clip.source_in, 0.0),
+        ("duration", clip.duration, f64::MIN_POSITIVE),
+    ] {
+        if !value.is_finite() || value < min {
+            let bound = if min > 0.0 {
+                "greater than 0"
+            } else {
+                "0 or greater"
+            };
+            issues.push(at.issue(
+                "invalid_time",
+                name,
+                format!("{name} is {value}, must be {bound}"),
+            ));
+        }
+    }
+    issues
+}
+
+/// The problem with the clip's animated value `name`, if any: `problem`
+/// with its keyframes, or a value outside `range`.
+fn animated_issue(
+    at: ClipAt,
+    name: &str,
+    problem: Option<&'static str>,
+    in_range: bool,
+    range: &str,
+) -> Option<Issue> {
+    // `grade/hue` reads as `grade hue`.
+    let label = name.replace('/', " ");
+    if let Some(problem) = problem {
+        Some(
+            at.issue("invalid_animation", name, format!("{label} {problem}"))
+                .hint(r#"use a number, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
+        )
+    } else if !in_range {
+        Some(at.issue("invalid_value", name, format!("{label} must be {range}")))
+    } else {
+        None
+    }
+}
+
+/// Whether every one of `values` is finite and `ok`.
+fn all(values: Vec<f64>, ok: fn(f64) -> bool) -> bool {
+    values
+        .into_iter()
+        .all(|value| value.is_finite() && ok(value))
+}
+
+/// Problems with the clip's animated numbers and colors, its grade and
+/// effects and its chroma key's settings among them.
+pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let mut animated = |name: &str, problem: Option<&'static str>, in_range: bool, range: &str| {
+        issues.extend(animated_issue(at, name, problem, in_range, range));
+    };
+    animated(
+        "opacity",
+        clip.opacity.problem(),
+        all(clip.opacity.values(), |v| (0.0..=1.0).contains(&v)),
+        "between 0 and 1",
+    );
+    animated(
+        "scale",
+        clip.scale.problem(),
+        all(clip.scale.values(), |v| v > 0.0),
+        "greater than 0",
+    );
+    animated(
+        "gain_db",
+        clip.gain_db.problem(),
+        all(clip.gain_db.values(), |_| true),
+        "finite",
+    );
+    animated(
+        "audio/pan",
+        clip.audio.pan.problem(),
+        all(clip.audio.pan.values(), |v| (-1.0..=1.0).contains(&v)),
+        "between -1 (left) and 1 (right)",
+    );
+    animated(
+        "rotation",
+        clip.rotation.problem(),
+        all(clip.rotation.values(), |_| true),
+        "finite",
+    );
+    let position_ok = clip
+        .position
+        .values()
+        .iter()
+        .all(|value| value.components().iter().all(|v| v.is_finite()));
+    animated("position", clip.position.problem(), position_ok, "finite");
+    animated(
+        "radius",
+        clip.radius.problem(),
+        all(clip.radius.values(), |v| (0.0..=4.0).contains(&v)),
+        "between 0 and 4",
+    );
+    if let Some(text) = &clip.text {
+        animated("text/color", text.color.problem(), true, "");
+    }
+    if let Some(shape) = &clip.shape {
+        animated("shape/color", shape.color.problem(), true, "");
+    }
+    let looks = clip
+        .grade
+        .values()
+        .map(|(name, value, _)| ("grade", name, value))
+        .into_iter()
+        .chain(
+            clip.effects
+                .values()
+                .map(|(name, value, _)| ("effects", name, value)),
+        );
+    for (group, name, value) in looks {
+        let (low, high, range) = look_range(name);
+        animated(
+            &format!("{group}/{name}"),
+            value.problem(),
+            value
+                .values()
+                .into_iter()
+                .all(|v| v.is_finite() && (low..=high).contains(&v)),
+            range,
+        );
+    }
+    if let Some(lut) = &clip.grade.lut {
+        animated(
+            "grade/lut/intensity",
+            lut.intensity.problem(),
+            all(lut.intensity.values(), |v| (0.0..=1.0).contains(&v)),
+            "between 0 and 1",
+        );
+    }
+    for (name, value) in clip.chroma_key.iter().flat_map(ChromaKey::values) {
+        animated(
+            &format!("chroma_key/{name}"),
+            value.problem(),
+            all(value.values(), |v| (0.0..=1.0).contains(&v)),
+            "between 0 and 1",
+        );
+    }
+    issues
+}
+
+/// The problem with the clip's speed or speed ramp, if any.
+pub(in crate::timeline) fn speed_issue(clip: &project::Clip, at: ClipAt) -> Option<Issue> {
+    let forward: fn(f64) -> bool = |v| (0.1..=10.0).contains(&v);
+    let backward: fn(f64) -> bool = |v| (-10.0..=-0.1).contains(&v);
+    let speed_ok = match clip.speed.fixed() {
+        Some(speed) => speed == 0.0 || forward(speed) || backward(speed),
+        None => all(clip.speed.values(), forward) || all(clip.speed.values(), backward),
+    };
+    if clip.speed.problem().is_some() {
+        animated_issue(at, "speed", clip.speed.problem(), true, "")
+    } else if !speed_ok {
+        let values = clip.speed.values();
+        let one_way = values.iter().all(|&v| forward(v) || backward(v));
+        let (found, hint) = match clip.speed.fixed() {
+            Some(speed) => (
+                format!(
+                    "speed is {speed}, must be 0 (a freeze frame), between 0.1 and 10, or between -10 and -0.1 (backwards)"
+                ),
+                "2 plays twice as fast, 0.5 at half speed, -1 backwards; use keyframes for a speed ramp",
+            ),
+            // Each key is fine on its own: the ramp changes direction.
+            None if one_way => (
+                "a speed ramp cannot change direction: its keyframes must all be between 0.1 and 10 or all between -10 and -0.1".to_string(),
+                "to rewind, follow the clip with one of the same asset at a negative speed whose stretch ends where this one stops: in + duration × |speed|",
+            ),
+            None => (
+                "every speed keyframe must be between 0.1 and 10, or every one between -10 and -0.1".to_string(),
+                "to end a ramp on a still picture, follow the clip with one at speed 0",
+            ),
+        };
+        Some(at.issue("invalid_value", "speed", found).hint(hint))
+    } else if clip.speed.overshoots() {
+        // Past its keys a ramp could leave 0.1 to 10, stop or turn round.
+        Some(
+            at.issue(
+                "invalid_value",
+                "speed",
+                "a speed ramp's eases must stay between its keyframes, and back, elastic, a spring with bounce and a cubic bezier with y1 or y2 outside 0 to 1 overshoot them",
+            )
+            .hint(r#"use a curve that does not overshoot, such as in_out_cubic, out_expo, out_bounce, {"kind": "spring", "bounce": 0} or a bezier with y1 and y2 between 0 and 1"#),
+        )
+    } else {
+        None
+    }
+}
+
+/// The problem with the color the clip's chroma key takes out, if any.
+pub(in crate::timeline) fn chroma_key_issue(clip: &project::Clip, at: ClipAt) -> Option<Issue> {
+    let key = clip.chroma_key.as_ref()?;
+    // Gray has no chroma to tell the screen from anything else by.
+    let [r, g, b] = key.color.0.map(|c| c as f64 / 255.0);
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let (cb, cr) = ((b - y) / 1.8556, (r - y) / 1.5748);
+    (cb.hypot(cr) < 0.02).then(|| {
+        at.issue(
+            "invalid_value",
+            "chroma_key/color",
+            format!(
+                "chroma key color {} is gray, so it cannot be told apart by its color",
+                String::from(key.color)
+            ),
+        )
+        .hint("use the color of the screen: #00b140 for green, #0047bb for blue")
+    })
+}
+
+/// Problems with the curves of the clip's grade.
+pub(in crate::timeline) fn curve_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    for (name, points) in clip.grade.curves.all() {
+        let problem = if points.len() == 1 {
+            Some("needs at least two points, or none".to_string())
+        } else if points
+            .iter()
+            .flatten()
+            .any(|v| !(v.is_finite() && (0.0..=1.0).contains(v)))
+        {
+            Some("points must be between 0 and 1".to_string())
+        } else if points.windows(2).any(|pair| pair[1][0] <= pair[0][0]) {
+            Some("points must be in order of rising input, no two at the same input".to_string())
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            issues.push(
+                at.issue(
+                    "invalid_value",
+                    &format!("grade/curves/{name}"),
+                    format!("grade curve {name}: {problem}"),
+                )
+                .hint("a curve is a list of [input, output] points from 0 to 1, like [[0, 0], [0.5, 0.6], [1, 1]]"),
+            );
+        }
+    }
+    issues
+}
+
+/// Problems with the clip's fades.
+pub(in crate::timeline) fn fade_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    for (name, value) in [("fade_in", clip.fade_in), ("fade_out", clip.fade_out)] {
+        if !value.is_finite() || value < 0.0 {
+            issues.push(at.issue(
+                "invalid_time",
+                name,
+                format!("{name} is {value}, must be 0 or greater"),
+            ));
+        }
+    }
+    if clip.duration > 0.0 && clip.fade_in + clip.fade_out > clip.duration + 1e-9 {
+        issues.push(
+            at.issue(
+                "invalid_time",
+                "fade_out",
+                "fades add up to more than its duration",
+            )
+            .hint(format!(
+                "keep fade_in + fade_out at or below {:.3}",
+                clip.duration
+            )),
+        );
+    }
+    issues
+}
+
+/// The problem with the clip's crop, if any.
+pub(in crate::timeline) fn crop_issue(clip: &project::Clip, at: ClipAt) -> Option<Issue> {
+    let crop = clip.crop.as_ref()?;
+    let outside = crop.values().into_iter().find(|crop| {
+        let [x, y, w, h] = *crop;
+        let inside = crop.iter().all(|v| v.is_finite())
+            && x >= 0.0
+            && y >= 0.0
+            && w > 0.0
+            && h > 0.0
+            && x + w <= 1.0 + 1e-9
+            && y + h <= 1.0 + 1e-9;
+        !inside
+    });
+    if let Some(problem) = crop.problem() {
+        Some(
+            at.issue("invalid_animation", "crop", format!("crop {problem}"))
+                .hint(r#"use [x, y, width, height], or keyframes like [{"t": 0, "v": [0, 0, 1, 1]}, {"t": 1, "v": [0.25, 0.25, 0.5, 0.5]}]"#),
+        )
+    } else {
+        outside.map(|crop| {
+            at.issue(
+                "invalid_value",
+                "crop",
+                format!("crop {crop:?} is not inside the picture"),
+            )
+            .hint("[x, y, width, height] as fractions from 0 to 1, with x + width and y + height at most 1")
+        })
+    }
+}
+
+/// Problems with the clip's drop shadow.
+pub(in crate::timeline) fn shadow_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
+    let Some(shadow) = &clip.shadow else {
+        return Vec::new();
+    };
+    let offset_ok = shadow
+        .offset
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= 1.0);
+    [
+        (
+            "opacity",
+            (0.0..=1.0).contains(&shadow.opacity),
+            "between 0 and 1",
+        ),
+        ("offset", offset_ok, "two numbers between -1 and 1"),
+        (
+            "blur",
+            (0.0..=0.5).contains(&shadow.blur),
+            "between 0 and 0.5",
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, ok, _)| !ok)
+    .map(|(name, _, range)| {
+        at.issue(
+            "invalid_value",
+            &format!("shadow/{name}"),
+            format!("shadow {name} must be {range}"),
+        )
+        .hint(r##"for example {"color": "#000000", "opacity": 0.5, "offset": [0, 0.01], "blur": 0.01}"##)
+    })
+    .collect()
+}
+
+/// Problems with the clip's mask.
+pub(in crate::timeline) fn mask_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let Some(mask) = &clip.mask else {
+        return issues;
+    };
+    let pairs = |values: Vec<[f64; 2]>, ok: fn(f64) -> bool| {
+        values.iter().flatten().all(|v| v.is_finite() && ok(*v))
+    };
+    for (field, problem, in_range, range) in [
+        (
+            "size",
+            mask.size.problem(),
+            pairs(mask.size.values(), |v| v > 0.0 && v <= 4.0),
+            "above 0 and at most 4 on each side",
+        ),
+        (
+            "position",
+            mask.position.problem(),
+            pairs(mask.position.values(), |v| v.abs() <= 4.0),
+            "between -4 and 4",
+        ),
+        (
+            "radius",
+            mask.radius.problem(),
+            all(mask.radius.values(), |v| (0.0..=4.0).contains(&v)),
+            "between 0 and 4",
+        ),
+        (
+            "feather",
+            mask.feather.problem(),
+            all(mask.feather.values(), |v| (0.0..=1.0).contains(&v)),
+            "between 0 and 1",
+        ),
+    ] {
+        let at_field = format!("mask/{field}");
+        if let Some(problem) = problem {
+            issues.push(
+                at.issue(
+                    "invalid_animation",
+                    &at_field,
+                    format!("mask {field} {problem}"),
+                )
+                .hint(r#"use a value, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
+            );
+        } else if !in_range {
+            issues.push(at.issue(
+                "invalid_value",
+                &at_field,
+                format!("mask {field} must be {range}"),
+            ));
+        }
+    }
+    match (&mask.path, mask.kind == MaskKind::Path) {
+        (Some(data), true) => {
+            if let Some(problem) = crate::path::problem(data, mask.view) {
+                issues.push(at.issue(
+                    "invalid_value",
+                    "mask/path",
+                    format!("the mask's path {problem}"),
+                ));
+            }
+        }
+        (None, true) => issues.push(
+            at.issue("invalid_value", "mask/path", "a path mask needs a path")
+                .hint(r#"SVG path data: "path": "M 0 0 L 10 0 L 5 8 Z""#),
+        ),
+        (Some(_), false) => issues.push(
+            at.issue(
+                "invalid_value",
+                "mask/path",
+                "a path applies only to a path mask",
+            )
+            .hint(r#"set "kind": "path""#),
+        ),
+        (None, false) => {}
+    }
+    issues
+}
+
+/// Settings the clip has that do not apply to what it plays.
+pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let adjusting = clip.adjustment.is_some();
+    if clip.asset.is_none() && !adjusting {
+        // A composition is a picture too, with a pace of its own.
+        let drawn = clip.composition.is_none();
+        for (name, set) in [
+            ("crop", drawn && clip.crop.is_some()),
+            ("radius", drawn && clip.radius != Animated::Fixed(0.0)),
+            ("speed", clip.speed != Animated::Fixed(1.0)),
+            ("frames", clip.frames != Frames::Nearest),
+        ] {
+            if set {
+                issues.push(
+                    at.issue(
+                        "invalid_value",
+                        name,
+                        format!("{name} applies only to clips that play an asset"),
+                    )
+                    .hint(match name {
+                        "speed" if !drawn => {
+                            "a composition plays at its own pace; change the speed of the clips inside it"
+                        }
+                        "speed" => "text and shapes have no source to play faster or slower",
+                        "frames" if !drawn => {
+                            "a composition plays at its own pace; set frames on the clips inside it"
+                        }
+                        "frames" => "text and shapes have no source frames to blend",
+                        _ => "a shape has its own shape.radius",
+                    }),
+                );
+            }
+        }
+    }
+
+    if clip.composition.is_none() && !clip.params.is_empty() {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "params",
+                "params applies only to clips that play a composition",
+            )
+            .hint("remove params, or set composition to the id of a composition"),
+        );
+    }
+    if adjusting {
+        // It changes the canvas where it is: there is no picture
+        // of its own to place, turn or key.
+        for (name, set) in [
+            ("crop", clip.crop.is_some()),
+            ("radius", clip.radius != Animated::Fixed(0.0)),
+            ("speed", clip.speed != Animated::Fixed(1.0)),
+            ("frames", clip.frames != Frames::Nearest),
+            ("scale", clip.scale != Animated::Fixed(1.0)),
+            ("position", clip.position != Animated::Fixed([0.0, 0.0])),
+            ("rotation", clip.rotation != Animated::Fixed(0.0)),
+            ("shadow", clip.shadow.is_some()),
+            ("chroma_key", clip.chroma_key.is_some()),
+            ("blend", clip.blend != BlendMode::Normal),
+        ] {
+            if set {
+                issues.push(
+                    at.issue(
+                        "invalid_value",
+                        name,
+                        format!("{name} does not apply to an adjustment clip"),
+                    )
+                    .hint("an adjustment clip changes the whole canvas in place: limit it with mask, mix it with opacity"),
+                );
+            }
+        }
+    } else if clip.chroma_key.is_some() && (clip.text.is_some() || clip.shape.is_some()) {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "chroma_key",
+                "chroma_key applies only to clips that play an asset or a composition",
+            )
+            .hint("text and shapes have no screen to key out; use mask to cut them"),
+        );
+    }
+    issues
+}
+
+/// The problem when `clip` reads past the end of asset `asset_id`, whose
+/// probe gave `info`, if it does.
+pub(in crate::timeline) fn overrun_issue(
+    clip: &project::Clip,
+    asset_id: &str,
+    info: &MediaInfo,
+    one_frame: f64,
+    at: ClipAt,
+) -> Option<Issue> {
+    // A still image lasts as long as the clip wants it to.
+    let available = info.duration.as_secs_f64();
+    let reads_to = clip.source_in + clip.source_seconds(clip.duration);
+    let slack = clip.source_seconds(clip.duration + one_frame) - clip.source_seconds(clip.duration);
+    if info.still || reads_to <= available + slack {
+        return None;
+    }
+    let left = available - clip.source_in;
+    let fix = match clip.speed.fixed() {
+        _ if left <= 0.0 => format!("set in below {available:.3}"),
+        Some(1.0) => format!("set duration to at most {left:.3}"),
+        Some(speed) if speed < 0.0 => format!(
+            "set duration to at most {:.3}, or speed to at least {:.3}",
+            left / -speed,
+            -left / clip.duration
+        ),
+        Some(speed) => format!(
+            "set duration to at most {:.3}, or speed to at most {:.3}",
+            left / speed,
+            left / clip.duration
+        ),
+        None => format!(
+            "set duration to at most {:.3}, or {} the speeds",
+            clip.speed.magnitude().seconds_for(left),
+            match clip.reversed() {
+                true => "slow",
+                false => "lower",
+            }
+        ),
+    };
+    let pace = match clip.speed.fixed() {
+        Some(1.0) => String::new(),
+        Some(speed) => format!(" at speed {speed}"),
+        None => " along its speed ramp".to_string(),
+    };
+    // Backwards, the clip starts from the far end of what it reads.
+    let reads = match clip.reversed() {
+        true => format!("plays asset {asset_id} backwards from {reads_to:.3}s"),
+        false => format!("reads asset {asset_id} up to {reads_to:.3}s"),
+    };
+    Some(
+        Issue::new(
+            "source_overrun",
+            format!("{}/duration", at.path),
+            format!(
+                "clip {} {reads}{pace} but it lasts {available:.3}s",
+                clip.id,
+            ),
+        )
+        .hint(fix),
+    )
+}
+
+/// Clips of `track`, sorted by start, that start before the one before
+/// them ends.
+pub(in crate::timeline) fn overlap_issues(
+    track_path: &str,
+    track: &project::Track,
+    clips: &[(usize, Clip)],
+    fps: FrameRate,
+) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    for pair in clips.windows(2) {
+        let ((_, earlier), (c, later)) = (&pair[0], &pair[1]);
+        if later.start_frame < earlier.end_frame {
+            let free_at = fps.frame_time(earlier.end_frame).as_secs_f64();
+            issues.push(
+                Issue::new(
+                    "overlap",
+                    format!("{track_path}/clips/{c}/start"),
+                    format!(
+                        "clip {} starts before clip {} ends on track {}",
+                        later.id, earlier.id, track.id
+                    ),
+                )
+                .hint(format!(
+                    "start it at {free_at:.3} or later, or move it to another track"
+                )),
+            );
+        }
+    }
+    issues
+}

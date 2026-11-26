@@ -7,8 +7,10 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Rhythm, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
+import type { AnalyzeResult, BeatsResult, CheckResult, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, TranscribeResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
+export type * from "./results.ts";
 export type * from "./types.ts";
 
 /** When a clip plays. Without `start` it follows the last clip on its track. */
@@ -251,57 +253,6 @@ export interface RenderOptions {
   workers?: number;
 }
 
-export interface RenderResult {
-  output: string;
-  duration: number;
-  frames: number;
-  encoded_frames: number;
-  copied_frames: number;
-  cached_frames: number;
-  elapsed: number;
-}
-
-export interface EditResult {
-  saved: boolean;
-  /** One line per change. */
-  changes: string[];
-  preview: string | null;
-  summary: Summary;
-  /** Things worth knowing about the result, such as word times that were guessed. */
-  notes: string[];
-}
-
-/** What a video stream's numbers mean, as dukcut reads them. Names are FFmpeg's. */
-export interface VideoColor {
-  /** Y'CbCr matrix (`bt709`, `smpte170m`, `bt2020nc`, ...), or `gbr` for RGB pictures. */
-  matrix: string;
-  range: "limited" | "full";
-  primaries: string;
-  /** `bt709`, `smpte170m`, `smpte2084` (PQ), `arib-std-b67` (HLG), ... */
-  transfer: string;
-  bit_depth: number;
-  /** HDR, which is tone mapped to SDR when rendered. */
-  hdr: "pq" | "hlg" | null;
-  /** Which of `matrix`, `range`, `primaries` and `transfer` the file does not say and dukcut assumed. */
-  assumed: ("matrix" | "range" | "primaries" | "transfer")[];
-}
-
-export interface ProbeResult {
-  duration: number;
-  /** A single image rather than moving video. */
-  still: boolean;
-  video: {
-    codec: string;
-    width: number;
-    height: number;
-    /** A whole number, or an exact fraction such as `"30000/1001"`. */
-    fps: number | string;
-    pixel_format: string;
-    color: VideoColor;
-  } | null;
-  audio: { codec: string; sample_rate: number; channels: number } | null;
-}
-
 export interface TranscribeOptions {
   /** Convert this transcript instead of recognizing speech: whisper.cpp or OpenAI Whisper JSON, .srt or .vtt. */
   import?: string;
@@ -312,59 +263,6 @@ export interface TranscribeOptions {
   model?: string;
   threads?: number;
   translate?: boolean;
-}
-
-export interface TranscribeResult {
-  output: string;
-  language: string | null;
-  origin: string | null;
-  segments: number;
-  words: number;
-  /** Words whose times were guessed from their segment's (from subtitles, for one). */
-  estimated_words: number;
-  /** Where the last word ends, in seconds of the media file. */
-  end: number;
-}
-
-/** A word said on the timeline. */
-export interface SpokenWord {
-  text: string;
-  /** Timeline seconds. */
-  start: number;
-  end: number;
-  /** The clip that plays the asset, and the track it is on. */
-  clip: string;
-  track: string;
-  /** The clips playing the compositions it is inside, outermost first. */
-  via?: string[];
-  asset: string;
-  /** Seconds in the asset. */
-  source_start: number;
-  source_end: number;
-  probability?: number;
-  estimated?: true;
-  /** An edit cut into the word. */
-  partial?: true;
-}
-
-export interface WordsResult {
-  words: SpokenWord[];
-  /** The words grouped for reading, each line led by its clip (`outer/inner` inside a composition). */
-  lines: { start: number; end: number; clip: string; text: string }[];
-  /** Clips with a transcript that are not heard: muted, frozen, played backwards, or of an asset without sound. */
-  unheard: { clip: string; via: string[]; reason: "muted" | "frozen" | "reversed" | "no sound"; words: number }[];
-}
-
-export interface WordMatch {
-  phrase: string;
-  start: number;
-  end: number;
-  clips: string[];
-  text: string;
-  /** Where the word before it ends and the one after it starts, to cut the pause along with it. */
-  previous_end: number | null;
-  next_start: number | null;
-  words: SpokenWord[];
 }
 
 export interface SubtitlesOptions {
@@ -386,100 +284,12 @@ export interface SubtitlesOptions {
   preview?: string;
 }
 
-/** A marker as `dukcut markers` lists it. */
-export interface MarkerInfo {
-  id: string;
-  /** Timeline seconds where it begins and ends (the same for a moment); null when it is not on the timeline. */
-  start: number | null;
-  end: number | null;
-  /** Whether it marks a stretch rather than a moment. */
-  span: boolean;
-  /** The frame on screen at `start`. */
-  frame: number | null;
-  /** For a stretch, the frames `--range @id` covers, end excluded. */
-  frames: [number, number] | null;
-  note: string | null;
-  /** The clip it is attached to, and its `at` in seconds of that clip's source. */
-  clip: string | null;
-  source: number | null;
-  /** The composition it belongs to, when it is not the project's own, and the clips it is seen through. */
-  composition: string | null;
-  via: string[];
-  /** On the timeline and not past its end. */
-  visible: boolean;
-  /** Why it is not on the timeline, such as `trimmed away from clip c2`. */
-  hidden: string | null;
-  past_end: boolean;
-  /** The clips playing at `frame`, top track first. */
-  playing: { track: string; clip: string }[];
-}
-
 export interface AnalyzeOptions {
   noSilence?: boolean;
   noScenes?: boolean;
   noLoudness?: boolean;
   /** Skip the tempo, beats and onsets. */
   noBeats?: boolean;
-}
-
-export interface AnalyzeResult {
-  duration: string;
-  silences: { start: number; end: number }[];
-  /** Times of shot changes. */
-  scenes: number[];
-  loudness: number | null;
-  /** Null without sound, or with `noBeats`. */
-  rhythm: Rhythm | null;
-}
-
-/** A beat or onset where a clip plays it. */
-export interface PlacedBeat {
-  /** Seconds on the clip's timeline. */
-  time: number;
-  /** Seconds of the media file. */
-  source: number;
-  /** Its number in the file, from 1 (the bar's number for bars). */
-  number: number;
-  strength: number;
-  bar?: number;
-  position?: number;
-  accent?: boolean;
-}
-
-/** What `dukcut beats` answers. */
-export interface BeatsResult {
-  clip: string;
-  asset: string;
-  path: string;
-  /** `project`, or `composition ID` when the clip is inside one: whose seconds `time` is in. */
-  timeline: string;
-  /** Whether the analysis was kept in `.dukcut/beats` from before. */
-  cached: boolean;
-  tempo: number | null;
-  /** The tempo as heard on the timeline, at the clip's fixed speed. */
-  timeline_tempo: number | null;
-  confidence: number;
-  tempo_range: [number, number] | null;
-  meter: number | null;
-  what: BeatPick;
-  beats: PlacedBeat[];
-  onsets: PlacedBeat[];
-  /** Why there is nothing of `what` in the file at all, such as no bars told apart. */
-  missing: string | null;
-}
-
-export interface Finding {
-  code: string;
-  start: number;
-  end: number;
-  message: string;
-  hint: string;
-  /** `warning`: probably a mistake. `info`: often intended, worth knowing. */
-  level: "warning" | "info";
-  /** The clip it is about: its id, or `outer/inner` inside a composition. */
-  clip?: string;
-  /** The track of that clip, or the track it is about. */
-  track?: string;
 }
 
 export interface CheckOptions {
@@ -523,8 +333,13 @@ export class Dukcut {
     });
   }
 
-  async probe(file: string): Promise<ProbeResult> {
-    return (await this.run(["probe", file])) as ProbeResult;
+  /** `run`, for a command whose answer is `T`. */
+  private async ask<T>(args: (string | number)[]): Promise<T> {
+    return (await this.run(args)) as T;
+  }
+
+  probe(file: string): Promise<ProbeResult> {
+    return this.ask<ProbeResult>(["probe", file]);
   }
 
   /** Silences, shot changes, loudness and rhythm (tempo, beats, bars, onsets) of a media file. */
@@ -535,7 +350,7 @@ export class Dukcut {
       ...(options.noLoudness ? ["--no-loudness"] : []),
       ...(options.noBeats ? ["--no-beats"] : []),
     ];
-    return this.run(["analyze", file, ...flags]) as Promise<AnalyzeResult>;
+    return this.ask<AnalyzeResult>(["analyze", file, ...flags]);
   }
 
   /** The beats (or bars, accents, onsets) of a clip's sound at the timeline times the clip plays them. */
@@ -545,7 +360,7 @@ export class Dukcut {
       ...(options.what ? ["--what", options.what] : []),
       ...(options.every ? ["--every", options.every] : []),
     ];
-    return this.run(["beats", project, "--clip", clip, ...flags]) as Promise<BeatsResult>;
+    return this.ask<BeatsResult>(["beats", project, "--clip", clip, ...flags]);
   }
 
   /** Writes a transcript of what is said in a media file, or converts one made elsewhere with `import`. */
@@ -558,20 +373,20 @@ export class Dukcut {
       ...(options.threads ? ["--threads", options.threads] : []),
       ...(options.translate ? ["--translate"] : []),
     ];
-    return this.run(["transcribe", media, ...flags]) as Promise<TranscribeResult>;
+    return this.ask<TranscribeResult>(["transcribe", media, ...flags]);
   }
 
   /** What is said on the timeline, from the transcripts the project's assets name. */
   words(project: string, options: { range?: TimeRange; clip?: string } = {}): Promise<WordsResult> {
     const flags = [...rangeFlag(options.range), ...(options.clip ? ["--clip", options.clip] : [])];
-    return this.run(["words", project, ...flags]) as Promise<WordsResult>;
+    return this.ask<WordsResult>(["words", project, ...flags]);
   }
 
   /** Where each phrase is said on the timeline, ignoring case and punctuation. */
   async find(project: string, phrases: string | string[], options: { range?: TimeRange; clip?: string } = {}): Promise<WordMatch[]> {
     const flags = [...rangeFlag(options.range), ...(options.clip ? ["--clip", options.clip] : [])];
     const finds = [phrases].flat().flatMap((phrase) => ["--find", phrase]);
-    return (await this.run(["words", project, ...finds, ...flags])).matches;
+    return (await this.ask<FindResult>(["words", project, ...finds, ...flags])).matches;
   }
 
   /** Adds subtitles as text clips: from an .srt, .vtt or transcript `file`, or without one from the words on the timeline. */
@@ -591,52 +406,52 @@ export class Dukcut {
       ...(options.dryRun ? ["--dry-run"] : []),
       ...(options.preview ? ["--preview", options.preview] : []),
     ];
-    return this.run(["subtitles", project, ...(file ? [file] : []), ...flags]) as Promise<EditResult>;
+    return this.ask<EditResult>(["subtitles", project, ...(file ? [file] : []), ...flags]);
   }
 
   async validate(project: string): Promise<Summary> {
-    return (await this.run(["validate", project])).summary;
+    return (await this.ask<ValidateResult>(["validate", project])).summary;
   }
 
   /** The timeline as compact text, for reading rather than parsing: all of it, one clip, one instant (`at`, seconds or `"@marker"`) or one stretch. */
   async describe(project: string, options: { at?: At; clip?: string; range?: TimeRange } = {}): Promise<string> {
     const extra = options.clip !== undefined ? ["--clip", options.clip] : options.at !== undefined ? ["--at", options.at] : rangeFlag(options.range);
-    return (await this.run(["describe", project, ...extra])).text;
+    return (await this.ask<DescribeResult>(["describe", project, ...extra])).text;
   }
 
   /** Every marker: where it is on the timeline, its note, what plays there. */
   async markers(project: string): Promise<MarkerInfo[]> {
-    return (await this.run(["markers", project])).markers;
+    return (await this.ask<MarkersResult>(["markers", project])).markers;
   }
 
   /** Applies all the operations, or none. */
   edit(project: string, ops: Op | Op[], options: { dryRun?: boolean; preview?: string } = {}): Promise<EditResult> {
     const flags = [...(options.dryRun ? ["--dry-run"] : []), ...(options.preview ? ["--preview", options.preview] : [])];
-    return this.run(["edit", project, JSON.stringify(ops), ...flags]) as Promise<EditResult>;
+    return this.ask<EditResult>(["edit", project, JSON.stringify(ops), ...flags]);
   }
 
-  undo(project: string): Promise<Answer> {
-    return this.run(["undo", project]);
+  undo(project: string): Promise<HistoryResult> {
+    return this.ask<HistoryResult>(["undo", project]);
   }
 
-  redo(project: string): Promise<Answer> {
-    return this.run(["redo", project]);
+  redo(project: string): Promise<HistoryResult> {
+    return this.ask<HistoryResult>(["redo", project]);
   }
 
   /** Renders the frame at `at` (seconds, or a marker such as `"@hook_end"`) to a PNG file. */
-  frame(project: string, at: At, output: string, options: { width?: number } = {}): Promise<Answer> {
-    return this.run(["frame", project, "--at", at, "-o", output, ...(options.width ? ["--width", options.width] : [])]);
+  frame(project: string, at: At, output: string, options: { width?: number } = {}): Promise<FrameResult> {
+    return this.ask<FrameResult>(["frame", project, "--at", at, "-o", output, ...(options.width ? ["--width", options.width] : [])]);
   }
 
   /** Renders a contact sheet: many labelled frames in one PNG file; with `markers`, one at each marker, labelled with its id. */
-  sheet(project: string, output: string, options: { count?: number; cuts?: boolean; markers?: boolean; range?: TimeRange } = {}): Promise<Answer> {
+  sheet(project: string, output: string, options: { count?: number; cuts?: boolean; markers?: boolean; range?: TimeRange } = {}): Promise<SheetResult> {
     const flags = [
       ...(options.count ? ["--count", options.count] : []),
       ...(options.cuts ? ["--cuts"] : []),
       ...(options.markers ? ["--markers"] : []),
       ...rangeFlag(options.range),
     ];
-    return this.run(["sheet", project, "-o", output, ...flags]);
+    return this.ask<SheetResult>(["sheet", project, "-o", output, ...flags]);
   }
 
   /** Looks for likely mistakes: gaps, black pictures, flashes, soft footage, text that is small, brief, faint or near the edge, clipping, clicks, cuts inside words, music over speech. Findings the project's `check.ignore` names are left out. */
@@ -648,7 +463,7 @@ export class Dukcut {
       ...(options.noPictures ? ["--no-pictures"] : []),
       ...(options.noAudio ? ["--no-audio"] : []),
     ];
-    return (await this.run(["check", project, ...flags])).findings;
+    return (await this.ask<CheckResult>(["check", project, ...flags])).findings;
   }
 
   render(project: string, output: string, options: RenderOptions = {}): Promise<RenderResult> {
@@ -665,6 +480,6 @@ export class Dukcut {
       ...(options.noCache ? ["--no-cache"] : []),
       ...(options.workers ? ["--workers", options.workers] : []),
     ];
-    return this.run(["render", project, "-o", output, ...flags]) as Promise<RenderResult>;
+    return this.ask<RenderResult>(["render", project, "-o", output, ...flags]);
   }
 }

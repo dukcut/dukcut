@@ -1,15 +1,17 @@
 // Checks that src/types.ts describes the same project format and edit
 // operations as the binary's JSON Schemas (`dukcut schema` and
-// `dukcut schema --ops`), which are the truth. Needs the dukcut binary, like
-// sdk.test.ts.
+// `dukcut schema --ops`), and src/results.ts the same answers as
+// `dukcut schema --answers`, which are the truth. Needs the dukcut binary,
+// like sdk.test.ts.
 //
-// It walks both side by side from `Project` and `Op`: every object reached in
-// one is paired with the matching object in the other through property
-// names, array items, map values and union members, so nothing here lists
-// field names. Each pair must agree on the property names, on which are
-// required (types.ts may require a property the schema gives a default), on
-// the kinds of value (string, number, boolean, object, list, tuple, map) and
-// on the strings an enumeration allows.
+// It walks both side by side from `Project`, `Op`, `Transcript` and
+// `Answers`: every object reached in one is paired with the matching object
+// in the other through property names, array items, map values and union
+// members, so nothing here lists field names. Each pair must agree on the
+// property names, on which are required (types.ts may require a property the
+// schema gives a default), on the kinds of value (string, number, boolean,
+// object, list, tuple, map, or any value at all) and on the strings an
+// enumeration allows.
 
 // @ts-ignore: provided by bun, which runs these tests.
 import { expect, test } from "bun:test";
@@ -19,6 +21,7 @@ import ts from "typescript";
 
 const bin = process.env.DUKCUT_BIN ?? join(import.meta.dirname, "../../../target/release/dukcut");
 const typesFile = join(import.meta.dirname, "../src/types.ts");
+const resultsFile = join(import.meta.dirname, "../src/results.ts");
 
 type Schema = { [key: string]: any };
 
@@ -51,7 +54,13 @@ interface Obj {
 function fromSchema(root: Schema, node: Schema, name = "schema"): Shape {
   const shape: Shape = { kinds: new Set(), objects: [] };
   const visit = (node: Schema | boolean, name: string) => {
-    if (node === true || node === false) return;
+    if (node === false) return;
+    // `true`, or a schema that says nothing about the value: any JSON value.
+    const keywords = ["$ref", "anyOf", "oneOf", "allOf", "enum", "const", "type"];
+    if (node === true || !keywords.some((key) => key in node)) {
+      shape.kinds.add("any");
+      return;
+    }
     if (node.$ref) {
       const ref = node.$ref as string;
       const def = ref.replace(/^#\/(\$defs|definitions)\//, "");
@@ -109,13 +118,13 @@ function fromSchema(root: Schema, node: Schema, name = "schema"): Shape {
 
 // ---- TypeScript side ----
 
-const program = ts.createProgram([typesFile], { strict: true, noEmit: true, skipLibCheck: true, types: [] });
+const program = ts.createProgram([typesFile, resultsFile], { strict: true, noEmit: true, skipLibCheck: true, types: [] });
 const checker = program.getTypeChecker();
-const source = program.getSourceFile(typesFile)!;
 
-function declared(name: string): ts.Type {
+function declared(name: string, file = typesFile): ts.Type {
+  const source = program.getSourceFile(file)!;
   const symbol = checker.getExportsOfModule(checker.getSymbolAtLocation(source)!).find((s) => s.name === name);
-  if (!symbol) throw new Error(`types.ts declares no ${name}`);
+  if (!symbol) throw new Error(`${file} declares no ${name}`);
   return checker.getDeclaredTypeOfSymbol(symbol);
 }
 
@@ -130,7 +139,8 @@ function fromType(type: ts.Type, name: string): Shape {
   for (const part of parts) {
     const flags = part.flags;
     if (flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)) continue;
-    if (part.isStringLiteral()) {
+    if (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) shape.kinds.add("any");
+    else if (part.isStringLiteral()) {
       shape.kinds.add("string");
       (shape.literals ??= new Set()).add(part.value);
     } else if (flags & ts.TypeFlags.StringLike) shape.kinds.add("string");
@@ -161,7 +171,11 @@ function fromType(type: ts.Type, name: string): Shape {
             prop.name,
             {
               required: !(prop.flags & ts.SymbolFlags.Optional),
-              shape: () => fromType(checker.getNonNullableType(checker.getTypeOfSymbol(prop)), `${objName}.${prop.name}`),
+              shape: () => {
+                const type = checker.getTypeOfSymbol(prop);
+                // `unknown` stays itself: without null it would be `{}`, an object.
+                return fromType(type.flags & ts.TypeFlags.Unknown ? type : checker.getNonNullableType(type), `${objName}.${prop.name}`);
+              },
             },
           ]),
         ),
@@ -282,5 +296,12 @@ test("types.ts declares the transcript format of `dukcut schema --transcript`", 
   const root = schema("--transcript");
   const problems: string[] = [];
   compare(fromSchema(root, root, "Transcript"), fromType(declared("Transcript"), "Transcript"), "Transcript", problems);
+  expect(problems).toEqual([]);
+});
+
+test("results.ts declares the answers of `dukcut schema --answers`", () => {
+  const root = schema("--answers");
+  const problems: string[] = [];
+  compare(fromSchema(root, root, "Answers"), fromType(declared("Answers", resultsFile), "Answers"), "Answers", problems);
   expect(problems).toEqual([]);
 });

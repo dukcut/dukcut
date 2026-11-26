@@ -179,7 +179,8 @@ pass.
 Add `--json` to any command for machine-readable output. Exit status is `0` on
 success, `2` when the project or an edit is invalid (each problem is printed
 with a stable code, a JSON pointer to the offending value and a suggested fix)
-and `1` for any other failure.
+and `1` for any other failure. `dukcut schema --answers` prints the JSON
+Schema of every command's answer, keyed by command, and of the two failures.
 
 ## Agent skill
 
@@ -1842,8 +1843,9 @@ clip per row, each starting where the last one ended), use the SDK.
 
 ### TypeScript SDK
 
-[`sdk/typescript`](sdk/typescript) has the types of the project format, a
-builder, and a wrapper that runs `dukcut --json` and returns its answers.
+[`sdk/typescript`](sdk/typescript) has the types of the project format and
+of the answers, a builder, and a wrapper that runs `dukcut --json` and
+returns its answers.
 It has no dependencies and runs under Bun or Node.
 
 ```ts

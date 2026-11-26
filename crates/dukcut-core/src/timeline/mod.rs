@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::caption::{Timing, WordsAt};
@@ -31,7 +32,7 @@ pub(crate) fn pointer(name: &str) -> String {
 }
 
 /// A problem in a project, addressed so an agent can fix it without guessing.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Issue {
     /// Stable machine-readable identifier.
     pub code: &'static str,

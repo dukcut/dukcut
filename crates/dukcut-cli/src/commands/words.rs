@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::edit::apply_ops;
 use crate::cli::{CaptionStyle, SubtitlesArgs, TranscribeArgs};
 use crate::common::{Invalid, load, optional_range, round};
+use crate::output::{self, Found, Line, Match, SpokenWord, Transcribed, Unheard, WordsAnswer, Yes};
 
 /// `dukcut transcribe`.
 pub fn transcribe_command(args: &TranscribeArgs, as_json: bool) -> Result<()> {
@@ -77,11 +78,16 @@ pub fn transcribe_command(args: &TranscribeArgs, as_json: bool) -> Result<()> {
     let estimated = made.words().filter(|word| word.estimated).count();
     let end = made.words().map(|word| word.end).fold(0.0, f64::max);
     if as_json {
-        println!(
-            "{}",
-            json!({"ok": true, "output": output, "language": made.language, "origin": made.origin,
-                "segments": made.segments.len(), "words": count, "estimated_words": estimated, "end": end})
-        );
+        output::print(&Transcribed {
+            ok: Yes,
+            output,
+            language: made.language,
+            origin: made.origin,
+            segments: made.segments.len(),
+            words: count,
+            estimated_words: estimated,
+            end,
+        });
     } else {
         println!(
             "transcript  {}  {} segments, {count} words to {end:.3}s{}",
@@ -165,27 +171,6 @@ fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard], find:
         true => word.clip.clone(),
         false => format!("{}/{}", word.via.join("/"), word.clip),
     };
-    let word_json = |word: &Spoken| {
-        let mut value = json!({"text": word.text, "start": word.start, "end": word.end, "clip": word.clip,
-            "track": word.track, "asset": word.asset, "source_start": word.source_start, "source_end": word.source_end});
-        if !word.via.is_empty() {
-            value["via"] = json!(word.via);
-        }
-        if let Some(p) = word.probability {
-            value["probability"] = json!(p);
-        }
-        if word.estimated {
-            value["estimated"] = json!(true);
-        }
-        if word.partial {
-            value["partial"] = json!(true);
-        }
-        value
-    };
-    let unheard_json: Vec<Value> = unheard
-        .iter()
-        .map(|entry| json!({"clip": entry.clip, "via": entry.via, "reason": entry.reason, "words": entry.words}))
-        .collect();
     if !find.is_empty() {
         let mut matches = Vec::new();
         for phrase in find {
@@ -215,15 +200,22 @@ fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard], find:
         }
         matches.sort_by(|a, b| a.0.total_cmp(&b.0));
         if as_json {
-            let matches: Vec<Value> = matches
-                .iter()
-                .map(|(start, end, phrase, clips, text, before, after, found)| {
-                    json!({"phrase": phrase, "start": start, "end": end, "clips": clips, "text": text,
-                        "previous_end": before, "next_start": after,
-                        "words": said[found.clone()].iter().map(word_json).collect::<Vec<_>>()})
-                })
+            let matches = matches
+                .into_iter()
+                .map(
+                    |(start, end, phrase, clips, text, before, after, found)| Match {
+                        phrase: phrase.clone(),
+                        start,
+                        end,
+                        clips,
+                        text,
+                        previous_end: before,
+                        next_start: after,
+                        words: said[found].iter().map(SpokenWord::from).collect(),
+                    },
+                )
                 .collect();
-            println!("{}", json!({"ok": true, "matches": matches}));
+            output::print(&Found { ok: Yes, matches });
         } else {
             for (start, end, _, clips, text, ..) in &matches {
                 println!("{start:>9.3}-{end:.3}  {}  {text}", clips.join(","));
@@ -238,18 +230,36 @@ fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard], find:
     }
     let lines = words::lines(said, 1.0);
     if as_json {
-        let lines: Vec<Value> = lines
+        let lines = lines
             .iter()
             .map(|line| {
-                let text: Vec<&str> = said[line.words.clone()].iter().map(|w| w.text.as_str()).collect();
-                json!({"start": line.start, "end": line.end, "clip": who(&said[line.words.start]), "text": text.join(" ")})
+                let text: Vec<&str> = said[line.words.clone()]
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect();
+                Line {
+                    start: line.start,
+                    end: line.end,
+                    clip: who(&said[line.words.start]),
+                    text: text.join(" "),
+                }
             })
             .collect();
-        let all: Vec<Value> = said.iter().map(word_json).collect();
-        println!(
-            "{}",
-            json!({"ok": true, "words": all, "lines": lines, "unheard": unheard_json})
-        );
+        let unheard = unheard
+            .iter()
+            .map(|entry| Unheard {
+                clip: entry.clip.clone(),
+                via: entry.via.clone(),
+                reason: entry.reason,
+                words: entry.words,
+            })
+            .collect();
+        output::print(&WordsAnswer {
+            ok: Yes,
+            words: said.iter().map(SpokenWord::from).collect(),
+            lines,
+            unheard,
+        });
         return;
     }
     for line in &lines {

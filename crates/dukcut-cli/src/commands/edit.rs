@@ -10,9 +10,10 @@ use dukcut_core::beats::Rhythm;
 use dukcut_core::edit::Op;
 use dukcut_core::{Issue, Project, diff, edit};
 use dukcut_engine::{analyze, history};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::common::{Invalid, compare_at, summary, summary_json};
+use crate::common::{Invalid, compare_at, summary};
+use crate::output::{self, Edited, Stepped, Summary, Yes};
 
 /// `dukcut edit`.
 pub fn edit_command(
@@ -43,10 +44,11 @@ pub fn history_command(project: &Path, steps: isize, name: &str, as_json: bool) 
             },
         );
     if as_json {
-        println!(
-            "{}",
-            json!({"ok": true, "moved": moved.is_some(), "changes": changes.unwrap_or_default()})
-        );
+        output::print(&Stepped {
+            ok: Yes,
+            moved: moved.is_some(),
+            changes: changes.unwrap_or_default(),
+        });
     } else {
         match changes {
             Some(changes) => {
@@ -124,10 +126,14 @@ pub fn apply_ops(
         None => false,
     };
     if as_json {
-        println!(
-            "{}",
-            json!({"ok": true, "saved": saved, "changes": changes, "preview": pictured.then_some(preview), "summary": summary_json(&timeline), "notes": notes})
-        );
+        output::print(&Edited {
+            ok: Yes,
+            saved,
+            changes,
+            preview: preview.filter(|_| pictured).map(Path::to_path_buf),
+            summary: Summary::of(&timeline),
+            notes,
+        });
     } else {
         // A long batch (subtitles, for instance) is summarized past its first lines.
         changes.iter().take(20).for_each(|line| println!("{line}"));

@@ -4,10 +4,10 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use dukcut_engine::check::{self, CheckOptions};
-use serde_json::json;
 
 use crate::cli::CheckArgs;
 use crate::common::{frames, load, optional_range};
+use crate::output::{self, Checked, CheckedAudio, Yes};
 
 /// `dukcut check`.
 pub fn check_command(args: &CheckArgs, as_json: bool) -> Result<()> {
@@ -35,15 +35,18 @@ pub fn check_command(args: &CheckArgs, as_json: bool) -> Result<()> {
         ignored,
     } = check::inspect(&timeline, &options)?;
     if as_json {
-        let audio = audio.map(|audio| {
-            let tenth = |value: f64| (value * 10.0).round() / 10.0;
-            json!({"loudness": audio.integrated.map(tenth), "peak_db": tenth(audio.peak_db),
-                "before_normalization": audio.before_normalization.map(tenth)})
+        let tenth = |value: f64| (value * 10.0).round() / 10.0;
+        let audio = audio.map(|audio| CheckedAudio {
+            loudness: audio.integrated.map(tenth),
+            peak_db: tenth(audio.peak_db),
+            before_normalization: audio.before_normalization.map(tenth),
         });
-        println!(
-            "{}",
-            json!({"ok": true, "findings": findings, "audio": audio, "ignored": ignored})
-        );
+        output::print(&Checked {
+            ok: Yes,
+            findings,
+            audio,
+            ignored,
+        });
     } else {
         print_findings(&findings, *all);
         if let Some(audio) = audio {

@@ -8,7 +8,8 @@ use std::path::Path;
 use anyhow::Result;
 use dukcut_core::{Issue, Project, Time, Timeline, marker};
 use dukcut_engine::stills;
-use serde_json::{Value, json};
+
+use crate::output::{self, InvalidAnswer, No};
 
 /// The project, an argument or an edit is at fault. A command returns it
 /// as its error, and `main` reports the issues and exits with `INVALID`
@@ -34,7 +35,7 @@ impl std::error::Error for Invalid {}
 /// Prints a project's problems.
 pub fn report(issues: &[Issue], as_json: bool) {
     if as_json {
-        println!("{}", json!({"ok": false, "issues": issues}));
+        output::print(&InvalidAnswer { ok: No, issues });
     } else {
         for Issue {
             code,
@@ -144,16 +145,4 @@ pub fn summary(timeline: &Timeline) -> String {
         timeline.height,
         timeline.fps
     )
-}
-
-pub fn summary_json(timeline: &Timeline) -> Value {
-    json!({
-        "tracks": timeline.tracks.len(),
-        "clips": timeline.clip_count(),
-        "duration": timeline.duration(),
-        "frames": timeline.frames,
-        "width": timeline.width,
-        "height": timeline.height,
-        "fps": timeline.fps,
-    })
 }

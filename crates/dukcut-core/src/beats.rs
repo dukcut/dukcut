@@ -30,7 +30,7 @@ pub struct Rhythm {
 }
 
 /// One beat, in seconds of the file.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Beat {
     pub time: f64,
     /// How strong the sound's attack is there, `0` to `1` (the strongest
@@ -52,7 +52,7 @@ impl Beat {
 }
 
 /// One onset: where a sound starts (a hit, a note, a clap).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Onset {
     pub time: f64,
     /// `0` to `1`, the strongest onset of the file being `1`.
@@ -98,7 +98,7 @@ impl Pick {
 }
 
 /// A beat or onset of a clip's sound where the clip plays it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Placed {
     /// Seconds on the clip's timeline (the project's, or the
     /// composition's the clip is in).

@@ -205,11 +205,14 @@ pub enum Command {
     /// Print the JSON Schema of the project format.
     Schema {
         /// Print the schema of edit operations instead.
-        #[arg(long, conflicts_with = "transcript")]
+        #[arg(long, conflicts_with_all = ["transcript", "answers"])]
         ops: bool,
         /// Print the schema of transcripts instead.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "answers")]
         transcript: bool,
+        /// Print the schema of what each command prints with --json instead.
+        #[arg(long)]
+        answers: bool,
     },
 }
 

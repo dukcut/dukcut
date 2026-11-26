@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use dukcut_core::diff;
 use dukcut_engine::stills;
-use serde_json::json;
 
 use crate::cli::SheetArgs;
 use crate::common::{
     Invalid, compare_at, frame_at, frames, load, optional_range, report, time_arg,
 };
+use crate::output::{self, Compared, FrameAnswer, SheetAnswer, Yes};
 
 /// `dukcut diff`.
 pub fn diff_command(old: &Path, new: &Path, image: &Option<PathBuf>, as_json: bool) -> Result<()> {
@@ -33,10 +33,11 @@ pub fn diff_command(old: &Path, new: &Path, image: &Option<PathBuf>, as_json: bo
         None => false,
     };
     if as_json {
-        println!(
-            "{}",
-            json!({"ok": true, "changes": changes, "image": pictured.then_some(image)})
-        );
+        output::print(&Compared {
+            ok: Yes,
+            changes,
+            image: image.clone().filter(|_| pictured),
+        });
     } else {
         changes.iter().for_each(|line| println!("{line}"));
         if changes.is_empty() {
@@ -67,10 +68,14 @@ pub fn frame_command(
     image.save_png(output)?;
     let seconds = timeline.fps.frame_time(frame).as_secs_f64();
     if as_json {
-        println!(
-            "{}",
-            json!({"ok": true, "output": output, "time": seconds, "frame": frame, "width": image.width, "height": image.height})
-        );
+        output::print(&FrameAnswer {
+            ok: Yes,
+            output: output.to_path_buf(),
+            time: seconds,
+            frame,
+            width: image.width,
+            height: image.height,
+        });
     } else {
         println!(
             "frame  {}  {seconds:.3}s (frame {frame}), {}x{}",
@@ -117,10 +122,14 @@ pub fn sheet_command(args: &SheetArgs, as_json: bool) -> Result<()> {
     image.save_png(output)?;
     let labels: Vec<&str> = cells.iter().map(|cell| cell.label.as_str()).collect();
     if as_json {
-        println!(
-            "{}",
-            json!({"ok": true, "output": output, "columns": columns, "cells": labels, "width": image.width, "height": image.height})
-        );
+        output::print(&SheetAnswer {
+            ok: Yes,
+            output: output.clone(),
+            columns,
+            cells: labels.iter().map(|label| label.to_string()).collect(),
+            width: image.width,
+            height: image.height,
+        });
     } else {
         println!(
             "sheet  {}  {} frames in {columns} columns, {}x{}",

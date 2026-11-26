@@ -1,0 +1,545 @@
+//! What each command prints with `--json`: one type per answer, so the
+//! answers have a schema (`dukcut schema --answers`) that the SDK's types
+//! are checked against.
+
+use std::path::PathBuf;
+
+use dukcut_core::beats::{self, Beat, Onset, Pick};
+use dukcut_core::media::MediaInfo;
+use dukcut_core::{FrameRate, Issue, Project, Time, Timeline, marker};
+use dukcut_engine::check;
+use schemars::generate::SchemaSettings;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Serialize, Serializer};
+use serde_json::{Map, Value};
+
+/// Prints an answer as one line of JSON. It goes through a `Value`, whose
+/// keys are sorted (serde_json is built without `preserve_order`), so keys
+/// come out alphabetically whatever the order of the fields, as they
+/// always have. `probe` prints its facts directly, in field order.
+pub fn print(answer: &impl Serialize) {
+    // Every field has string keys and plain values, which cannot fail.
+    let value = serde_json::to_value(answer).expect("answers serialize");
+    println!("{value}");
+}
+
+/// The JSON Schema of every answer, keyed by command (and by the flag
+/// that changes the shape of one, as `words --find` does), and of the
+/// two failures any command can answer with.
+pub fn schema() -> Schema {
+    let mut generator = SchemaGenerator::new(SchemaSettings::default().for_serialize());
+    let answers = [
+        ("probe", generator.subschema_for::<MediaInfo>()),
+        ("analyze", generator.subschema_for::<Analyzed>()),
+        ("transcribe", generator.subschema_for::<Transcribed>()),
+        ("validate", generator.subschema_for::<Validated>()),
+        ("describe", generator.subschema_for::<Described>()),
+        ("beats", generator.subschema_for::<BeatsAnswer>()),
+        ("markers", generator.subschema_for::<Markers>()),
+        ("words", generator.subschema_for::<WordsAnswer>()),
+        ("words --find", generator.subschema_for::<Found>()),
+        ("edit", generator.subschema_for::<Edited>()),
+        ("subtitles", generator.subschema_for::<Edited>()),
+        ("undo", generator.subschema_for::<Stepped>()),
+        ("redo", generator.subschema_for::<Stepped>()),
+        ("diff", generator.subschema_for::<Compared>()),
+        ("frame", generator.subschema_for::<FrameAnswer>()),
+        ("sheet", generator.subschema_for::<SheetAnswer>()),
+        ("check", generator.subschema_for::<Checked>()),
+        ("render", generator.subschema_for::<Rendered>()),
+        ("template", generator.subschema_for::<Made>()),
+        ("template --list", generator.subschema_for::<Variables>()),
+        ("invalid", generator.subschema_for::<InvalidAnswer>()),
+        ("error", generator.subschema_for::<ErrorAnswer>()),
+    ];
+    let mut definitions = generator.take_definitions(true);
+    // A project in an answer is described as a project file is (see
+    // `project_file`): with the default contract, in which a field that has
+    // a default may be left out.
+    let mut files = SchemaGenerator::default();
+    files.subschema_for::<Project>();
+    for (name, schema) in files.take_definitions(true) {
+        // A type both use (`FrameRate`) must read the same in both.
+        let replaced = definitions.insert(name.clone(), schema.clone());
+        assert!(
+            replaced.is_none_or(|replaced| replaced == schema),
+            "{name} differs between the answers and the project format"
+        );
+    }
+    let required: Vec<&str> = answers.iter().map(|(name, _)| *name).collect();
+    let properties: Map<String, Value> = answers
+        .into_iter()
+        .map(|(name, schema)| (name.to_string(), schema.to_value()))
+        .collect();
+    json_schema!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Answers",
+        "description": "What each command prints with --json, by command. Any command can instead answer `invalid` (exit status 2: the project, an argument or the edit is at fault) or `error` (exit status 1: anything else). `probe` and `analyze` answer without `ok`.",
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "$defs": definitions,
+    })
+}
+
+/// `true`, the `ok` of an answer that succeeded.
+pub struct Yes;
+
+impl Serialize for Yes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(true)
+    }
+}
+
+impl JsonSchema for Yes {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Yes".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type": "boolean", "const": true})
+    }
+}
+
+/// `false`, the `ok` of a failure.
+pub struct No;
+
+impl Serialize for No {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(false)
+    }
+}
+
+impl JsonSchema for No {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "No".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type": "boolean", "const": false})
+    }
+}
+
+/// The project, an argument or the edit is at fault (exit status 2).
+#[derive(Serialize, JsonSchema)]
+pub struct InvalidAnswer<'a> {
+    pub ok: No,
+    pub issues: &'a [Issue],
+}
+
+/// Anything else went wrong (exit status 1).
+#[derive(Serialize, JsonSchema)]
+pub struct ErrorAnswer {
+    pub ok: No,
+    pub error: String,
+}
+
+/// A timeline in numbers.
+#[derive(Serialize, JsonSchema)]
+pub struct Summary {
+    pub tracks: usize,
+    pub clips: usize,
+    pub duration: Time,
+    pub frames: i64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: FrameRate,
+}
+
+impl Summary {
+    pub fn of(timeline: &Timeline) -> Self {
+        Summary {
+            tracks: timeline.tracks.len(),
+            clips: timeline.clip_count(),
+            duration: timeline.duration(),
+            frames: timeline.frames,
+            width: timeline.width,
+            height: timeline.height,
+            fps: timeline.fps,
+        }
+    }
+}
+
+/// `dukcut analyze`.
+#[derive(Serialize, JsonSchema)]
+pub struct Analyzed<'a> {
+    pub duration: Time,
+    pub silences: Vec<Stretch>,
+    /// Times of shot changes.
+    pub scenes: Vec<f64>,
+    /// Integrated loudness in LUFS, to a tenth.
+    pub loudness: Option<f64>,
+    /// Null without sound, or with `--no-beats`.
+    pub rhythm: Option<AnalyzedRhythm<'a>>,
+}
+
+/// Seconds where something begins and ends.
+#[derive(Serialize, JsonSchema)]
+pub struct Stretch {
+    pub start: f64,
+    pub end: f64,
+}
+
+/// A [`beats::Rhythm`] without its `duration`, in seconds of the file.
+#[derive(Serialize, JsonSchema)]
+pub struct AnalyzedRhythm<'a> {
+    pub tempo: Option<f64>,
+    pub confidence: f64,
+    pub tempo_range: Option<[f64; 2]>,
+    pub meter: Option<u32>,
+    pub beats: &'a [Beat],
+    pub onsets: &'a [Onset],
+}
+
+impl<'a> AnalyzedRhythm<'a> {
+    pub fn of(rhythm: &'a beats::Rhythm) -> Self {
+        AnalyzedRhythm {
+            tempo: rhythm.tempo,
+            confidence: rhythm.confidence,
+            tempo_range: rhythm.tempo_range,
+            meter: rhythm.meter,
+            beats: &rhythm.beats,
+            onsets: &rhythm.onsets,
+        }
+    }
+}
+
+/// `dukcut transcribe`.
+#[derive(Serialize, JsonSchema)]
+pub struct Transcribed {
+    pub ok: Yes,
+    pub output: PathBuf,
+    pub language: Option<String>,
+    pub origin: Option<String>,
+    pub segments: usize,
+    pub words: usize,
+    /// Words whose times were guessed from their segment's.
+    pub estimated_words: usize,
+    /// Where the last word ends, in seconds of the media file.
+    pub end: f64,
+}
+
+/// `dukcut validate`.
+#[derive(Serialize, JsonSchema)]
+pub struct Validated {
+    pub ok: Yes,
+    pub summary: Summary,
+}
+
+/// `dukcut describe`.
+#[derive(Serialize, JsonSchema)]
+pub struct Described {
+    pub ok: Yes,
+    pub text: String,
+}
+
+/// `dukcut beats`.
+#[derive(Serialize, JsonSchema)]
+pub struct BeatsAnswer {
+    pub ok: Yes,
+    pub clip: String,
+    pub asset: String,
+    pub path: String,
+    /// `project`, or `composition ID`: whose seconds `time` is in.
+    pub timeline: String,
+    /// The analysis was kept in `.dukcut/beats` from before.
+    pub cached: bool,
+    pub tempo: Option<f64>,
+    /// The tempo as heard on the timeline, at the clip's fixed speed.
+    pub timeline_tempo: Option<f64>,
+    pub confidence: f64,
+    pub tempo_range: Option<[f64; 2]>,
+    pub meter: Option<u32>,
+    pub what: Pick,
+    pub beats: Vec<beats::Placed>,
+    pub onsets: Vec<beats::Placed>,
+    /// Why the file has nothing of `what` at all.
+    pub missing: Option<String>,
+}
+
+/// `dukcut markers`.
+#[derive(Serialize, JsonSchema)]
+pub struct Markers {
+    pub ok: Yes,
+    pub markers: Vec<MarkerEntry>,
+}
+
+/// A marker, where it is on the timeline and what plays there.
+#[derive(Serialize, JsonSchema)]
+pub struct MarkerEntry {
+    #[serde(flatten)]
+    pub marker: marker::Placed,
+    /// The frame on screen at `start`.
+    pub frame: Option<i64>,
+    /// For a stretch, the frames `--range @id` covers, end excluded.
+    pub frames: Option<[i64; 2]>,
+    /// On the timeline and not past its end.
+    pub visible: bool,
+    pub past_end: bool,
+    /// The clips playing at `frame`, top track first.
+    pub playing: Vec<Playing>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Playing {
+    pub track: String,
+    pub clip: String,
+}
+
+/// `dukcut words`.
+#[derive(Serialize, JsonSchema)]
+pub struct WordsAnswer {
+    pub ok: Yes,
+    pub words: Vec<SpokenWord>,
+    pub lines: Vec<Line>,
+    pub unheard: Vec<Unheard>,
+}
+
+/// A word said on the timeline.
+#[derive(Serialize, JsonSchema)]
+pub struct SpokenWord {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+    pub clip: String,
+    pub track: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<String>,
+    pub asset: String,
+    pub source_start: f64,
+    pub source_end: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probability: Option<f64>,
+    /// Only there, as `true`, when the times are a guess.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub estimated: bool,
+    /// Only there, as `true`, when an edit cut into the word.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+}
+
+impl From<&dukcut_core::words::Spoken> for SpokenWord {
+    fn from(word: &dukcut_core::words::Spoken) -> Self {
+        SpokenWord {
+            text: word.text.clone(),
+            start: word.start,
+            end: word.end,
+            clip: word.clip.clone(),
+            track: word.track.clone(),
+            via: word.via.clone(),
+            asset: word.asset.clone(),
+            source_start: word.source_start,
+            source_end: word.source_end,
+            probability: word.probability,
+            estimated: word.estimated,
+            partial: word.partial,
+        }
+    }
+}
+
+/// Words grouped for reading.
+#[derive(Serialize, JsonSchema)]
+pub struct Line {
+    pub start: f64,
+    pub end: f64,
+    /// The clip of its first word, `outer/inner` inside a composition.
+    pub clip: String,
+    pub text: String,
+}
+
+/// A clip with a transcript that is not heard.
+#[derive(Serialize, JsonSchema)]
+pub struct Unheard {
+    pub clip: String,
+    pub via: Vec<String>,
+    #[schemars(extend("enum" = ["muted", "frozen", "reversed", "no sound"]))]
+    pub reason: &'static str,
+    pub words: usize,
+}
+
+/// `dukcut words --find`.
+#[derive(Serialize, JsonSchema)]
+pub struct Found {
+    pub ok: Yes,
+    pub matches: Vec<Match>,
+}
+
+/// Where a phrase is said.
+#[derive(Serialize, JsonSchema)]
+pub struct Match {
+    pub phrase: String,
+    pub start: f64,
+    pub end: f64,
+    pub clips: Vec<String>,
+    pub text: String,
+    /// Where the word before it ends, to cut the pause along with it.
+    pub previous_end: Option<f64>,
+    /// Where the word after it starts.
+    pub next_start: Option<f64>,
+    pub words: Vec<SpokenWord>,
+}
+
+/// `dukcut edit` and `dukcut subtitles`.
+#[derive(Serialize, JsonSchema)]
+pub struct Edited {
+    pub ok: Yes,
+    /// Written to the file: not a dry run, and something changed.
+    pub saved: bool,
+    /// One line per change.
+    pub changes: Vec<String>,
+    /// The before/after picture, when one was asked for and a frame changed.
+    pub preview: Option<PathBuf>,
+    pub summary: Summary,
+    /// Things worth knowing about the result.
+    pub notes: Vec<String>,
+}
+
+/// `dukcut undo` and `dukcut redo`.
+#[derive(Serialize, JsonSchema)]
+pub struct Stepped {
+    pub ok: Yes,
+    /// There was a step to undo or redo.
+    pub moved: bool,
+    pub changes: Vec<String>,
+}
+
+/// `dukcut diff`.
+#[derive(Serialize, JsonSchema)]
+pub struct Compared {
+    pub ok: Yes,
+    pub changes: Vec<String>,
+    /// The before/after picture, when one was asked for and a frame changed.
+    pub image: Option<PathBuf>,
+}
+
+/// `dukcut frame`.
+#[derive(Serialize, JsonSchema)]
+pub struct FrameAnswer {
+    pub ok: Yes,
+    pub output: PathBuf,
+    /// Seconds of the frame's start.
+    pub time: f64,
+    pub frame: i64,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `dukcut sheet`.
+#[derive(Serialize, JsonSchema)]
+pub struct SheetAnswer {
+    pub ok: Yes,
+    pub output: PathBuf,
+    pub columns: usize,
+    /// The label of each frame, in order.
+    pub cells: Vec<String>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `dukcut check`.
+#[derive(Serialize, JsonSchema)]
+pub struct Checked {
+    pub ok: Yes,
+    pub findings: Vec<check::Finding>,
+    /// Null when the sound was not checked, or there is none.
+    pub audio: Option<CheckedAudio>,
+    /// Findings left out because `check.ignore` names them.
+    pub ignored: usize,
+}
+
+/// How loud the render is, to a tenth.
+#[derive(Serialize, JsonSchema)]
+pub struct CheckedAudio {
+    /// Integrated LUFS; null when too short or quiet to measure.
+    pub loudness: Option<f64>,
+    pub peak_db: f64,
+    /// Integrated LUFS before normalization, when there is a target.
+    pub before_normalization: Option<f64>,
+}
+
+/// `dukcut render`.
+#[derive(Serialize, JsonSchema)]
+pub struct Rendered {
+    pub ok: Yes,
+    pub output: PathBuf,
+    pub frames: i64,
+    pub encoded_frames: i64,
+    pub copied_frames: i64,
+    pub cached_frames: i64,
+    /// Seconds of video made.
+    pub duration: f64,
+    /// Seconds it took, to the millisecond.
+    pub elapsed: f64,
+}
+
+/// `dukcut template`.
+#[derive(Serialize, JsonSchema)]
+pub struct Made {
+    pub ok: Yes,
+    pub projects: Vec<MadeProject>,
+}
+
+/// One project made from a template: saved to `path` with `--output`,
+/// otherwise given whole as `project`.
+#[derive(Serialize, JsonSchema)]
+pub struct MadeProject {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "project_file")]
+    pub project: Option<Value>,
+    pub summary: Summary,
+}
+
+/// `dukcut template --list`.
+#[derive(Serialize, JsonSchema)]
+pub struct Variables {
+    pub ok: Yes,
+    pub variables: Vec<Variable>,
+}
+
+/// A variable a template declares.
+#[derive(Serialize, JsonSchema)]
+pub struct Variable {
+    pub name: String,
+    pub description: Option<String>,
+    /// Any JSON value; null when the variable must be given.
+    pub default: Option<Value>,
+    pub required: bool,
+}
+
+/// The project format of `dukcut schema`, whose definitions [`schema`] adds.
+fn project_file(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"$ref": "#/$defs/Project"})
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use crate::cli::Cli;
+
+    #[test]
+    fn every_command_has_an_answer() {
+        let schema = super::schema();
+        let answers = schema
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .unwrap();
+        for command in Cli::command().get_subcommands() {
+            let name = command.get_name();
+            // `schema` prints a schema, not an answer.
+            if name != "schema" {
+                assert!(answers.contains_key(name), "no answer for {name}");
+            }
+        }
+    }
+}

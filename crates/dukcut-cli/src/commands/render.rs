@@ -4,10 +4,10 @@ use std::path::Path;
 
 use anyhow::Result;
 use dukcut_engine::{EncodeOptions, RenderOptions};
-use serde_json::json;
 
 use crate::cli::RenderArgs;
 use crate::common::{frames, load, optional_range, round};
+use crate::output::{self, Rendered, Yes};
 
 /// `dukcut render`.
 pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
@@ -58,11 +58,16 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
     let elapsed = stats.elapsed.as_secs_f64();
     let encoded = stats.frames - stats.copied - stats.cached;
     if as_json {
-        println!(
-            "{}",
-            json!({"ok": true, "output": output, "frames": stats.frames, "encoded_frames": encoded, "copied_frames": stats.copied,
-                "cached_frames": stats.cached, "duration": seconds, "elapsed": round(elapsed)})
-        );
+        output::print(&Rendered {
+            ok: Yes,
+            output: output.clone(),
+            frames: stats.frames,
+            encoded_frames: encoded,
+            copied_frames: stats.copied,
+            cached_frames: stats.cached,
+            duration: seconds,
+            elapsed: round(elapsed),
+        });
     } else {
         // Say where the frames came from only when it is not the obvious answer.
         let mut origin = vec![format!("{encoded} encoded")];

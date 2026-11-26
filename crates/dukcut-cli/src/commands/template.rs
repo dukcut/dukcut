@@ -6,7 +6,8 @@ use anyhow::{Context, Result};
 use dukcut_core::{Issue, Project, Timeline, template};
 use serde_json::{Map, Value, json};
 
-use crate::common::{Invalid, summary, summary_json};
+use crate::common::{Invalid, summary};
+use crate::output::{self, Made, MadeProject, Summary, Variable, Variables, Yes};
 
 fn read_json(path: &Path) -> Result<Value> {
     let text =
@@ -36,11 +37,16 @@ pub fn fill_template(
         let variables = template::variables(&source)
             .map_err(|problem| fail("invalid_template", vec![problem]))?;
         if as_json {
-            let variables: Vec<Value> = variables
+            let variables = variables
                 .iter()
-                .map(|v| json!({"name": v.name, "description": v.description, "default": v.default, "required": v.default.is_none()}))
+                .map(|v| Variable {
+                    name: v.name.clone(),
+                    description: v.description.clone(),
+                    default: v.default.clone(),
+                    required: v.default.is_none(),
+                })
                 .collect();
-            println!("{}", json!({"ok": true, "variables": variables}));
+            output::print(&Variables { ok: Yes, variables });
         } else if variables.is_empty() {
             println!("the template declares no variables");
         } else {
@@ -147,16 +153,22 @@ pub fn fill_template(
                 if !as_json {
                     println!("ok  {}  {}", target.display(), summary(timeline));
                 }
-                projects.push(json!({"path": target, "summary": summary_json(timeline)}));
+                projects.push(MadeProject {
+                    path: Some(target.clone()),
+                    project: None,
+                    summary: Summary::of(timeline),
+                });
             }
-            None if as_json => {
-                projects.push(json!({"project": serde_json::from_str::<Value>(text)?, "summary": summary_json(timeline)}))
-            }
+            None if as_json => projects.push(MadeProject {
+                path: None,
+                project: Some(serde_json::from_str(text)?),
+                summary: Summary::of(timeline),
+            }),
             None => println!("{text}"),
         }
     }
     if as_json {
-        println!("{}", json!({"ok": true, "projects": projects}));
+        output::print(&Made { ok: Yes, projects });
     }
     Ok(())
 }

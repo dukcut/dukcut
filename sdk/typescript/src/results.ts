@@ -1,0 +1,330 @@
+// What each command prints with `--json`. `dukcut schema --answers` prints
+// the authoritative version, keyed by command as `Answers` is.
+
+import type { BeatPick, Issue, Project, Rhythm, Summary } from "./types.ts";
+
+/** Every answer, by the command (and flag) that gives it, as `dukcut schema --answers` lists them. */
+export interface Answers {
+  probe: ProbeResult;
+  analyze: AnalyzeResult;
+  transcribe: TranscribeResult;
+  validate: ValidateResult;
+  describe: DescribeResult;
+  beats: BeatsResult;
+  markers: MarkersResult;
+  words: WordsResult;
+  "words --find": FindResult;
+  edit: EditResult;
+  subtitles: EditResult;
+  undo: HistoryResult;
+  redo: HistoryResult;
+  diff: DiffResult;
+  frame: FrameResult;
+  sheet: SheetResult;
+  check: CheckResult;
+  render: RenderResult;
+  template: TemplateResult;
+  "template --list": TemplateListResult;
+  /** What any command answers when the project, an argument or the edit is at fault (exit status 2). */
+  invalid: InvalidAnswer;
+  /** What any command answers when anything else goes wrong (exit status 1). */
+  error: ErrorAnswer;
+}
+
+export interface InvalidAnswer {
+  ok: false;
+  issues: Issue[];
+}
+
+export interface ErrorAnswer {
+  ok: false;
+  error: string;
+}
+
+export interface RenderResult {
+  ok: true;
+  output: string;
+  /** Seconds of video made. */
+  duration: number;
+  frames: number;
+  encoded_frames: number;
+  copied_frames: number;
+  cached_frames: number;
+  /** Seconds it took. */
+  elapsed: number;
+}
+
+export interface EditResult {
+  ok: true;
+  /** Written to the file: not a dry run, and something changed. */
+  saved: boolean;
+  /** One line per change. */
+  changes: string[];
+  /** The before/after picture, when one was asked for and a frame changed. */
+  preview: string | null;
+  summary: Summary;
+  /** Things worth knowing about the result, such as word times that were guessed. */
+  notes: string[];
+}
+
+/** What a video stream's numbers mean, as dukcut reads them. Names are FFmpeg's. */
+export interface VideoColor {
+  /** Y'CbCr matrix (`bt709`, `smpte170m`, `bt2020nc`, ...), or `gbr` for RGB pictures. */
+  matrix: string;
+  range: "limited" | "full";
+  primaries: string;
+  /** `bt709`, `smpte170m`, `smpte2084` (PQ), `arib-std-b67` (HLG), ... */
+  transfer: string;
+  bit_depth: number;
+  /** HDR, which is tone mapped to SDR when rendered. */
+  hdr: "pq" | "hlg" | null;
+  /** Which of `matrix`, `range`, `primaries` and `transfer` the file does not say and dukcut assumed. */
+  assumed: ("matrix" | "range" | "primaries" | "transfer")[];
+}
+
+export interface ProbeResult {
+  duration: number;
+  /** A single image rather than moving video. */
+  still: boolean;
+  video: {
+    codec: string;
+    width: number;
+    height: number;
+    /** A whole number, or an exact fraction such as `"30000/1001"`. */
+    fps: number | string;
+    pixel_format: string;
+    color: VideoColor;
+  } | null;
+  audio: { codec: string; sample_rate: number; channels: number } | null;
+}
+
+export interface TranscribeResult {
+  ok: true;
+  output: string;
+  language: string | null;
+  origin: string | null;
+  segments: number;
+  words: number;
+  /** Words whose times were guessed from their segment's (from subtitles, for one). */
+  estimated_words: number;
+  /** Where the last word ends, in seconds of the media file. */
+  end: number;
+}
+
+export interface ValidateResult {
+  ok: true;
+  summary: Summary;
+}
+
+export interface DescribeResult {
+  ok: true;
+  text: string;
+}
+
+/** A word said on the timeline. */
+export interface SpokenWord {
+  text: string;
+  /** Timeline seconds. */
+  start: number;
+  end: number;
+  /** The clip that plays the asset, and the track it is on. */
+  clip: string;
+  track: string;
+  /** The clips playing the compositions it is inside, outermost first. */
+  via?: string[];
+  asset: string;
+  /** Seconds in the asset. */
+  source_start: number;
+  source_end: number;
+  probability?: number;
+  estimated?: true;
+  /** An edit cut into the word. */
+  partial?: true;
+}
+
+export interface WordsResult {
+  ok: true;
+  words: SpokenWord[];
+  /** The words grouped for reading, each line led by its clip (`outer/inner` inside a composition). */
+  lines: { start: number; end: number; clip: string; text: string }[];
+  /** Clips with a transcript that are not heard: muted, frozen, played backwards, or of an asset without sound. */
+  unheard: { clip: string; via: string[]; reason: "muted" | "frozen" | "reversed" | "no sound"; words: number }[];
+}
+
+export interface WordMatch {
+  phrase: string;
+  start: number;
+  end: number;
+  clips: string[];
+  text: string;
+  /** Where the word before it ends and the one after it starts, to cut the pause along with it. */
+  previous_end: number | null;
+  next_start: number | null;
+  words: SpokenWord[];
+}
+
+/** What `dukcut words --find` answers. */
+export interface FindResult {
+  ok: true;
+  matches: WordMatch[];
+}
+
+/** A marker as `dukcut markers` lists it. */
+export interface MarkerInfo {
+  id: string;
+  /** Timeline seconds where it begins and ends (the same for a moment); null when it is not on the timeline. */
+  start: number | null;
+  end: number | null;
+  /** Whether it marks a stretch rather than a moment. */
+  span: boolean;
+  /** The frame on screen at `start`. */
+  frame: number | null;
+  /** For a stretch, the frames `--range @id` covers, end excluded. */
+  frames: [number, number] | null;
+  note: string | null;
+  /** The clip it is attached to, and its `at` in seconds of that clip's source. */
+  clip: string | null;
+  source: number | null;
+  /** The composition it belongs to, when it is not the project's own, and the clips it is seen through. */
+  composition: string | null;
+  via: string[];
+  /** On the timeline and not past its end. */
+  visible: boolean;
+  /** Why it is not on the timeline, such as `trimmed away from clip c2`. */
+  hidden: string | null;
+  past_end: boolean;
+  /** The clips playing at `frame`, top track first. */
+  playing: { track: string; clip: string }[];
+}
+
+export interface MarkersResult {
+  ok: true;
+  markers: MarkerInfo[];
+}
+
+export interface AnalyzeResult {
+  duration: number;
+  silences: { start: number; end: number }[];
+  /** Times of shot changes. */
+  scenes: number[];
+  loudness: number | null;
+  /** Null without sound, or with `noBeats`. */
+  rhythm: Rhythm | null;
+}
+
+/** A beat or onset where a clip plays it. */
+export interface PlacedBeat {
+  /** Seconds on the clip's timeline. */
+  time: number;
+  /** Seconds of the media file. */
+  source: number;
+  /** Its number in the file, from 1 (the bar's number for bars). */
+  number: number;
+  strength: number;
+  bar?: number;
+  position?: number;
+  accent?: boolean;
+}
+
+/** What `dukcut beats` answers. */
+export interface BeatsResult {
+  ok: true;
+  clip: string;
+  asset: string;
+  path: string;
+  /** `project`, or `composition ID` when the clip is inside one: whose seconds `time` is in. */
+  timeline: string;
+  /** Whether the analysis was kept in `.dukcut/beats` from before. */
+  cached: boolean;
+  tempo: number | null;
+  /** The tempo as heard on the timeline, at the clip's fixed speed. */
+  timeline_tempo: number | null;
+  confidence: number;
+  tempo_range: [number, number] | null;
+  meter: number | null;
+  what: BeatPick;
+  beats: PlacedBeat[];
+  onsets: PlacedBeat[];
+  /** Why there is nothing of `what` in the file at all, such as no bars told apart. */
+  missing: string | null;
+}
+
+export interface HistoryResult {
+  ok: true;
+  /** Whether there was a step to undo or redo. */
+  moved: boolean;
+  changes: string[];
+}
+
+export interface DiffResult {
+  ok: true;
+  changes: string[];
+  /** The before/after picture, when one was asked for and a frame changed. */
+  image: string | null;
+}
+
+export interface FrameResult {
+  ok: true;
+  output: string;
+  /** Seconds where the frame starts. */
+  time: number;
+  frame: number;
+  width: number;
+  height: number;
+}
+
+export interface SheetResult {
+  ok: true;
+  output: string;
+  columns: number;
+  /** The label of each frame, in order. */
+  cells: string[];
+  width: number;
+  height: number;
+}
+
+export interface Finding {
+  code: string;
+  start: number;
+  end: number;
+  message: string;
+  hint: string;
+  /** `warning`: probably a mistake. `info`: often intended, worth knowing. */
+  level: "warning" | "info";
+  /** The clip it is about: its id, or `outer/inner` inside a composition. */
+  clip?: string;
+  /** The track of that clip, or the track it is about. */
+  track?: string;
+}
+
+export interface CheckResult {
+  ok: true;
+  findings: Finding[];
+  /** How loud the render is, to a tenth; null with `noAudio` or without sound. */
+  audio: {
+    /** Integrated LUFS; null when too short or quiet to measure. */
+    loudness: number | null;
+    peak_db: number;
+    /** Integrated LUFS before normalization, when there is a target. */
+    before_normalization: number | null;
+  } | null;
+  /** Findings left out because the project's `check.ignore` names them. */
+  ignored: number;
+}
+
+export interface TemplateResult {
+  ok: true;
+  /** Each project made: saved to `path` with an output, otherwise given whole as `project`. */
+  projects: { path?: string; project?: Project; summary: Summary }[];
+}
+
+export interface TemplateListResult {
+  ok: true;
+  variables: {
+    name: string;
+    description: string | null;
+    /** Any JSON value; null when the variable must be given. */
+    default: unknown;
+    required: boolean;
+  }[];
+}

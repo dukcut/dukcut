@@ -213,7 +213,8 @@ cut first and add music, titles and logos afterwards.
   color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
-project format and of the edit operations.
+project format and of the edit operations; `dukcut schema --answers`, of
+every command's `--json` answer.
 
 ## Limits
 

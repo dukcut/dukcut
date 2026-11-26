@@ -427,6 +427,7 @@ dependencies = [
  "dukcut-engine",
  "dukcut-media",
  "schemars",
+ "serde",
  "serde_json",
 ]
 
@@ -449,6 +450,7 @@ dependencies = [
  "dukcut-render",
  "png",
  "rayon",
+ "schemars",
  "serde",
  "serde_json",
  "whisper-rs",

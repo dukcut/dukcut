@@ -7,11 +7,11 @@ use anyhow::{Context, Result};
 use dukcut_core::beats::{self, Pick, Rhythm};
 use dukcut_core::{Issue, marker};
 use dukcut_engine::analyze;
-use serde_json::{Value, json};
 
 use super::edit::Media;
 use crate::cli::AnalyzeArgs;
 use crate::common::{Invalid, argument_issue, load, round};
+use crate::output::{self, Analyzed, AnalyzedRhythm, BeatsAnswer, Stretch, Yes};
 
 /// `dukcut analyze`.
 pub fn analyze_command(args: &AnalyzeArgs, as_json: bool) -> Result<()> {
@@ -45,17 +45,19 @@ pub fn analyze_command(args: &AnalyzeArgs, as_json: bool) -> Result<()> {
         false => None,
     };
     if as_json {
-        let silences: Vec<Value> = silences
-            .iter()
-            .map(|(start, end)| json!({"start": round(*start), "end": round(*end)}))
-            .collect();
-        let scenes: Vec<f64> = scenes.iter().map(|time| round(*time)).collect();
-        println!(
-            "{}",
-            json!({"duration": info.duration, "silences": silences, "scenes": scenes,
-                "loudness": loudness.map(|lufs| (lufs * 10.0).round() / 10.0),
-                "rhythm": rhythm.as_ref().map(rhythm_json)})
-        );
+        output::print(&Analyzed {
+            duration: info.duration,
+            silences: silences
+                .iter()
+                .map(|(start, end)| Stretch {
+                    start: round(*start),
+                    end: round(*end),
+                })
+                .collect(),
+            scenes: scenes.iter().map(|time| round(*time)).collect(),
+            loudness: loudness.map(|lufs| (lufs * 10.0).round() / 10.0),
+            rhythm: rhythm.as_ref().map(AnalyzedRhythm::of),
+        });
     } else {
         println!("duration  {}", info.duration);
         if let Some(lufs) = loudness {
@@ -76,12 +78,6 @@ pub fn analyze_command(args: &AnalyzeArgs, as_json: bool) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// A rhythm as `analyze --json` gives it: the file's own seconds.
-fn rhythm_json(rhythm: &Rhythm) -> Value {
-    json!({"tempo": rhythm.tempo, "confidence": rhythm.confidence, "tempo_range": rhythm.tempo_range,
-        "meter": rhythm.meter, "beats": rhythm.beats, "onsets": rhythm.onsets})
 }
 
 /// How many beats and accents the text answers list before saying how
@@ -251,13 +247,23 @@ pub fn beats_command(
         None => "project".to_string(),
     };
     if as_json {
-        println!(
-            "{}",
-            json!({"ok": true, "clip": id, "asset": asset.0, "path": asset.1.path, "timeline": on,
-                "cached": cached, "tempo": rhythm.tempo, "timeline_tempo": timeline_tempo,
-                "confidence": rhythm.confidence, "tempo_range": rhythm.tempo_range, "meter": rhythm.meter,
-                "what": what.name(), "beats": picked, "onsets": onsets, "missing": missing})
-        );
+        output::print(&BeatsAnswer {
+            ok: Yes,
+            clip: id.to_string(),
+            asset: asset.0.clone(),
+            path: asset.1.path.clone(),
+            timeline: on,
+            cached,
+            tempo: rhythm.tempo,
+            timeline_tempo,
+            confidence: rhythm.confidence,
+            tempo_range: rhythm.tempo_range,
+            meter: rhythm.meter,
+            what,
+            beats: picked,
+            onsets,
+            missing,
+        });
         return Ok(());
     }
     let mut head = format!("{id}  {}  tempo {}", asset.1.path, tempo_text(&rhythm));

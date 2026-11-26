@@ -1,13 +1,12 @@
 mod cli;
 mod commands;
 mod common;
+mod output;
 
 use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::Parser;
-use serde_json::json;
-
 use cli::{Cli, Command};
 use commands::{check, edit, info, render, rhythm, stills, template, words};
 use common::{Invalid, report};
@@ -32,7 +31,11 @@ fn main() -> ExitCode {
             }
             None => {
                 if cli.json {
-                    println!("{}", json!({"ok": false, "error": format!("{error:#}")}));
+                    let answer = output::ErrorAnswer {
+                        ok: output::No,
+                        error: format!("{error:#}"),
+                    };
+                    output::print(&answer);
                 } else {
                     eprintln!("error: {error:#}");
                 }
@@ -109,6 +112,10 @@ fn run(cli: &Cli) -> Result<()> {
             *list,
             as_json,
         ),
-        Command::Schema { ops, transcript } => info::schema_command(*ops, *transcript),
+        Command::Schema {
+            ops,
+            transcript,
+            answers,
+        } => info::schema_command(*ops, *transcript, *answers),
     }
 }

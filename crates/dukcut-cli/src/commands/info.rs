@@ -7,9 +7,9 @@ use anyhow::{Context, Result};
 use dukcut_core::edit::Op;
 use dukcut_core::transcript::Transcript;
 use dukcut_core::{Project, Time, Timeline, describe};
-use serde_json::json;
 
-use crate::common::{frame_at, frames, load, optional_range, summary, summary_json, time_arg};
+use crate::common::{frame_at, frames, load, optional_range, summary, time_arg};
+use crate::output::{self, Described, MarkerEntry, Markers, Playing, Summary, Validated, Yes};
 
 /// `dukcut probe`.
 pub fn probe_command(file: &Path, as_json: bool) -> Result<()> {
@@ -51,10 +51,10 @@ pub fn probe_command(file: &Path, as_json: bool) -> Result<()> {
 pub fn validate_command(project: &Path, as_json: bool) -> Result<()> {
     let timeline = load(project)?;
     if as_json {
-        println!(
-            "{}",
-            json!({"ok": true, "summary": summary_json(&timeline)})
-        );
+        output::print(&Validated {
+            ok: Yes,
+            summary: Summary::of(&timeline),
+        });
     } else {
         println!("ok  {}", summary(&timeline));
     }
@@ -90,7 +90,7 @@ pub fn describe_command(
         describe::overview(&timeline, range.map(|range| frames(&timeline, range)))
     };
     if as_json {
-        println!("{}", json!({"ok": true, "text": text}));
+        output::print(&Described { ok: Yes, text });
     } else {
         print!("{text}");
     }
@@ -135,23 +135,20 @@ fn print_markers(as_json: bool, timeline: &Timeline) {
             .filter(|_| !past_end)
             .map(&playing)
             .unwrap_or_default();
-        entries.push(json!({
-            "id": placed.id,
-            "start": times.map(|(start, _)| start),
-            "end": times.map(|(_, end)| end),
-            "span": placed.span,
-            "frame": first,
-            "frames": span.as_ref().map(|range| [range.start, range.end]),
-            "note": placed.note,
-            "clip": placed.clip,
-            "source": placed.source,
-            "composition": placed.composition,
-            "via": placed.via,
-            "visible": times.is_some() && !past_end,
-            "hidden": placed.hidden,
-            "past_end": past_end,
-            "playing": here.iter().map(|(track, clip)| json!({"track": track, "clip": clip})).collect::<Vec<_>>(),
-        }));
+        entries.push(MarkerEntry {
+            marker: placed.clone(),
+            frame: first,
+            frames: span.as_ref().map(|range| [range.start, range.end]),
+            visible: times.is_some() && !past_end,
+            past_end,
+            playing: here
+                .iter()
+                .map(|(track, clip)| Playing {
+                    track: track.clone(),
+                    clip: clip.clone(),
+                })
+                .collect(),
+        });
         let place = match (span, first) {
             (Some(range), _) => format!("frames {}-{}", range.start, range.end),
             (None, Some(first)) => format!("frame {first}"),
@@ -173,7 +170,10 @@ fn print_markers(as_json: bool, timeline: &Timeline) {
         lines.push(line);
     }
     if as_json {
-        println!("{}", json!({"ok": true, "markers": entries}));
+        output::print(&Markers {
+            ok: Yes,
+            markers: entries,
+        });
     } else if lines.is_empty() {
         println!("no markers");
     } else {
@@ -182,8 +182,10 @@ fn print_markers(as_json: bool, timeline: &Timeline) {
 }
 
 /// `dukcut schema`.
-pub fn schema_command(ops: bool, transcript: bool) -> Result<()> {
-    let schema = if ops {
+pub fn schema_command(ops: bool, transcript: bool, answers: bool) -> Result<()> {
+    let schema = if answers {
+        output::schema()
+    } else if ops {
         schemars::schema_for!(Vec<Op>)
     } else if transcript {
         schemars::schema_for!(Transcript)

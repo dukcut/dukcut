@@ -1,0 +1,396 @@
+//! Text, captions, shapes and gradients, rasterized into sprites, and
+//! where those land on the canvas.
+
+use std::collections::hash_map::Entry;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use dukcut_core::caption::{Timing, WordsAt};
+use dukcut_core::project::{
+    Align, Entrance, FillRule, Gradient, GradientKind, Shape, ShapeKind, Text,
+};
+use dukcut_core::{Clip, FrameRate, Source};
+use dukcut_render::cpu::Rect;
+use dukcut_render::{caption, gradient, shape, text};
+
+use super::Compositor;
+use super::clip::{ClipAt, centered};
+use super::mask::{contained, mapped, outlines};
+
+impl Compositor<'_> {
+    /// Makes sure the sprite of the text or shape clip `at` for a canvas of
+    /// `size`, `local` seconds into it, is the one it shows now: drawn
+    /// again only while its color or gradient moves, or its words change.
+    pub(super) fn refresh_sprite(
+        &mut self,
+        at: ClipAt<'_>,
+        local: f64,
+        size: (u32, u32),
+    ) -> Result<()> {
+        let (clip, fps) = (at.clip, self.timeline.fps);
+        let key = (at.track, at.index, size.0, size.1);
+        let color = match &clip.source {
+            Source::Text { text, .. } => text.color.at(local),
+            Source::Shape(shape) => shape.color.at(local),
+            _ => unreachable!(),
+        }
+        .map_or([255; 3], |color| color.0);
+        // How far a caption's words have got.
+        let words = clip.words_at(at.frame, fps);
+        let fill = match &clip.source {
+            Source::Shape(shape) => shape
+                .gradient
+                .as_ref()
+                .map(|gradient| gradient_at(gradient, local)),
+            _ => None,
+        };
+        let drawn = (color, words, fill);
+        if let Entry::Occupied(slot) = self.sprites.entry(key)
+            && slot.get().0 == drawn
+        {
+            return Ok(());
+        }
+        let sprite = match &clip.source {
+            // Laid out once; then only put together again.
+            Source::Text { text, font } if !text.words.is_empty() => {
+                let caption = match self.captions.entry(key) {
+                    Entry::Occupied(slot) => slot.into_mut(),
+                    Entry::Vacant(slot) => slot.insert(
+                        caption_for(text, font.as_deref(), size)
+                            .with_context(|| format!("clip {}", clip.id))?,
+                    ),
+                };
+                caption.draw(color, &word_looks(text, drawn.1.as_ref(), fps))
+            }
+            Source::Text { text, font } => text_sprite(text, color, font.as_deref(), size)
+                .with_context(|| format!("clip {}", clip.id))?,
+            Source::Shape(shape) => shape_sprite(shape, color, drawn.2.as_ref(), size),
+            _ => unreachable!(),
+        };
+        self.sprites.insert(key, (drawn, sprite));
+        Ok(())
+    }
+}
+
+/// Where the sprite of a text or shape clip lands on a canvas of the given
+/// size: as [`sprite_rect`] has it, but a line is where its points are and
+/// `position` moves it from there.
+pub(super) fn placed(
+    clip: &Clip,
+    sprite: &text::Sprite,
+    scale: f32,
+    position: [f32; 2],
+    canvas: (u32, u32),
+) -> Rect {
+    let mut rect = sprite_rect(sprite, scale, position, canvas);
+    if let Source::Shape(shape) = &clip.source
+        && is_stroke(shape)
+    {
+        let (corner, drawn) = line_box(shape, canvas);
+        rect.x += corner[0] + (drawn.0 as f32 - canvas.0 as f32) / 2.0;
+        rect.y += corner[1] + (drawn.1 as f32 - canvas.1 as f32) / 2.0;
+    }
+    rect
+}
+
+/// Whether a shape is a stroke through its points rather than a filled box.
+fn is_stroke(shape: &Shape) -> bool {
+    matches!(shape.kind, ShapeKind::Line | ShapeKind::Arrow)
+}
+
+/// The points of a line or an arrow in canvas pixels, and its thickness.
+fn line_points(shape: &Shape, canvas: (u32, u32)) -> (Vec<[f32; 2]>, f32) {
+    let points = shape.points.iter().map(|point| {
+        [
+            ((1.0 + point[0]) * canvas.0 as f64 / 2.0) as f32,
+            ((1.0 + point[1]) * canvas.1 as f64 / 2.0) as f32,
+        ]
+    });
+    (points.collect(), (shape.width * canvas.1 as f64) as f32)
+}
+
+/// The part of the canvas that the sprite of a line or an arrow covers at
+/// scale 1 with no `position`: its top-left corner, on a whole pixel, and
+/// its width and height, both even.
+fn line_box(shape: &Shape, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
+    let (points, thickness) = line_points(shape, canvas);
+    let margin = shape::margin(thickness, shape.kind == ShapeKind::Arrow) + 1.0;
+    let low = |i: usize| points.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
+    let high = |i: usize| points.iter().map(|p| p[i]).fold(f32::MIN, f32::max);
+    let corner = [0, 1].map(|i| (low(i) - margin).floor());
+    let side = |i: usize| ((high(i) + margin - corner[i]).ceil().max(2.0) as u32).div_ceil(2) * 2;
+    (corner, (side(0), side(1)))
+}
+
+/// A shape's gradient as it is `local` seconds into its clip.
+pub(super) fn gradient_at(gradient: &Gradient, local: f64) -> gradient::Gradient {
+    let kind = match gradient.kind {
+        GradientKind::Linear => gradient::Kind::Linear {
+            angle: gradient.angle.at(local).unwrap_or(180.0) as f32,
+        },
+        GradientKind::Radial => gradient::Kind::Radial {
+            center: gradient.center.map(|v| v as f32),
+            radius: gradient.radius.map(|v| v as f32),
+        },
+    };
+    let stops = gradient
+        .positions()
+        .into_iter()
+        .zip(&gradient.stops)
+        .map(|(at, stop)| gradient::Stop {
+            at: at as f32,
+            color: stop.color_at(local).0,
+            opacity: stop.opacity_at(local) as f32,
+        })
+        .collect();
+    gradient::Gradient { kind, stops }
+}
+
+/// Renders a shape clip in `color`, or `fill` when it has a gradient, for
+/// a canvas of the given size.
+fn shape_sprite(
+    shape: &Shape,
+    color: [u8; 3],
+    fill: Option<&gradient::Gradient>,
+    canvas: (u32, u32),
+) -> text::Sprite {
+    let width = (shape.size[0] * canvas.0 as f64) as f32;
+    let height = (shape.size[1] * canvas.1 as f64) as f32;
+    let radius = (shape.radius * canvas.1 as f64) as f32;
+    let border = (shape.outline * canvas.1 as f64) as f32;
+    let outline = (shape.outline > 0.0).then_some((shape.outline_color.0, border));
+    let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
+    let painted = |w: u32, h: u32, depths: &[f32]| match fill {
+        Some(fill) => shape::gradient_sprite(w, h, depths, fill, outline),
+        None => shape::sprite(w, h, depths, color, outline),
+    };
+    let kind = match shape.kind {
+        ShapeKind::Rect => shape::Kind::Rect,
+        ShapeKind::Ellipse => shape::Kind::Ellipse,
+        ShapeKind::Line | ShapeKind::Arrow => {
+            let (corner, (w, h)) = line_box(shape, canvas);
+            let (mut points, thickness) = line_points(shape, canvas);
+            for point in &mut points {
+                *point = [point[0] - corner[0], point[1] - corner[1]];
+            }
+            let head = shape.kind == ShapeKind::Arrow;
+            let depths = shape::stroke_depths(w, h, &points, thickness, head);
+            return painted(w, h, &depths);
+        }
+        ShapeKind::Path => {
+            let (contours, view) = outlines(shape.path.as_deref(), shape.view);
+            let (w, h) = contained(view, width, height);
+            let (w, h) = (even(w), even(h));
+            let depths = shape::polygon_depths(
+                w,
+                h,
+                &mapped(&contours, view, [0.0, 0.0, w as f32, h as f32]),
+                shape.fill_rule == FillRule::Evenodd,
+                border + 1.0,
+            );
+            return painted(w, h, &depths);
+        }
+        ShapeKind::Polygon | ShapeKind::Star => {
+            let inner = (shape.kind == ShapeKind::Star).then(|| shape.inner_ratio() as f32);
+            let corners = shape::polygon(shape.corners(), inner);
+            let low = |i: usize| corners.iter().map(|c| c[i]).fold(f32::MAX, f32::min);
+            let high = |i: usize| corners.iter().map(|c| c[i]).fold(f32::MIN, f32::max);
+            let view = [low(0), low(1), high(0) - low(0), high(1) - low(1)];
+            // As large as fits, regular, in the middle of a box of even size.
+            let by = (width / view[2]).min(height / view[3]);
+            let (w, h) = (even(view[2] * by), even(view[3] * by));
+            let offset = [
+                (w as f32 - view[2] * by) / 2.0,
+                (h as f32 - view[3] * by) / 2.0,
+            ];
+            let placed: Vec<[f32; 2]> = corners
+                .iter()
+                .map(|c| [0, 1].map(|i| offset[i] + (c[i] - view[i]) * by))
+                .collect();
+            let depths = shape::polygon_depths(
+                w,
+                h,
+                &[shape::rounded(&placed, radius)],
+                false,
+                border + 1.0,
+            );
+            return painted(w, h, &depths);
+        }
+    };
+    if let Some(fill) = fill {
+        let (w, h) = (even(width), even(height));
+        let depths = shape::box_depths(kind, w, h, [0.0, 0.0, w as f32, h as f32], radius);
+        return shape::gradient_sprite(w, h, &depths, fill, outline);
+    }
+    match outline {
+        Some(outline) => shape::rasterize_outlined(kind, width, height, radius, color, outline),
+        None => shape::rasterize(kind, width, height, radius, color),
+    }
+}
+
+/// The picture a text clip shows with its letters in `color` for a canvas
+/// of the given size, its words (if it has any) as they look before the
+/// first is said.
+pub(crate) fn text_picture(
+    text: &Text,
+    color: [u8; 3],
+    font: Option<&Path>,
+    canvas: (u32, u32),
+    fps: FrameRate,
+) -> Result<text::Sprite> {
+    match text.words.is_empty() {
+        true => text_sprite(text, color, font, canvas),
+        false => {
+            let words = Timing::of(text, fps).map(|timing| timing.at(-1));
+            Ok(
+                caption_for(text, font, canvas)?
+                    .draw(color, &word_looks(text, words.as_ref(), fps)),
+            )
+        }
+    }
+}
+
+/// Lays out a text clip that has `words` for a canvas of the given size:
+/// every word's place is fixed from then on, whatever it looks like.
+fn caption_for(text: &Text, font: Option<&Path>, canvas: (u32, u32)) -> Result<caption::Caption> {
+    let ranges = text
+        .word_ranges()
+        .map_err(|index| anyhow::anyhow!("word {index} is not part of the text"))?;
+    let spans: Vec<caption::Span> = text
+        .words
+        .iter()
+        .zip(ranges)
+        .map(|(word, range)| caption::Span {
+            range,
+            color: word.color.map(|color| color.0),
+            size: word.size as f32,
+            background: word.background.map(|color| color.0),
+        })
+        .collect();
+    let karaoke = text.karaoke.as_ref().filter(|_| text.is_timed());
+    let owners = match karaoke {
+        Some(_) => text.word_owners(),
+        None => Vec::new(),
+    };
+    // A popping word grows at most 5% past its size.
+    let room = karaoke.map_or(caption::Room::default(), |karaoke| caption::Room {
+        scale: karaoke.active_scale.max(1.0) as f32
+            * match karaoke.entrance {
+                Entrance::Pop => 1.06,
+                Entrance::None | Entrance::Fade => 1.0,
+            },
+        pills: karaoke.active_background.is_some(),
+    });
+    caption::lay_out(
+        &text_style(text, [255; 3], font, canvas),
+        &spans,
+        &owners,
+        room,
+    )
+}
+
+/// How each word of a caption looks when its words have got to `words`.
+fn word_looks(text: &Text, words: Option<&WordsAt>, fps: FrameRate) -> Vec<caption::Look> {
+    let (Some(karaoke), Some(words)) = (&text.karaoke, words) else {
+        return Vec::new();
+    };
+    let entrance = Timing::of(text, fps).map_or(0, |timing| timing.entrance);
+    (0..text.words.len())
+        .map(|index| {
+            let mut look = caption::Look::default();
+            if words.active == Some(index) {
+                look.color = Some(karaoke.active_color.0);
+                look.over_spans = true;
+                look.scale = karaoke.active_scale as f32;
+                look.pill = karaoke.active_background.map(|color| color.0);
+                look.front = true;
+            } else if index < words.started {
+                look.color = karaoke.spoken_color.map(|color| color.0);
+            } else {
+                look.color = karaoke.unspoken_color.map(|color| color.0);
+                look.opacity = match karaoke.entrance {
+                    Entrance::None => karaoke.unspoken_opacity as f32,
+                    Entrance::Pop | Entrance::Fade => 0.0,
+                };
+            }
+            if let Some(&(_, step)) = words.entering.iter().find(|(word, _)| *word == index) {
+                // Sampled mid-frame, like fades.
+                let progress = ((step as f32 + 0.5) / entrance.max(1) as f32).min(1.0);
+                match karaoke.entrance {
+                    Entrance::Pop => {
+                        look.scale *= 0.5 + 0.5 * back_out(progress);
+                        look.opacity *= (2.0 * progress).min(1.0);
+                    }
+                    Entrance::Fade => look.opacity *= progress,
+                    Entrance::None => {}
+                }
+                look.front = true;
+            }
+            look
+        })
+        .collect()
+}
+
+/// An ease that overshoots its end by about 10% before settling.
+fn back_out(progress: f32) -> f32 {
+    let (c1, c3) = (1.70158, 2.70158);
+    let t = progress - 1.0;
+    1.0 + c3 * t * t * t + c1 * t * t
+}
+
+fn text_style<'a>(
+    text: &'a Text,
+    color: [u8; 3],
+    font: Option<&'a Path>,
+    canvas: (u32, u32),
+) -> text::Style<'a> {
+    text::Style {
+        content: &text.content,
+        size: (text.size * canvas.1 as f64) as f32,
+        color,
+        align: match text.align {
+            Align::Left => text::Align::Left,
+            Align::Center => text::Align::Center,
+            Align::Right => text::Align::Right,
+        },
+        max_width: (text.max_width * canvas.0 as f64) as f32,
+        background: text
+            .background
+            .map(|color| (color.0, text.background_opacity as f32)),
+        highlight: text
+            .highlight
+            .as_deref()
+            .map(|part| (part, text.highlight_color.0)),
+        line_height: text.line_height.map(|height| height as f32),
+        outline: (text.outline > 0.0).then_some((
+            text.outline_color.0,
+            (text.outline * text.size * canvas.1 as f64) as f32,
+        )),
+        font,
+    }
+}
+
+/// Renders a text clip with its letters in `color` for a canvas of the given size.
+fn text_sprite(
+    text: &Text,
+    color: [u8; 3],
+    font: Option<&Path>,
+    canvas: (u32, u32),
+) -> Result<text::Sprite> {
+    text::rasterize(&text_style(text, color, font, canvas))
+}
+
+/// Where a text or shape sprite lands: centered on `position`, at its own size times `scale`.
+pub(crate) fn sprite_rect(
+    sprite: &text::Sprite,
+    scale: f32,
+    position: [f32; 2],
+    canvas: (u32, u32),
+) -> Rect {
+    centered(
+        sprite.width as f32 * scale,
+        sprite.height as f32 * scale,
+        position,
+        canvas,
+    )
+}

@@ -1,0 +1,203 @@
+//! Transitions between two clips of a track, and the pixel work they do.
+
+use anyhow::Result;
+use dukcut_core::project::{Direction, Transition};
+use dukcut_render::cpu::{self, Yuv420Mut};
+
+use super::clip::ClipAt;
+use super::{Compositor, Surface};
+
+impl<'a> Compositor<'a> {
+    /// Draws a transition of `style` from `outgoing` to `incoming`, when it
+    /// is `progress` of the way through, over what `surface` holds.
+    ///
+    /// A transition works on the picture of everything up to its track:
+    /// each clip is drawn over what is below as it would be on its own,
+    /// then the two results are combined.
+    pub(super) fn draw_transition(
+        &mut self,
+        style: &Transition,
+        progress: f32,
+        outgoing: ClipAt<'a>,
+        incoming: ClipAt<'a>,
+        surface: &mut Surface<'_, '_>,
+        cleared: &mut bool,
+    ) -> Result<()> {
+        self.background.fill_first(surface.picture, cleared);
+        let shift = outgoing.shift;
+        let size = (surface.picture.width as f32, surface.picture.height as f32);
+        match style {
+            Transition::Dip { color, .. } => {
+                let color = cpu::rgb_to_yuv709(color.0);
+                match progress < 0.5 {
+                    true => self.draw_clip(outgoing, surface, &mut true)?,
+                    false => self.draw_clip(incoming, surface, &mut true)?,
+                }
+                let amount = 1.0 - (2.0 * progress - 1.0).abs();
+                tint(surface.picture, color, amount);
+                // The color fills the canvas, whatever was under it.
+                if let Some(cover) = surface.cover.as_deref_mut() {
+                    tint(cover, [255; 3], amount);
+                }
+            }
+            Transition::Dissolve { .. } | Transition::Wipe { .. } => {
+                let mut spare = std::mem::take(&mut self.spare);
+                let mut spare_cover = std::mem::take(&mut self.spare_cover);
+                let mut other = spare.canvas(surface.picture);
+                let mut other_cover = surface
+                    .cover
+                    .as_deref()
+                    .map(|cover| spare_cover.canvas(cover));
+                self.draw_clip(outgoing, surface, &mut true)?;
+                let mut beside = Surface {
+                    picture: &mut other,
+                    cover: other_cover.as_mut(),
+                };
+                self.draw_clip(incoming, &mut beside, &mut true)?;
+                let combine = |canvas: &mut Yuv420Mut<'_>, other: &Yuv420Mut<'_>| match style {
+                    Transition::Wipe { direction, .. } => wipe(canvas, other, *direction, progress),
+                    _ => mix(canvas, other, progress),
+                };
+                combine(surface.picture, &other);
+                if let (Some(cover), Some(other)) = (surface.cover.as_deref_mut(), &other_cover) {
+                    combine(cover, other);
+                }
+                self.spare = spare;
+                self.spare_cover = spare_cover;
+            }
+            Transition::Slide { direction, .. } | Transition::Push { direction, .. } => {
+                // Whole pixels, so pushed pictures meet without a seam.
+                let (unit, extent) = match direction {
+                    Direction::Left => ([-1.0, 0.0], size.0),
+                    Direction::Right => ([1.0, 0.0], size.0),
+                    Direction::Up => ([0.0, -1.0], size.1),
+                    Direction::Down => ([0.0, 1.0], size.1),
+                };
+                let moved = (progress * extent).round();
+                let at =
+                    |distance: f32| [shift[0] + unit[0] * distance, shift[1] + unit[1] * distance];
+                let pushed = matches!(style, Transition::Push { .. });
+                let outgoing = ClipAt {
+                    shift: at(if pushed { moved } else { 0.0 }),
+                    ..outgoing
+                };
+                let incoming = ClipAt {
+                    shift: at(moved - extent),
+                    ..incoming
+                };
+                self.draw_clip(outgoing, surface, &mut true)?;
+                self.draw_clip(incoming, surface, &mut true)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Planes the size of a canvas, kept between frames.
+#[derive(Default)]
+pub(super) struct Spare {
+    planes: [Vec<u8>; 3],
+}
+
+impl Spare {
+    /// A copy of `like`, to draw on.
+    fn canvas(&mut self, like: &Yuv420Mut<'_>) -> Yuv420Mut<'_> {
+        let (width, height) = (like.width as usize, like.height as usize);
+        let sizes = [
+            (width, height),
+            (width / 2, height / 2),
+            (width / 2, height / 2),
+        ];
+        for (plane, ((w, h), (from, stride))) in self
+            .planes
+            .iter_mut()
+            .zip(sizes.into_iter().zip(like.planes.iter().zip(like.strides)))
+        {
+            plane.clear();
+            for row in 0..h {
+                plane.extend_from_slice(&from[row * stride as usize..][..w]);
+            }
+        }
+        let [y, u, v] = &mut self.planes;
+        Yuv420Mut {
+            width: like.width,
+            height: like.height,
+            planes: [y, u, v],
+            strides: [like.width, like.width / 2, like.width / 2],
+        }
+    }
+}
+
+/// Calls `each` with every row of the three planes of `canvas`, with its
+/// plane and row numbers.
+fn rows<'c>(canvas: &'c mut Yuv420Mut<'_>, mut each: impl FnMut(usize, usize, &'c mut [u8])) {
+    let (width, height) = (canvas.width as usize, canvas.height as usize);
+    let sizes = [
+        (width, height),
+        (width / 2, height / 2),
+        (width / 2, height / 2),
+    ];
+    for (p, (plane, stride)) in canvas.planes.iter_mut().zip(canvas.strides).enumerate() {
+        let (w, h) = sizes[p];
+        for (row, line) in plane.chunks_mut(stride as usize).take(h).enumerate() {
+            each(p, row, &mut line[..w]);
+        }
+    }
+}
+
+fn row<'c>(canvas: &'c Yuv420Mut<'_>, plane: usize, row: usize, width: usize) -> &'c [u8] {
+    &canvas.planes[plane][row * canvas.strides[plane] as usize..][..width]
+}
+
+/// `a` moved toward `b` by `amount` of 256.
+fn toward(a: u8, b: u8, amount: u32) -> u8 {
+    ((a as u32 * (256 - amount) + b as u32 * amount + 128) >> 8) as u8
+}
+
+/// Blends `other` over `canvas` by `amount`, from 0 to 1.
+fn mix(canvas: &mut Yuv420Mut<'_>, other: &Yuv420Mut<'_>, amount: f32) {
+    let amount = (amount.clamp(0.0, 1.0) * 256.0).round() as u32;
+    rows(canvas, |p, r, line| {
+        let from = row(other, p, r, line.len());
+        for (pixel, theirs) in line.iter_mut().zip(from) {
+            *pixel = toward(*pixel, *theirs, amount);
+        }
+    });
+}
+
+/// Moves `canvas` toward a solid Y'CbCr `color` by `amount`, from 0 to 1.
+fn tint(canvas: &mut Yuv420Mut<'_>, color: [u8; 3], amount: f32) {
+    let amount = (amount.clamp(0.0, 1.0) * 256.0).round() as u32;
+    rows(canvas, |p, _, line| {
+        for pixel in line.iter_mut() {
+            *pixel = toward(*pixel, color[p], amount);
+        }
+    });
+}
+
+/// Shows `other` on the part of `canvas` a wipe moving in `direction` has
+/// uncovered at `progress`. The edge falls on an even pixel, so the
+/// half-size chroma planes follow it exactly.
+fn wipe(canvas: &mut Yuv420Mut<'_>, other: &Yuv420Mut<'_>, direction: Direction, progress: f32) {
+    let (width, height) = (canvas.width as usize, canvas.height as usize);
+    let along = match direction {
+        Direction::Left | Direction::Right => width,
+        Direction::Up | Direction::Down => height,
+    };
+    let edge = ((progress.clamp(0.0, 1.0) * along as f32 / 2.0).round() as usize) * 2;
+    // Uncovered positions, in luma pixels, along the direction of travel.
+    let uncovered = match direction {
+        Direction::Left | Direction::Up => along - edge..along,
+        Direction::Right | Direction::Down => 0..edge,
+    };
+    rows(canvas, |p, r, line| {
+        let scale = if p == 0 { 1 } else { 2 };
+        let span = uncovered.start / scale..uncovered.end / scale;
+        let from = row(other, p, r, line.len());
+        match direction {
+            Direction::Left | Direction::Right => line[span.clone()].copy_from_slice(&from[span]),
+            Direction::Up | Direction::Down if span.contains(&r) => line.copy_from_slice(from),
+            _ => {}
+        }
+    });
+}

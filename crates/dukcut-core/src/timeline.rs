@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::project::{self, Animated, Blend, Pitch, Project, Shadow, Shape, Text, Transition};
+use crate::project::{
+    self, Animated, Blend, Effects, Grade, Pitch, Project, Shadow, Shape, Text, Transition,
+};
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
 /// A problem in a project, addressed so an agent can fix it without guessing.
@@ -186,6 +188,8 @@ pub struct Clip {
     /// Degrees clockwise about the picture's center.
     pub rotation: Animated<f64>,
     pub shadow: Option<Shadow>,
+    pub grade: Grade,
+    pub effects: Effects,
     /// Frames over which the clip fades in and out.
     pub fade_in: i64,
     pub fade_out: i64,
@@ -350,6 +354,8 @@ impl Clip {
             && self.opacity.fixed().is_some()
             && self.rotation.fixed().is_some()
             && self.gain_db.fixed().is_some()
+            && self.grade.is_fixed()
+            && self.effects.is_fixed()
     }
 }
 
@@ -456,16 +462,18 @@ pub fn resolve(
                                 problem: Option<&'static str>,
                                 in_range: bool,
                                 range: &str| {
+                // `grade/hue` reads as `grade hue`.
+                let label = name.replace('/', " ");
                 if let Some(problem) = problem {
                     issues.push(
-                        Issue::new("invalid_animation", format!("{path}/{name}"), format!("clip {}: {name} {problem}", clip.id))
+                        Issue::new("invalid_animation", format!("{path}/{name}"), format!("clip {}: {label} {problem}", clip.id))
                             .hint(r#"use a number, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
                     );
                 } else if !in_range {
                     issues.push(Issue::new(
                         "invalid_value",
                         format!("{path}/{name}"),
-                        format!("clip {}: {name} must be {range}", clip.id),
+                        format!("clip {}: {label} must be {range}", clip.id),
                     ));
                 }
             };
@@ -504,6 +512,28 @@ pub fn resolve(
                 .iter()
                 .all(|value| value.components().iter().all(|v| v.is_finite()));
             animated("position", clip.position.problem(), position_ok, "finite");
+            let looks = clip
+                .grade
+                .values()
+                .map(|(name, value, _)| ("grade", name, value))
+                .into_iter()
+                .chain(
+                    clip.effects
+                        .values()
+                        .map(|(name, value, _)| ("effects", name, value)),
+                );
+            for (group, name, value) in looks {
+                let (low, high, range) = look_range(name);
+                animated(
+                    &format!("{group}/{name}"),
+                    value.problem(),
+                    value
+                        .values()
+                        .into_iter()
+                        .all(|v| v.is_finite() && (low..=high).contains(&v)),
+                    range,
+                );
+            }
             for (name, value) in [("fade_in", clip.fade_in), ("fade_out", clip.fade_out)] {
                 if !value.is_finite() || value < 0.0 {
                     issues.push(Issue::new(
@@ -558,6 +588,8 @@ pub fn resolve(
                 opacity: clip.opacity.clone(),
                 rotation: clip.rotation.clone(),
                 shadow: clip.shadow.clone(),
+                grade: clip.grade.clone(),
+                effects: clip.effects.clone(),
                 fade_in: frames_of(clip.fade_in),
                 fade_out: frames_of(clip.fade_out),
                 gain_db: clip.gain_db.clone(),
@@ -1021,6 +1053,19 @@ pub fn resolve(
             .or_else(|| output.loudness.map(|_| project::Limiter::default())),
         loudness: output.loudness,
     })
+}
+
+/// The values a color correction setting or effect may take, and how to
+/// say so.
+fn look_range(name: &str) -> (f64, f64, &'static str) {
+    match name {
+        "brightness" | "temperature" | "tint" => (-1.0, 1.0, "between -1 and 1"),
+        "contrast" | "saturation" | "sharpen" => (0.0, 4.0, "between 0 and 4"),
+        "gamma" => (0.1, 10.0, "between 0.1 and 10"),
+        "blur" => (0.0, 0.5, "between 0 and 0.5"),
+        "vignette" => (0.0, 1.0, "between 0 and 1"),
+        _ => (f64::NEG_INFINITY, f64::INFINITY, "finite"),
+    }
 }
 
 /// Problems with the transitions of one track's clips, sorted by start;
@@ -1540,6 +1585,63 @@ mod tests {
             )
             .is_err(),
             "unknown shadow fields are rejected"
+        );
+    }
+
+    #[test]
+    fn grade_and_effects_resolve_and_are_validated() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "graded", "asset": "a", "start": 0, "duration": 1,
+                     "grade": {"saturation": 0, "temperature": 0.3}, "effects": {"blur": 0.02}},
+                    {"id": "fading", "shape": {"size": [1, 1]}, "start": 1, "duration": 1,
+                     "grade": {"saturation": [{"t": 0, "v": 1}, {"t": 1, "v": 0}]}}]}]"#,
+        )
+        .unwrap();
+        let (graded, fading) = (&timeline.tracks[0].clips[0], &timeline.tracks[0].clips[1]);
+        assert_eq!(graded.grade.saturation, Animated::Fixed(0.0));
+        assert_eq!(
+            graded.grade.contrast,
+            Animated::Fixed(1.0),
+            "defaults fill in"
+        );
+        assert!(!graded.grade.is_neutral() && !graded.effects.is_neutral());
+        assert!(graded.is_steady() && !fading.is_steady());
+        assert_eq!(fading.grade.saturation.at(0.25), Some(0.75));
+
+        let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "asset": "a", "start": 0, "duration": 1,
+                     "grade": {"gamma": 0, "saturation": 5, "hue": 400},
+                     "effects": {"vignette": -1, "blur": [{"t": 1, "v": 0}, {"t": 0, "v": 0.1}]}}]}]"#,
+        )
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("invalid_value", "/tracks/0/clips/0/grade/gamma"),
+                ("invalid_value", "/tracks/0/clips/0/grade/saturation"),
+                ("invalid_value", "/tracks/0/clips/0/effects/vignette"),
+                ("invalid_animation", "/tracks/0/clips/0/effects/blur"),
+            ],
+            "any number of degrees turns the hue"
+        );
+        assert_eq!(
+            issues[1].message,
+            "clip c: grade saturation must be between 0 and 4"
+        );
+        assert!(
+            serde_json::from_str::<Project>(
+                r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                    "tracks": [{"id": "v", "kind": "video", "clips": [
+                        {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "grade": {"exposure": 1}}]}]}"#
+            )
+            .is_err(),
+            "unknown grade fields are rejected"
         );
     }
 

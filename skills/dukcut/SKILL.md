@@ -1,6 +1,6 @@
 ---
 name: dukcut
-description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, add titles, captions, subtitles, logos, lower thirds or fades, remove silences, make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
+description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, add titles, captions, subtitles, logos, lower thirds or fades, color correct, blur or stylize clips, remove silences, make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
 ---
 
 # dukcut
@@ -109,12 +109,13 @@ from every track, so cut first and add music, titles and logos afterwards.
 ## Read these when you need them
 
 - [references/project-format.md](references/project-format.md): every field;
-  text, images, shapes, fades, keyframe animation, placement.
+  text, images, shapes, fades, color correction and effects, keyframe
+  animation, placement.
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): removing silences,
   subtitles, lower thirds, picture in picture, dissolves, vertical video,
-  many videos from a template, building projects in TypeScript.
+  color looks, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
 project format and of the edit operations.
@@ -125,6 +126,9 @@ project format and of the edit operations.
   `.mov --codec prores`, `.webm`, `.gif` and `.wav` (sound only) also work
   (see `references/commands.md`).
 - No speech transcription: subtitles come from an `.srt` file you are given.
-- No color correction or filters. Speed is constant per clip (no ramps).
+- Color is corrected per clip with `grade` (brightness, contrast, gamma,
+  saturation, hue, white balance) and filtered with `effects` (sharpen,
+  vignette, blur); no LUTs, curves or masks. Speed is constant per clip
+  (no ramps).
 - Transitions: dissolve, dip to a color, wipe, slide and push, between
   clips that meet on one track. Nothing fancier (no 3D, no custom masks).

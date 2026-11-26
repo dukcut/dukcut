@@ -1,5 +1,5 @@
-//! Golden output of the CPU compositor: every public function in `cpu` is
-//! driven over a seeded spread of cases, and a hash of every output buffer
+//! Golden output of the CPU compositor: every public function in `cpu` and
+//! `look` is driven over a seeded spread of cases, and a hash of every output buffer
 //! (stride padding included) is compared with the hashes in `golden.txt`.
 //!
 //! The hashes were recorded from the compositor as it was before it was
@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 
 use dukcut_render::Yuv420;
 use dukcut_render::cpu::{self, Rect, Shadow, Yuv420Mut};
+use dukcut_render::look;
 
 /// SplitMix64: small, seedable, and the same everywhere.
 struct Rng(u64);
@@ -438,6 +439,90 @@ fn fixed_cases() -> Vec<(String, Canvas)> {
     out
 }
 
+/// Number of seeded cases for each `look` function.
+const LOOK_CASES: [(u64, &str, u64); 5] = [
+    (0, "look::grade", 120),
+    (1, "look::sharpen", 60),
+    (2, "look::vignette", 60),
+    (3, "look::blur", 80),
+    (4, "look::apply", 40),
+];
+
+/// A random color correction, each setting left alone half of the time.
+fn grade(rng: &mut Rng) -> look::Grade {
+    let mut setting = |neutral: f32, low: f32, high: f32| match rng.chance(0.5) {
+        true => neutral,
+        false => rng.float(low, high),
+    };
+    look::Grade {
+        brightness: setting(0.0, -1.0, 1.0),
+        contrast: setting(1.0, 0.0, 4.0),
+        gamma: setting(1.0, 0.1, 10.0),
+        saturation: setting(1.0, 0.0, 4.0),
+        hue: setting(0.0, -720.0, 720.0),
+        temperature: setting(0.0, -1.0, 1.0),
+        tint: setting(0.0, -1.0, 1.0),
+    }
+}
+
+/// One `look` function applied to a random picture: a hash of the result,
+/// its size and how much it grew.
+fn look_case(seed: u64, kind: u64) -> u64 {
+    let mut rng = Rng::new(seed);
+    let big = rng.chance(0.05);
+    let (w, h) = match big {
+        true => (rng.int(600, 1300) as u32, rng.int(300, 730) as u32),
+        false => (dimension(&mut rng, 300), dimension(&mut rng, 300)),
+    };
+    let with_alpha = rng.chance(0.4);
+    let source = Picture::random(&mut rng, w, h, with_alpha);
+    let mut picture = look::Picture::default();
+    picture.copy_from(&source.layer());
+    let radius = |rng: &mut Rng| match rng.int(0, 3) {
+        0 => rng.float(0.0, 2.0),
+        1 => rng.float(0.0, 200.0),
+        _ => rng.float(0.0, 30.0),
+    };
+    let grown = match kind {
+        0 => {
+            look::grade(&mut picture, &grade(&mut rng));
+            0
+        }
+        1 => {
+            look::sharpen(&mut picture, rng.float(0.0, 4.0));
+            0
+        }
+        2 => {
+            look::vignette(&mut picture, rng.float(0.0, 1.0));
+            0
+        }
+        3 => look::blur(&mut picture, radius(&mut rng)),
+        _ => {
+            let changes = look::Look {
+                grade: grade(&mut rng),
+                sharpen: rng.pick(&[0.0, 0.5, 2.0]),
+                vignette: rng.pick(&[0.0, 0.3, 1.0]),
+                blur: radius(&mut rng),
+            };
+            look::apply(&source.layer(), &changes, &mut picture)
+        }
+    };
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    fnv(
+        &mut hash,
+        &[picture.width, picture.height, grown]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    for plane in &picture.planes {
+        fnv(&mut hash, plane);
+    }
+    if let Some(alpha) = &picture.alpha {
+        fnv(&mut hash, alpha);
+    }
+    hash
+}
+
 fn results() -> String {
     let mut text = String::new();
     let mut colors = 0xCBF2_9CE4_8422_2325;
@@ -455,6 +540,12 @@ fn results() -> String {
     }
     for (name, canvas) in fixed_cases() {
         writeln!(text, "{name} {:016x}", canvas.hash()).unwrap();
+    }
+    for (kind, name, count) in LOOK_CASES {
+        for n in 0..count {
+            let hash = look_case(kind * 1_000_000 + n + 7_000_000, kind);
+            writeln!(text, "{name} {n} {hash:016x}").unwrap();
+        }
     }
     text
 }

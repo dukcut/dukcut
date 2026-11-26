@@ -295,6 +295,8 @@ to the project file. Unknown fields are rejected.
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
 | `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated |
 | `clip.shadow` | A soft shadow under the clip (see below) |
+| `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance (see [Color and effects](#color-and-effects)) |
+| `clip.effects` | Sharpen, vignette and blur (see [Color and effects](#color-and-effects)) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](#transitions)) |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
@@ -425,12 +427,59 @@ grow with `scale`, like `radius`, and the shadow fades with the clip's
 opacity. It turns with the clip but keeps falling in the same direction,
 as if lit from one side.
 
+### Color and effects
+
+```json
+{"id": "c1", "asset": "interview", "start": 0, "duration": 4,
+ "grade": {"contrast": 1.1, "saturation": 1.2, "temperature": 0.15},
+ "effects": {"vignette": 0.3}}
+```
+
+`grade` corrects the color of whatever the clip draws: footage, images,
+text or shapes. Its settings are defined on R'G'B' and apply in this order:
+
+| Field | Meaning |
+|---|---|
+| `grade.brightness` | Added to every component, `-1` to `1`, default `0`: `0.1` lightens everything by a tenth of the way from black to white |
+| `grade.contrast` | Spreads the components away from mid gray (above `1`) or draws them in, `0` to `4`, default `1`; `0` is flat gray |
+| `grade.gamma` | Lightens the mid tones (above `1`) or darkens them, keeping black and white, `0.1` to `10`, default `1`. Changes brightness only |
+| `grade.saturation` | `0` is black and white, `2` twice as vivid, up to `4`; default `1`. Brightness stays |
+| `grade.hue` | Turns every color around the color wheel, in degrees: `120` takes red toward green and green toward blue. Default `0` |
+| `grade.temperature` | White balance, `-1` (cooler, toward blue) to `1` (warmer, toward orange), default `0`. Black stays black, the shift grows toward white, and brightness is kept |
+| `grade.tint` | White balance on the other axis, `-1` (toward green) to `1` (toward magenta), default `0` |
+
+`effects` filter the picture after `grade`, in this order:
+
+| Field | Meaning |
+|---|---|
+| `effects.sharpen` | Crisper fine detail, `0` to `4`: `0.5` is gentle, `1` strong. Works on the source's own pixels, before scaling |
+| `effects.vignette` | Darkens the picture toward its corners, `0` to `1`: `1` turns them black |
+| `effects.blur` | Softens like a lens out of focus, `0` to `0.5`, as a fraction of the canvas height at scale `1`: the units of `shadow.blur`, so `0.01` is slight and `0.05` heavy. It grows with `scale` |
+
+Every value can be animated, so a clip can fade to black and white or come
+into focus:
+
+```json
+"grade": {"saturation": [{"t": 0, "v": 1}, {"t": 2, "v": 0}]},
+"effects": {"blur": [{"t": 0, "v": 0.04, "ease": "out"}, {"t": 0.6, "v": 0}]}
+```
+
+A blurred picture without transparency keeps its edges: its edge pixels
+are repeated outward, so full-frame footage does not darken at the borders.
+Text, shapes, images with transparency and pictures with rounded corners
+blur their outline too, which spreads past where it was; their shadow
+follows the softened outline. `{}` and the defaults change nothing, and a
+clip whose `grade` or `effects` change its picture is never copied from its
+source (see [Stream copy](#stream-copy)). There are no LUTs, curves or
+masks; to treat part of a picture, put a cropped copy of the clip above it.
+
 ### Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `text.color` and `shape.color` accept keyframes instead of a
-single value. `t` is in seconds from the start of the clip; a key's `ease`
-shapes the move from it to the next key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
+`gain_db`, `text.color`, `shape.color` and every value of `grade` and
+`effects` accept keyframes instead of a single value. `t` is in seconds from
+the start of the clip; a key's `ease` shapes the move from it to the next
+key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],
@@ -473,8 +522,8 @@ shapes, images and freeze frames never run out.
 `direction` is `left` (default: the new picture comes in from the right),
 `right`, `up` or `down`.
 
-Each clip is drawn as it would be on its own, crop, rotation, shadow and
-opacity included, over what the tracks below show; the transition then
+Each clip is drawn as it would be on its own, crop, color, effects,
+rotation, shadow and opacity included, over what the tracks below show; the transition then
 combines those two pictures. Animations keep their own clock: before a
 clip's start its time is negative, and a value holds before the first key
 and after the last. A clip with a transition cannot also have a `fade_in`,
@@ -627,7 +676,7 @@ await dukcut.render(path, "out.mp4");
 When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
-no crop, rounding, turn, shadow, change of speed or transition in progress and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
+no crop, rounding, turn, shadow, color correction, effect, change of speed or transition in progress and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output, in the output's
 color: BT.709, limited range, SDR (see [Source color](#source-color)).
 Untagged HD video counts as that, since it is decoded as BT.709 anyway, so

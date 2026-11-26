@@ -64,6 +64,37 @@ export interface Shadow {
   blur?: number;
 }
 
+/**
+ * Color correction of what a clip draws, applied in this order. Every value
+ * can be animated; the defaults leave the picture as it is.
+ */
+export interface Grade {
+  /** Added to R'G'B', from -1 to 1: 0.1 lightens by a tenth of black to white. Default 0. */
+  brightness?: Animated<number>;
+  /** Spreads R'G'B' from mid gray (above 1) or draws it in (below 1), 0 to 4. Default 1; 0 is flat gray. */
+  contrast?: Animated<number>;
+  /** Above 1 lightens the mid tones, below darkens them; black and white stay. 0.1 to 10, default 1. */
+  gamma?: Animated<number>;
+  /** 0 is black and white, 2 twice as vivid; 0 to 4, default 1. */
+  saturation?: Animated<number>;
+  /** Degrees around the color wheel: 120 takes red toward green. Default 0. */
+  hue?: Animated<number>;
+  /** White balance, -1 (cooler, blue) to 1 (warmer, orange). Default 0. */
+  temperature?: Animated<number>;
+  /** White balance, -1 (green) to 1 (magenta). Default 0. */
+  tint?: Animated<number>;
+}
+
+/** Filters over what a clip draws, after its color correction, in this order. Every value can be animated. */
+export interface Effects {
+  /** Crisper detail, 0 to 4: 0.5 is gentle, 1 strong. Default 0. */
+  sharpen?: Animated<number>;
+  /** Darkens toward the corners, 0 to 1: 1 turns them black. Default 0. */
+  vignette?: Animated<number>;
+  /** Softness as a fraction of the canvas height at scale 1, like `shadow.blur`; 0 to 0.5. Default 0. */
+  blur?: Animated<number>;
+}
+
 /** Which way a wipe's edge or a sliding picture moves. Default `left`: the new picture comes in from the right. */
 export type Direction = "left" | "right" | "up" | "down";
 
@@ -94,6 +125,8 @@ export interface Placement {
   /** Degrees clockwise about the clip's center. */
   rotation?: Animated<number>;
   shadow?: Shadow;
+  grade?: Grade;
+  effects?: Effects;
   /** Seconds. */
   fade_in?: number;
   /** Seconds. */

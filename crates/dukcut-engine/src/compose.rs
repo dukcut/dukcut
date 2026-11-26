@@ -5,10 +5,11 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use dukcut_core::project::{Align, Direction, Shape, ShapeKind, Text, Transition};
+use dukcut_core::project::{Align, Animated, Direction, Shape, ShapeKind, Text, Transition};
 use dukcut_core::{Clip, Fit, Playing, Source, Timeline};
 use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
+use dukcut_render::look::{self, Grade, Look, Picture};
 use dukcut_render::{Yuv420, shape, text};
 
 use crate::speed::{Pace, Sped};
@@ -41,6 +42,8 @@ pub struct Compositor<'a> {
     corners: HashMap<Slot, Corners>,
     /// A picture's own transparency combined with its rounded corners.
     combined: Vec<u8>,
+    /// A clip's picture with its color correction and effects applied.
+    looked: Picture,
     /// Threads each decoder may use; 0 for every core.
     decoder_threads: usize,
 }
@@ -55,6 +58,7 @@ impl<'a> Compositor<'a> {
             sprites: HashMap::new(),
             corners: HashMap::new(),
             combined: Vec::new(),
+            looked: Picture::default(),
             decoder_threads: 0,
         }
     }
@@ -329,13 +333,15 @@ impl<'a> Compositor<'a> {
                     alpha: alpha_plane(picture)
                         .map(|(plane, stride)| (at(plane, stride, 0), stride as u32)),
                 };
-                let rect = placement(clip.fit, scale, position, (width, height), size);
+                let mut rect = placement(clip.fit, scale, position, (width, height), size);
+                // Picture pixels per canvas pixel at scale 1, for lengths
+                // that are set at scale 1 and grow with the picture.
+                let unscaled = placement(clip.fit, 1.0, position, (width, height), size);
+                let density = height as f32 / unscaled.height;
                 let radius = clip.radius.at(local).unwrap_or(0.0);
                 if radius > 0.0 {
                     let key = (track_index, clip_index, size.0, size.1);
-                    // The radius is set at scale 1 and grows with the picture.
-                    let unscaled = placement(clip.fit, 1.0, position, (width, height), size);
-                    let radius = radius as f32 * size.1 as f32 * height as f32 / unscaled.height;
+                    let radius = radius as f32 * size.1 as f32 * density;
                     // Made again only while the crop or the radius moves.
                     let made_for = (width, height, radius.to_bits());
                     let entry = self.corners.entry(key).or_default();
@@ -362,6 +368,12 @@ impl<'a> Compositor<'a> {
                             (self.combined.as_slice(), width)
                         }
                     });
+                }
+                let look = look_at(clip, local, size.1 as f32 * density);
+                if !look.is_neutral() {
+                    let grown = look::apply(&layer, &look, &mut self.looked);
+                    rect = widened(rect, (width, height), grown);
+                    layer = self.looked.layer();
                 }
                 let covers = rect == whole
                     && shift == [0.0, 0.0]
@@ -404,14 +416,59 @@ impl<'a> Compositor<'a> {
                     cpu::clear(canvas, self.background);
                     *cleared = true;
                 }
-                paint(
-                    canvas,
-                    &sprite.layer(),
-                    sprite_rect(sprite, scale, position, size),
-                );
+                let mut layer = sprite.layer();
+                let mut rect = sprite_rect(sprite, scale, position, size);
+                // Sprites are drawn at the canvas's own scale.
+                let look = look_at(clip, local, size.1 as f32);
+                if !look.is_neutral() {
+                    let grown = look::apply(&layer, &look, &mut self.looked);
+                    rect = widened(rect, (sprite.width, sprite.height), grown);
+                    layer = self.looked.layer();
+                }
+                paint(canvas, &layer, rect);
             }
         }
         Ok(())
+    }
+}
+
+/// A clip's color correction and effects `local` seconds into it, for a
+/// picture with `unit` pixels per canvas height at scale 1.
+fn look_at(clip: &Clip, local: f64, unit: f32) -> Look {
+    let grade = &clip.grade;
+    let effects = &clip.effects;
+    let at = |value: &Animated<f64>, neutral: f64| value.at(local).unwrap_or(neutral) as f32;
+    Look {
+        grade: Grade {
+            brightness: at(&grade.brightness, 0.0),
+            contrast: at(&grade.contrast, 1.0),
+            gamma: at(&grade.gamma, 1.0),
+            saturation: at(&grade.saturation, 1.0),
+            hue: at(&grade.hue, 0.0),
+            temperature: at(&grade.temperature, 0.0),
+            tint: at(&grade.tint, 0.0),
+        },
+        sharpen: at(&effects.sharpen, 0.0),
+        vignette: at(&effects.vignette, 0.0),
+        blur: at(&effects.blur, 0.0) * unit,
+    }
+}
+
+/// `rect`, where a `size` picture is drawn, widened on every side to fit
+/// that picture grown by `grown` pixels on each side.
+fn widened(rect: Rect, size: (u32, u32), grown: u32) -> Rect {
+    if grown == 0 {
+        return rect;
+    }
+    let (dx, dy) = (
+        grown as f32 * rect.width / size.0 as f32,
+        grown as f32 * rect.height / size.1 as f32,
+    );
+    Rect {
+        x: rect.x - dx,
+        y: rect.y - dy,
+        width: rect.width + 2.0 * dx,
+        height: rect.height + 2.0 * dy,
     }
 }
 

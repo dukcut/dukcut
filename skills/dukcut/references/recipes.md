@@ -191,6 +191,68 @@ cropped), and move the crop with `position` if the subject is off-center.
 Check with `dukcut sheet`. Text and shapes are sized relative to the canvas
 and will need their sizes and positions revisited.
 
+To show the whole picture instead, leave the clips as they are (`contain`)
+and fill the bands above and below with a blurred, darker copy of the same
+clip on a track underneath, with the same `start`, `in` and `duration`:
+
+```json
+{"id": "bg", "kind": "video", "clips": [
+  {"id": "c1_bg", "asset": "talk", "start": 0, "in": 5, "duration": 4, "fit": "cover", "mute": true,
+   "effects": {"blur": 0.04}, "grade": {"brightness": -0.15, "saturation": 0.8}}]},
+{"id": "v1", "kind": "video", "clips": [
+  {"id": "c1", "asset": "talk", "start": 0, "in": 5, "duration": 4}]}
+```
+
+## Color looks
+
+`grade` on a clip; set it on each clip that should share the look:
+
+| Look | `grade` |
+|---|---|
+| Black and white | `{"saturation": 0, "contrast": 1.15}` |
+| Warmer, golden | `{"temperature": 0.25, "saturation": 1.1}` |
+| Cooler, cinematic | `{"temperature": -0.2, "contrast": 1.15, "saturation": 0.85}` |
+| Faded, washed-out | `{"contrast": 0.8, "brightness": 0.05, "saturation": 0.7}` |
+| Punchy | `{"contrast": 1.2, "saturation": 1.3}` |
+| Fix a dark shot | `{"gamma": 1.4}`, which lifts the mid tones but keeps black |
+| Fix a blue cast | `{"temperature": 0.2}`; an orange one is `-0.2`, green is `tint` `0.2` |
+
+```sh
+dukcut edit project.json '[{"op":"set","clip":"c1","fields":{"grade":{"saturation":0}}},
+                            {"op":"set","clip":"c2","fields":{"grade":{"saturation":0}}}]'
+dukcut frame project.json --at 2 -o look.png
+```
+
+`set` replaces the whole `grade`, so send every value you want to keep.
+`"effects": {"vignette": 0.3}` darkens the corners to draw the eye in;
+keyframes make a flashback fade to gray or a title come into focus:
+
+```json
+"grade": {"saturation": [{"t": 0, "v": 1}, {"t": 1.5, "v": 0}]},
+"effects": {"blur": [{"t": 0, "v": 0.03, "ease": "out"}, {"t": 0.5, "v": 0}]}
+```
+
+## Blur part of the picture
+
+To hide a face, a plate or a screen, put a cropped, blurred copy of the clip
+on a track above it, over the same spot. For footage with the canvas's
+shape and the default `fit`, a region `[x, y, w, h]` (fractions of the
+picture) lands back in place with `scale` equal to the larger of `w` and
+`h` and `position` `[2x + w - 1, 2y + h - 1]`:
+
+```json
+{"id": "hide", "kind": "video", "clips": [
+  {"id": "c1_blur", "asset": "talk", "start": 0, "in": 5, "duration": 4, "mute": true,
+   "crop": [0.6, 0.55, 0.25, 0.3], "scale": 0.3, "position": [0.45, 0.4],
+   "effects": {"blur": 0.03}}]}
+```
+
+Keep `start`, `in` and `duration` equal to the clip below and check with
+`dukcut frame`. `crop` cannot be animated: if the subject moves, split the
+copy and give each part its own `crop` and `position`, or crop a region
+large enough for the whole move. A `radius` rounds the patch and softens
+its edge.
+
 ## Title card
 
 A full-canvas shape with text over it; no footage needed:

@@ -22,7 +22,8 @@ cat >cards.json <<'EOF'
  "tracks": [{"id": "v", "kind": "video", "clips": [
    {"id": "red", "start": 0, "duration": 1, "shape": {"size": [1, 1], "color": "#ff0000"}},
    {"id": "dot", "start": 1, "duration": 1, "fade_in": 0.5,
-    "shape": {"kind": "ellipse", "size": [0.3, 0.5], "color": "#ffffff"}}]}]}
+    "shape": {"kind": "ellipse", "size": [0.3, 0.5], "color": "#ffffff"},
+    "grade": {"temperature": 0.3}, "effects": {"blur": 0.02}}]}]}
 EOF
 "$dukcut" validate cards.json
 "$dukcut" render cards.json -o cards.mp4

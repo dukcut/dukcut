@@ -700,6 +700,42 @@ mod tests {
     }
 
     #[test]
+    fn edits_keep_grade_and_effect_animations_in_place() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {
+                    "grade": {"saturation": [{"t": 0, "v": 1}, {"t": 6, "v": 0}], "brightness": 0.1},
+                    "effects": {"blur": [{"t": 0, "v": 0.06}, {"t": 6, "v": 0}]}}},
+                {"op": "trim", "clip": "b", "head": 1},
+                {"op": "split", "clip": "b", "at": 6}]"#,
+        )
+        .unwrap();
+        let (first, second) = (
+            p.clip_mut("b").unwrap().clone(),
+            p.clip_mut("b_2").unwrap().clone(),
+        );
+        // b started at 4; after the trim it starts at 5, a sixth of the way.
+        assert_eq!(first.grade.saturation.at(0.0), Some(1.0 - 1.0 / 6.0));
+        assert_eq!(second.grade.saturation.at(0.0), Some(1.0 - 2.0 / 6.0));
+        assert_eq!(second.effects.blur.at(0.0), Some(0.06 * 4.0 / 6.0));
+        assert_eq!(second.grade.brightness, first.grade.brightness);
+
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"grade": null, "effects": null}}]"#,
+        )
+        .unwrap();
+        let reset = p.clip_mut("b").unwrap();
+        assert!(reset.grade.is_neutral() && reset.effects.is_neutral());
+        let text = p.to_json();
+        assert!(
+            text.contains("\"saturation\"") && text.matches("\"grade\"").count() == 1,
+            "{text}"
+        );
+    }
+
+    #[test]
     fn edits_move_in_by_the_source_a_sped_clip_plays() {
         let mut p = project();
         edit(

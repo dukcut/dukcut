@@ -106,6 +106,7 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
             seconds(timeline, nested.first),
             seconds(timeline, nested.first + clip.end_frame - clip.start_frame)
         ),
+        Source::Adjustment => "adjustment".into(),
     }
 }
 
@@ -118,7 +119,10 @@ fn settings(clip: &Clip) -> String {
             out.push_str(" pitch shift");
         }
     }
-    if clip.shows_picture() {
+    if clip.changes_picture() {
+        if let Some(key) = &clip.chroma_key {
+            write!(out, " chroma_key {}", String::from(key.color)).unwrap();
+        }
         if let Some(crop) = &clip.crop {
             write!(out, " crop {}", shown(crop)).unwrap();
         }
@@ -174,6 +178,9 @@ fn settings(clip: &Clip) -> String {
             if value.values().iter().any(|v| *v != neutral) {
                 write!(out, " {name} {}", shown(value)).unwrap();
             }
+        }
+        if clip.blend != crate::project::BlendMode::Normal {
+            write!(out, " blend {}", clip.blend.name()).unwrap();
         }
     }
     if clip.plays_audio() && clip.gain_db != Animated::Fixed(0.0) {
@@ -416,7 +423,7 @@ fn playing(out: &mut String, timeline: &Timeline, frame: i64, indent: &str) -> b
             if let (None, Some(speed)) = (clip.speed.fixed(), clip.speed.at(local)) {
                 write!(now, " speed={speed:.3}").unwrap();
             }
-            if clip.shows_picture() {
+            if clip.changes_picture() {
                 if let (None, Some(scale)) = (clip.scale.fixed(), clip.scale.at(local)) {
                     write!(now, " scale={scale:.3}").unwrap();
                 }
@@ -437,7 +444,7 @@ fn playing(out: &mut String, timeline: &Timeline, frame: i64, indent: &str) -> b
                 let tint = match &clip.source {
                     Source::Text { text, .. } => Some(&text.color),
                     Source::Shape(shape) => Some(&shape.color),
-                    Source::Media(_) | Source::Composition(_) => None,
+                    Source::Media(_) | Source::Composition(_) | Source::Adjustment => None,
                 };
                 if let Some((None, Some(tint))) = tint.map(|tint| (tint.fixed(), tint.at(local))) {
                     write!(now, " color={}", String::from(tint)).unwrap();
@@ -580,6 +587,7 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             )
             .unwrap();
         }
+        Source::Adjustment => writeln!(out, "adjusts   what the tracks beneath it show").unwrap(),
     }
     match clip.media().and_then(|media| media.picture) {
         Some((width, height)) => {

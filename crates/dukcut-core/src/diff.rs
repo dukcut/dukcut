@@ -131,6 +131,7 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         let Some((old_track, old_clip)) = before.get(&clip.id) else {
             flush(&mut moved, &mut lines);
             let what = match (&clip.asset, &clip.text, &clip.shape) {
+                _ if clip.adjustment.is_some() => "an adjustment".into(),
                 _ if clip.composition.is_some() => format!(
                     "composition {} from {:.3}",
                     clip.composition.as_deref().unwrap_or_default(),
@@ -278,6 +279,8 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         clip.lut.as_ref().map(|cube| &cube.digest),
                         &clip.effects,
                         &clip.mask,
+                        &clip.chroma_key,
+                        clip.blend,
                     ),
                 );
                 // Where the clip begins in its source is covered by `source_time`.
@@ -295,6 +298,7 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         playing(&nested.timeline, frame - clip.start_frame + nested.first)
                             .join(" | ")
                     ),
+                    Source::Adjustment => "adjustment".into(),
                 };
                 format!(
                     "{:?} {what} {source_time:?} {progress} {look:?} {blend}",

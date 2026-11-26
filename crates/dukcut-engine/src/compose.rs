@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use dukcut_core::path;
 use dukcut_core::project::{
-    Align, Animated, Direction, FillRule, Mask, MaskKind, Shape, ShapeKind, Text, Transition,
+    Align, Animated, BlendMode, ChromaKey, Direction, FillRule, Mask, MaskKind, Shape, ShapeKind,
+    Text, Transition,
 };
 use dukcut_core::{Clip, Fit, Playing, Source, Timeline};
 use dukcut_media::{AudioReader, VideoReader, alpha_plane};
@@ -65,6 +66,12 @@ struct Scratch {
     looked: Picture,
     /// A plane of nothing but 255: any layer, as the area it covers.
     white: Vec<u8>,
+    /// A clip's picture with its chroma key applied.
+    keyed: Picture,
+    /// A picture with a blend mode, drawn by itself first.
+    blending: Blending,
+    /// What the canvas holds, for an adjustment clip to change.
+    canvas: Picture,
 }
 
 /// What a frame is drawn on: the picture, and when the clips of a
@@ -97,6 +104,8 @@ struct Brush {
     /// Radians clockwise.
     angle: f32,
     opacity: f32,
+    /// How the layer combines with what is beneath it.
+    blend: cpu::Blend,
 }
 
 impl Brush {
@@ -106,37 +115,71 @@ impl Brush {
         layer: &Yuv420<'_>,
         rect: Rect,
         white: &mut Vec<u8>,
+        blending: &mut Blending,
     ) {
         let rect = Rect {
             x: rect.x + self.shift[0],
             y: rect.y + self.shift[1],
             ..rect
         };
-        self.draw(surface.picture, layer, rect, self.shadow.as_ref());
-        let Some(cover) = surface.cover.as_deref_mut() else {
+        if self.blend == cpu::Blend::Normal {
+            self.draw(surface.picture, layer, rect, self.shadow.as_ref());
+            if let Some(cover) = surface.cover.as_deref_mut() {
+                // The same shape in white, shadow included: what it covers.
+                let solid = solid(white, layer);
+                let shadow = self.shadow.map(white_shadow);
+                self.draw(cover, &solid, rect, shadow.as_ref());
+            }
             return;
-        };
-        // The same shape in white, shadow included: what it covers.
-        let (width, height) = (layer.width as usize, layer.height as usize);
-        if white.len() < width * height {
-            white.resize(width * height, 255);
         }
-        let solid = Yuv420 {
-            width: layer.width,
-            height: layer.height,
-            planes: [white, white, white],
-            strides: [
-                layer.width,
-                layer.width.div_ceil(2),
-                layer.width.div_ceil(2),
-            ],
-            alpha: layer.alpha,
-        };
-        let shadow = self.shadow.map(|shadow| cpu::Shadow {
-            color: [255; 3],
-            ..shadow
+        // The shadow goes on as usual, beneath the picture; only the
+        // picture itself blends.
+        if let Some(shadow) = &self.shadow {
+            self.shade(surface.picture, layer, rect, shadow);
+            if let Some(cover) = surface.cover.as_deref_mut() {
+                let solid = solid(white, layer);
+                self.shade(cover, &solid, rect, &white_shadow(*shadow));
+            }
+        }
+        // Drawn by itself over black, with what it covers, it is the
+        // layer as it lands on the canvas: placed, turned and faded.
+        let size = (surface.picture.width, surface.picture.height);
+        {
+            let solid = solid(white, layer);
+            let (mut picture, mut covered) = blending.canvases(size);
+            self.draw(&mut picture, layer, rect, None);
+            self.draw(&mut covered, &solid, rect, None);
+        }
+        own_colors(&mut blending.picture, &blending.cover);
+        let backdrop = surface.cover.as_deref().map(|cover| {
+            [
+                (&*cover.planes[0], cover.strides[0]),
+                (&*cover.planes[1], cover.strides[1]),
+            ]
         });
-        self.draw(cover, &solid, rect, shadow.as_ref());
+        cpu::blend(surface.picture, &blending.layer(), backdrop, self.blend);
+        if let Some(cover) = surface.cover.as_deref_mut() {
+            let solid = solid(white, layer);
+            self.draw(cover, &solid, rect, None);
+        }
+    }
+
+    /// Paints only the shadow `layer` casts.
+    fn shade(
+        &self,
+        canvas: &mut Yuv420Mut<'_>,
+        layer: &Yuv420<'_>,
+        rect: Rect,
+        shadow: &cpu::Shadow,
+    ) {
+        cpu::draw_shadow(
+            canvas,
+            layer.alpha,
+            (layer.width, layer.height),
+            rect,
+            self.angle,
+            shadow,
+        );
     }
 
     fn draw(
@@ -159,6 +202,104 @@ impl Brush {
         match self.angle == 0.0 {
             true => cpu::draw(canvas, layer, rect, self.opacity),
             false => cpu::draw_rotated(canvas, layer, rect, self.angle, self.opacity),
+        }
+    }
+}
+
+/// `layer`'s outline in white, its own transparency included: the area it
+/// covers. `white` is scratch.
+fn solid<'r>(white: &'r mut Vec<u8>, layer: &Yuv420<'r>) -> Yuv420<'r> {
+    let (width, height) = (layer.width as usize, layer.height as usize);
+    if white.len() < width * height {
+        white.resize(width * height, 255);
+    }
+    let white: &'r [u8] = white;
+    Yuv420 {
+        width: layer.width,
+        height: layer.height,
+        planes: [white, white, white],
+        strides: [
+            layer.width,
+            layer.width.div_ceil(2),
+            layer.width.div_ceil(2),
+        ],
+        alpha: layer.alpha,
+    }
+}
+
+/// The same shadow in white: the area it covers.
+fn white_shadow(shadow: cpu::Shadow) -> cpu::Shadow {
+    cpu::Shadow {
+        color: [255; 3],
+        ..shadow
+    }
+}
+
+/// A canvas the size of the frame for a picture with a blend mode, and
+/// one for what it covers.
+#[derive(Default)]
+struct Blending {
+    width: u32,
+    height: u32,
+    picture: [Vec<u8>; 3],
+    cover: [Vec<u8>; 3],
+}
+
+impl Blending {
+    /// Both canvases, cleared: black, and nothing covered.
+    fn canvases(&mut self, (width, height): (u32, u32)) -> (Yuv420Mut<'_>, Yuv420Mut<'_>) {
+        (self.width, self.height) = (width, height);
+        let chroma = width.div_ceil(2) as usize * height.div_ceil(2) as usize;
+        let sizes = [width as usize * height as usize, chroma, chroma];
+        for p in 0..3 {
+            self.picture[p].clear();
+            self.picture[p].resize(sizes[p], UNDER[p]);
+            self.cover[p].clear();
+            self.cover[p].resize(sizes[p], 0);
+        }
+        let strides = [width, width.div_ceil(2), width.div_ceil(2)];
+        let [y, u, v] = &mut self.picture;
+        let picture = Yuv420Mut {
+            width,
+            height,
+            planes: [y, u, v],
+            strides,
+        };
+        let [y, u, v] = &mut self.cover;
+        let cover = Yuv420Mut {
+            width,
+            height,
+            planes: [y, u, v],
+            strides,
+        };
+        (picture, cover)
+    }
+
+    /// The picture with its own colors, transparent where it was not drawn.
+    fn layer(&self) -> Yuv420<'_> {
+        let [y, u, v] = &self.picture;
+        Yuv420 {
+            width: self.width,
+            height: self.height,
+            planes: [y, u, v],
+            strides: [self.width, self.width.div_ceil(2), self.width.div_ceil(2)],
+            alpha: Some((&self.cover[0], self.width)),
+        }
+    }
+}
+
+/// Gives what was drawn over [`UNDER`] its own colors wherever it only
+/// partly covers a pixel, as `cover` says (unpadded planes, as made for a
+/// composition): the colors of a layer with transparency.
+fn own_colors(picture: &mut [Vec<u8>; 3], cover: &[Vec<u8>; 3]) {
+    for p in 0..3 {
+        let under = UNDER[p] as i32;
+        for (value, &cover) in picture[p].iter_mut().zip(&cover[p.min(1)]) {
+            if cover != 0 && cover != 255 {
+                let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
+                let own = under + (over + over.signum() * cover / 2) / cover;
+                *value = own.clamp(0, 255) as u8;
+            }
         }
     }
 }
@@ -405,7 +546,7 @@ impl<'a> Compositor<'a> {
         let fps = self.timeline.fps;
         let size = (surface.picture.width, surface.picture.height);
         let opacity = clip.opacity_at(frame, fps) as f32;
-        if !clip.shows_picture() || opacity <= 0.0 {
+        if !clip.changes_picture() || opacity <= 0.0 {
             return Ok(());
         }
         let local = clip.local_seconds(frame, fps);
@@ -432,6 +573,7 @@ impl<'a> Compositor<'a> {
             shadow,
             angle,
             opacity,
+            blend: blend_of(clip.blend),
         };
         let placing = Placing {
             slot: (track_index, clip_index, size.0, size.1),
@@ -497,7 +639,16 @@ impl<'a> Compositor<'a> {
                     && clip.crop.is_none()
                     && clip.radius.at(local).unwrap_or(0.0) <= 0.0
                     && clip.mask.is_none()
-                    && look_at(clip, local, 1.0).is_neutral();
+                    && look_at(clip, local, 1.0).is_neutral()
+                    && clip.chroma_key.is_none()
+                    && clip.blend == BlendMode::Normal
+                    // Inside, they would see what is under the composition.
+                    && !nested
+                        .timeline
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.clips)
+                        .any(Clip::uses_backdrop);
                 let drawn = match as_it_is {
                     true => group.compositor.draw_on(inside, surface, cleared, shift),
                     // Otherwise they are drawn apart, on a canvas that
@@ -515,7 +666,7 @@ impl<'a> Compositor<'a> {
                 let color = match &clip.source {
                     Source::Text { text, .. } => text.color.at(local),
                     Source::Shape(shape) => shape.color.at(local),
-                    Source::Media(_) | Source::Composition(_) => unreachable!(),
+                    _ => unreachable!(),
                 }
                 .map_or([255; 3], |color| color.0);
                 // Drawn again only while the color moves.
@@ -530,7 +681,7 @@ impl<'a> Compositor<'a> {
                                 .with_context(|| format!("clip {}", clip.id))?
                         }
                         Source::Shape(shape) => shape_sprite(shape, color, size),
-                        Source::Media(_) | Source::Composition(_) => unreachable!(),
+                        _ => unreachable!(),
                     };
                     self.sprites.insert(key, (color, sprite));
                 }
@@ -569,11 +720,160 @@ impl<'a> Compositor<'a> {
                     rect = widened(rect, (sprite.width, sprite.height), grown);
                     layer = self.scratch.looked.layer();
                 }
-                brush.paint(surface, &layer, rect, &mut self.scratch.white);
+                brush.paint(
+                    surface,
+                    &layer,
+                    rect,
+                    &mut self.scratch.white,
+                    &mut self.scratch.blending,
+                );
+            }
+            Source::Adjustment => {
+                if !*cleared {
+                    cpu::clear(surface.picture, self.background);
+                    *cleared = true;
+                }
+                // Its picture is the canvas, at scale 1.
+                let look = look_at(clip, local, size.1 as f32);
+                if look.is_neutral() {
+                    return Ok(());
+                }
+                let key = (track_index, clip_index, size.0, size.1);
+                if let Some(mask) = &clip.mask {
+                    let made_for = mask_at(mask, local, size.0, size.1);
+                    let entry = self.scratch.masks.entry(key).or_default();
+                    if entry.0 != made_for {
+                        *entry = (made_for, mask_plane(mask, &made_for));
+                    }
+                }
+                let Scratch {
+                    masks,
+                    canvas,
+                    looked,
+                    ..
+                } = &mut self.scratch;
+                let mask = clip.mask.as_ref().map(|_| masks[&key].1.as_slice());
+                adjust(surface, &look, mask, opacity, canvas, looked);
             }
         }
         Ok(())
     }
+}
+
+/// The compositor's blend mode for a clip's.
+fn blend_of(mode: BlendMode) -> cpu::Blend {
+    match mode {
+        BlendMode::Normal => cpu::Blend::Normal,
+        BlendMode::Multiply => cpu::Blend::Multiply,
+        BlendMode::Screen => cpu::Blend::Screen,
+        BlendMode::Overlay => cpu::Blend::Overlay,
+        BlendMode::SoftLight => cpu::Blend::SoftLight,
+        BlendMode::Darken => cpu::Blend::Darken,
+        BlendMode::Lighten => cpu::Blend::Lighten,
+        BlendMode::Add => cpu::Blend::Add,
+        BlendMode::Difference => cpu::Blend::Difference,
+    }
+}
+
+/// A clip's chroma key `local` seconds into it.
+fn key_at(key: &ChromaKey, local: f64) -> look::ChromaKey {
+    let at = |value: &Animated<f64>, default: f64| value.at(local).unwrap_or(default) as f32;
+    look::ChromaKey {
+        color: key.color.0,
+        tolerance: at(&key.tolerance, 0.15),
+        softness: at(&key.softness, 0.1),
+        spill: at(&key.spill, 0.5),
+    }
+}
+
+/// What an adjustment clip does: `look` applied to everything `surface`
+/// holds, mixed back in through `mask` (one value per pixel of the
+/// canvas) and by `opacity`. Inside a composition drawn apart, it changes
+/// the colors of what its clips drew, not how much of the canvas they
+/// cover. `canvas` and `looked` are scratch.
+fn adjust(
+    surface: &mut Surface<'_, '_>,
+    look: &Look<'_>,
+    mask: Option<&[u8]>,
+    opacity: f32,
+    canvas: &mut Picture,
+    looked: &mut Picture,
+) {
+    let picture = &*surface.picture;
+    let (width, height) = (picture.width, picture.height);
+    canvas.copy_from(&Yuv420 {
+        width,
+        height,
+        planes: [
+            &*picture.planes[0],
+            &*picture.planes[1],
+            &*picture.planes[2],
+        ],
+        strides: picture.strides,
+        alpha: None,
+    });
+    let (w, h) = (width as usize, height as usize);
+    let (cw, ch) = canvas.chroma_size();
+    let sizes = [(w, h), (cw, ch), (cw, ch)];
+    // The cover of each plane's samples, row by row.
+    let covered = |cover: &Yuv420Mut<'_>, p: usize, row: usize| -> Vec<u8> {
+        let plane = p.min(1);
+        cover.planes[plane][row * cover.strides[plane] as usize..][..sizes[p].0].to_vec()
+    };
+    if let Some(cover) = surface.cover.as_deref() {
+        // Its own colors, and how much of each pixel the clips cover, so
+        // that a blur does not spread the black beneath them.
+        for (p, plane) in canvas.planes.iter_mut().enumerate() {
+            let under = UNDER[p] as i32;
+            for (row, line) in plane.chunks_mut(sizes[p].0).take(sizes[p].1).enumerate() {
+                for (value, cover) in line.iter_mut().zip(covered(cover, p, row)) {
+                    if cover != 0 && cover != 255 {
+                        let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
+                        let own = under + (over + over.signum() * cover / 2) / cover;
+                        *value = own.clamp(0, 255) as u8;
+                    }
+                }
+            }
+        }
+        canvas.alpha = Some((0..h).flat_map(|row| covered(cover, 0, row)).collect());
+    }
+    let grown = look::apply(&canvas.layer(), look, looked) as usize;
+    let (lw, lcw) = (looked.width as usize, looked.width.div_ceil(2) as usize);
+    if let Some(cover) = surface.cover.as_deref() {
+        // Back over black, as much as the clips covered each pixel.
+        for (p, plane) in looked.planes.iter_mut().enumerate() {
+            let (stride, inset) = match p {
+                0 => (lw, grown),
+                _ => (lcw, grown / 2),
+            };
+            let under = UNDER[p] as i32;
+            for row in 0..sizes[p].1 {
+                let line = &mut plane[(row + inset) * stride + inset..][..sizes[p].0];
+                for (value, cover) in line.iter_mut().zip(covered(cover, p, row)) {
+                    let over = (*value as i32 - under) * cover as i32;
+                    *value = (under + (over + over.signum() * 127) / 255).clamp(0, 255) as u8;
+                }
+            }
+        }
+    }
+    let at = |p: usize| match p {
+        0 => &looked.planes[0][grown * lw + grown..],
+        _ => &looked.planes[p][grown / 2 * lcw + grown / 2..],
+    };
+    let layer = Yuv420 {
+        width,
+        height,
+        planes: [at(0), at(1), at(2)],
+        strides: [lw as u32, lcw as u32, lcw as u32],
+        alpha: mask.map(|mask| (mask, width)),
+    };
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: width as f32,
+        height: height as f32,
+    };
+    cpu::draw(surface.picture, &layer, whole, opacity);
 }
 
 impl Group<'_> {
@@ -618,16 +918,7 @@ impl Group<'_> {
         }
         // What was drawn is blended with the black under it wherever it
         // only partly covers a pixel; as a layer, it needs its own colors.
-        for p in 0..3 {
-            let under = UNDER[p] as i32;
-            for (value, &cover) in self.picture[p].iter_mut().zip(&self.cover[p.min(1)]) {
-                if cover != 0 && cover != 255 {
-                    let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
-                    let own = under + (over + over.signum() * cover / 2) / cover;
-                    *value = own.clamp(0, 255) as u8;
-                }
-            }
-        }
+        own_colors(&mut self.picture, &self.cover);
         let [y, u, v] = &self.picture;
         Ok(Yuv420 {
             width: size.0,
@@ -688,6 +979,13 @@ impl Placing<'_> {
                 .alpha
                 .map(|(plane, stride)| (at(plane, stride, 0), stride)),
         };
+        // The key decides the outline, so it comes before everything
+        // that follows the outline.
+        if let Some(key) = &clip.chroma_key {
+            scratch.keyed.copy_from(&layer);
+            look::chroma_key(&mut scratch.keyed, &key_at(key, local));
+            layer = scratch.keyed.layer();
+        }
         let mut rect = placement(clip.fit, self.scale, self.position, (width, height), size);
         // Picture pixels per canvas pixel at scale 1, for lengths
         // that are set at scale 1 and grow with the picture.
@@ -737,12 +1035,19 @@ impl Placing<'_> {
             && brush.opacity >= 1.0
             && layer.alpha.is_none()
             && brush.angle == 0.0
-            && brush.shadow.is_none();
+            && brush.shadow.is_none()
+            && brush.blend == cpu::Blend::Normal;
         if !*cleared && !covers {
             cpu::clear(surface.picture, self.background);
         }
         *cleared = true;
-        brush.paint(surface, &layer, rect, &mut scratch.white);
+        brush.paint(
+            surface,
+            &layer,
+            rect,
+            &mut scratch.white,
+            &mut scratch.blending,
+        );
     }
 }
 
@@ -1335,8 +1640,8 @@ impl<'a> Mixer<'a> {
                             (Source::Composition(nested), _) => {
                                 Sound::Nested(Box::new(Mixer::new(&nested.timeline)))
                             }
-                            (Source::Text { .. } | Source::Shape(_), _) => {
-                                unreachable!("text and shapes play no audio")
+                            (Source::Text { .. } | Source::Shape(_) | Source::Adjustment, _) => {
+                                unreachable!("text, shapes and adjustments play no audio")
                             }
                             (Source::Media(media), false) => Sound::Plain(AudioReader::open(
                                 &media.path,

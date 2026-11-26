@@ -485,6 +485,20 @@ fn group(
             ))
             .hint("group clips of the project, or clips of one composition"));
         }
+        // Inside a composition they would only see its own clips.
+        let found = project.clips().find(|(_, clip)| clip.id == *id);
+        if let Some((_, clip)) = found.filter(|(_, clip)| {
+            clip.adjustment.is_some() || clip.blend != crate::project::BlendMode::Normal
+        }) {
+            let what = match clip.adjustment {
+                Some(_) => "is an adjustment clip, which changes".to_string(),
+                None => format!("blends ({}) with", clip.blend.name()),
+            };
+            return Err(EditError::new(format!(
+                "clip {id} {what} what is beneath it; in a group it would only see the group's own clips"
+            ))
+            .hint("leave it out of the group, on a track above the group's clip"));
+        }
     }
     let id = match clip {
         Some(id) => id.to_string(),
@@ -993,6 +1007,57 @@ mod tests {
             text.contains("\"saturation\"") && text.matches("\"grade\"").count() == 1,
             "{text}"
         );
+    }
+
+    #[test]
+    fn edits_keep_keys_in_place_and_groups_refuse_what_blends() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {
+                    "chroma_key": {"tolerance": [{"t": 0, "v": 0.1}, {"t": 6, "v": 0.4}], "spill": 1},
+                    "blend": "screen"}},
+                {"op": "trim", "clip": "b", "head": 1},
+                {"op": "split", "clip": "b", "at": 6}]"#,
+        )
+        .unwrap();
+        let (first, second) = (
+            p.clip_mut("b").unwrap().clone(),
+            p.clip_mut("b_2").unwrap().clone(),
+        );
+        let key = |clip: &Clip| clip.chroma_key.clone().unwrap();
+        assert!((key(&first).tolerance.at(0.0).unwrap() - 0.15).abs() < 1e-9);
+        assert!((key(&second).tolerance.at(0.0).unwrap() - 0.2).abs() < 1e-9);
+        assert_eq!(key(&second).spill, key(&first).spill);
+        assert_eq!(second.blend, crate::project::BlendMode::Screen);
+
+        // A clip that blends, or an adjustment, would see only the group.
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "add_track", "id": "v2", "kind": "video"},
+                {"op": "add_clip", "track": "v2", "clip": {"id": "look", "adjustment": {}, "start": 0, "duration": 2}}]"#,
+        )
+        .unwrap();
+        for ops in [
+            r#"[{"op": "group", "clips": ["a", "look"], "composition": "g"}]"#,
+            r#"[{"op": "set", "clip": "a", "fields": {"blend": "multiply"}},
+                {"op": "group", "clips": ["a"], "composition": "g"}]"#,
+        ] {
+            let error = edit(&mut p.clone(), ops).unwrap_err();
+            assert!(
+                error
+                    .message
+                    .contains("in a group it would only see the group's own clips")
+                    && error.hint.is_some(),
+                "{error:?}"
+            );
+        }
+        edit(
+            &mut p,
+            r#"[{"op": "group", "clips": ["a", "b"], "composition": "g"}]"#,
+        )
+        .unwrap();
     }
 
     #[test]

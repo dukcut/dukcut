@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 
+use dukcut_core::project::BlendMode;
 use dukcut_core::{Clip, FrameRate, Time, Timeline};
 use dukcut_media::{CopySource, PacketInfo, ParameterSets};
 use dukcut_render::cpu::Rect;
@@ -51,7 +52,8 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
                 continue;
             };
             // Stretches of the clip shown untouched: no fade or transition
-            // in progress and no picture drawn over it.
+            // in progress and no picture drawn over it, nor anything that
+            // changes it from above, such as an adjustment clip.
             let (into, out_of) = (
                 clip.transition.as_ref().map_or(0, |t| t.after),
                 track
@@ -69,7 +71,7 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
                 .iter()
                 .flat_map(|track| &track.clips)
             {
-                if above.shows_picture() {
+                if above.changes_picture() {
                     open = open
                         .into_iter()
                         .flat_map(|range| subtract(range, above.shown()))
@@ -144,6 +146,8 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
         && clip.shadow.is_none()
         && clip.grade.is_neutral()
         && clip.effects.is_neutral()
+        && clip.chroma_key.is_none()
+        && clip.blend == BlendMode::Normal
         && opacity >= 1.0
         && rect == whole
 }

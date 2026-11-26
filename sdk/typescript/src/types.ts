@@ -154,6 +154,36 @@ export interface Effects {
   blur?: Animated<number>;
 }
 
+/**
+ * How a clip's picture combines with what is beneath it, on R'G'B' from 0
+ * to 1, component by component, mixed in by its transparency and opacity.
+ * `normal` (the default) covers it.
+ */
+export type BlendMode = "normal" | "multiply" | "screen" | "overlay" | "soft_light" | "darken" | "lighten" | "add" | "difference";
+
+/**
+ * Makes the parts of a picture whose chroma is close to `color`'s
+ * transparent: a green or blue screen. Applies before the mask and
+ * everything else. Every number can be animated.
+ */
+export interface ChromaKey {
+  /** The screen's color. Default `#00b140` (green); `#0047bb` is a usual blue. */
+  color?: Color;
+  /** Chroma distance from `color` within which a pixel is removed, 0 to 1. Default 0.15. */
+  tolerance?: Animated<number>;
+  /** How much farther it fades back in: the matte's soft edge, 0 to 1. Default 0.1. */
+  softness?: Animated<number>;
+  /** How much of the screen's cast to take out of what is kept, 0 to 1. Default 0.5. */
+  spill?: Animated<number>;
+}
+
+/**
+ * Marks an adjustment clip, `{}`: it draws nothing and applies its `grade`
+ * and `effects` to what the tracks beneath it show, inside its `mask`,
+ * mixed by its `opacity` and fades.
+ */
+export interface Adjustment {}
+
 /** Which way a wipe's edge or a sliding picture moves. Default `left`: the new picture comes in from the right. */
 export type Direction = "left" | "right" | "up" | "down";
 
@@ -193,10 +223,12 @@ export interface Placement {
   fade_out?: number;
   /** How it comes in from the clip right before it on its track. */
   transition?: Transition;
+  /** How its picture combines with what is beneath it. Default `normal`. */
+  blend?: BlendMode;
 }
 
 export interface Clip extends Placement {
-  /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape` and `composition`. */
+  /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`. */
   asset?: string;
   text?: Text;
   shape?: Shape;
@@ -204,6 +236,10 @@ export interface Clip extends Placement {
   composition?: string;
   /** Values for the composition's `params`, by name. */
   params?: Record<string, string>;
+  /** Makes it an adjustment clip, which changes what is beneath it. */
+  adjustment?: Adjustment;
+  /** Keys out a color of the picture of an asset or a composition. */
+  chroma_key?: ChromaKey;
   /** Where the clip begins on the timeline, in seconds. */
   start: number;
   /** Offset into the asset or composition where playback begins, in seconds. */

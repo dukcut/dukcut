@@ -440,13 +440,14 @@ fn fixed_cases() -> Vec<(String, Canvas)> {
 }
 
 /// Number of seeded cases for each `look` function.
-const LOOK_CASES: [(u64, &str, u64); 6] = [
+const LOOK_CASES: [(u64, &str, u64); 7] = [
     (0, "look::grade", 120),
     (1, "look::sharpen", 60),
     (2, "look::vignette", 60),
     (3, "look::blur", 80),
     (4, "look::apply", 40),
     (5, "look::tone", 60),
+    (6, "look::chroma_key", 60),
 ];
 
 /// Random curve points: none, or two to five with rising inputs.
@@ -520,6 +521,29 @@ fn look_case(seed: u64, kind: u64) -> u64 {
             };
             look::apply(&source.layer(), &changes, &mut picture)
         }
+        6 => {
+            let key = look::ChromaKey {
+                color: match rng.int(0, 2) {
+                    0 => [0x00, 0xb1, 0x40],
+                    1 => [0x00, 0x47, 0xbb],
+                    _ => [rng.next() as u8, rng.next() as u8, rng.next() as u8],
+                },
+                tolerance: {
+                    let any = rng.unit();
+                    rng.pick(&[0.0, 0.15, 0.4, any])
+                },
+                softness: {
+                    let any = rng.unit();
+                    rng.pick(&[0.0, 0.1, any])
+                },
+                spill: {
+                    let any = rng.unit();
+                    rng.pick(&[0.0, 0.5, 1.0, any])
+                },
+            };
+            look::chroma_key(&mut picture, &key);
+            0
+        }
         _ => {
             let curves = [0; 4].map(|_| points(&mut rng));
             let three_d = rng.chance(0.7);
@@ -565,6 +589,44 @@ fn look_case(seed: u64, kind: u64) -> u64 {
     hash
 }
 
+const BLENDS: [cpu::Blend; 9] = [
+    cpu::Blend::Normal,
+    cpu::Blend::Multiply,
+    cpu::Blend::Screen,
+    cpu::Blend::Overlay,
+    cpu::Blend::SoftLight,
+    cpu::Blend::Darken,
+    cpu::Blend::Lighten,
+    cpu::Blend::Add,
+    cpu::Blend::Difference,
+];
+
+/// `cpu::blend` of a random layer the canvas's size onto it, with or
+/// without a cover for the canvas, in a random mode.
+fn blend_case(seed: u64) -> Canvas {
+    let mut rng = Rng::new(seed);
+    let (cw, ch) = match rng.chance(0.03) {
+        true => (rng.int(600, 1300) as u32, rng.int(300, 730) as u32),
+        false => (dimension(&mut rng, 400), dimension(&mut rng, 300)),
+    };
+    let mut canvas = Canvas::random(&mut rng, cw, ch);
+    let with_alpha = rng.chance(0.7);
+    let picture = Picture::random(&mut rng, cw, ch, with_alpha);
+    let cover = rng.chance(0.4).then(|| {
+        let sizes = sizes(cw, ch);
+        [
+            rng.bytes(sizes[0].0 * sizes[0].1),
+            rng.bytes(sizes[1].0 * sizes[1].1),
+        ]
+    });
+    let mode = rng.pick(&BLENDS);
+    let backdrop = cover
+        .as_ref()
+        .map(|[luma, chroma]| [(&luma[..], cw), (&chroma[..], cw.div_ceil(2))]);
+    cpu::blend(&mut canvas.target(), &picture.layer(), backdrop, mode);
+    canvas
+}
+
 fn results() -> String {
     let mut text = String::new();
     let mut colors = 0xCBF2_9CE4_8422_2325;
@@ -588,6 +650,20 @@ fn results() -> String {
             let hash = look_case(kind * 1_000_000 + n + 7_000_000, kind);
             writeln!(text, "{name} {n} {hash:016x}").unwrap();
         }
+    }
+    let mut modes = 0xCBF2_9CE4_8422_2325;
+    for mode in BLENDS {
+        for b in 0..=64 {
+            for s in 0..=64 {
+                let value = mode.apply(b as f32 / 64.0, s as f32 / 64.0);
+                fnv(&mut modes, &value.to_le_bytes());
+            }
+        }
+    }
+    writeln!(text, "Blend::apply {modes:016x}").unwrap();
+    for n in 0..300 {
+        let canvas = blend_case(9_000_000 + n);
+        writeln!(text, "blend {n} {:016x}", canvas.hash()).unwrap();
     }
     text
 }

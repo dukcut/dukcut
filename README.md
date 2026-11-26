@@ -211,7 +211,8 @@ dukcut frame project.json --at 12.5 -o f.png --width 640
 dukcut sheet project.json -o sheet.png --count 12       # frames spread evenly
 dukcut sheet project.json -o cuts.png --cuts            # before/after each cut
 
-# Lint: gaps, black pictures, audio clipping, long silences, text off the picture;
+# Lint: gaps, black pictures, audio clipping, long silences, text off the picture,
+# blend modes and adjustment clips with nothing beneath them;
 # also prints the loudness and peak of the mix as it will be rendered
 dukcut check project.json
 ```
@@ -239,7 +240,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track of the project and close the gap |
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
-| `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](#compositions)) |
+| `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](#compositions)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
 
 `dukcut schema` prints the JSON Schema of the project format and
 `dukcut schema --ops` that of the operations. Undo history lives in `.dukcut/`
@@ -284,7 +285,7 @@ to the project file. Unknown fields are rejected.
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](#sound)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](#compositions)) |
-| `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` | What the clip plays: an asset id, text, a shape or a composition id (see below). Exactly one of the four |
+| `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](#adjustment-clips) that changes what is beneath it. Exactly one of the five |
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset or composition where playback begins, default `0` |
 | `clip.duration` | How long the clip plays |
@@ -301,6 +302,8 @@ to the project file. Unknown fields are rejected.
 | `clip.shadow` | A soft shadow under the clip (see below) |
 | `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](#color-and-effects)) |
 | `clip.effects` | Sharpen, vignette and blur (see [Color and effects](#color-and-effects)) |
+| `clip.chroma_key` | Makes a color of the picture transparent: a green or blue screen (see [Chroma key](#chroma-key)) |
+| `clip.blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference` (see [Blend modes](#blend-modes)) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](#transitions)) |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
@@ -418,8 +421,8 @@ turns an `.srt` file into one text clip per subtitle on its own track.
 
 A shape is a solid color: a band behind a caption, a full-canvas card, a
 dot. Like text it is centered on `position` and takes `scale`, `opacity`,
-fades and animation. A clip has exactly one of `asset`, `text`, `shape` and
-`composition`.
+fades and animation. A clip has exactly one of `asset`, `text`, `shape`,
+`composition` and `adjustment`.
 The border is drawn inside the shape's edge, so it does not change the
 shape's size, and follows rounded corners and ellipses.
 
@@ -574,15 +577,124 @@ blur their outline too, which spreads past where it was; their shadow
 follows the softened outline. `{}` and the defaults change nothing (as do a LUT at
 `intensity` `0` and curves on the diagonal), and a clip whose `grade` or
 `effects` change its picture is never copied from its source (see
-[Stream copy](#stream-copy)). To treat part of a picture, put a copy of the
-clip above it, cropped or with a [mask](#masks).
+[Stream copy](#stream-copy)). To treat part of the picture, or everything
+the tracks below show at once, use an [adjustment clip](#adjustment-clips)
+with a mask.
+
+### Chroma key
+
+```json
+{"id": "host", "asset": "greenscreen", "start": 0, "duration": 12,
+ "chroma_key": {"color": "#00b140", "tolerance": 0.15, "softness": 0.1, "spill": 0.5}}
+```
+
+| Field | Meaning |
+|---|---|
+| `chroma_key.color` | The screen's color, `"#rrggbb"`. Default `#00b140`, chroma key green; `#0047bb` is a usual blue |
+| `chroma_key.tolerance` | How far a color's chroma may be from the key's and still be removed entirely, `0` to `1`, default `0.15`. Can be animated |
+| `chroma_key.softness` | How much farther colors fade from transparent back to opaque: the soft edge of the matte, `0` (hard) to `1`, default `0.1`. Can be animated |
+| `chroma_key.spill` | How much of the screen's color cast to take out of what is kept, `0` (none) to `1`, default `0.5`. Can be animated |
+
+A chroma key makes the parts of a clip's picture whose color is close to
+`color` transparent, so a person filmed in front of a green screen stands
+over whatever the tracks below show. Closeness is the distance between
+chroma (Cb and Cr, each spanning `1` from one end of its range to the
+other), which leaves brightness out: the screen's shadows and bright spots
+go with it, while gray, black and white are far from any screen color.
+Each pixel's chroma is read between the half-size chroma samples, so the
+matte is as sharp as the luma and its edge is smooth. `spill` then removes
+the part of each kept color that leans toward the key's: the green a
+screen casts on hair and skin. Colors that lean away from it, such as
+skin tones, are untouched, and so is brightness.
+
+The key applies first, to the picture after `crop`: `mask`, rounded
+corners, `grade`, `effects`, the shadow and the `blend` mode all follow
+the outline it leaves. It works on clips that play an asset or a
+composition (a composition keyed as one picture); on text, shapes and
+adjustment clips it is an `invalid_value`, and a gray `color`, which no
+chroma tells apart, is one too. `{}` gives the defaults. A keyed clip is
+never copied from its source.
+
+### Blend modes
+
+```json
+{"id": "leak", "asset": "light_leak", "start": 0, "duration": 5, "blend": "screen", "opacity": 0.8}
+```
+
+`blend` says how a clip's picture combines with what is beneath it. Each
+mode works on full-range R'G'B' from `0` to `1`, component by component,
+with the picture as the source `s` and what is beneath as the backdrop `b`,
+as in the W3C compositing spec and most editors:
+
+| `blend` | Result | Use |
+|---|---|---|
+| `normal` | `s` | The picture covers what is beneath it (default) |
+| `multiply` | `s × b` | Darkens: white disappears, shadows and textures stay |
+| `screen` | `1 − (1 − s)(1 − b)` | Lightens: black disappears; light leaks, flares, glows |
+| `overlay` | `2sb` where `b ≤ 0.5`, else `1 − 2(1 − s)(1 − b)` | More contrast, the backdrop's lights and darks kept |
+| `soft_light` | The W3C soft light | A gentler overlay |
+| `darken` / `lighten` | `min(s, b)` / `max(s, b)` | |
+| `add` | `min(1, s + b)` | Linear dodge: brighter than `screen` |
+| `difference` | `abs(s − b)` | |
+
+The result is then mixed in by the picture's own transparency (a key, a
+mask, rounded corners, text's letters) times `opacity` and fades, so
+`"opacity": 0.5` goes halfway from what was beneath to the blended
+result. The clip's shadow is drawn as usual, beneath it; only the picture
+itself blends. The compositor works on 4:2:0 Y'CbCr, so each 2×2 block of
+pixels goes to R'G'B' and back with its shared chroma: every pixel keeps
+its own brightness and the block gets the mean of their colors.
+
+A clip that plays a composition can blend the whole of it. Inside a
+composition a clip blends only with the composition's own clips, and
+where none is beneath it, it shows as it is; the composition is then
+always drawn by itself. Over nothing but `output.background`, `check`
+reports `nothing_beneath`. Text and shapes can blend too. A blended clip is
+never copied from its source, nor is a clip beneath one while it plays.
+
+### Adjustment clips
+
+```json
+{"id": "look", "adjustment": {}, "start": 0, "duration": 60,
+ "grade": {"contrast": 1.1, "saturation": 0.85, "lut": {"path": "looks/film.cube", "intensity": 0.6}},
+ "effects": {"vignette": 0.25}}
+```
+
+An adjustment clip draws nothing of its own: its `grade` and `effects`
+(curves and LUTs included) apply to everything the tracks beneath it show,
+for as long as it lasts, as one picture: a look over the whole video, a
+blurred background behind a title, a graded corner. Clips on tracks above
+it are left alone. `{}` is all there is to `adjustment`; the other fields
+say what it does:
+
+- `mask` limits it to a shape, in the proportions of the canvas: a
+  `position` of `[-0.5, 0]` and a `size` of `[0.5, 1]` is the left half.
+  It can be animated and feathered like any mask.
+- `opacity`, `fade_in` and `fade_out` mix the changed picture with the
+  unchanged one, so a look can fade in.
+- `effects.blur` is measured on the canvas, and a picture with no
+  transparency keeps its edges, so a blurred adjustment does not darken
+  the frame's borders.
+
+It has no picture to place, so `scale`, `position`, `rotation`, `crop`,
+`radius`, `shadow`, `speed`, `chroma_key` and `blend` are `invalid_value`,
+as are `asset`, `text`, `shape` or `composition` beside it
+(`invalid_clip`); on an `audio` track it is a `missing_stream`. It can come
+in or go out with a `dissolve`, `dip` or `wipe`, which work on the picture
+it changes, but not with a `slide` or `push`. Inside a composition it
+changes only that composition's picture, and the colors of what its clips
+drew there, not how much of the canvas they cover; the composition is then
+always drawn by itself. An adjustment clip that changes nothing (a neutral
+`grade` and no `effects`) costs nothing. While one plays, nothing beneath
+it is copied from its source.
 
 ### Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
 `gain_db`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
-included, the points of `grade.curves` not) accept keyframes instead of a single value. `t` is in seconds from
+included, the points of `grade.curves` not) and the `tolerance`, `softness`
+and `spill` of a `chroma_key` accept keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
 key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
 
@@ -627,9 +739,13 @@ shapes, images and freeze frames never run out.
 `direction` is `left` (default: the new picture comes in from the right),
 `right`, `up` or `down`.
 
-Each clip is drawn as it would be on its own, crop, color, effects,
-rotation, shadow and opacity included, over what the tracks below show; the transition then
-combines those two pictures. Animations keep their own clock: before a
+Each clip is drawn as it would be on its own, crop, key, color, effects,
+rotation, shadow, opacity and blend mode included, over what the tracks below show; the transition then
+combines those two pictures. A blended clip therefore blends with the
+tracks below, not with the other clip, except in a `slide`, where the
+incoming clip is drawn over the outgoing one and blends with both. An
+adjustment clip in a `dissolve`, `dip` or `wipe` changes what the tracks
+below show as it would on its own; it cannot `slide` or `push`. Animations keep their own clock: before a
 clip's start its time is negative, and a value holds before the first key
 and after the last. A clip with a transition cannot also have a `fade_in`,
 nor can the clip before it have a `fade_out`.
@@ -695,8 +811,9 @@ sound: `scale`, `position`, `rotation`, `opacity`, `crop`, `radius`, `shadow`,
 `grade`, `effects`, fades and its `transition` apply to the whole, and
 `gain_db` and `mute` to everything it plays. A group at half opacity is half
 of the finished picture: clips inside that cover each other do not show
-through. On an `audio` track the clip only contributes the composition's
-sound.
+through. Clips inside with a `blend` mode and adjustment clips inside see
+only the composition's own clips, never what is under it. On an `audio`
+track the clip only contributes the composition's sound.
 
 Rules: clip and track ids are unique across the project and all its
 compositions, so edits reach a clip inside a composition by its id.
@@ -710,6 +827,8 @@ followed by a name that is not a param is an error.
 The `group` edit turns existing clips into a composition
 (`{"op": "group", "clips": ["band", "name"], "composition": "title"}`) and
 leaves one clip playing it in their place, on the topmost of their tracks.
+It refuses adjustment clips and clips with a `blend` mode: inside the
+composition they would see only its clips, and the picture would change.
 Templates fill a whole project file before it exists; compositions are part
 of the project, so both can be used together.
 
@@ -834,6 +953,8 @@ const third = build.composition("lower_third", { name: "Name" });
 third.track("lt_band").shape({ size: [0.5, 0.16], color: "#101418" }, { duration: 4, position: [-0.42, 0.7] });
 third.track("lt_words").text("${name}", { duration: 4, position: [-0.42, 0.7], size: 0.05 });
 build.track("titles").composition("lower_third", { start: 1, duration: 4, params: { name: "Ana Ruiz" }, fade_out: 0.3 });
+// A look over everything below it.
+build.track("look").adjustment({ start: 0, duration: 6, grade: { saturation: 0.8 }, effects: { vignette: 0.2 } });
 
 const dukcut = new Dukcut();                                // $DUKCUT_BIN, or dukcut on the PATH
 const path = await build.save("project.json");
@@ -850,7 +971,9 @@ await dukcut.render(path, "out.mp4");
 When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
-no crop, rounding, turn, shadow, color correction, effect, change of speed or transition in progress and nothing drawn over it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
+no crop, rounding, turn, shadow, color correction, effect, chroma key, blend
+mode other than `normal`, change of speed or transition in progress, and
+nothing drawn over it nor an adjustment clip above it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output, in the output's
 color: BT.709, limited range, SDR (see [Source color](#source-color)).
 Untagged HD video counts as that, since it is decoded as BT.709 anyway, so

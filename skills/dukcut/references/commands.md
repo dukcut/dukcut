@@ -68,7 +68,7 @@ with the state before the edit on the top row and after it below.
 | `add_composition` | `id`, `params`? | Adds an empty composition; fill it with `add_track` (`composition`) and `add_clip` |
 | `remove_composition` | `id` | Removes one no clip plays |
 | `set_composition` | `composition`, `fields` | Sets its `params`, e.g. `{"params": {"name": "Name"}}` |
-| `group` | `clips`, `composition`, `clip`?, `track`? | Moves those clips into a new composition and leaves one clip playing it: id `clip` (default the composition's id), on `track` (default the topmost track they were on) |
+| `group` | `clips`, `composition`, `clip`?, `track`? | Moves those clips into a new composition and leaves one clip playing it: id `clip` (default the composition's id), on `track` (default the topmost track they were on). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its clips |
 
 Each is written `{"op": "<name>", ...fields}`. Examples:
 
@@ -121,6 +121,7 @@ at one stretch, such as an animation.
 | `text_clipped` | Text extends past the edge of the picture |
 | `stretched_audio` | A clip keeps its pitch at a speed below 0.5 or above 2, which sounds choppy; set `pitch` to `shift` or `mute` it |
 | `text_near_edge` | Text sits closer to the edge than 2.5% |
+| `nothing_beneath` | A clip with a `blend` mode, or an adjustment clip, has nothing but the background beneath it; move it above the clips it should work on |
 
 It also prints the loudness (LUFS) and peak of the mix as it will be
 rendered, after ducking, normalization and limiter: `audio  -14.0 LUFS, peak

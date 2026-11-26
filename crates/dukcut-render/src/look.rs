@@ -508,6 +508,111 @@ pub fn tone(picture: &mut Picture, tone: &Tone<'_>) {
     }
 }
 
+/// A chroma key: which color of a picture to make transparent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChromaKey {
+    /// The screen's color, in R'G'B'.
+    pub color: [u8; 3],
+    /// Chroma distance from the key within which a pixel is removed
+    /// entirely; Cb and Cr each span 1 from one end of their range to the other.
+    pub tolerance: f32,
+    /// How much farther its opacity rises from 0 to 1. A hard edge when 0.
+    pub softness: f32,
+    /// From 0 to 1, how much of the chroma that leans toward the key's to
+    /// take out of every sample.
+    pub spill: f32,
+}
+
+/// The chroma of an R'G'B' color, from -0.5 to 0.5.
+fn chroma_of_color(color: [u8; 3]) -> [f32; 2] {
+    let [r, g, b] = color.map(|c| c as f32 / 255.0);
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    [(b - y) / 1.8556, (r - y) / 1.5748]
+}
+
+/// Keys out the color of `key.color`: each pixel's opacity is multiplied by
+/// how far its chroma is from the key's, 0 within `tolerance` and rising
+/// to 1 over `softness` beyond it. Chroma is read between the half-size
+/// samples, so the matte has the luma's resolution and a smooth edge. Then
+/// `spill` takes the part that leans toward the key out of every chroma
+/// sample, which removes the screen's cast from what is kept; luma stays.
+pub fn chroma_key(picture: &mut Picture, key: &ChromaKey) {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let (cw, ch) = picture.chroma_size();
+    let target = chroma_of_color(key.color);
+    let (tolerance, softness) = (key.tolerance.max(0.0), key.softness.max(0.0));
+    // Where between two chroma samples each pixel's center falls: chroma
+    // sits in the middle of its 2×2 block.
+    let taps = |count: usize, size: usize| -> Vec<(usize, usize, f32)> {
+        (0..count)
+            .map(|n| {
+                let at = ((n as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (size - 1) as f32);
+                let first = at as usize;
+                (first, (first + 1).min(size - 1), at - first as f32)
+            })
+            .collect()
+    };
+    let (across, down) = (taps(w, cw), taps(h, ch));
+    let [_, u, v] = &picture.planes;
+    let sample =
+        |plane: &[u8], (x0, x1, fx): (usize, usize, f32), (y0, y1, fy): (usize, usize, f32)| {
+            let at = |x: usize, y: usize| plane[y * cw + x] as f32;
+            let upper = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+            let lower = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+            (upper + (lower - upper) * fy - 128.0) / 224.0
+        };
+    let row = |y: usize, out: &mut [u8]| {
+        for (x, out) in out.iter_mut().enumerate() {
+            let cb = sample(u, across[x], down[y]) - target[0];
+            let cr = sample(v, across[x], down[y]) - target[1];
+            let distance = cb.hypot(cr);
+            let shown = match softness > 0.0 {
+                true => ((distance - tolerance) / softness).clamp(0.0, 1.0),
+                false => (distance > tolerance) as u8 as f32,
+            };
+            *out = code(shown * 255.0, 0.0, 255.0);
+        }
+    };
+    let mut matte = vec![0u8; w * h];
+    match w * h < PARALLEL_WORK {
+        true => matte
+            .chunks_mut(w)
+            .enumerate()
+            .for_each(|(y, out)| row(y, out)),
+        false => matte
+            .par_chunks_mut(w)
+            .enumerate()
+            .for_each(|(y, out)| row(y, out)),
+    }
+    match &mut picture.alpha {
+        None => picture.alpha = Some(matte),
+        Some(alpha) => {
+            for (alpha, shown) in alpha.iter_mut().zip(&matte) {
+                *alpha = ((*alpha as u32 * *shown as u32 + 127) / 255) as u8;
+            }
+        }
+    }
+    let length = target[0].hypot(target[1]);
+    let spill = key.spill.clamp(0.0, 1.0);
+    if spill <= 0.0 || length < 1e-4 {
+        return;
+    }
+    let toward = target.map(|t| t / length);
+    let [_, u, v] = &mut picture.planes;
+    for (cb, cr) in u[..cw * ch].iter_mut().zip(&mut v[..cw * ch]) {
+        let c = [(*cb as f32 - 128.0) / 224.0, (*cr as f32 - 128.0) / 224.0];
+        let along = c[0] * toward[0] + c[1] * toward[1];
+        if along > 0.0 {
+            let take = spill * along;
+            *cb = code(128.0 + 224.0 * (c[0] - take * toward[0]), 16.0, 240.0);
+            *cr = code(128.0 + 224.0 * (c[1] - take * toward[1]), 16.0, 240.0);
+        }
+    }
+}
+
 /// Unsharp masking of luma: each pixel moves away from the mean of its
 /// 3×3 neighbourhood (weights 1-2-1 both ways, edges repeated) by
 /// `amount` times the difference.
@@ -1162,6 +1267,90 @@ mod tests {
         );
         let (cb, cr) = (white.planes[1][0], white.planes[2][0]);
         assert!(cb == 16 && cr > 128, "{cb} {cr}");
+    }
+
+    /// Y'CbCr of an R'G'B' color, as the compositor converts it.
+    fn yuv(rgb: [u8; 3]) -> [u8; 3] {
+        crate::cpu::rgb_to_yuv709(rgb)
+    }
+
+    #[test]
+    fn a_chroma_key_removes_the_screen_and_keeps_the_rest() {
+        let green = yuv([0x00, 0xb1, 0x40]);
+        let skin = yuv([220, 170, 140]);
+        // Green on the left half, skin on the right, 16 pixels each.
+        let mut picture = flat(32, 4, green, None);
+        for row in picture.planes[0].chunks_mut(32) {
+            row[16..].fill(skin[0]);
+        }
+        for plane in 1..3 {
+            for row in picture.planes[plane].chunks_mut(16) {
+                row[8..].fill(skin[plane]);
+            }
+        }
+        let key = ChromaKey {
+            color: [0x00, 0xb1, 0x40],
+            tolerance: 0.15,
+            softness: 0.1,
+            spill: 0.0,
+        };
+        chroma_key(&mut picture, &key);
+        let alpha = picture.alpha.as_ref().unwrap();
+        assert_eq!(
+            (alpha[0], alpha[14], alpha[17], alpha[31]),
+            (0, 0, 255, 255)
+        );
+        // Across the edge the opacity only rises.
+        assert!(alpha[..32].windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(
+            &picture.planes[1][8..16],
+            &[skin[1]; 8],
+            "spill 0 keeps colors"
+        );
+
+        // A picture's own transparency stays: the key only takes away.
+        let mut half = flat(4, 2, skin, Some(128));
+        chroma_key(&mut half, &key);
+        assert!(half.alpha.unwrap().iter().all(|&a| a == 128));
+
+        // Softness 0 is a hard edge.
+        let mut hard = flat(4, 2, green, None);
+        chroma_key(
+            &mut hard,
+            &ChromaKey {
+                softness: 0.0,
+                ..key
+            },
+        );
+        assert!(hard.alpha.unwrap().iter().all(|&a| a == 0));
+    }
+
+    #[test]
+    fn spill_takes_the_screens_cast_out_of_what_is_kept() {
+        // Gray with a green cast, too far from the key to be removed.
+        let tinted = [140, 118, 112];
+        let key = ChromaKey {
+            color: [0x00, 0xb1, 0x40],
+            tolerance: 0.1,
+            softness: 0.05,
+            spill: 1.0,
+        };
+        let mut picture = flat(4, 4, tinted, None);
+        chroma_key(&mut picture, &key);
+        assert!(picture.alpha.as_ref().unwrap().iter().all(|&a| a == 255));
+        let (cb, cr) = (picture.planes[1][0] as i32, picture.planes[2][0] as i32);
+        let before = (118 - 128i32).pow(2) + (112 - 128i32).pow(2);
+        let after = (cb - 128).pow(2) + (cr - 128).pow(2);
+        assert!(after < before / 4, "{cb} {cr}");
+        assert!(picture.planes[0].iter().all(|&y| y == 140), "luma stays");
+        // Chroma leaning away from the key is not touched: magenta stays.
+        let magenta = yuv([200, 60, 200]);
+        let mut picture = flat(4, 4, magenta, None);
+        chroma_key(&mut picture, &key);
+        assert_eq!(
+            (picture.planes[1][0], picture.planes[2][0]),
+            (magenta[1], magenta[2])
+        );
     }
 
     #[test]

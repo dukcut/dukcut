@@ -90,7 +90,7 @@ fn play_drawn(timeline: &mut Timeline, drawn: &HashMap<PathBuf, PathBuf>) {
                 }
             }
             Source::Composition(nested) => play_drawn(&mut nested.timeline, drawn),
-            Source::Text { .. } | Source::Shape(_) => {}
+            Source::Text { .. } | Source::Shape(_) | Source::Adjustment => {}
         }
     }
 }

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
+use dukcut_core::project::BlendMode;
 use dukcut_core::{Clip, Playing, Source, Timeline, Track};
 
 use crate::plan::CopySegment;
@@ -94,7 +95,9 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
         .iter()
         .flat_map(|track| playing(track, frame))
     {
-        if !clip.shows_picture() {
+        // An adjustment clip changes what is beneath it, which is in the
+        // key already.
+        if !clip.changes_picture() {
             continue;
         }
         out.push_str(&blend);
@@ -123,6 +126,7 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
                 "composition {{{}}}",
                 on_screen(&nested.timeline, frame - clip.start_frame + nested.first)?
             ),
+            Source::Adjustment => "adjustment".into(),
         };
         // Only a clip that fades, moves or changes pace looks different
         // depending on how far into it the piece starts.
@@ -160,6 +164,13 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
         }
         if let Some(mask) = &clip.mask {
             filters.push_str(&format!(" {mask:?}"));
+        }
+        if let Some(key) = &clip.chroma_key {
+            filters.push_str(&format!(" {key:?}"));
+        }
+        // What is beneath a blended clip is in the key before it.
+        if clip.blend != BlendMode::Normal {
+            filters.push_str(&format!(" blend {}", clip.blend.name()));
         }
         out.push_str(&format!("[{what} {look:?}{filters} {progress}]"));
     }
@@ -388,6 +399,44 @@ mod tests {
     }
 
     #[test]
+    fn keys_and_adjustments_are_part_of_the_key() {
+        let plain = media_keys("");
+        let keyed = media_keys(r#", "chroma_key": {}"#);
+        assert!(keyed.iter().all(|key| !plain.contains(key)));
+        for other in [
+            r#", "chroma_key": {"tolerance": 0.2}"#,
+            r##", "chroma_key": {"color": "#0047bb"}"##,
+            r#", "chroma_key": {"spill": 0}"#,
+        ] {
+            assert_ne!(media_keys(other)[0], keyed[0], "{other}");
+        }
+        let animated =
+            media_keys(r#", "chroma_key": {"softness": [{"t": 0, "v": 0}, {"t": 4, "v": 0.5}]}"#);
+        assert_ne!(animated[0], animated[1]);
+
+        // An adjustment over a shape: what it does and what is beneath it.
+        let adjusted = |grade: &str, color: &str| {
+            let json = format!(
+                r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "card", "shape": {{"size": [1, 1], "color": "{color}"}}, "start": 0, "duration": 2}}]}},
+                      {{"id": "look", "kind": "video", "clips": [
+                        {{"id": "grade", "adjustment": {{}}, "start": 0, "duration": 2, "grade": {grade}}}]}}]}}"##
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            match &split(&timeline, &(0..timeline.frames), &[], "").unwrap()[0] {
+                Piece::Encode { key, .. } => key.clone(),
+                Piece::Copy(_) => unreachable!(),
+            }
+        };
+        let base = adjusted(r#"{"saturation": 0}"#, "#ff0000");
+        assert_ne!(base, adjusted(r#"{"saturation": 0.5}"#, "#ff0000"));
+        assert_ne!(base, adjusted(r#"{"saturation": 0}"#, "#00ff00"));
+    }
+
+    #[test]
     fn speed_is_part_of_the_key_and_a_freeze_frame_is_steady() {
         let plain = media_keys("");
         assert_eq!(media_keys(r#", "speed": 1"#), plain);
@@ -501,6 +550,20 @@ mod tests {
             assert!(!seen.contains(&key), "{shape} changes the key");
             seen.push(key);
         }
+        for fields in [
+            r#", "blend": "multiply""#,
+            r#", "blend": "screen""#,
+            r#", "blend": "screen", "opacity": 0.5"#,
+        ] {
+            let key = keys(fields)[0].clone();
+            assert!(!seen.contains(&key), "{fields} changes the key");
+            seen.push(key);
+        }
+        assert_eq!(
+            keys(r#", "blend": "normal""#),
+            plain,
+            "normal is the default"
+        );
         let steady = keys(r#", "rotation": 10"#);
         assert_eq!(steady[0], steady[1], "a fixed turn is steady");
         let turning = keys(r#", "rotation": [{"t": 0, "v": 0}, {"t": 4, "v": 90}]"#);

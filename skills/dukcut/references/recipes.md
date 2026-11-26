@@ -237,7 +237,8 @@ clip on a track underneath, with the same `start`, `in` and `duration`:
 
 ## Color looks
 
-`grade` on a clip; set it on each clip that should share the look:
+`grade` on a clip, or on one adjustment clip over many (see the next
+recipe):
 
 | Look | `grade` |
 |---|---|
@@ -277,26 +278,77 @@ keyframes make a flashback fade to gray or a title come into focus:
 "effects": {"blur": [{"t": 0, "v": 0.03, "ease": "out"}, {"t": 0.5, "v": 0}]}
 ```
 
+## A look over the whole video
+
+One adjustment clip on a track above the footage grades everything
+beneath it, cuts and all; titles on tracks above it stay as they are:
+
+```json
+{"id": "look", "kind": "video", "clips": [
+  {"id": "film", "adjustment": {}, "start": 0, "duration": 60, "fade_in": 1,
+   "grade": {"contrast": 1.1, "saturation": 0.85, "temperature": 0.1,
+             "lut": {"path": "looks/film.cube", "intensity": 0.6}},
+   "effects": {"vignette": 0.25}}]}
+```
+
+Make it as long as the timeline (`describe` shows the length), put the
+track under the titles' tracks, and compare with `dukcut frame`. Change the
+look in one place with `set` on `film`. Several adjustment clips one after
+another give each scene its own look; a `dissolve` between two of them
+crosses from one look to the next.
+
+## Green screen
+
+Put the background on a lower track and the keyed footage above it:
+
+```json
+{"id": "bg", "kind": "video", "clips": [
+  {"id": "studio", "asset": "background", "start": 0, "duration": 12}]},
+{"id": "fg", "kind": "video", "clips": [
+  {"id": "host", "asset": "greenscreen", "start": 0, "duration": 12,
+   "chroma_key": {"color": "#00b140", "tolerance": 0.15, "softness": 0.1, "spill": 0.6}}]}
+```
+
+Check with `dukcut frame`: patches of screen left over mean `tolerance` is
+too low (or `color` is off: pick it from a frame of the footage), holes in
+the subject mean it is too high; raise `softness` for hair and motion blur,
+and `spill` if a green fringe remains. A `mask` trims away lights or
+stands at the edge of the screen. Scale and place the host like any clip;
+`"grade"` on it matches it to the background.
+
+## Light leaks and overlays
+
+Overlay footage shot on black (light leaks, flares, dust, film grain) goes
+on a track above with `screen`, which drops its black and only lightens:
+
+```json
+{"id": "fx", "kind": "video", "clips": [
+  {"id": "leak", "asset": "light_leak", "start": 3.5, "duration": 2, "blend": "screen",
+   "opacity": 0.8, "fade_in": 0.3, "fade_out": 0.5, "mute": true}]}
+```
+
+Textures on white (paper, scratches) use `multiply`, which drops the white
+and only darkens; `overlay` and `soft_light` add contrast from a gray
+texture. Lower `opacity` to tone it down. A blended clip over nothing but
+the background is reported by `check` as `nothing_beneath`.
+
 ## Blur part of the picture
 
-To hide a face, a plate or a screen, put a cropped, blurred copy of the clip
-on a track above it, over the same spot. For footage with the canvas's
-shape and the default `fit`, a region `[x, y, w, h]` (fractions of the
-picture) lands back in place with `scale` equal to the larger of `w` and
-`h` and `position` `[2x + w - 1, 2y + h - 1]`:
+To hide a face, a plate or a screen, put an adjustment clip with a blur
+and a `mask` over the spot on a track above it. The mask is placed on the
+canvas: a region `[x, y, w, h]` (fractions of the picture) is
+`"size": [w, h]` at `"position": [2x + w - 1, 2y + h - 1]`:
 
 ```json
 {"id": "hide", "kind": "video", "clips": [
-  {"id": "c1_blur", "asset": "talk", "start": 0, "in": 5, "duration": 4, "mute": true,
-   "crop": [0.6, 0.55, 0.25, 0.3], "scale": 0.3, "position": [0.45, 0.4],
+  {"id": "plate", "adjustment": {}, "start": 0, "duration": 4,
+   "mask": {"size": [0.25, 0.3], "position": [0.45, 0.4], "radius": 0.03, "feather": 0.01},
    "effects": {"blur": 0.03}}]}
 ```
 
-Keep `start`, `in` and `duration` equal to the clip below and check with
-`dukcut frame`. `crop` cannot be animated: if the subject moves, split the
-copy and give each part its own `crop` and `position`, or crop a region
-large enough for the whole move. A `radius` rounds the patch and softens
-its edge.
+If the subject moves, animate the mask's `position` (and `size`) with
+keyframes. Check with `dukcut frame`. `"kind": "ellipse"` suits a face;
+`"grade": {"brightness": -1}` instead of the blur blacks it out.
 
 ## Point at something, or spotlight it
 
@@ -312,14 +364,13 @@ a contrasting color keeps it readable over any footage:
 ```
 
 More than two points make a bent arrow; `"kind": "line"` with two points
-underlines a word. For a spotlight, dim the clip and put an unchanged copy
-above it that shows only through a soft ellipse (`size` and `position` are
-fractions of the picture, like `crop`):
+underlines a word. For a spotlight, dim everything outside a soft ellipse
+with an adjustment clip on a track above (its mask's `size` and `position`
+are fractions of the canvas):
 
 ```json
-{"id": "c1", "asset": "talk", "start": 0, "in": 5, "duration": 4, "grade": {"brightness": -0.3}}
-{"id": "c1_spot", "asset": "talk", "start": 0, "in": 5, "duration": 4, "mute": true,
- "mask": {"kind": "ellipse", "size": [0.3, 0.5], "position": [0.4, -0.2], "feather": 0.06}}
+{"id": "spot", "adjustment": {}, "start": 0, "duration": 4, "grade": {"brightness": -0.3},
+ "mask": {"kind": "ellipse", "size": [0.3, 0.5], "position": [0.4, -0.2], "feather": 0.06, "invert": true}}
 ```
 
 ## Title card

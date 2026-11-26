@@ -115,7 +115,7 @@ pub fn cuts(timeline: &Timeline, frames: Range<i64>) -> Vec<Cell> {
         .tracks
         .iter()
         .flat_map(|track| &track.clips)
-        .filter(|clip| clip.shows_picture())
+        .filter(|clip| clip.changes_picture())
         .flat_map(|clip| [clip.start_frame, clip.end_frame])
         .filter(|edge| frames.start < *edge && *edge < frames.end)
         .collect();

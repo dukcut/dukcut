@@ -110,6 +110,57 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         });
     }
 
+    // A blend mode or an adjustment clip works on what is beneath it; over
+    // nothing but the background it is probably on the wrong track.
+    for (t, track) in timeline.tracks.iter().enumerate() {
+        for clip in track.clips.iter().filter(|clip| clip.uses_backdrop()) {
+            let mut bare = vec![clip.start_frame.max(frames.start)..clip.end_frame.min(frames.end)];
+            for below in timeline.tracks[..t]
+                .iter()
+                .flat_map(|track| &track.clips)
+                .filter(|below| below.shows_picture())
+            {
+                bare = bare
+                    .into_iter()
+                    .flat_map(|range| {
+                        [
+                            range.start..range.end.min(below.start_frame),
+                            range.start.max(below.end_frame)..range.end,
+                        ]
+                    })
+                    .filter(|range| range.start < range.end)
+                    .collect();
+            }
+            bare.retain(|range| range.start < range.end);
+            let (what, hint) = match clip.is_adjustment() {
+                true => (
+                    format!(
+                        "adjustment clip {} has nothing beneath it to change",
+                        clip.id
+                    ),
+                    "move it to a track above the clips it should change, or trim it to them",
+                ),
+                false => (
+                    format!(
+                        "clip {} blends ({}) with nothing but the background",
+                        clip.id,
+                        clip.blend.name()
+                    ),
+                    "move it to a track above the clips it should blend with, or set blend to normal",
+                ),
+            };
+            for range in bare {
+                findings.push(Finding {
+                    code: "nothing_beneath",
+                    start: seconds(range.start),
+                    end: seconds(range.end),
+                    message: what.clone(),
+                    hint: hint.into(),
+                });
+            }
+        }
+    }
+
     // Keeping the pitch far from the source's own pace cuts the sound into
     // audibly repeated or skipped pieces.
     for clip in timeline

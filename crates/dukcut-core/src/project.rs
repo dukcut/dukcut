@@ -324,33 +324,40 @@ pub enum TrackKind {
 }
 
 /// Something placed on the timeline: a stretch of an asset, a piece of
-/// text, a shape, or a composition.
+/// text, a shape, a composition, or an adjustment of what is beneath it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
     /// Unique among all clips. Stays the same across edits.
     #[serde(default)]
     pub id: String,
-    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape` and `composition`.
+    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
-    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape` and `composition`.
+    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
-    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape` and `composition`.
+    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
     /// Id of the composition to play: its clips, drawn and heard as one
     /// unit that this clip's `scale`, `position`, `opacity`, `rotation`,
     /// `grade`, `effects`, fades, transition and `gain_db` apply to as a
-    /// whole. A clip has exactly one of `asset`, `text`, `shape` and
-    /// `composition`.
+    /// whole. A clip has exactly one of `asset`, `text`, `shape`,
+    /// `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composition: Option<String>,
     /// Values for the composition's `params`, by name; the others keep
     /// the composition's own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
+    /// Makes the clip an adjustment clip: it draws nothing of its own and
+    /// applies its `grade` and `effects` to everything drawn beneath it,
+    /// inside its `mask`, mixed in by its `opacity` and fades. A clip has
+    /// exactly one of `asset`, `text`, `shape`, `composition` and
+    /// `adjustment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjustment: Option<Adjustment>,
     /// Where the clip begins on the timeline, in seconds.
     pub start: f64,
     /// Offset into the asset or composition where playback begins, in seconds.
@@ -412,6 +419,17 @@ pub struct Clip {
     /// omitted.
     #[serde(default, skip_serializing_if = "Effects::is_neutral")]
     pub effects: Effects,
+    /// Makes a color of the picture transparent, such as a green or blue
+    /// screen. Applies first, before `mask`, `grade` and everything else
+    /// that follows the clip's outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chroma_key: Option<ChromaKey>,
+    /// How the picture combines with what is beneath it, defined on
+    /// R'G'B': `normal` (the default) covers it, `multiply` darkens,
+    /// `screen` lightens and so on. Mixed in by the picture's own
+    /// transparency and `opacity`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub blend: BlendMode,
     /// Seconds over which picture and sound fade in at the start of the clip.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fade_in: f64,
@@ -476,7 +494,149 @@ impl Clip {
         if let Some(lut) = &mut self.grade.lut {
             lut.intensity.shift(seconds);
         }
+        if let Some(key) = &mut self.chroma_key {
+            key.tolerance.shift(seconds);
+            key.softness.shift(seconds);
+            key.spill.shift(seconds);
+        }
     }
+}
+
+/// What an adjustment clip is: it has no settings of its own, `{}`. Its
+/// `grade`, `effects`, `mask`, `opacity` and fades say what it does.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Adjustment {}
+
+/// How a picture combines with what is beneath it. Every mode works on
+/// R'G'B' from 0 to 1, each component on its own, with the picture as
+/// the source and what is beneath as the backdrop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode {
+    /// The picture covers what is beneath it.
+    #[default]
+    Normal,
+    /// Source × backdrop: darkens; white changes nothing, black gives black.
+    Multiply,
+    /// 1 − (1 − source) × (1 − backdrop): lightens; black changes nothing.
+    Screen,
+    /// Multiply where the backdrop is dark, screen where it is light:
+    /// more contrast, the backdrop's lights and darks kept.
+    Overlay,
+    /// A gentler overlay led by the source, as in the W3C compositing spec.
+    SoftLight,
+    /// The darker of the two, component by component.
+    Darken,
+    /// The lighter of the two, component by component.
+    Lighten,
+    /// Source + backdrop, at most 1 (linear dodge).
+    Add,
+    /// |source − backdrop|.
+    Difference,
+}
+
+impl BlendMode {
+    /// `multiply`, `soft_light`, ….
+    pub fn name(self) -> &'static str {
+        match self {
+            BlendMode::Normal => "normal",
+            BlendMode::Multiply => "multiply",
+            BlendMode::Screen => "screen",
+            BlendMode::Overlay => "overlay",
+            BlendMode::SoftLight => "soft_light",
+            BlendMode::Darken => "darken",
+            BlendMode::Lighten => "lighten",
+            BlendMode::Add => "add",
+            BlendMode::Difference => "difference",
+        }
+    }
+}
+
+/// Makes the parts of a picture whose color is close to `color`
+/// transparent. Closeness is the distance between their chroma (Cb and
+/// Cr, as fractions of their range), so a screen's shadows and highlights
+/// go with it. Every number can be animated.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChromaKey {
+    /// The color of the screen, `"#rrggbb"`. Default `#00b140`, chroma key
+    /// green; `#0047bb` is a usual blue.
+    #[serde(default = "screen_green", skip_serializing_if = "is_screen_green")]
+    pub color: Color,
+    /// How far a color's chroma may be from the key's and still be
+    /// removed entirely, from 0 to 1. Default 0.15.
+    #[serde(
+        default = "default_key_tolerance",
+        skip_serializing_if = "is_default_key_tolerance"
+    )]
+    pub tolerance: Animated<f64>,
+    /// How much farther than `tolerance` colors fade from transparent to
+    /// opaque: the soft edge of the matte, from 0 (a hard edge) to 1.
+    /// Default 0.1.
+    #[serde(
+        default = "default_key_softness",
+        skip_serializing_if = "is_default_key_softness"
+    )]
+    pub softness: Animated<f64>,
+    /// How much of the screen's color cast to take out of what is kept,
+    /// from 0 (none) to 1 (all the chroma that leans toward the key).
+    /// Default 0.5.
+    #[serde(
+        default = "default_key_spill",
+        skip_serializing_if = "is_default_key_spill"
+    )]
+    pub spill: Animated<f64>,
+}
+
+impl ChromaKey {
+    /// Each number by name.
+    pub fn values(&self) -> [(&'static str, &Animated<f64>); 3] {
+        [
+            ("tolerance", &self.tolerance),
+            ("softness", &self.softness),
+            ("spill", &self.spill),
+        ]
+    }
+
+    /// Whether no number is animated.
+    pub fn is_fixed(&self) -> bool {
+        self.values()
+            .iter()
+            .all(|(_, value)| value.fixed().is_some())
+    }
+}
+
+fn screen_green() -> Color {
+    Color([0x00, 0xb1, 0x40])
+}
+
+fn is_screen_green(color: &Color) -> bool {
+    *color == screen_green()
+}
+
+fn default_key_tolerance() -> Animated<f64> {
+    Animated::Fixed(0.15)
+}
+
+fn is_default_key_tolerance(value: &Animated<f64>) -> bool {
+    *value == default_key_tolerance()
+}
+
+fn default_key_softness() -> Animated<f64> {
+    Animated::Fixed(0.1)
+}
+
+fn is_default_key_softness(value: &Animated<f64>) -> bool {
+    *value == default_key_softness()
+}
+
+fn default_key_spill() -> Animated<f64> {
+    Animated::Fixed(0.5)
+}
+
+fn is_default_key_spill(value: &Animated<f64>) -> bool {
+    *value == default_key_spill()
 }
 
 /// Color correction, in the order it applies: the basic corrections, then

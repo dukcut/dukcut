@@ -42,13 +42,13 @@ export class TrackBuilder {
   }
 
   /** Plays part of an asset. */
-  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
+  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "chroma_key">): this {
     return this.clip({ asset, ...options });
   }
 
   text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
-    const { id, start, duration, scale, position, opacity, rotation, shadow, grade, effects, fade_in, fade_out, transition, ...style } = options;
-    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, shadow, grade, effects, fade_in, fade_out, transition, text: { content, ...style } }));
+    const { id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, ...style } = options;
+    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, text: { content, ...style } }));
   }
 
   shape(shape: Shape, options: Timing & Placement): this {
@@ -56,8 +56,13 @@ export class TrackBuilder {
   }
 
   /** Plays a composition as one unit; `params` sets the words it shows. */
-  composition(composition: string, options: Timing & Placement & Pick<Clip, "params" | "in" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
+  composition(composition: string, options: Timing & Placement & Pick<Clip, "params" | "in" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "chroma_key">): this {
     return this.clip({ composition, ...options });
+  }
+
+  /** An adjustment clip: its `grade` and `effects` change what the tracks beneath it show, inside its `mask`, mixed by its `opacity` and fades. */
+  adjustment(options: Timing & Pick<Placement, "id" | "opacity" | "mask" | "grade" | "effects" | "fade_in" | "fade_out" | "transition">): this {
+    return this.clip({ adjustment: {}, ...options });
   }
 
   /** Leaves `seconds` empty before the next clip added without a `start`. */

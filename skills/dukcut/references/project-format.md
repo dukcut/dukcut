@@ -61,7 +61,7 @@ in this order:
 | Field | Meaning |
 |---|---|
 | `id` | Unique among all clips of the project, those inside compositions included |
-| `asset` / `text` / `shape` / `composition` | What it shows. Exactly one of the four |
+| `asset` / `text` / `shape` / `composition` / `adjustment` | What it shows, or `"adjustment": {}` for a clip that changes what is beneath it (see [Adjustment clips](#adjustment-clips)). Exactly one of the five |
 | `params` | Values for the params of the composition it plays. Compositions only |
 | `start` | Where the clip begins on the timeline |
 | `in` | Offset into the asset or composition where playback begins, default `0` |
@@ -79,6 +79,8 @@ in this order:
 | `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
 | `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves, `.cube` LUT. See [Color and effects](#color-and-effects) |
 | `effects` | Sharpen, vignette, blur. See [Color and effects](#color-and-effects) |
+| `chroma_key` | Removes a color, such as a green screen. Assets and compositions only. See [Chroma key](#chroma-key) |
+| `blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference`. See [Blend modes](#blend-modes) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
@@ -232,8 +234,9 @@ strokes, gradients or a whole drawing, use the `.svg` file as an asset.
 - `size`, `position`, `radius` and `feather` take keyframes (an iris that
   opens, a spotlight that follows someone); the kind and the path do not.
 - A masked clip is never stream-copied.
-- To dim or blur everything but one area, put a copy of the clip above
-  with a mask, or the treated copy above with `"invert": true`.
+- To dim or blur everything but one area, put an adjustment clip above
+  with an inverted mask (`"invert": true`); its mask is placed on the
+  canvas, not on a picture.
 
 ## Shadows
 
@@ -298,8 +301,77 @@ text, shapes), in this order (basic corrections, then curves, then the LUT):
   Editing the file re-renders what uses it.
 - A LUT made for log footage or another color space will look wrong: the
   LUT sees BT.709 SDR R'G'B'. Lower `intensity` to tone a look down.
-- To treat part of a picture, put a copy of the clip on a track above it,
-  cropped or with a `mask` (see `references/recipes.md`).
+- To treat part of the picture, or everything beneath at once, use an
+  adjustment clip with a `mask` (see below and `references/recipes.md`).
+
+## Chroma key
+
+```json
+{"id": "host", "asset": "greenscreen", "start": 0, "duration": 12,
+ "chroma_key": {"color": "#00b140", "tolerance": 0.15, "softness": 0.1, "spill": 0.5}}
+```
+
+| Field | Meaning |
+|---|---|
+| `chroma_key.color` | The screen's color. Default `#00b140` (green); `#0047bb` is a usual blue. Pick it from a frame of the footage for the best key |
+| `chroma_key.tolerance` | Chroma distance from `color` within which pixels are removed, `0` to `1`, default `0.15` |
+| `chroma_key.softness` | How much farther they fade back in: the matte's soft edge, `0` (hard) to `1`, default `0.1` |
+| `chroma_key.spill` | How much of the screen's cast to take out of what is kept, `0` to `1`, default `0.5` |
+
+- Works on chroma (Cb, Cr) only, so the screen's shadows go with it;
+  gray, black and white are never removed. Raise `tolerance` if patches of
+  screen remain, lower it if the subject gets holes; raise `softness` for
+  hair.
+- `spill` only takes out color that leans toward the screen's: skin stays.
+- Applies first: `mask`, `grade`, `effects`, `shadow` and `blend` follow
+  the keyed outline. `{}` gives the defaults; every number can be animated.
+- Assets and compositions only (`invalid_value` on text, shapes and
+  adjustment clips; a gray `color` is one too). Never stream-copied.
+
+## Blend modes
+
+```json
+{"id": "leak", "asset": "light_leak", "start": 0, "duration": 5, "blend": "screen", "opacity": 0.8}
+```
+
+On R'G'B' `0`–`1`, component by component (source `s`, backdrop `b`):
+`multiply` `s×b` (darkens, white vanishes), `screen` `1−(1−s)(1−b)`
+(lightens, black vanishes: light leaks, flares), `overlay` (contrast,
+backdrop kept), `soft_light` (gentler), `darken` `min`, `lighten` `max`,
+`add` `min(1, s+b)`, `difference` `abs(s−b)`.
+
+- Mixed in by the picture's transparency times `opacity` and fades:
+  `0.5` goes halfway from the backdrop to the blended result.
+- The shadow is drawn normally beneath it; only the picture blends.
+- Inside a composition it blends only with the composition's own clips
+  (where none is beneath, it shows as it is); the clip that plays a
+  composition can blend the whole.
+- Over nothing but the background, `check` reports `nothing_beneath`.
+- Never stream-copied, nor is what is beneath while it plays.
+
+## Adjustment clips
+
+```json
+{"id": "look", "adjustment": {}, "start": 0, "duration": 60,
+ "grade": {"contrast": 1.1, "saturation": 0.85, "lut": {"path": "looks/film.cube", "intensity": 0.6}},
+ "effects": {"vignette": 0.25}}
+```
+
+Draws nothing itself; its `grade` and `effects` apply to everything the
+tracks beneath it show, for as long as it lasts. Tracks above it are left
+alone.
+
+- `mask` limits it to a shape in the canvas's proportions (`"size": [0.5, 1],
+  "position": [-0.5, 0]` is the left half); `opacity` and fades mix it in.
+- Not allowed (`invalid_value`): `scale`, `position`, `rotation`, `crop`,
+  `radius`, `shadow`, `speed`, `chroma_key`, `blend`; nor an `asset`,
+  `text`, `shape` or `composition` beside it (`invalid_clip`), nor an
+  `audio` track (`missing_stream`).
+- Transitions: `dissolve`, `dip` and `wipe` work; `slide` and `push` do
+  not.
+- Inside a composition it changes only that composition's picture.
+- `group` refuses adjustment clips and clips with a `blend` mode: inside
+  the group they would see only its clips.
 
 ## Transitions
 
@@ -322,9 +394,11 @@ move), each with `direction` `left` (default, comes in from the right),
   frames never run out.
 - No `fade_in` on a clip with a transition, no `fade_out` on the clip before
   it (`transition_and_fade`).
-- Each clip looks as it would alone (opacity, crop, grade, effects,
-  rotation, shadow); before its start its animation time is negative and
-  the first key's value holds.
+- Each clip looks as it would alone (opacity, crop, key, grade, effects,
+  rotation, shadow, blend mode, over the tracks below); before its start
+  its animation time is negative and the first key's value holds. In a
+  `slide` the incoming clip is drawn over the outgoing one, so a blend mode
+  blends with both.
 - The sound crosses over too: linear within one file, equal power between
   files, through silence for `dip`.
 - `remove_clip`, `move_clip`, `trim` without `ripple` and `cut` drop a
@@ -362,9 +436,11 @@ intro, an end card) or to move, fade or filter several clips together.
 - It is as large as the output and transparent where its clips draw
   nothing, so positions inside mean what they mean in the project.
 - The playing clip's `scale`, `position`, `rotation`, `opacity`, `crop`,
-  `radius`, `shadow`, `grade`, `effects`, fades and `transition` apply to the
-  whole as one picture; `gain_db` and `mute` to all its sound. Fading a
-  group does not let its lower clips show through its upper ones.
+  `radius`, `shadow`, `grade`, `effects`, `chroma_key`, `blend`, fades and
+  `transition` apply to the whole as one picture; `gain_db` and `mute` to
+  all its sound. Fading a group does not let its lower clips show through
+  its upper ones. Blend modes and adjustment clips inside see only the
+  composition's own clips.
 - `params` declares names with default words. `text.content` and
   `text.highlight` inside show one with `${name}`; each playing clip sets its
   own with `params`. An undeclared `${name}` is an error (`unknown_param`).
@@ -379,8 +455,9 @@ intro, an end card) or to move, fade or filter several clips together.
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
 `gain_db`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
-`feather` of a `mask`, and every value of `grade` (`grade.lut.intensity`
-included, the points of `grade.curves` not) and `effects` take either one value or a list of keyframes:
+`feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
+included, the points of `grade.curves` not) and `effects`, and the
+`tolerance`, `softness` and `spill` of a `chroma_key` take either one value or a list of keyframes:
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],

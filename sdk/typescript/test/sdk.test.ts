@@ -68,6 +68,19 @@ test("a composition is built once and played by clips", async () => {
   expect(edited.changes).toContain("+ composition both");
 });
 
+test("adjustment clips, blend modes and chroma keys build and validate", async () => {
+  const build = cards();
+  build.track("glow").shape({ size: [1, 1], color: "#ff8040" }, { duration: 1, blend: "screen", opacity: 0.4 });
+  build.track("look").adjustment({ duration: 3, grade: { saturation: 0.5 }, mask: { kind: "ellipse" }, fade_in: 0.5 });
+  build.track("words").text("hi", { duration: 1, blend: "multiply", mask: { size: [1, 0.5] } });
+  const look = build.project.tracks[3]!.clips[0]!;
+  expect(look).toEqual({ id: "c6", start: 0, duration: 3, adjustment: {}, grade: { saturation: 0.5 }, mask: { kind: "ellipse" }, fade_in: 0.5 });
+  expect(build.project.tracks[4]!.clips[0]).toMatchObject({ blend: "multiply", mask: { size: [1, 0.5] }, text: { content: "hi" } });
+  const path = await build.save(join(dir, "adjustments.json"));
+  expect(await dukcut.validate(path)).toMatchObject({ clips: 7 });
+  expect(await dukcut.describe(path)).toContain("c6  0.000-3.000  adjustment");
+});
+
 test("clips laid end to end can come in with a transition", async () => {
   const build = project({ width: 320, height: 180, fps: 30 });
   const track = build.track("v");

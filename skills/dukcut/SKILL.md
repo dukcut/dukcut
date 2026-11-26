@@ -1,6 +1,6 @@
 ---
 name: dukcut
-description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, add titles, captions, subtitles, logos, lower thirds or fades, color correct, blur or stylize clips, remove silences, make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
+description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, add titles, captions, subtitles, logos, lower thirds or fades, color correct, blur or stylize clips, key out a green screen, blend overlays such as light leaks, apply a look over the whole video, remove silences, make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
 ---
 
 # dukcut
@@ -40,7 +40,8 @@ without asking.
    before and after every cut. `dukcut frame project.json --at 12.5 -o f.png`
    shows one moment.
 5. **Lint.** `dukcut check project.json` reports gaps, black pictures,
-   clipped audio, long silences and text running off the picture, and
+   clipped audio, long silences, text running off the picture and blend
+   modes or adjustment clips with nothing beneath them, and
    prints the loudness of the sound. For finished sound set
    `output.loudness` (e.g. `-14`) and `duck` the music under the voice
    (see `references/recipes.md`).
@@ -80,7 +81,9 @@ with `--at 12.5`, `--clip c3` or `--range 10:20`.
   source, `duration` how long it plays.
 - Tracks are listed bottom to top: later video tracks draw over earlier
   ones. Clips on one track cannot overlap.
-- A clip shows exactly one of `asset`, `text` and `shape`.
+- A clip shows exactly one of `asset`, `text`, `shape` and `composition`,
+  or is an adjustment clip (`"adjustment": {}`) that changes what is
+  beneath it.
 - Every clip needs an id that is unique in the project. Ids never change, so
   later edits can name the clip.
 
@@ -110,13 +113,13 @@ from every track, so cut first and add music, titles and logos afterwards.
 
 - [references/project-format.md](references/project-format.md): every field;
   text, images, shapes (boxes, lines, arrows, SVG paths), masks, fades,
-  color correction and effects, keyframe animation, placement,
-  compositions (reusable blocks and groups).
+  color correction and effects, chroma key, blend modes, adjustment clips,
+  keyframe animation, placement, compositions (reusable blocks and groups).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): removing silences,
   subtitles, lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
-  color looks, blurring part of a picture, many videos from a template, building projects in TypeScript.
+  color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
 project format and of the edit operations.
@@ -129,7 +132,10 @@ project format and of the edit operations.
 - No speech transcription: subtitles come from an `.srt` file you are given.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
-  filtered with `effects` (sharpen, vignette, blur). Slow motion repeats frames; nothing
+  filtered with `effects` (sharpen, vignette, blur), or over everything
+  beneath an adjustment clip. `chroma_key` removes one color (a green or
+  blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
+  `soft_light`, `darken`, `lighten`, `add` and `difference`. Slow motion repeats frames; nothing
   is interpolated.
 - Shapes are rectangles, ellipses, lines, arrows and filled SVG path data
   (`shape.path`); a whole `.svg` file works as an image asset. A clip's

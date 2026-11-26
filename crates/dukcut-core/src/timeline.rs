@@ -9,8 +9,8 @@ use serde::Serialize;
 use crate::cube::Cube;
 
 use crate::project::{
-    self, Animated, Blend, Effects, Grade, Mask, MaskKind, Pitch, Project, Shadow, Shape,
-    ShapeKind, Text, Transition,
+    self, Animated, Blend, BlendMode, ChromaKey, Effects, Grade, Mask, MaskKind, Pitch, Project,
+    Shadow, Shape, ShapeKind, Text, Transition,
 };
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
@@ -77,7 +77,7 @@ impl Timeline {
                     clip.start_frame + entering.after,
                 ]);
             }
-            if pictures && !clip.shows_picture() {
+            if pictures && !clip.changes_picture() {
                 continue;
             }
             edges.extend([clip.start_frame, clip.end_frame]);
@@ -249,6 +249,10 @@ pub struct Clip {
     /// The LUT `grade.lut` names, read from its file.
     pub lut: Option<Arc<Cube>>,
     pub effects: Effects,
+    /// Makes a color of the picture transparent, before anything else.
+    pub chroma_key: Option<ChromaKey>,
+    /// How the picture combines with what is beneath it.
+    pub blend: BlendMode,
     /// Frames over which the clip fades in and out.
     pub fade_in: i64,
     pub fade_out: i64,
@@ -276,6 +280,9 @@ pub enum Source {
     },
     Shape(Shape),
     Composition(Nested),
+    /// Nothing of its own: the clip's grade and effects change what is
+    /// drawn beneath it.
+    Adjustment,
 }
 
 /// A composition as one clip plays it.
@@ -315,7 +322,10 @@ impl Clip {
     pub fn media(&self) -> Option<&Media> {
         match &self.source {
             Source::Media(media) => Some(media),
-            Source::Text { .. } | Source::Shape(_) | Source::Composition(_) => None,
+            Source::Text { .. }
+            | Source::Shape(_)
+            | Source::Composition(_)
+            | Source::Adjustment => None,
         }
     }
 
@@ -328,13 +338,31 @@ impl Clip {
         }
     }
 
-    /// Whether the clip draws something on the canvas.
+    /// Whether the clip draws something on the canvas. An adjustment
+    /// clip draws nothing of its own; see [`Clip::changes_picture`].
     pub fn shows_picture(&self) -> bool {
         match &self.source {
             Source::Media(media) => media.picture.is_some(),
             Source::Composition(nested) => nested.picture,
             Source::Text { .. } | Source::Shape(_) => true,
+            Source::Adjustment => false,
         }
+    }
+
+    /// Whether the clip changes the picture: it draws something, or it is
+    /// an adjustment clip that changes what is beneath it.
+    pub fn changes_picture(&self) -> bool {
+        self.shows_picture() || self.is_adjustment()
+    }
+
+    pub fn is_adjustment(&self) -> bool {
+        matches!(self.source, Source::Adjustment)
+    }
+
+    /// Whether what the clip shows depends on what is beneath it, beyond
+    /// covering it: an adjustment clip, or a picture with a blend mode.
+    pub fn uses_backdrop(&self) -> bool {
+        self.is_adjustment() || (self.blend != BlendMode::Normal && self.shows_picture())
     }
 
     /// Whether the clip contributes sound.
@@ -342,7 +370,7 @@ impl Clip {
         match &self.source {
             Source::Media(media) => media.audio,
             Source::Composition(nested) => nested.audio,
-            Source::Text { .. } | Source::Shape(_) => false,
+            Source::Text { .. } | Source::Shape(_) | Source::Adjustment => false,
         }
     }
 
@@ -474,13 +502,15 @@ impl Clip {
             && self.effects.is_fixed()
     }
 
-    /// Whether crop, corners, mask and color stay as they are for the whole clip.
+    /// Whether crop, corners, mask, chroma key and color stay as they are
+    /// for the whole clip.
     pub fn looks_fixed(&self) -> bool {
         self.radius.fixed().is_some()
             && self.crop.as_ref().is_none_or(|crop| crop.fixed().is_some())
             && self.mask.as_ref().is_none_or(Mask::is_fixed)
+            && self.chroma_key.as_ref().is_none_or(ChromaKey::is_fixed)
             && match &self.source {
-                Source::Media(_) | Source::Composition(_) => true,
+                Source::Media(_) | Source::Composition(_) | Source::Adjustment => true,
                 Source::Text { text, .. } => text.color.fixed().is_some(),
                 Source::Shape(shape) => shape.color.fixed().is_some(),
             }
@@ -827,6 +857,14 @@ fn resolve_tracks<'p>(
                     "between 0 and 1",
                 );
             }
+            for (name, value) in clip.chroma_key.iter().flat_map(ChromaKey::values) {
+                animated(
+                    &format!("chroma_key/{name}"),
+                    value.problem(),
+                    all(value.values(), |v| (0.0..=1.0).contains(&v)),
+                    "between 0 and 1",
+                );
+            }
             let speed_ok = match clip.speed.fixed() {
                 Some(speed) => speed == 0.0 || (0.1..=10.0).contains(&speed),
                 None => all(clip.speed.values(), |v| (0.1..=10.0).contains(&v)),
@@ -854,6 +892,26 @@ fn resolve_tracks<'p>(
                     )
                     .hint(hint),
                 );
+            }
+            if let Some(key) = &clip.chroma_key {
+                // Gray has no chroma to tell the screen from anything else by.
+                let [r, g, b] = key.color.0.map(|c| c as f64 / 255.0);
+                let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                let (cb, cr) = ((b - y) / 1.8556, (r - y) / 1.5748);
+                if cb.hypot(cr) < 0.02 {
+                    env.issues.push(
+                        Issue::new(
+                            "invalid_value",
+                            format!("{path}/chroma_key/color"),
+                            format!(
+                                "clip {}: chroma key color {} is gray, so it cannot be told apart by its color",
+                                clip.id,
+                                String::from(key.color)
+                            ),
+                        )
+                        .hint("use the color of the screen: #00b140 for green, #0047bb for blue"),
+                    );
+                }
             }
             let lut = clip.grade.lut.as_ref().and_then(|lut| {
                 let at = format!("{path}/grade/lut/path");
@@ -959,6 +1017,8 @@ fn resolve_tracks<'p>(
                 grade: clip.grade.clone(),
                 lut: lut.clone(),
                 effects: clip.effects.clone(),
+                chroma_key: clip.chroma_key.clone(),
+                blend: clip.blend,
                 fade_in: frames_of(clip.fade_in),
                 fade_out: frames_of(clip.fade_out),
                 gain_db: clip.gain_db.clone(),
@@ -1125,7 +1185,8 @@ fn resolve_tracks<'p>(
                 }
             }
 
-            if clip.asset.is_none() {
+            let adjusting = clip.adjustment.is_some();
+            if clip.asset.is_none() && !adjusting {
                 // A composition is a picture too, with a pace of its own.
                 let drawn = clip.composition.is_none();
                 for (name, set) in [
@@ -1170,19 +1231,61 @@ fn resolve_tracks<'p>(
                     .hint("remove params, or set composition to the id of a composition"),
                 );
             }
+            if adjusting {
+                // It changes the canvas where it is: there is no picture
+                // of its own to place, turn or key.
+                for (name, set) in [
+                    ("crop", clip.crop.is_some()),
+                    ("radius", clip.radius != Animated::Fixed(0.0)),
+                    ("speed", clip.speed != Animated::Fixed(1.0)),
+                    ("scale", clip.scale != Animated::Fixed(1.0)),
+                    ("position", clip.position != Animated::Fixed([0.0, 0.0])),
+                    ("rotation", clip.rotation != Animated::Fixed(0.0)),
+                    ("shadow", clip.shadow.is_some()),
+                    ("chroma_key", clip.chroma_key.is_some()),
+                    ("blend", clip.blend != BlendMode::Normal),
+                ] {
+                    if set {
+                        env.issues.push(
+                            Issue::new(
+                                "invalid_value",
+                                format!("{path}/{name}"),
+                                format!(
+                                    "clip {}: {name} does not apply to an adjustment clip",
+                                    clip.id
+                                ),
+                            )
+                            .hint("an adjustment clip changes the whole canvas in place: limit it with mask, mix it with opacity"),
+                        );
+                    }
+                }
+            } else if clip.chroma_key.is_some() && (clip.text.is_some() || clip.shape.is_some()) {
+                env.issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        format!("{path}/chroma_key"),
+                        format!(
+                            "clip {}: chroma_key applies only to clips that play an asset or a composition",
+                            clip.id
+                        ),
+                    )
+                    .hint("text and shapes have no screen to key out; use mask to cut them"),
+                );
+            }
             let invalid_clip = || {
                 Issue::new(
                     "invalid_clip",
                     path.clone(),
                     format!(
-                        "clip {} needs exactly one of asset, text, shape or composition",
+                        "clip {} needs exactly one of asset, text, shape, composition or adjustment",
                         clip.id
                     ),
                 )
-                .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}; composition: "composition": "<composition id>""#)
+                .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}; composition: "composition": "<composition id>"; adjustment: "adjustment": {}"#)
             };
             if let Some(id) = &clip.composition {
-                if clip.asset.is_some() || clip.text.is_some() || clip.shape.is_some() {
+                if clip.asset.is_some() || clip.text.is_some() || clip.shape.is_some() || adjusting
+                {
                     env.issues.push(invalid_clip());
                     continue;
                 }
@@ -1311,6 +1414,30 @@ fn resolve_tracks<'p>(
                         timeline: Box::new(nested),
                     })),
                 ));
+                continue;
+            }
+            if adjusting {
+                if clip.asset.is_some() || clip.text.is_some() || clip.shape.is_some() {
+                    env.issues.push(invalid_clip());
+                    continue;
+                }
+                if track.kind != TrackKind::Video {
+                    env.issues.push(
+                        Issue::new(
+                            "missing_stream",
+                            format!("{path}/adjustment"),
+                            format!("clip {} is an adjustment clip on an audio track", clip.id),
+                        )
+                        .hint("move it to a video track, above the clips it should change"),
+                    );
+                }
+                if env.issues.len() == before {
+                    if end_frame <= start_frame {
+                        too_short(&mut env.issues);
+                    } else {
+                        clips.push((c, resolved(Source::Adjustment)));
+                    }
+                }
                 continue;
             }
             // Text inside a composition shows the params of whoever plays it.
@@ -1944,6 +2071,28 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
             );
             continue;
         };
+        // An adjustment clip has no picture of its own to move.
+        let moving = matches!(
+            entering.style,
+            Transition::Slide { .. } | Transition::Push { .. }
+        );
+        if let Some(adjusting) = [previous, clip]
+            .into_iter()
+            .find(|both| moving && both.is_adjustment())
+        {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/kind"),
+                    format!(
+                        "clip {}: an adjustment clip cannot {name} in or out (clip {})",
+                        clip.id, adjusting.id
+                    ),
+                )
+                .hint("use dissolve, dip or wipe, which work on the picture it changes"),
+            );
+            continue;
+        }
         if clip.fade_in > 0 {
             issues.push(
                 Issue::new(
@@ -2741,6 +2890,104 @@ mod tests {
             issues[2].message
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn blends_keys_and_adjustments_resolve_and_are_validated() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "shot", "asset": "a", "start": 0, "duration": 2,
+                     "chroma_key": {"tolerance": [{"t": 0, "v": 0.1}, {"t": 2, "v": 0.3}]}}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "glow", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "blend": "screen"},
+                    {"id": "look", "adjustment": {}, "start": 1, "duration": 1, "grade": {"contrast": 1.2},
+                     "mask": {"kind": "ellipse"}, "opacity": 0.5,
+                     "transition": {"kind": "dissolve", "duration": 0.5}}]}]"#,
+        )
+        .unwrap();
+        let (shot, glow, look) = (
+            &timeline.tracks[0].clips[0],
+            &timeline.tracks[1].clips[0],
+            &timeline.tracks[1].clips[1],
+        );
+        let key = shot.chroma_key.as_ref().unwrap();
+        assert_eq!(
+            key.color,
+            project::Color([0x00, 0xb1, 0x40]),
+            "defaults fill in"
+        );
+        assert_eq!(key.spill, Animated::Fixed(0.5));
+        assert!(!shot.is_steady(), "an animated key changes the picture");
+        assert_eq!(glow.blend, BlendMode::Screen);
+        assert!(glow.uses_backdrop() && !shot.uses_backdrop());
+        assert!(look.is_adjustment() && look.uses_backdrop());
+        assert!(!look.shows_picture() && look.changes_picture() && !look.plays_audio());
+        assert_eq!(look.spare(timeline.fps), (None, None), "it never runs out");
+        // It counts where the picture changes, though it shows none.
+        assert!(timeline.edges(true).contains(&60));
+
+        let issues = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "asset": "a", "start": 0, "duration": 1,
+                     "chroma_key": {"color": "#808080", "softness": 2, "spill": [{"t": 1, "v": 0}, {"t": 0, "v": 1}]}},
+                    {"id": "b", "text": {"content": "Hi"}, "start": 1, "duration": 1, "chroma_key": {}},
+                    {"id": "c", "adjustment": {}, "asset": "a", "start": 2, "duration": 1},
+                    {"id": "d", "adjustment": {}, "start": 3, "duration": 1, "scale": 0.5, "crop": [0, 0, 0.5, 0.5],
+                     "blend": "multiply", "shadow": {}},
+                    {"id": "e", "shape": {"size": [1, 1]}, "start": 4, "duration": 1},
+                    {"id": "f", "adjustment": {}, "start": 5, "duration": 1,
+                     "transition": {"kind": "slide", "duration": 0.5}}]},
+                {"id": "m", "kind": "audio", "clips": [
+                    {"id": "g", "adjustment": {}, "start": 0, "duration": 1},
+                    {"id": "h", "asset": "music", "start": 1, "duration": 1, "blend": "screen", "chroma_key": {}}]}]"##,
+        )
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("invalid_value", "/tracks/0/clips/0/chroma_key/softness"),
+                ("invalid_animation", "/tracks/0/clips/0/chroma_key/spill"),
+                ("invalid_value", "/tracks/0/clips/0/chroma_key/color"),
+                ("invalid_value", "/tracks/0/clips/1/chroma_key"),
+                ("invalid_clip", "/tracks/0/clips/2"),
+                ("invalid_value", "/tracks/0/clips/3/crop"),
+                ("invalid_value", "/tracks/0/clips/3/scale"),
+                ("invalid_value", "/tracks/0/clips/3/shadow"),
+                ("invalid_value", "/tracks/0/clips/3/blend"),
+                ("missing_stream", "/tracks/1/clips/0/adjustment"),
+            ],
+            "like other picture settings, blend and chroma_key are ignored on an audio track"
+        );
+        assert!(issues.iter().skip(2).all(|issue| issue.hint.is_some()));
+        assert_eq!(
+            issues[3].message,
+            "clip b: chroma_key applies only to clips that play an asset or a composition"
+        );
+        // Once the rest is fixed, the slide is what is wrong.
+        let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "e", "shape": {"size": [1, 1]}, "start": 0, "duration": 1},
+                    {"id": "f", "adjustment": {}, "start": 1, "duration": 1,
+                     "transition": {"kind": "slide", "duration": 0.5}}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (issues[0].code, issues[0].path.as_str()),
+            ("invalid_value", "/tracks/0/clips/1/transition/kind")
+        );
+        assert!(
+            serde_json::from_str::<Project>(
+                r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                    "tracks": [{"id": "v", "kind": "video", "clips": [
+                        {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "blend": "burn"}]}]}"#
+            )
+            .is_err(),
+            "unknown blend modes are rejected"
+        );
     }
 
     #[test]

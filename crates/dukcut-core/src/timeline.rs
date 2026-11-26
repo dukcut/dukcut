@@ -11,8 +11,8 @@ use crate::cube::Cube;
 use crate::transcript::Transcript;
 
 use crate::project::{
-    self, Animated, Blend, BlendMode, ChromaKey, ClipAudio, Effects, Grade, Mask, MaskKind, Pitch,
-    Project, Shadow, Shape, ShapeKind, Text, TrackAudio, Transition,
+    self, Animated, Blend, BlendMode, ChromaKey, ClipAudio, Effects, Frames, Grade, Mask, MaskKind,
+    Pitch, Project, Shadow, Shape, ShapeKind, Text, TrackAudio, Transition,
 };
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
@@ -38,7 +38,7 @@ impl Issue {
         }
     }
 
-    fn hint(mut self, hint: impl Into<String>) -> Self {
+    pub(crate) fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
     }
@@ -53,6 +53,8 @@ pub struct Timeline {
     pub sample_rate: u32,
     /// R'G'B'.
     pub background: [u8; 3],
+    /// A gradient shown instead of `background`.
+    pub background_gradient: Option<project::Gradient>,
     /// Total length in output frames.
     pub frames: i64,
     pub tracks: Vec<Track>,
@@ -63,6 +65,16 @@ pub struct Timeline {
     /// The project's compositions by id, each as it plays with its own
     /// params. Empty on the timeline of a composition.
     pub compositions: BTreeMap<String, Timeline>,
+    /// Where the markers are on this timeline, in time order. They play no
+    /// part in what is rendered.
+    pub markers: Vec<crate::marker::Placed>,
+    /// The project's (or composition's) note. No part in what is rendered.
+    pub note: Option<String>,
+    /// The project's `check.ignore`. No part in what is rendered.
+    pub check_ignore: Vec<String>,
+    /// Ids of the project's assets that no clip plays, in id order. Empty
+    /// on the timeline of a composition.
+    pub unused_assets: Vec<String>,
 }
 
 impl Timeline {
@@ -170,6 +182,8 @@ pub struct Track {
     pub duck: Option<Duck>,
     /// Filters, EQ, gate and compressor of the track's summed sound.
     pub audio: TrackAudio,
+    /// No part in what is rendered.
+    pub note: Option<String>,
 }
 
 /// A track's ducking, with the tracks that trigger it as indices.
@@ -301,16 +315,20 @@ pub struct Clip {
     pub gain_db: Animated<f64>,
     /// Channels, filters, EQ, gate, compressor and pan of its sound.
     pub audio: ClipAudio,
-    /// Source seconds played per timeline second; 0 holds one frame.
-    /// Keyframes make a speed ramp.
+    /// Source seconds played per timeline second; 0 holds one frame and
+    /// below 0 plays backwards. Keyframes make a speed ramp.
     pub speed: Animated<f64>,
     pub pitch: Pitch,
+    /// How its pictures are made between and across source frames.
+    pub frames: Frames,
     /// How it comes in from the clip that ends where it starts.
     pub transition: Option<Entering>,
     /// Frames it plays before `start_frame`, in its own transition, and
     /// after `end_frame`, in the next clip's.
     pub lead_in: i64,
     pub lead_out: i64,
+    /// No part in what is rendered.
+    pub note: Option<String>,
 }
 
 /// What a clip plays.
@@ -350,7 +368,8 @@ pub struct Media {
     /// Id of the asset.
     pub asset: String,
     pub path: PathBuf,
-    /// Source time shown at the clip's first frame.
+    /// The clip's `in`: the source time shown at its first frame, or, when
+    /// it plays backwards, where the stretch it plays ends, at its last.
     pub source_in: Time,
     /// Total length of the asset.
     pub source_duration: Time,
@@ -432,23 +451,79 @@ impl Clip {
     /// clip's start times `speed` (along a ramp, the speeds added up over
     /// that time), to the nearest flick. A still stays on
     /// its one picture.
+    ///
+    /// Played backwards, the clip mirrors that: it plays the same stretch
+    /// of source, `in` to `in` plus its length times `|speed|`, from its
+    /// end down, and `frame` shows the source time reached at the frame's
+    /// end. At `-1` its frames are those of the clip at `1` in reverse
+    /// order.
     pub fn source_time(&self, frame: i64, fps: FrameRate) -> Time {
+        let elapsed = |frame: i64| fps.frame_time(frame) - fps.frame_time(self.start_frame);
+        match self.reversed() {
+            false => self.source_position(elapsed(frame), fps),
+            true => self.source_position(elapsed(frame + 1), fps),
+        }
+    }
+
+    /// Where in its source the clip is `elapsed` after its start: `in` plus
+    /// the source played, or, played backwards, the top of its stretch of
+    /// source less what has been played. A still stays on its one picture.
+    pub fn source_position(&self, elapsed: Time, fps: FrameRate) -> Time {
         match self.media() {
-            Some(media) if !media.still => {
-                media.source_in
-                    + self.source_span(fps.frame_time(frame) - fps.frame_time(self.start_frame))
-            }
+            Some(media) if !media.still => match self.reversed() {
+                false => media.source_in + self.source_span(elapsed),
+                true => {
+                    let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
+                    media.source_in + self.source_span(length) - self.source_span(elapsed)
+                }
+            },
             _ => Time::ZERO,
         }
     }
 
-    /// How much source the clip plays from its start to `elapsed` after it.
+    /// How much source the clip plays from its start to `elapsed` after it,
+    /// whichever way it plays it; negative before its start.
     pub fn source_span(&self, elapsed: Time) -> Time {
         match self.speed.fixed() {
-            Some(1.0) => elapsed,
-            Some(speed) => Time((elapsed.0 as f64 * speed).round() as i64),
-            None => Time::from_secs_f64(self.speed.integral(elapsed.as_secs_f64())),
+            Some(1.0 | -1.0) => elapsed,
+            Some(speed) => Time((elapsed.0 as f64 * speed.abs()).round() as i64),
+            None => {
+                let played = self.speed.integral(elapsed.as_secs_f64());
+                Time::from_secs_f64(match self.reversed() {
+                    true => -played,
+                    false => played,
+                })
+            }
         }
+    }
+
+    /// Whether the clip plays its source backwards: its speed is negative.
+    pub fn reversed(&self) -> bool {
+        self.speed.reverses()
+    }
+
+    /// The stretch of source output frame `frame` covers, from its lower
+    /// end up: from the time it shows ([`Clip::source_time`]) to where the
+    /// next frame starts, or played backwards, to where the previous one
+    /// does. At speed 1 it is one output frame long; empty for a freeze
+    /// frame or a still.
+    pub fn source_frame_span(&self, frame: i64, fps: FrameRate) -> (Time, Time) {
+        let elapsed = |frame: i64| fps.frame_time(frame) - fps.frame_time(self.start_frame);
+        let (a, b) = (
+            self.source_position(elapsed(frame), fps),
+            self.source_position(elapsed(frame + 1), fps),
+        );
+        (a.min(b), a.max(b))
+    }
+
+    /// Whether the clip mixes source frames into its pictures: it plays
+    /// moving video with `frames` set to `blend` and is no freeze frame.
+    pub fn blends_frames(&self) -> bool {
+        self.frames == Frames::Blend
+            && !self.is_frozen()
+            && self
+                .media()
+                .is_some_and(|media| !media.still && media.picture.is_some())
     }
 
     /// Every frame the clip is seen or heard in, transitions included.
@@ -470,19 +545,29 @@ impl Clip {
         match self.media() {
             Some(media) if !media.still && !self.is_frozen() => {
                 let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
-                let out = media.source_in + self.source_span(length);
-                let before = media.source_in.as_secs_f64();
-                match self.speed.fixed() {
-                    Some(speed) => (
-                        Some(before / speed),
-                        Some((media.source_duration - out).as_secs_f64().max(0.0) / speed),
-                    ),
+                let played = self.source_span(length);
+                let out = media.source_in + played;
+                let below = media.source_in.as_secs_f64();
+                let above = (media.source_duration - out).as_secs_f64().max(0.0);
+                // Played backwards, the clip's start is the top of its
+                // stretch of source and its end is `in`.
+                let (at_start, at_end) = match self.reversed() {
+                    true => (above, below),
+                    false => (below, above),
+                };
+                let pace = self.speed.magnitude();
+                match pace.fixed() {
+                    Some(speed) => (Some(at_start / speed), Some(at_end / speed)),
                     // A ramp goes on at its first speed before its first
                     // key and at its last after the last one.
                     None => {
-                        let whole = (media.source_duration - media.source_in).as_secs_f64();
-                        let end = self.speed.seconds_for(whole) - length.as_secs_f64();
-                        (Some(-self.speed.seconds_for(-before)), Some(end.max(0.0)))
+                        // All the source from where the clip starts on.
+                        let whole = match self.reversed() {
+                            true => out.as_secs_f64(),
+                            false => (media.source_duration - media.source_in).as_secs_f64(),
+                        };
+                        let end = pace.seconds_for(whole) - length.as_secs_f64();
+                        (Some(-pace.seconds_for(-at_start)), Some(end.max(0.0)))
                     }
                 }
             }
@@ -580,7 +665,7 @@ impl Clip {
             && match &self.source {
                 Source::Media(_) | Source::Composition(_) | Source::Adjustment => true,
                 Source::Text { text, .. } => text.color.fixed().is_some(),
-                Source::Shape(shape) => shape.color.fixed().is_some(),
+                Source::Shape(shape) => shape.is_fixed(),
             }
     }
 }
@@ -631,6 +716,36 @@ pub fn resolve(
         );
     }
 
+    if let project::Background::Gradient(gradient) = &output.background {
+        issues.extend(gradient_issues(
+            gradient,
+            "/output/background",
+            "output background",
+            true,
+        ));
+    }
+
+    issues.extend(crate::marker::issues(project));
+    for (index, entry) in project
+        .check
+        .iter()
+        .flat_map(|check| check.ignore.iter())
+        .enumerate()
+    {
+        if let Err(problem) = project::check_ignore_entry(entry) {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("/check/ignore/{index}"),
+                    format!("check.ignore entry {entry:?}: {problem}"),
+                )
+                .hint(format!(
+                    "use a code, or a code and a clip or track id as in \"upscaled:logo\"; the codes are {}",
+                    project::CHECK_CODES.join(", ")
+                )),
+            );
+        }
+    }
     let (order, looping, cycles) = composition_order(project);
     issues.extend(cycles);
     let transcripts = read_transcripts(project, base, &mut issues);
@@ -675,7 +790,9 @@ pub fn resolve(
                 );
             }
         }
-        let resolved = nested_timeline(output, resolved);
+        let mut resolved = nested_timeline(output, resolved);
+        resolved.markers = crate::marker::place(project, Some(id));
+        resolved.note = composition.note.clone();
         if env.issues.len() == before && resolved.frames == 0 {
             env.issues.push(
                 Issue::new(
@@ -696,6 +813,12 @@ pub fn resolve(
         }
     }
     let mut tracks = resolve_tracks(&mut env, &project.tracks, "", None);
+    let unused_assets: Vec<String> = project
+        .assets
+        .keys()
+        .filter(|id| !env.media.contains_key(id.as_str()))
+        .cloned()
+        .collect();
     let mut issues = env.issues;
     let mixing = mixing_issues(project);
     if mixing.is_empty() {
@@ -739,7 +862,14 @@ pub fn resolve(
         height: output.height,
         fps: output.fps,
         sample_rate: output.sample_rate,
-        background: output.background.0,
+        background: match &output.background {
+            project::Background::Color(color) => color.0,
+            project::Background::Gradient(_) => [0; 3],
+        },
+        background_gradient: match &output.background {
+            project::Background::Color(_) => None,
+            project::Background::Gradient(gradient) => Some(gradient.clone()),
+        },
         frames,
         tracks,
         limiter: output
@@ -748,6 +878,13 @@ pub fn resolve(
             .or_else(|| output.loudness.map(|_| project::Limiter::default())),
         loudness: output.loudness,
         compositions,
+        markers: crate::marker::place(project, None),
+        note: project.note.clone(),
+        check_ignore: project
+            .check
+            .as_ref()
+            .map_or_else(Vec::new, |check| check.ignore.clone()),
+        unused_assets,
     })
 }
 
@@ -951,22 +1088,31 @@ fn resolve_tracks<'p>(
                     "between 0 and 1",
                 );
             }
+            let forward: fn(f64) -> bool = |v| (0.1..=10.0).contains(&v);
+            let backward: fn(f64) -> bool = |v| (-10.0..=-0.1).contains(&v);
             let speed_ok = match clip.speed.fixed() {
-                Some(speed) => speed == 0.0 || (0.1..=10.0).contains(&speed),
-                None => all(clip.speed.values(), |v| (0.1..=10.0).contains(&v)),
+                Some(speed) => speed == 0.0 || forward(speed) || backward(speed),
+                None => all(clip.speed.values(), forward) || all(clip.speed.values(), backward),
             };
             if clip.speed.problem().is_some() {
                 animated("speed", clip.speed.problem(), true, "");
             } else if !speed_ok {
+                let values = clip.speed.values();
+                let one_way = values.iter().all(|&v| forward(v) || backward(v));
                 let (found, hint) = match clip.speed.fixed() {
                     Some(speed) => (
                         format!(
-                            "speed is {speed}, must be 0 (a freeze frame) or between 0.1 and 10"
+                            "speed is {speed}, must be 0 (a freeze frame), between 0.1 and 10, or between -10 and -0.1 (backwards)"
                         ),
-                        "2 plays twice as fast, 0.5 at half speed; use keyframes for a speed ramp",
+                        "2 plays twice as fast, 0.5 at half speed, -1 backwards; use keyframes for a speed ramp",
+                    ),
+                    // Each key is fine on its own: the ramp changes direction.
+                    None if one_way => (
+                        "a speed ramp cannot change direction: its keyframes must all be between 0.1 and 10 or all between -10 and -0.1".to_string(),
+                        "to rewind, follow the clip with one of the same asset at a negative speed whose stretch ends where this one stops: in + duration × |speed|",
                     ),
                     None => (
-                        "every speed keyframe must be between 0.1 and 10".to_string(),
+                        "every speed keyframe must be between 0.1 and 10, or every one between -10 and -0.1".to_string(),
                         "to end a ramp on a still picture, follow the clip with one at speed 0",
                     ),
                 };
@@ -977,6 +1123,19 @@ fn resolve_tracks<'p>(
                         format!("clip {}: {found}", clip.id),
                     )
                     .hint(hint),
+                );
+            } else if clip.speed.overshoots() {
+                // Past its keys a ramp could leave 0.1 to 10, stop or turn round.
+                env.issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        format!("{path}/speed"),
+                        format!(
+                            "clip {}: a speed ramp's eases must stay between its keyframes, and back, elastic, a spring with bounce and a cubic bezier with y1 or y2 outside 0 to 1 overshoot them",
+                            clip.id
+                        ),
+                    )
+                    .hint(r#"use a curve that does not overshoot, such as in_out_cubic, out_expo, out_bounce, {"kind": "spring", "bounce": 0} or a bezier with y1 and y2 between 0 and 1"#),
                 );
             }
             if let Some(key) = &clip.chroma_key {
@@ -1117,6 +1276,7 @@ fn resolve_tracks<'p>(
                 audio: clip.audio.clone(),
                 speed: clip.speed.clone(),
                 pitch: clip.pitch,
+                frames: clip.frames,
                 transition: clip.transition.as_ref().map(|style| {
                     let frames = frames_of(style.duration());
                     Entering {
@@ -1127,6 +1287,7 @@ fn resolve_tracks<'p>(
                 }),
                 lead_in: 0,
                 lead_out: 0,
+                note: clip.note.clone(),
             };
             let too_short = |found: &mut Vec<Issue>| {
                 found.push(
@@ -1286,6 +1447,7 @@ fn resolve_tracks<'p>(
                     ("crop", drawn && clip.crop.is_some()),
                     ("radius", drawn && clip.radius != Animated::Fixed(0.0)),
                     ("speed", clip.speed != Animated::Fixed(1.0)),
+                    ("frames", clip.frames != Frames::Nearest),
                 ] {
                     if set {
                         env.issues.push(
@@ -1304,6 +1466,10 @@ fn resolve_tracks<'p>(
                                 "speed" => {
                                     "text and shapes have no source to play faster or slower"
                                 }
+                                "frames" if !drawn => {
+                                    "a composition plays at its own pace; set frames on the clips inside it"
+                                }
+                                "frames" => "text and shapes have no source frames to blend",
                                 _ => "a shape has its own shape.radius",
                             }),
                         );
@@ -1331,6 +1497,7 @@ fn resolve_tracks<'p>(
                     ("crop", clip.crop.is_some()),
                     ("radius", clip.radius != Animated::Fixed(0.0)),
                     ("speed", clip.speed != Animated::Fixed(1.0)),
+                    ("frames", clip.frames != Frames::Nearest),
                     ("scale", clip.scale != Animated::Fixed(1.0)),
                     ("position", clip.position != Animated::Fixed([0.0, 0.0])),
                     ("rotation", clip.rotation != Animated::Fixed(0.0)),
@@ -1662,6 +1829,60 @@ fn resolve_tracks<'p>(
                             "",
                         );
                     }
+                    let pointed = matches!(shape.kind, ShapeKind::Polygon | ShapeKind::Star);
+                    match shape.sides {
+                        Some(sides) if pointed && !(3..=100).contains(&sides) => wrong(
+                            "sides",
+                            format!("shape sides is {sides}, must be between 3 and 100"),
+                            "",
+                        ),
+                        Some(_) if !pointed => wrong(
+                            "sides",
+                            "sides apply only to a polygon or a star".into(),
+                            r#"set "kind": "polygon" or "star""#,
+                        ),
+                        _ => {}
+                    }
+                    match shape.inner {
+                        Some(inner)
+                            if shape.kind == ShapeKind::Star && !(inner > 0.0 && inner < 1.0) =>
+                        {
+                            wrong(
+                                "inner",
+                                format!("shape inner is {inner}, must be above 0 and below 1"),
+                                "0.4 is a classic star; smaller is spikier",
+                            )
+                        }
+                        Some(_) if shape.kind != ShapeKind::Star => wrong(
+                            "inner",
+                            "inner applies only to a star".into(),
+                            r#"set "kind": "star""#,
+                        ),
+                        _ => {}
+                    }
+                    if let Some(gradient) = &shape.gradient {
+                        if shape.has_color() {
+                            env.issues.push(
+                                Issue::new(
+                                    "color_and_gradient",
+                                    format!("{path}/shape/gradient"),
+                                    format!(
+                                        "clip {}: a shape has a color or a gradient, not both",
+                                        clip.id
+                                    ),
+                                )
+                                .hint(
+                                    "remove shape.color, or put the color in the gradient's stops",
+                                ),
+                            );
+                        }
+                        env.issues.extend(gradient_issues(
+                            gradient,
+                            &format!("{path}/shape/gradient"),
+                            &format!("clip {}", clip.id),
+                            false,
+                        ));
+                    }
                     if env.issues.len() == before {
                         if end_frame <= start_frame {
                             too_short(&mut env.issues);
@@ -1843,14 +2064,23 @@ fn resolve_tracks<'p>(
                 let fix = match clip.speed.fixed() {
                     _ if left <= 0.0 => format!("set in below {available:.3}"),
                     Some(1.0) => format!("set duration to at most {left:.3}"),
+                    Some(speed) if speed < 0.0 => format!(
+                        "set duration to at most {:.3}, or speed to at least {:.3}",
+                        left / -speed,
+                        -left / clip.duration
+                    ),
                     Some(speed) => format!(
                         "set duration to at most {:.3}, or speed to at most {:.3}",
                         left / speed,
                         left / clip.duration
                     ),
                     None => format!(
-                        "set duration to at most {:.3}, or lower the speeds",
-                        clip.speed.seconds_for(left)
+                        "set duration to at most {:.3}, or {} the speeds",
+                        clip.speed.magnitude().seconds_for(left),
+                        match clip.reversed() {
+                            true => "slow",
+                            false => "lower",
+                        }
                     ),
                 };
                 let pace = match clip.speed.fixed() {
@@ -1858,12 +2088,17 @@ fn resolve_tracks<'p>(
                     Some(speed) => format!(" at speed {speed}"),
                     None => " along its speed ramp".to_string(),
                 };
+                // Backwards, the clip starts from the far end of what it reads.
+                let reads = match clip.reversed() {
+                    true => format!("plays asset {asset_id} backwards from {reads_to:.3}s"),
+                    false => format!("reads asset {asset_id} up to {reads_to:.3}s"),
+                };
                 env.issues.push(
                     Issue::new(
                         "source_overrun",
                         format!("{path}/duration"),
                         format!(
-                            "clip {} reads asset {asset_id} up to {reads_to:.3}s{pace} but it lasts {available:.3}s",
+                            "clip {} {reads}{pace} but it lasts {available:.3}s",
                             clip.id,
                         ),
                     )
@@ -1927,6 +2162,7 @@ fn resolve_tracks<'p>(
             clips: clips.into_iter().map(|(_, clip)| clip).collect(),
             duck: None,
             audio: track.audio.clone(),
+            note: track.note.clone(),
         });
     }
     resolved_tracks
@@ -1994,6 +2230,7 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         fps: output.fps,
         sample_rate: output.sample_rate,
         background: [0; 3],
+        background_gradient: None,
         frames: tracks
             .iter()
             .filter_map(|track| track.clips.last())
@@ -2004,6 +2241,10 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         limiter: None,
         loudness: None,
         compositions: BTreeMap::new(),
+        markers: Vec::new(),
+        note: None,
+        check_ignore: Vec::new(),
+        unused_assets: Vec::new(),
     }
 }
 
@@ -2217,7 +2458,7 @@ fn listed(names: &[&str]) -> String {
 }
 
 /// A name as one step of a JSON pointer.
-fn pointer(name: &str) -> String {
+pub(crate) fn pointer(name: &str) -> String {
     name.replace('~', "~0").replace('/', "~1")
 }
 
@@ -2314,7 +2555,9 @@ fn composition_order(project: &Project) -> (Vec<&str>, BTreeSet<&str>, Vec<Issue
 
 /// The values a color correction setting or effect may take, and how to
 /// say so.
-fn look_range(name: &str) -> (f64, f64, &'static str) {
+/// The values a `grade` or `effects` setting may take: lowest, highest,
+/// and how to say it.
+pub fn look_range(name: &str) -> (f64, f64, &'static str) {
     match name {
         "brightness" | "temperature" | "tint" => (-1.0, 1.0, "between -1 and 1"),
         "contrast" | "saturation" | "sharpen" => (0.0, 4.0, "between 0 and 4"),
@@ -2471,6 +2714,16 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
             true => format!(", or make the {name} at most {:.3}s", seconds(most)),
             false => String::new(),
         };
+        // A clip played backwards goes on into the source above the
+        // stretch it plays before its start, and below its in after its end.
+        let source_before = match clip.reversed() {
+            true => "above the stretch it plays backwards",
+            false => "before its in",
+        };
+        let source_after = match previous.reversed() {
+            true => "below its in, as it plays backwards",
+            false => "after its end",
+        };
         if entering.before > spare_in {
             let missing = seconds(entering.before) - have_before.unwrap_or(0.0);
             issues.push(
@@ -2478,7 +2731,7 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
                     "transition_handles",
                     format!("{path}/duration"),
                     format!(
-                        "the {name} into clip {} needs {:.3}s of its source before its in, which has {:.3}s",
+                        "the {name} into clip {} needs {:.3}s of its source {source_before}, which has {:.3}s",
                         clip.id,
                         seconds(entering.before),
                         have_before.unwrap_or(0.0)
@@ -2497,7 +2750,7 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
                     "transition_handles",
                     format!("{path}/duration"),
                     format!(
-                        "the {name} out of clip {} needs {:.3}s of its source after its end, which has {:.3}s",
+                        "the {name} out of clip {} needs {:.3}s of its source {source_after}, which has {:.3}s",
                         previous.id,
                         seconds(entering.after),
                         have_after.unwrap_or(0.0)
@@ -2517,6 +2770,150 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
 }
 
 /// Problems with the limiter, loudness and ducking settings.
+/// What is wrong with a gradient found at JSON pointer `path`, said of
+/// `who`. `still` when it cannot be animated (the background).
+fn gradient_issues(gradient: &project::Gradient, path: &str, who: &str, still: bool) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let mut wrong = |code: &'static str, at: String, message: String, hint: &str| {
+        let issue = Issue::new(code, at, format!("{who}: {message}"));
+        issues.push(match hint {
+            "" => issue,
+            hint => issue.hint(hint),
+        });
+    };
+    let animation = |name: &str, problem: Option<&'static str>, moves: bool| match problem {
+        Some(problem) => Some(format!("gradient {name} {problem}")),
+        None if still && moves => Some(format!(
+            "the background's gradient {name} cannot be animated"
+        )),
+        None => None,
+    };
+    if gradient.stops.len() < 2 {
+        wrong(
+            "invalid_gradient",
+            format!("{path}/stops"),
+            format!(
+                "a gradient needs at least two stops, it has {}",
+                gradient.stops.len()
+            ),
+            r##"two colors: "stops": ["#ff512f", "#dd2476"]"##,
+        );
+    }
+    let mut last = 0.0;
+    for (index, stop) in gradient.stops.iter().enumerate() {
+        let at = format!("{path}/stops/{index}");
+        if let Some(position) = stop.at() {
+            if !(0.0..=1.0).contains(&position) {
+                wrong(
+                    "invalid_gradient",
+                    format!("{at}/at"),
+                    format!("stop {index} is at {position}, must be between 0 and 1"),
+                    "0 is the start of the gradient and 1 its end",
+                );
+            } else if position < last {
+                wrong(
+                    "invalid_gradient",
+                    format!("{at}/at"),
+                    format!("stop {index} is at {position}, before the stop ahead of it at {last}"),
+                    "list the stops in order from the start of the gradient to its end",
+                );
+            } else {
+                last = position;
+            }
+        }
+        if let project::GradientStop::At(stop) = stop {
+            let color = animation("color", stop.color.problem(), stop.color.fixed().is_none());
+            if let Some(message) = color {
+                wrong("invalid_animation", format!("{at}/color"), message, "");
+            }
+            let opacity = animation(
+                "opacity",
+                stop.opacity.problem(),
+                stop.opacity.fixed().is_none(),
+            );
+            if let Some(message) = opacity {
+                wrong("invalid_animation", format!("{at}/opacity"), message, "");
+            } else if !stop
+                .opacity
+                .values()
+                .iter()
+                .all(|value| (0.0..=1.0).contains(value))
+            {
+                wrong(
+                    "invalid_value",
+                    format!("{at}/opacity"),
+                    "stop opacity must be between 0 and 1".into(),
+                    "",
+                );
+            }
+        }
+    }
+    let radial = gradient.kind == project::GradientKind::Radial;
+    if let Some(message) = animation(
+        "angle",
+        gradient.angle.problem(),
+        gradient.angle.fixed().is_none(),
+    ) {
+        wrong("invalid_animation", format!("{path}/angle"), message, "");
+    } else if !gradient
+        .angle
+        .values()
+        .iter()
+        .all(|angle| angle.is_finite())
+    {
+        wrong(
+            "invalid_value",
+            format!("{path}/angle"),
+            "gradient angle must be finite".into(),
+            "",
+        );
+    } else if radial && gradient.angle != Animated::Fixed(180.0) {
+        wrong(
+            "invalid_value",
+            format!("{path}/angle"),
+            "angle applies only to a linear gradient".into(),
+            "a radial gradient goes out from its center",
+        );
+    }
+    if !gradient
+        .center
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= 4.0)
+    {
+        wrong(
+            "invalid_value",
+            format!("{path}/center"),
+            "gradient center must be between -4 and 4".into(),
+            "",
+        );
+    } else if !radial && gradient.center != [0.5, 0.5] {
+        wrong(
+            "invalid_value",
+            format!("{path}/center"),
+            "center applies only to a radial gradient".into(),
+            r#"set "kind": "radial""#,
+        );
+    }
+    if let Some(radius) = gradient.radius {
+        if !(radius > 0.0 && radius <= 16.0) {
+            wrong(
+                "invalid_value",
+                format!("{path}/radius"),
+                "gradient radius must be above 0 and at most 16".into(),
+                "",
+            );
+        } else if !radial {
+            wrong(
+                "invalid_value",
+                format!("{path}/radius"),
+                "radius applies only to a radial gradient".into(),
+                r#"set "kind": "radial""#,
+            );
+        }
+    }
+    issues
+}
+
 fn mixing_issues(project: &Project) -> Vec<Issue> {
     let mut issues = Vec::new();
     let range = |path: String, value: f64, (min, max): (f64, f64), what: &str, hint: &str| {
@@ -3223,6 +3620,90 @@ mod tests {
     }
 
     #[test]
+    fn gradients_polygons_and_stars_resolve_and_are_validated() {
+        let timeline = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "two", "shape": {"size": [1, 1], "gradient": {"stops": ["#ff512f", "#dd2476"]}}, "start": 0, "duration": 1},
+                    {"id": "round", "shape": {"kind": "ellipse", "size": [0.2, 0.2],
+                     "gradient": {"kind": "radial", "center": [0.3, 0.3], "radius": 0.8,
+                                  "stops": ["#ffffff", {"color": "#000000", "opacity": 0}]}}, "start": 1, "duration": 1},
+                    {"id": "turning", "shape": {"kind": "star", "size": [0.2, 0.2], "sides": 7, "inner": 0.3, "radius": 0.01,
+                     "gradient": {"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 360}], "stops": ["#ff0000", "#00ff00", "#0000ff"]}}, "start": 2, "duration": 1},
+                    {"id": "hex", "shape": {"kind": "polygon", "size": [0.2, 0.2]}, "start": 3, "duration": 1}]}]"##,
+        )
+        .unwrap();
+        let clips = &timeline.tracks[0].clips;
+        assert!(clips[0].is_steady() && clips[1].is_steady() && clips[3].is_steady());
+        assert!(!clips[2].is_steady(), "a turning gradient moves");
+        let Source::Shape(shape) = &clips[2].source else {
+            panic!()
+        };
+        assert_eq!(
+            shape.gradient.as_ref().unwrap().positions(),
+            [0.0, 0.5, 1.0]
+        );
+
+        let found = codes(check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "one", "shape": {"size": [1, 1], "gradient": {"stops": ["#ff0000"]}}, "start": 0, "duration": 1},
+                    {"id": "order", "shape": {"size": [1, 1], "gradient": {"stops": [{"at": 0.6, "color": "#ff0000"}, {"at": 0.4, "color": "#00ff00"}]}}, "start": 1, "duration": 1},
+                    {"id": "outside", "shape": {"size": [1, 1], "gradient": {"stops": ["#ff0000", {"at": 1.5, "color": "#00ff00", "opacity": 2}]}}, "start": 2, "duration": 1},
+                    {"id": "both", "shape": {"size": [1, 1], "color": "#ff0000", "gradient": {"stops": ["#ff0000", "#00ff00"]}}, "start": 3, "duration": 1},
+                    {"id": "mixed", "shape": {"size": [1, 1], "gradient": {"angle": 90, "center": [0, 0], "radius": 1, "stops": ["#ff0000", "#00ff00"]}}, "start": 4, "duration": 1},
+                    {"id": "sides", "shape": {"kind": "polygon", "size": [1, 1], "sides": 2}, "start": 5, "duration": 1},
+                    {"id": "inner", "shape": {"kind": "star", "size": [1, 1], "inner": 1.2, "sides": 101}, "start": 6, "duration": 1},
+                    {"id": "misplaced", "shape": {"size": [1, 1], "sides": 5, "inner": 0.5}, "start": 7, "duration": 1},
+                    {"id": "keys", "shape": {"size": [1, 1], "gradient": {"angle": [], "stops": ["#ff0000", {"color": []}]}}, "start": 8, "duration": 1}]}]"##,
+        ));
+        let at = |code: &'static str, pointer: &str| (code, format!("/tracks/0/clips/{pointer}"));
+        assert_eq!(
+            found,
+            [
+                at("invalid_gradient", "0/shape/gradient/stops"),
+                at("invalid_gradient", "1/shape/gradient/stops/1/at"),
+                at("invalid_gradient", "2/shape/gradient/stops/1/at"),
+                at("invalid_value", "2/shape/gradient/stops/1/opacity"),
+                at("color_and_gradient", "3/shape/gradient"),
+                at("invalid_value", "4/shape/gradient/center"),
+                at("invalid_value", "4/shape/gradient/radius"),
+                at("invalid_value", "5/shape/sides"),
+                at("invalid_value", "6/shape/sides"),
+                at("invalid_value", "6/shape/inner"),
+                at("invalid_value", "7/shape/sides"),
+                at("invalid_value", "7/shape/inner"),
+                at("invalid_animation", "8/shape/gradient/stops/1/color"),
+                at("invalid_animation", "8/shape/gradient/angle"),
+            ]
+        );
+
+        // The background takes a gradient, which cannot move.
+        let background = |gradient: &str| {
+            let json = format!(
+                r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": {gradient}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "c", "shape": {{"size": [0.5, 0.5]}}, "start": 0, "duration": 1}}]}}]}}"##
+            );
+            let project: Project = serde_json::from_str(&json).unwrap();
+            resolve(&project, Path::new("/proj"), &mut |_| unreachable!())
+        };
+        let timeline = background(r##"{"angle": 45, "stops": ["#000000", "#ffffff"]}"##).unwrap();
+        assert!(timeline.background_gradient.is_some());
+        assert_eq!(
+            background(r##""#102030""##).unwrap().background,
+            [0x10, 0x20, 0x30]
+        );
+        assert_eq!(
+            codes(background(
+                r##"{"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 90}], "stops": ["#000000"]}"##
+            )),
+            [
+                ("invalid_gradient", "/output/background/stops".to_string()),
+                ("invalid_animation", "/output/background/angle".to_string()),
+            ]
+        );
+    }
+
+    #[test]
     fn text_fades_and_animation_resolve_and_are_validated() {
         let timeline = check(
             r#"[{"id": "v1", "kind": "video", "clips": [
@@ -3671,7 +4152,7 @@ mod tests {
         let found = codes(check(
             r#"[{"id": "v1", "kind": "video", "clips": [
                     {"id": "over", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": 2},
-                    {"id": "neg", "asset": "a", "start": 5, "duration": 1, "speed": -1},
+                    {"id": "neg", "asset": "a", "start": 5, "duration": 1, "speed": -0.05},
                     {"id": "tiny", "asset": "a", "start": 6, "duration": 1, "speed": 0.05},
                     {"id": "words", "text": {"content": "x"}, "start": 7, "duration": 1, "speed": 2},
                     {"id": "ok", "asset": "a", "start": 8, "in": 2, "duration": 4, "speed": 2}]}]"#,
@@ -3694,6 +4175,339 @@ mod tests {
         assert_eq!(
             issues[0].hint.as_deref(),
             Some("set duration to at most 4.000, or speed to at most 1.600")
+        );
+    }
+
+    #[test]
+    fn a_reversed_clip_plays_the_same_stretch_of_source_from_its_end() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "back", "asset": "a", "start": 0, "in": 1, "duration": 2, "speed": -1},
+                    {"id": "fast", "asset": "a", "start": 2, "in": 1, "duration": 2, "speed": -2},
+                    {"id": "ramp", "asset": "a", "start": 4, "in": 1, "duration": 2,
+                     "speed": [{"t": 0, "v": -1}, {"t": 2, "v": -3}]}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "ahead", "asset": "a", "start": 0, "in": 1, "duration": 2, "speed": 1},
+                    {"id": "fast_ahead", "asset": "a", "start": 2, "in": 1, "duration": 2, "speed": 2}]}]"#,
+        )
+        .unwrap();
+        let fps = timeline.fps;
+        let [back, fast, ramp] = &timeline.tracks[0].clips[..] else {
+            panic!()
+        };
+        let [ahead, fast_ahead] = &timeline.tracks[1].clips[..] else {
+            panic!()
+        };
+        assert!(back.reversed() && fast.reversed() && ramp.reversed() && !ahead.reversed());
+        // Flipping the sign shows the same frames in reverse order.
+        for n in 0..60 {
+            assert_eq!(back.source_time(n, fps), ahead.source_time(59 - n, fps));
+            assert_eq!(
+                fast.source_time(60 + n, fps),
+                fast_ahead.source_time(60 + 59 - n, fps)
+            );
+        }
+        // 1 to 3 s from 3 s down: the last frame shows the one at `in`.
+        assert_eq!(back.source_time(0, fps), fps.frame_time(89));
+        assert_eq!(back.source_time(59, fps), Time::from_secs_f64(1.0));
+        assert_eq!(fast.source_time(60, fps), fps.frame_time(148));
+        // The ramp plays 1 + 2 = 4 s of source in 2 s: 1 to 5 s, from the top.
+        assert_eq!(
+            ramp.source_span(Time::from_secs_f64(2.0)),
+            Time::from_secs_f64(4.0)
+        );
+        assert_eq!(
+            ramp.source_position(Time::ZERO, fps),
+            Time::from_secs_f64(5.0)
+        );
+        // After 1 s it has played 1.5 s; frame n shows where it is at its end.
+        assert_eq!(
+            ramp.source_position(Time::from_secs_f64(1.0), fps),
+            Time::from_secs_f64(3.5)
+        );
+        assert_eq!(ramp.source_time(120 + 29, fps), Time::from_secs_f64(3.5));
+        assert_eq!(ramp.source_time(120 + 59, fps), Time::from_secs_f64(1.0));
+        // Before its start it plays on above its stretch, after its end
+        // below `in`: 5 s above and 1 s below at speed 2, 2.5 s and 0.5 s.
+        assert_eq!(back.source_time(-1, fps), fps.frame_time(90));
+        assert_eq!(fast.spare(fps), (Some(2.5), Some(0.5)));
+        assert_eq!(back.spare(fps), (Some(7.0), Some(1.0)));
+        assert_eq!(ahead.spare(fps), (Some(1.0), Some(7.0)));
+        // The ramp starts at 1× and ends at 3×.
+        let (start, end) = ramp.spare(fps);
+        assert!((start.unwrap() - 5.0).abs() < 1e-6 && (end.unwrap() - 1.0 / 3.0).abs() < 1e-6);
+
+        // `describe` names the stretch, the way it plays it and its handles.
+        let text = crate::describe::clip(&timeline, "fast").unwrap();
+        assert!(
+            text.contains(
+                "source    a 1.000-5.000 of 10.000s, played backwards from 5.000 to 1.000\n\
+                 handles   5.000s after it at the clip's start, 1.000s before it at its end; \
+                 at speed -2 that is 2.500s and 0.500s of timeline\n"
+            ),
+            "{text}"
+        );
+        let overview = crate::describe::overview(&timeline, None);
+        assert!(
+            overview.contains("back  0.000-2.000  a 3.000-1.000 reversed speed -1"),
+            "{overview}"
+        );
+
+        // Backwards, too, it cannot read past the asset's end.
+        let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c1", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": -2}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(issues[0].code, "source_overrun");
+        assert_eq!(
+            issues[0].message,
+            "clip c1 plays asset a backwards from 12.000s at speed -2 but it lasts 10.000s"
+        );
+        assert_eq!(
+            issues[0].hint.as_deref(),
+            Some("set duration to at most 4.000, or speed to at least -1.600")
+        );
+        // Speeds between -0.1 and 0.1, and ramps that change direction.
+        let found = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "slow", "asset": "a", "start": 0, "duration": 1, "speed": -0.05},
+                    {"id": "turn", "asset": "a", "start": 1, "duration": 1,
+                     "speed": [{"t": 0, "v": 1}, {"t": 1, "v": -1}]},
+                    {"id": "ok", "asset": "a", "start": 2, "in": 5, "duration": 1,
+                     "speed": [{"t": 0, "v": -0.1}, {"t": 1, "v": -10}]}]}]"#,
+        )
+        .unwrap_err();
+        let found: Vec<_> = found
+            .iter()
+            .map(|issue| (issue.path.as_str(), issue.message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "/tracks/0/clips/0/speed",
+                    "clip slow: speed is -0.05, must be 0 (a freeze frame), between 0.1 and 10, or between -10 and -0.1 (backwards)"
+                ),
+                (
+                    "/tracks/0/clips/1/speed",
+                    "clip turn: a speed ramp cannot change direction: its keyframes must all be between 0.1 and 10 or all between -10 and -0.1"
+                )
+            ]
+        );
+        // A composition still plays at its own pace, either way.
+        let found = codes(check_with(
+            r#"{"card": {"tracks": [{"id": "inner", "kind": "video", "clips": [
+                    {"id": "x", "asset": "a", "start": 0, "duration": 2}]}]}}"#,
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "start": 0, "duration": 2, "speed": -1}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [("invalid_value", "/tracks/0/clips/0/speed".to_string())]
+        );
+    }
+
+    #[test]
+    fn describe_lists_keys_and_their_eases() {
+        let timeline = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "card", "shape": {"size": [0.2, 0.2], "color": [{"t": 0, "v": "#ff0000", "ease": "hold"}, {"t": 1, "v": "#00ff00"}]},
+                     "start": 0, "duration": 2,
+                     "position": [{"t": 0, "v": [-1.2, 0], "ease": "out_back"}, {"t": 0.8, "v": [0, 0], "ease": [0.2, 0.8, 0.2, 1]}, {"t": 1.5, "v": [0.1, 0]}],
+                     "scale": [{"t": 0, "v": 0.01, "ease": {"kind": "spring"}}, {"t": 0.6, "v": 1, "ease": {"kind": "steps", "count": 3}}],
+                     "opacity": [{"t": 0, "v": 0}, {"t": 0.3, "v": 1}]}]}]"##,
+        )
+        .unwrap();
+        let text = crate::describe::clip(&timeline, "card").unwrap();
+        let keys: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("keys"))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "keys      scale 0s 0.01 spring(0.3), 0.6s 1",
+                "keys      position 0s -1.2,0 out_back, 0.8s 0,0 bezier(0.2,0.8,0.2,1), 1.5s 0.1,0",
+                "keys      opacity 0s 0, 0.3s 1",
+                "keys      color 0s #ff0000 hold, 1s #00ff00",
+            ],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn speed_ramps_take_only_eases_that_stay_between_their_keys() {
+        let ramp = |ease: &str| {
+            check(&format!(
+                r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "r", "asset": "a", "start": 0, "duration": 2,
+                     "speed": [{{"t": 0, "v": 0.2, "ease": {ease}}}, {{"t": 2, "v": 2}}]}}]}}]"#
+            ))
+        };
+        for fine in [
+            r#""out_bounce""#,
+            r#""in_out_expo""#,
+            "[0.2, 0.8, 0.2, 1]",
+            r#"{"kind": "spring", "bounce": 0}"#,
+            r#"{"kind": "steps", "count": 3}"#,
+        ] {
+            assert!(ramp(fine).is_ok(), "{fine}");
+        }
+        for overshooting in [
+            r#""out_back""#,
+            r#""in_elastic""#,
+            "[0.3, -0.5, 0.7, 1]",
+            r#"{"kind": "spring"}"#,
+        ] {
+            let issues = ramp(overshooting).unwrap_err();
+            assert_eq!(issues.len(), 1, "{overshooting}");
+            assert_eq!(issues[0].code, "invalid_value");
+            assert_eq!(issues[0].path, "/tracks/0/clips/0/speed");
+            assert!(
+                issues[0]
+                    .message
+                    .contains("must stay between its keyframes")
+            );
+            assert!(issues[0].hint.as_deref().unwrap().contains("in_out_cubic"));
+        }
+        // Elsewhere they overshoot freely, and a bad ease says what is wrong.
+        let found = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "s", "asset": "a", "start": 0, "duration": 2,
+                     "opacity": [{"t": 0, "v": 0, "ease": "out_elastic"}, {"t": 1, "v": 1}],
+                     "scale": [{"t": 0, "v": 0.1, "ease": [1.5, 0, 0.5, 1]}, {"t": 1, "v": 1}]}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, "invalid_animation");
+        assert_eq!(found[0].path, "/tracks/0/clips/0/scale");
+        assert!(
+            found[0].message.contains("x1 or x2 is outside 0 to 1"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
+    fn a_frame_spans_the_source_up_to_the_next_one_whichever_way_the_clip_plays() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "plain", "asset": "a", "start": 0, "in": 1, "duration": 1, "frames": "blend"},
+                    {"id": "slow", "asset": "a", "start": 1, "in": 1, "duration": 1, "speed": 0.25, "frames": "blend"},
+                    {"id": "back", "asset": "a", "start": 2, "in": 1, "duration": 1, "speed": -2, "frames": "blend"},
+                    {"id": "ramp", "asset": "a", "start": 3, "in": 1, "duration": 2, "frames": "blend",
+                     "speed": [{"t": 0, "v": 1}, {"t": 2, "v": 3}]},
+                    {"id": "hold", "asset": "a", "start": 5, "in": 1, "duration": 1, "speed": 0, "frames": "blend"},
+                    {"id": "near", "asset": "a", "start": 6, "in": 1, "duration": 1}]}]"#,
+        )
+        .unwrap();
+        let fps = timeline.fps;
+        let [plain, slow, back, ramp, hold, near] = &timeline.tracks[0].clips[..] else {
+            panic!()
+        };
+        let frame = fps.frame_time(1);
+        // At speed 1 a frame spans one frame of source from what it shows.
+        assert_eq!(
+            plain.source_frame_span(3, fps),
+            (plain.source_time(3, fps), plain.source_time(4, fps))
+        );
+        assert_eq!(
+            plain.source_frame_span(3, fps).1 - plain.source_frame_span(3, fps).0,
+            frame
+        );
+        // A quarter of one at 0.25.
+        let (from, to) = slow.source_frame_span(60 + 5, fps);
+        assert_eq!(from, slow.source_time(60 + 5, fps));
+        assert_eq!(to - from, Time(frame.0 / 4));
+        // Backwards, it starts at what the frame shows and reaches up to
+        // what the frame before it shows: two frames of source at -2.
+        let (from, to) = back.source_frame_span(120 + 7, fps);
+        assert_eq!(from, back.source_time(120 + 7, fps));
+        assert_eq!(to, back.source_time(120 + 6, fps));
+        assert_eq!(to - from, Time(frame.0 * 2));
+        // Along a ramp, the speeds added up over the frame: nearly 3 by
+        // its last frame.
+        let (from, to) = ramp.source_frame_span(180 + 59, fps);
+        assert_eq!(
+            (from, to),
+            (ramp.source_time(239, fps), ramp.source_time(240, fps))
+        );
+        assert!(to - from > Time(frame.0 * 29 / 10) && to - from <= Time(frame.0 * 3));
+        // A freeze frame spans nothing, and blends nothing.
+        let (from, to) = hold.source_frame_span(300 + 9, fps);
+        assert_eq!(from, to);
+        assert!(!hold.blends_frames() && !near.blends_frames());
+        assert!(plain.blends_frames() && slow.blends_frames() && back.blends_frames());
+        assert_eq!(near.frames, Frames::Nearest);
+
+        // Only clips that play an asset have source frames to blend.
+        let found = codes(check_with(
+            r#"{"card": {"tracks": [{"id": "inner", "kind": "video", "clips": [
+                    {"id": "x", "asset": "a", "start": 0, "duration": 2}]}]}}"#,
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "start": 0, "duration": 2, "frames": "blend"},
+                    {"id": "t", "text": {"content": "x"}, "start": 2, "duration": 1, "frames": "blend"},
+                    {"id": "n", "asset": "a", "start": 3, "duration": 1, "frames": "nearest"}]},
+                {"id": "fx", "kind": "video", "clips": [
+                    {"id": "adj", "adjustment": {}, "start": 0, "duration": 1, "frames": "blend"}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [
+                ("invalid_value", "/tracks/0/clips/0/frames".to_string()),
+                ("invalid_value", "/tracks/0/clips/1/frames".to_string()),
+                ("invalid_value", "/tracks/1/clips/0/frames".to_string()),
+            ]
+        );
+        let bad: Result<crate::Project, _> = crate::Project::parse(
+            r#"{"version": 1, "output": {"width": 64, "height": 64, "fps": 30}, "assets": {},
+                "tracks": [{"id": "v", "kind": "video", "clips": [
+                    {"id": "c", "text": {"content": "x"}, "start": 0, "duration": 1, "frames": "smooth"}]}]}"#,
+        );
+        assert!(bad.is_err(), "an unknown way of making frames is rejected");
+
+        // `describe` shows it.
+        let overview = crate::describe::overview(&timeline, None);
+        assert!(
+            overview.contains("slow  1.000-2.000  a 1.000-1.250 speed 0.25 frames blend"),
+            "{overview}"
+        );
+    }
+
+    #[test]
+    fn a_transition_needs_source_on_the_side_a_reversed_clip_plays_into() {
+        // 0.4 s is 12 frames: 6 each side of the cut.
+        let messages = |b: &str, c: &str| -> Vec<String> {
+            check(&format!(
+                r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "a", "asset": "a", "start": 0, "in": 1, "duration": 2}},
+                    {{"id": "b", "asset": "a", "start": 2, "duration": 2, "speed": -1, {b},
+                      "transition": {{"kind": "dissolve", "duration": 0.4}}}},
+                    {{"id": "c", "asset": "a", "start": 4, "in": 5, "duration": 1, {c}
+                      "transition": {{"kind": "dissolve", "duration": 0.4}}}}]}}]"#
+            ))
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|issue| issue.message)
+            .collect()
+        };
+        // 3 to 5 s backwards: 5 s above it and 3 s below.
+        assert!(messages(r#""in": 3"#, "").is_empty());
+        // Ending at 10 s, it has nothing above to come in with; starting
+        // at 0 s, nothing below to go out with.
+        assert_eq!(
+            messages(r#""in": 8"#, ""),
+            [
+                "the dissolve into clip b needs 0.200s of its source above the stretch it plays backwards, which has 0.000s"
+            ]
+        );
+        assert_eq!(
+            messages(r#""in": 0"#, ""),
+            [
+                "the dissolve out of clip b needs 0.200s of its source below its in, as it plays backwards, which has 0.000s"
+            ]
         );
     }
 

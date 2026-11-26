@@ -117,12 +117,14 @@ whisper` for speech recognition.
 
 ```bash
 dukcut probe clip.mp4                       # duration and stream properties
-dukcut analyze clip.mp4                     # loudness, silences and shot changes
+dukcut analyze clip.mp4                     # loudness, silences, shot changes, tempo and beats
+dukcut beats project.json --clip song       # the music's beats at timeline times (see Beats)
 dukcut transcribe talk.mp4                  # what is said, word by word (see Transcripts)
 dukcut words project.json --find "um"       # where it is said on the timeline
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
+dukcut render project.json -o hook.mp4 --range @start:@hook_end   # between two markers
 dukcut render project.json -o out.mp4 --reencode   # never copy source video
 dukcut render project.json -o out.mov --codec prores   # for an editor
 dukcut render project.json -o mix.wav       # the sound alone
@@ -217,18 +219,22 @@ dukcut redo project.json
 # Read only the part that matters
 dukcut describe project.json                # whole timeline, compact
 dukcut describe project.json --at 12.5      # what plays at an instant
+dukcut describe project.json --at @hook_end # ... at a marker
 dukcut describe project.json --clip c3      # one clip, with its spare source
 dukcut describe project.json --range 10:20
+dukcut markers project.json                 # named moments, their notes, what plays there
 dukcut diff old.json new.json --image cmp.png
 
 # Look
 dukcut frame project.json --at 12.5 -o f.png --width 640
 dukcut sheet project.json -o sheet.png --count 12       # frames spread evenly
 dukcut sheet project.json -o cuts.png --cuts            # before/after each cut
+dukcut sheet project.json -o marks.png --markers        # one frame per marker
 
-# Lint: gaps, black pictures, audio clipping, long silences, text off the picture,
-# blend modes and adjustment clips with nothing beneath them;
-# also prints the loudness and peak of the mix as it will be rendered
+# Lint: gaps, black pictures, flashes, soft footage, text that is too small,
+# brief, faint or near the edge, clipping, clicks, cuts inside words, music
+# over speech and more (see Checking below); also prints the loudness and
+# peak of the mix as it will be rendered
 dukcut check project.json
 ```
 
@@ -258,6 +264,17 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first (see [Transcripts](#transcripts)) |
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
 | `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](#compositions)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
+| `add_marker`, `remove_marker`, `set_marker` | Mark a moment or a stretch under an id, with a `note`, on the project, a `composition` or a `clip`; move, lengthen, rename or re-note one (see [Markers and notes](#markers-and-notes)) |
+| `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](#beats)) |
+| `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](#beats)) |
+| `set_project` | Set the project's `note` or `check` |
+
+Every time an operation takes (`cut`'s `start` and `end`, `cut_ranges`,
+`mark_beats`' `range`,
+`split`'s `at`, `move_clip`'s `start`, `add_marker`/`set_marker`'s `at`) can
+be a marker reference instead of a number, such as `"@hook_end"` (see
+[Markers and notes](#markers-and-notes)). Times inside clips (`start`,
+`duration`, keyframes) stay numbers.
 
 `dukcut schema` prints the JSON Schema of the project format and
 `dukcut schema --ops` that of the operations. Undo history lives in `.dukcut/`
@@ -265,6 +282,82 @@ next to the project and also captures changes made to the file by hand.
 
 Pictures carry their own labels (time and topmost clip), and `--preview` /
 `--image` put the state before an edit on the top row and after it below.
+
+### Checking
+
+`dukcut check` is how an agent that cannot watch or listen finds out what
+an edit got wrong. It prints one finding per line, earliest first, with the
+measured numbers and a fix (often the exact edit), then the loudness of the
+mix (an excerpt):
+
+```
+warn  upscaled  0.000-3.700  clip c1 is drawn 2.00× larger than its source (960x540), so it looks soft
+      fix: use a source of at least 1268x713 pixels, or lower scale to 0.75 or less
+warn  audio_cut_mid_word  3.450-3.700  clip c1 ends in the middle of the word "pricing," (11.750-12.200 in talk, cut at 12.000): it sounds chopped
+      fix: move the cut to the word's edge: {"op":"trim","clip":"c1","tail":-0.2,"ripple":true}
+note  jump_cut  3.700-3.700  clips c1 and c2 show one recording with 0.120s of it left out: the picture jumps
+      fix: fine if intended (a removed word); to smooth it, a short dissolve ({"op":"set","clip":"c2","fields":{"transition":{"kind":"dissolve","duration":0.1}}}) or a punch-in (scale 1.1 on c2)
+warn  abrupt_audio  3.700-3.710  the sound changes at the cut c1|c2 without a fade (the cut jumps by 0.14 in one sample within one recording): it may click
+      fix: cross the sound over with a 2-frame dissolve: {"op":"set","clip":"c2","fields":{"transition":{"kind":"dissolve","duration":0.067}}} (or move the sound to an audio track and fade it over 0.03 s)
+audio  -14.0 LUFS, peak -11.7 dBFS (-21.9 LUFS before normalization)
+```
+
+`warn` is probably a mistake; `note` (level `info`) is often intended and
+only worth knowing. Neither changes the exit status, which is `0` for any
+valid project. More than three findings of one code on one track are
+listed as the first two and one line for the rest (`--all` lists every
+one). `--json` gives `findings` (each `code`, `start`, `end`, `message`,
+`hint`, `level`, and `clip` (`outer/inner` inside a composition) and `track`
+when it is about one), `audio` and `ignored`.
+
+| Code | Level | What it means | Threshold | Usual fix |
+|---|---|---|---|---|
+| `gap` | warning | No clip shows a picture; only the background is visible | any frame | Extend a clip, or `cut` the range |
+| `black` | warning | The picture is black (one frame a second; dips to black and pictures fading in or out are left out) | average luma ≤ 22 | Check the clip's `in`, or trim it |
+| `short_clip` | warning | Footage (media or a composition) seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen it |
+| `upscaled` | warning | Media drawn larger than its source after `crop`, `fit` and its largest `scale`, compositions included; not SVG images or blurred clips | under 0.66 source pixels per output pixel (720p on 1080p passes) | A larger source, or less `scale` |
+| `jump_cut` | info | Two adjacent clips of one recording, framed alike, without a transition, with a little of it left out between them | 1.5 frames to 0.3 s left out | Intended (a removed word)? Otherwise a short dissolve or a punch-in |
+| `repeated_frames` | warning | The second of two adjacent clips of one recording plays again what the first just played | 1.5 frames to 0.5 s, and under half of the second clip (more is a replay on purpose) | `trim` its `head` with `ripple` |
+| `nothing_beneath` | warning | A `blend` mode or adjustment clip with only the background beneath it | any frame | Move it above the clips it should work on |
+| `text_clipped` | warning | Text extends past the edge of the picture | outside it | Move it in, or lower `size`/`max_width` |
+| `text_near_edge` | warning | Text closer to an edge than screens reliably show | under 2.5% | Move it in |
+| `unsafe_area` | warning | Text inside the title-safe margin, or on a vertical video (height ≥ 1.7 × width) under the top or bottom controls of TikTok, Reels and Shorts | 5% on every side; vertical: 7% top, 15% bottom | The `position` it gives |
+| `text_too_small` | warning | Letters too small to read on a phone, at the scale held for most of the clip | `size` × `scale` under 0.022 (24 px at 1080p) | Raise `text.size` |
+| `text_too_brief` | warning | Text not on screen long enough to read; captions with word times follow the voice and are left out | shorter than 0.3 s + 1 s per 25 characters | Lengthen it, or say less |
+| `low_contrast_text` | warning | Letters too close in brightness to the picture right around them (or inside their box), on most of the frames looked at; an `outline` of at least 0.05 that contrasts with the letters counts as readable | WCAG contrast under 3:1 on half the frames | An `outline`, a `background` box or another color |
+| `clipping` | warning | The mix exceeds full scale after the limiter | above 0 dBFS | Lower `gain_db`, or set `output.limiter` |
+| `silence` | warning | No sound at all | under −60 dBFS for 1 s | Add sound, or cut the range |
+| `stretched_audio` | warning | A clip keeps its pitch at a speed below 0.5 or above 2 (either way) | outside 0.5–2 | `pitch: shift`, or `mute` |
+| `loudness` | warning | Without `output.loudness`, the whole mix is far from what other videos play at (whole timeline only) | under −24 or over −10 LUFS | `set_output` `loudness: -14` |
+| `abrupt_audio` | warning | Sound that starts or stops at a hard cut (no fade, no transition, not continuing the same recording): a click or pop. Not where the video starts or ends | louder side ≥ −30 dBFS over 10 ms, and a level change of 20 dB or a one-sample jump over 0.05 and 4 × the waveform's step (within one recording: over 0.1 and 8 ×) | `fade_in`/`fade_out` 0.03, or a 2-frame dissolve between pictures |
+| `audio_cut_mid_word` | warning | A hard cut inside a word of the asset's transcript (words with estimated times are skipped) | more than 0.03 s inside the word | The `trim` it gives, to the nearer edge of the word |
+| `music_over_voice` | warning | While words of a transcript are said (stretches of 1 s or more), another track that does not duck under the speaking track is nearly as loud | under 10 dB below the speech; tracks under −50 dBFS are left out | `duck` it under the voice, or lower it |
+| `mono_side` | warning | A clip whose source has sound on one channel only, with `channels` as recorded and no `pan` | the other channel 40 dB lower | `audio.channels` `left` or `right` |
+| `offbeat_cut` | info | With beat markers from `mark_beats`, a cut that just misses a beat on a track whose other cuts (at least 2) are on them | 0.04 s to a quarter of the beat spacing, at most 0.25 s | `snap` |
+| `unused_asset` | info | An asset no clip plays (whole timeline only) | | `remove_asset` |
+| `unused_composition` | info | A composition no clip plays (whole timeline only) | | `remove_composition` |
+| `marker_past_end` | info | A marker after the end of the timeline (whole timeline only) | | `set_marker` or `remove_marker` |
+| `hidden_marker` | info | Markers of a clip trimmed out of view, or of the part of a composition that is not played (whole timeline only) | | Keep them, or `remove_marker` |
+
+Rules that look at clips follow compositions down. `black` and
+`low_contrast_text` look at small pictures of sampled frames (`--no-pictures`
+skips them, the slowest part); the sound rules measure the mix as it is
+rendered (`--no-audio` skips them). Everything else reads the project.
+`--range START:END` checks a stretch.
+
+To pick rules, `--only upscaled,short_clip` and `--skip jump_cut`. To stop
+being told about something looked at and accepted, the project says so:
+
+```json
+"check": {"ignore": ["jump_cut", "upscaled:logo", "music_over_voice:m"]}
+```
+
+An entry is a code, for every finding of it, or a code and a clip or track
+id, for those about it (a clip that plays a composition covers the clips
+inside). `{"op": "set_project", "fields": {"check": {"ignore": [...]}}}` sets
+it. The answer counts what it left out (`ok  (2 ignored by check.ignore)`,
+`"ignored"` in `--json`). An unknown code is an `invalid_value`. It changes
+nothing rendered and no cached piece.
 
 ## Project format
 
@@ -295,7 +388,7 @@ to the project file. Unknown fields are rejected.
 |---|---|
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
+| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
 | `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](#sound)) |
 | `output.limiter` | A peak limiter on the mix, off by default (see [Sound](#sound)) |
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
@@ -304,12 +397,16 @@ to the project file. Unknown fields are rejected.
 | `track.audio` | Filters, EQ, noise gate and compressor on the track's summed sound (see [Sound effects](#sound-effects)) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](#transcripts)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](#compositions)) |
+| `markers` | Named moments and stretches of the timeline, with notes, that edits keep in place (see [Markers and notes](#markers-and-notes)). Also on compositions and clips |
+| `note` | Free text on the project, a track, a clip or a composition: intent, a to-do. Changes nothing rendered |
+| `check` | What `dukcut check` leaves out: `{"ignore": ["jump_cut", "upscaled:logo"]}` (see [Checking](#checking)). Changes nothing rendered |
 | `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](#adjustment-clips) that changes what is beneath it. Exactly one of the five |
 | `clip.start` | Where the clip begins on the timeline |
-| `clip.in` | Offset into the asset or composition where playback begins, default `0` |
+| `clip.in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
 | `clip.duration` | How long the clip plays |
-| `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in` (see [Speed](#speed)). Can be animated for a speed ramp |
+| `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in`, `-1` plays it backwards (see [Speed](#speed)). Can be animated for a speed ramp |
 | `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
+| `clip.frames` | How pictures are made where source and output frames do not line up: `nearest` (default) repeats or skips source frames, `blend` mixes them (see [Speed](#speed)) |
 | `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half. Can be animated |
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
 | `clip.mask` | Shows only the part of the clip inside a shape (see [Masks](#masks)) |
@@ -332,6 +429,113 @@ to the project file. Unknown fields are rejected.
 Clip edges snap to the nearest output frame. The output's format is chosen
 when rendering, not in the project (see [Output formats](#output-formats)).
 
+### Markers and notes
+
+Seconds change with every ripple edit, and a project has nowhere else to
+say why something is the way it is. Markers give moments and stretches
+names that stay right as the timeline changes; notes keep intent where it
+applies. Neither changes a pixel, a sample, a cached piece or what is
+stream-copied.
+
+```json
+{
+  "note": "Rough cut for the client; music is a placeholder",
+  "markers": [
+    {"id": "hook_end", "at": 4.2, "note": "hook ends"},
+    {"id": "b_roll", "at": 10, "duration": 6, "note": "needs b-roll"}
+  ],
+  "tracks": [
+    {"id": "v1", "kind": "video", "note": "camera A", "clips": [
+      {"id": "c1", "asset": "interview", "start": 0, "in": 5, "duration": 14,
+       "note": "client wants this shorter",
+       "markers": [{"id": "laugh", "at": 12.5, "note": "she laughs"}]}
+    ]}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique among all markers, those of compositions and clips included. Letters, digits and `_` |
+| `at` | Seconds on the timeline it belongs to; on a clip, seconds of the clip's source (see below). Kept as written, not snapped: wherever it is used, it counts as that many seconds would, so `--at @m` shows the frame on screen at `at` |
+| `duration` | Seconds it spans; `0` (the default) marks a moment |
+| `note` | Free text |
+
+Markers live on the project's timeline (`markers`), on a composition's
+(`compositions.<id>.markers`, in its own seconds) or on a clip
+(`clip.markers`). A marker may lie past the end of the timeline (`dukcut
+markers` says so); one at exactly the end is a fine way to name it.
+
+**A clip's markers are anchored in its source**, in the same seconds as its
+`in`: seconds of the asset, or of the composition it plays. So "the moment
+she laughs" stays on that moment of the recording whatever happens to the
+clip: it moves with the clip, survives trimming its head (which changes
+`in` and where the clip starts), and follows `speed`, speed ramps and
+playing backwards, since dukcut maps source time to the timeline the same
+way it plays the clip. Trimmed out of view it is kept, hidden, and shows
+again when the clip is lengthened. `split` gives each half the markers it
+shows, the second half those from the split point on; a `cut` through a
+clip does the same, the markers inside the cut staying with the first part,
+hidden. Clip-local seconds would move with trims of the head and say the
+wrong moment, which is why they are not used. A freeze frame (`speed` 0)
+counts its markers from `in` at speed 1. `add_marker` and `set_marker` take
+timeline seconds for a clip's marker too, and store their source seconds.
+
+**Timeline markers follow the edits that shift the timeline.** `cut` and
+`cut_ranges` move the project's later markers earlier; a moment inside a
+removed range moves to where the cut is, and a stretch loses what was inside
+it (inside entirely, it becomes a moment at the cut). The edit's `notes` say
+when that happens. Ripple `trim` and ripple `remove_clip` move every later
+clip on all tracks of their timeline, so they move that timeline's markers
+the same way, as if the stretch they take out (or, lengthening, open) had
+been cut. `move_clip`, `split`, `set` and edits without `ripple` move no
+timeline marker. Edits change the markers of the timeline they act on: the
+project's for `cut`, a composition's for a ripple edit inside it. Undo and
+redo restore them like everything else.
+
+**A marker reference stands for a time** wherever one is taken:
+
+| Reference | Means |
+|---|---|
+| `@hook_end` | Where the marker starts |
+| `@b_roll.end` | Where it ends (`.start` is accepted too) |
+| `@hook_end+0.5`, `@b_roll.end-1` | Seconds after or before it |
+| `@intro:@outro`, `@a:12`, `3:@a+1` | A range, each side a number or a reference |
+| `@b_roll` as a range | The stretch a marker spans |
+
+The command line takes them in `--at` (`frame`, `describe`) and `--range`
+(`render`, `describe`, `words`, `sheet`, `check`); edit operations take them
+as strings where a time goes: `{"op": "cut", "start": "@hook_end", "end":
+"@b_roll.end"}`, `{"op": "cut_ranges", "ranges": ["@b_roll", [12, "@outro"]]}`.
+A reference is read on the timeline the time is for (a composition's for
+`split` of a clip inside one) as it is before the edit. From the project's
+timeline, a marker inside a composition is where a clip first shows it. An
+unknown id, or a marker that is trimmed away, is an error naming the
+markers there are.
+
+```bash
+dukcut markers project.json
+# hook_end  4.200  frame 126, plays c1 note "hook ends"
+# laugh  7.500  frame 225, plays c1 on clip c1 (source 12.500) note "she laughs"
+# b_roll  10.000-16.000  frames 300-480, plays c1 note "needs b-roll"
+dukcut sheet project.json -o marks.png --markers   # one picture per marker, labelled with its id
+dukcut edit project.json '{"op": "add_marker", "id": "outro", "at": 58}'
+dukcut edit project.json '{"op": "add_marker", "id": "sigh", "clip": "c1", "at": 9.1}'   # timeline seconds; stored as source 14.1
+dukcut edit project.json '{"op": "set_marker", "id": "hook_end", "at": "@hook_end+0.3", "note": "after the beat"}'
+dukcut edit project.json '{"op": "set", "clip": "c1", "fields": {"note": "client wants this shorter"}}'
+dukcut edit project.json '{"op": "set_project", "fields": {"note": "TODO: replace music"}}'
+```
+
+`dukcut describe` lists the markers in time order under the tracks, notes
+after what they belong to, the markers at an instant under `--at`, and a
+clip's own markers and note under `--clip`. `dukcut markers --json` gives,
+for each marker, `start`/`end` in timeline seconds, `frame` (and `frames`
+for a stretch), `note`, the `clip` and `source` seconds of a clip's marker,
+`visible`, `hidden` (why it is not on the timeline), `past_end` and the
+clips `playing` there. Edits and `diff` report marker changes like clip
+changes: `+ marker hook_end 4.200`, `~ markers a..c (3 markers) moved
+-2.000s`, `~ marker laugh trimmed away from clip c1`.
+
 ### Speed
 
 ```json
@@ -345,10 +549,83 @@ the timeline, so this clip plays 6 seconds of the asset, from 20 to 26, and
 
 Output frame `n` of a clip shows the source frame on screen at
 `in + n / fps × speed` seconds. Slow motion repeats frames and fast motion
-skips them; nothing is interpolated.
+skips them, unless the clip blends them:
+
+```json
+{"id": "drop", "asset": "skate", "start": 10, "in": 4, "duration": 4, "speed": 0.25, "frames": "blend"}
+```
+
+`"frames": "blend"` makes each picture from the source frames around the
+moment it shows, in the working color space, on every plane including
+transparency:
+
+- A moment between two source frames shows both, weighted by how close
+  each is: at `0.25` the pictures are 100/0, 75/25, 50/50 and 25/75 mixes of
+  each frame and the next. A moment on a source frame (within 1.4 µs)
+  shows it untouched, so a clip at speed `1` from a source of the output's
+  frame rate, starting on one of its frames, is exactly what it is without
+  blending.
+- A frame that spans several source frames, faster than `1` or from a
+  source with more frames per second than the output, is their average: it
+  looks at as many evenly spaced moments across the source it covers (from
+  what it shows up to what the next frame shows) as that holds source
+  frames, rounded, at most 8, each mixed as above. At `2`, or 60 fps footage
+  on a 30 fps timeline, each picture is the mean of two frames; at `10`,
+  eight moments spread over ten frames. Up to 1.5 frames per frame it is a
+  single mix, so 30 fps footage on a 24 fps timeline gets no averaging.
+- The same goes for ramps, clips played backwards (whose frame covers the
+  source from what it shows up to what the frame before it showed) and
+  frame-rate conversion at any speed: 24 fps footage on a 30 fps timeline
+  is mixed on four frames out of five.
+
+With transparency, colors are weighted by opacity, so a clear pixel lends
+no color. `frames` applies to clips that play video; it changes nothing on
+images and freeze frames, and a composition's clips set it for
+themselves. Everything else that applies to the clip's picture (crop,
+grade, effects, chroma key, mask, blend mode, transitions) applies to the
+mixed picture. A blended picture depends only on the clip and the frame,
+never on what was decoded before, so ranges and pieces render it the same.
+Blending reads the frames it needs as it plays on (backwards, from the
+frames kept for reading backwards), so it decodes no more than `nearest`
+does. Mixing two 1080p frames takes about 2 ms on one core, averaging
+several about 10 ms, and both several times that for a source with
+transparency; 10 s of 1080p at `0.25` rendered in about 3.2 s instead of
+2.8 s on six cores.
+
+Blending is a cross-fade of whole frames, not motion-compensated
+interpolation: something that moves far between two frames shows twice,
+faded, rather than halfway. That is the smoother choice for slow motion down
+to about `0.25` and for frame-rate conversion, but there is no optical-flow
+mode; for smooth slow motion of fast action, shoot at a higher frame rate.
 
 `"speed": 0` is a freeze frame: the frame at `in` for the whole clip, with
 no sound.
+
+A negative speed plays the asset backwards, from `-0.1` to `-10`:
+
+```json
+{"id": "rewind", "asset": "interview", "start": 7, "in": 20, "duration": 3, "speed": -2}
+```
+
+The clip plays the same stretch of the asset as it would at `2`, from `in`
+to `in + duration × |speed|` (20 to 26 here), but from its end down: it
+starts on 26 and ends on `in`. So flipping the sign of `speed` reverses a
+clip without touching `in`, and at `-1` its frames are those of the clip at
+`1` in reverse order: output frame `n` of a clip of `N` frames shows the
+source frame at `in + (N − 1 − n) / fps × |speed|`. The sound plays
+backwards too, through `pitch`, effects, fades and transitions like any
+other. `in + duration × |speed|` cannot run past the asset's end; `dukcut
+describe project.json --clip rewind` shows the stretch and that it plays
+backwards.
+
+A rewind, the picture running back over what was just seen, is two clips of
+the same asset: the forward one, then one at a negative speed whose stretch
+ends where the first one stops.
+
+```json
+{"id": "run", "asset": "interview", "start": 0, "in": 20, "duration": 3},
+{"id": "back", "asset": "interview", "start": 3, "in": 20, "duration": 1, "speed": -3}
+```
 
 Keyframes make a speed ramp (see [Animation](#animation)):
 
@@ -361,9 +638,16 @@ This clip eases from normal speed up to 4× over its first second, holds it
 for a second and eases back. It plays as much of the asset as its speeds add
 up to (the area under the curve, here 9 seconds), and that cannot run past
 the asset's end; `dukcut describe project.json --clip punch` shows the
-source range it reads. Every keyframe must be between `0.1` and `10`: to end
+source range it reads. Every keyframe must be between `0.1` and `10`, or
+every one between `-10` and `-0.1` for a ramp played backwards: a ramp
+cannot change direction, so a slow-down that turns into a rewind is two
+clips, one ramping down to `0.1`, then one ramping from `-0.1` on. To end
 a ramp on a still picture, follow the clip with one at speed `0`. Before the
-first key and after the last the speed holds, as for any animation.
+first key and after the last the speed holds, as for any animation. A
+ramp's eases must stay between its keys, so `back`, `elastic`, a spring
+with bounce and a bezier that overshoots are refused on `speed`; every
+other ease is followed exactly, its area worked out in closed form or, for
+a spring, by a fixed Gauss–Legendre sum accurate to about 1e-12.
 
 The sound follows the speed. With `"pitch": "keep"` (the default) it is
 stretched in time and keeps its pitch, which sounds natural between speeds
@@ -371,13 +655,30 @@ stretched in time and keeps its pitch, which sounds natural between speeds
 reports `stretched_audio` there). `"pitch": "shift"` resamples it instead,
 so the pitch rises and falls with the speed, like a tape. Either way it
 lasts exactly as long as the clip, and follows a ramp sample by sample.
+Played backwards, `|speed|` is what counts: at `-1` the samples are those
+of the stretch in reverse order, exactly.
 
 Edits work in timeline seconds: trimming `head` from a clip at speed `2`
 moves its `in` by twice that, and splitting it starts the second half where
 the first one's source ends; a ramp stays where it was on the timeline, each
-half keeping its share. Animation keys are in timeline seconds too and
-are not affected by `speed`. A clip with a speed other than `1` is never
-copied from its source (see [Stream copy](#stream-copy)).
+half keeping its share. Played backwards it is the other way round, since
+the clip ends on its `in`: trimming `head` keeps `in`, trimming `tail` moves
+it up by the source the tail played, and of the two halves of a `split` the
+second keeps `in` and the first starts where the second ends (`in` 20,
+`duration` 3, `speed` -2 split at 1 s: the first half has `in` 24, the
+second `in` 20). Either way each half shows the frames it showed before.
+In a transition a clip played backwards plays on into the source above its
+stretch before its start, and below its `in` after its end. Animation keys
+are in timeline seconds too and are not affected by `speed`. A clip with a
+speed other than `1` is never copied from its source, and one with
+`"frames": "blend"` only where its frames fall exactly on the source's (see
+[Stream copy](#stream-copy)).
+
+Reading backwards, each decoder keeps up to 256 MB of decoded frames (about
+80 of 1080p, 20 of 4K), decoded forward from the keyframe before them; a
+source with keyframes further apart is decoded again for each such window,
+so a clip played backwards renders a few times slower than forwards. Its
+sound is decoded in chunks of 65 536 samples.
 
 ### Images
 
@@ -512,10 +813,11 @@ template can fill a whole `words` list from `{{words}}`).
 
 | Field | Meaning |
 |---|---|
-| `shape.kind` | `rect` (default), `ellipse`, `line`, `arrow` or `path` |
-| `shape.size` | Width and height as fractions of the canvas width and height. For `rect`, `ellipse` and `path` |
+| `shape.kind` | `rect` (default), `ellipse`, `polygon`, `star`, `line`, `arrow` or `path` |
+| `shape.size` | Width and height as fractions of the canvas width and height. For `rect`, `ellipse`, `polygon`, `star` and `path` |
 | `shape.color` | `"#rrggbb"`, default white. Can be animated |
-| `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+| `shape.gradient` | Fills the shape with a [gradient](#gradients) instead of `color` (not both) |
+| `shape.radius` | Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height |
 | `shape.outline` | Width of a border, as a fraction of the canvas height |
 | `shape.outline_color` | Color of the border, default black |
 | `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
@@ -523,9 +825,11 @@ template can fill a whole `words` list from `{{words}}`).
 | `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
 | `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
 | `shape.fill_rule` | `nonzero` (default) or `evenodd`, as in SVG |
+| `shape.sides` | Sides of a `polygon` (default `6`) or points of a `star` (default `5`), `3` to `100` |
+| `shape.inner` | How far a `star`'s inner corners are from its middle, as a fraction of its points' distance, above `0` and below `1`, default `0.4`: smaller is spikier |
 
-A shape is a solid color: a band behind a caption, a full-canvas card, a
-dot. Like text it is centered on `position` and takes `scale`, `opacity`,
+A shape is one color or a gradient: a band behind a caption, a full-canvas
+card, a dot, a badge. Like text it is centered on `position` and takes `scale`, `opacity`,
 fades and animation. A clip has exactly one of `asset`, `text`, `shape`,
 `composition` and `adjustment`.
 The border is drawn inside the shape's edge, so it does not change the
@@ -547,8 +851,60 @@ command, curves and arcs included), so the `d` of an icon or a logo can be
 pasted in. It keeps its proportions and is as large as fits in `size`. To
 build a drawing from several paths of one SVG, give each its own clip with
 the same `size`, `position` and `view` (the SVG's `viewBox`), so they line
-up. `outline` works on all of them. Only fills are drawn, in one color: for
-strokes, gradients or a whole drawing, use the `.svg` file as an asset.
+up. `outline` works on all of them. Only fills are drawn: for strokes or a
+whole drawing, use the `.svg` file as an asset.
+
+```json
+{"id": "badge", "start": 0, "duration": 3, "position": [0.6, 0],
+ "shape": {"kind": "star", "size": [0.25, 0.4], "sides": 5, "inner": 0.45, "radius": 0.005,
+           "outline": 0.006, "outline_color": "#ffffff", "gradient": {"stops": ["#ffe066", "#ff8a00"]}}}
+```
+
+A `polygon` is regular, with a corner at the top: `"sides": 3` is a
+triangle pointing up, `6` a hexagon with flat sides left and right. A
+`star` has `sides` points, one at the top. Both keep their proportions and
+are as large as fits in `size` (centered in it), so they stay regular on any
+canvas; `radius` rounds every corner, the inner ones of a star included, and
+`outline`, masks, shadows and the rest work as on any shape.
+
+#### Gradients
+
+```json
+"gradient": {"stops": ["#ff512f", "#dd2476"]}
+"gradient": {"angle": 90, "stops": ["#ff512f", {"at": 0.3, "color": "#f09819"}, "#dd2476"]}
+"gradient": {"kind": "radial", "center": [0.5, 0.4], "stops": ["#ffffff", "#1e1e2e"]}
+"gradient": {"stops": [{"color": "#000000", "opacity": 0}, {"color": "#000000", "opacity": 0.8}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `gradient.kind` | `linear` (default) or `radial` |
+| `gradient.stops` | Two or more colors from the start of the gradient to its end: `"#rrggbb"`, or `{"at": 0.3, "color": "#rrggbb", "opacity": 0.5}`. Stops without `at` are spread evenly between their neighbours (the first at `0`, the last at `1`), as in CSS; two at one place make a hard edge |
+| `stop.at` | Where the stop lies, `0` to `1`, in order |
+| `stop.color` | `"#rrggbb"`. Can be animated |
+| `stop.opacity` | `0` (clear) to `1` (default). Can be animated |
+| `gradient.angle` | Direction of a `linear` gradient in degrees, as CSS `linear-gradient` reads it: the way the gradient goes, clockwise from up. `180` (default) runs from the top (first stop) to the bottom (last), `90` from left to right, `0` from bottom to top, `135` from the top-left corner to the bottom-right one. Can be animated |
+| `gradient.center` | Center of a `radial` gradient as fractions of the box, `[0, 0]` its top-left corner, default `[0.5, 0.5]` |
+| `gradient.radius` | How far from `center` a `radial` gradient reaches its last stop, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner when omitted. The circle is stretched with the box: an ellipse in a box that is not square |
+
+A gradient is laid over the box of what it fills: the shape's (the box
+`size` gives, or the one a polygon, a star or a path fits in; the box
+around a line's points), or the whole canvas for `output.background`. As in
+CSS, a linear gradient is as long as it takes for the box's corners to
+reach the first and last stops, and colors are mixed in R'G'B' as written
+(`#rrggbb`, gamma-encoded) with opacity premultiplied, so a color fading to
+clear keeps its hue rather than passing through grey. The gradient turns,
+scales and moves with its shape; the `outline` keeps its own solid color.
+A shape fades where its stops are not opaque, and so does its shadow: over
+footage, a black stop at opacity `0` going to one at `0.8` is the scrim
+that keeps captions legible.
+
+Gradients are dithered (an 8×8 ordered pattern, the same on every render)
+when drawn, so slow ones show no bands in 8-bit video. `color` and
+`gradient` together are `color_and_gradient`; fewer than two stops, stops
+out of order or outside `0`–`1` are `invalid_gradient`. A background
+gradient cannot be animated (use a full-canvas shape for that), and stops
+that are not opaque show black through them.
 
 ### Masks
 
@@ -796,27 +1152,62 @@ it is copied from its source.
 ### Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `audio.pan`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
+`gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's `gradient.angle` and the
+`color` and `opacity` of its stops, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and the `tolerance`, `softness`
 and `spill` of a `chroma_key` accept keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
-key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
+key (the default is `linear`).
 
 ```json
-"position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],
+"position": [{"t": 0, "v": [-1.3, 0], "ease": "out_back"}, {"t": 0.8, "v": [0, 0]}],
 "opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}],
-"crop": [{"t": 0, "v": [0, 0, 1, 1], "ease": "in_out"}, {"t": 4, "v": [0.25, 0.25, 0.5, 0.5]}]
+"crop": [{"t": 0, "v": [0, 0, 1, 1], "ease": "in_out"}, {"t": 4, "v": [0.25, 0.25, 0.5, 0.5]}],
+"scale": [{"t": 0, "v": 0.6, "ease": {"kind": "spring", "bounce": 0.4}}, {"t": 0.6, "v": 1}]
 ```
 
-Colors move channel by channel between their `"#rrggbb"` values. An animated
+| `ease` | Move from the key to the next |
+|---|---|
+| `linear` | Constant speed (the default) |
+| `in`, `out`, `in_out` | Starts slowly, ends slowly, both: the same as `in_cubic`, `out_cubic`, `in_out_cubic` |
+| `hold` | Stays, then jumps at the next key |
+| `in_sine`, `in_quad`, `in_cubic`, `in_quart`, `in_quint`, `in_expo`, `in_circ` | Starts slowly, from gentlest (`sine`) to sharpest (`expo`, `circ`); each also as `out_…` and `in_out_…` |
+| `in_back`, `out_back`, `in_out_back` | Pulls back before it starts, or goes about 10% past the next key and comes back: overshoots |
+| `in_elastic`, `out_elastic`, `in_out_elastic` | Winds up, or springs past the next key and rings into it: overshoots |
+| `in_bounce`, `out_bounce`, `in_out_bounce` | Bounces on the next key (or off this one), never past it |
+| `[x1, y1, x2, y2]` | A cubic bezier, as CSS `cubic-bezier()`: `[0.25, 0.1, 0.25, 1]` is CSS `ease`. `x1` and `x2` from 0 to 1; `y1` or `y2` outside 0 to 1 overshoots |
+| `{"kind": "spring", "bounce": 0.3}` | A damped spring that lands on the next key at its time. `bounce` from 0 (glides in, never past) to 0.9 (rings many times), 0.3 when left out; above 0 it overshoots |
+| `{"kind": "steps", "count": 4}` | `count` equal jumps, as CSS `steps()`: holds this key's value for a quarter of the time, then jumps a quarter of the way, and so on |
+
+The named curves are the usual ones (easings.net, Robert Penner's). A
+spring cannot run freely, since the next key fixes when it arrives: it is
+stiff enough that its motion dies down by a factor of 1000 over the
+segment, whatever the bounce, and the little that is left is spread evenly
+over the segment so it lands exactly.
+
+An ease that overshoots takes the value past its keys. Where a setting has
+a range, the value is held inside it (opacity, radius, crop, `pan`, the
+values of `grade` but `hue`, of `effects` and of `chroma_key`,
+`lut.intensity`, a mask's values, a gradient stop's opacity, each channel
+of a color; a `scale` at 0 or below shows nothing); `position`, `rotation`,
+`gain_db`, `grade.hue` and a gradient's `angle` move freely. A `speed` ramp takes only eases that stay
+between its keys (`validate` names the others): back, elastic, a spring
+with bounce and a bezier with `y1` or `y2` outside 0 to 1 are refused there.
+
+Colors move channel by channel between their `"#rrggbb"` values. A shape
+whose gradient moves is drawn again on every frame, as one whose color
+moves is; a fixed gradient is drawn once. An animated
 `crop` moves in steps of two pixels of the asset, since its edges fall on
 even pixels: for a slow, smooth push-in animate `scale` and `position`
 instead. Keyframes on `speed` make a [speed ramp](#speed).
 
 Edits keep animations in place on the timeline: trimming or splitting a
 clip shifts its keyframes to match, and the times of a caption's `words`
-with them.
+with them. Keys may lie before a clip's start or after its end, so a split
+inside an eased move keeps both keys in each half and each half shows
+exactly the values it showed before, whatever the ease. `dukcut describe
+project.json --clip ID` lists each animated setting's keys and eases.
 
 A caption's timed `words` are not keyframes but change the picture over
 time too: rendering, the cache and `diff` follow how far its words have
@@ -986,7 +1377,8 @@ did before; `"limiter": {}` turns it on with the defaults.
 
 `dukcut check` reports the integrated loudness and peak of the mix as it will
 be rendered, and reports `clipping` only where the output would still clip.
-`dukcut analyze` reports the loudness of a media file.
+`dukcut analyze` reports the loudness of a media file, and its tempo and
+beats (see [Beats](#beats)).
 
 With ducking, the limiter, or any filter, EQ, gate or compressor in `audio`
 (of a clip or a track, those inside compositions included), `render --range`
@@ -1172,8 +1564,9 @@ to the clip that has its middle, with its times kept inside that clip, and
 is marked `partial`. Frames a clip plays into a neighbour's transition add
 nothing, so no word is listed twice. Muted clips, freeze frames
 (`speed: 0`), clips of an asset without sound and clips playing a muted
-composition are not heard: their words are left out and listed as
-`unheard`. The picture and sound of one
+composition are not heard, and the words of a clip played backwards
+(negative `speed`) cannot be made out: their words are left out and listed
+as `unheard`, with the reason `muted`, `frozen`, `no sound` or `reversed`. The picture and sound of one
 recording on two tracks say each word once.
 
 `--range START:END` and `--clip ID` narrow it; `--find PHRASE`
@@ -1229,6 +1622,176 @@ from `.srt` or segment-only JSON) still work; the answer notes how many there
 are (`notes` in `--json`), since their highlighting is a guess. An `.srt` or
 `.vtt` file given to `subtitles` has no word times, so `--words` needs a
 transcript (`transcribe --import` estimates them) or the timeline.
+
+## Beats
+
+Cutting to the music means knowing where its beats are. `dukcut analyze`
+finds the tempo, the beats, the bars when it can tell them apart, and the
+onsets (every hit, note or clap) of a file's sound; `dukcut beats` places
+them on the timeline where a clip plays the music; `mark_beats` turns them
+into markers and `snap` moves cuts onto them.
+
+```
+$ dukcut analyze music.mp3
+duration  238.864s
+loudness  -10.8 LUFS
+tempo     149.9 BPM, confidence 0.49
+bars      4 beats a bar, first downbeat 1.230
+beats     576 from 0.432 to 230.438
+          0.432 0.838 1.230 1.634 2.036 2.433 2.831 3.233 3.639 4.038 4.431 4.835 5.235 5.734 6.134 6.535 ... 560 more
+accents   1  0.431
+onsets    1644  (--json lists them with their strength)
+silence   231.980-238.863  6.883s
+```
+
+`--all` lists every beat and accent; `--no-beats` skips the analysis. With
+`--json`, `rhythm` has `tempo` (BPM, `null` when there is no steady pulse),
+`confidence` (0–1), `tempo_range` (`[slowest, fastest]` when the tempo
+drifts by more than 4%, else `null`), `meter` (beats in a bar, or `null`),
+`beats` (each `time`, `strength` 0–1, and with bars `bar`, counted from 1
+at the first downbeat, 0 before it, and `position` in the bar from 1) and
+`onsets` (each `time`, `strength`, and `accent`). All in seconds of the
+file.
+
+- **Beats** follow the music: a tempo that drifts (a live drummer, a
+  ritardando of a few percent) is followed rather than forced onto a grid.
+  The tempo reported is the median spacing of the beats.
+- **Bars** are reported only when one beat in every 4 (or 3) is clearly
+  and consistently the strongest; otherwise `meter` is `null` rather than
+  a guess. Many tracks with an even groove give no bars.
+- **Accents** are onsets where the sound gets much louder and stays so,
+  at least 4 dB over the next second compared with the two before: a drop,
+  a new section, the music coming in. They are the places for the big
+  cuts. The strongest onsets of a groove (the kick and snare) are
+  `strength` near 1 instead.
+- **No steady pulse** (silence, speech, ambient music, rubato) gives no
+  tempo and no beats, with a confidence under 0.1; onsets are still listed.
+
+### Beats on the timeline
+
+```
+$ dukcut beats project.json --clip song
+song  music.mp3  tempo 149.9 BPM, confidence 0.49, 4 beats a bar
+bar 19      0.031    0.436    0.830    1.247
+bar 20      1.630    2.033    2.431    2.830
+bar 21      3.230    3.631    4.030    4.428
+bar 22      4.831    5.231    5.631    6.030
+bar 23      6.430    6.830    7.228    7.629
+bar 24      8.031    8.430    8.830    9.231
+bar 25      9.632
+25 beats, 75 onsets (--what onsets)
+```
+
+Here the clip plays the song from 30 s (`"in": 30`): its first beat on
+the timeline, at 0.031, is the downbeat of bar 19 of the file. When there are bars, each
+line is one bar; a bar the clip enters partway shows `-` for the beats it
+does not play. An `accents` line lists the accents the clip plays.
+
+Times are seconds of the timeline the clip is on (a composition's own,
+for a clip inside one), through the clip's `start`, `in`, `speed` (or
+speed ramp) and direction: a clip at speed 2 has twice as many beats a
+second (`timeline_tempo` in `--json`), one played backwards has them in
+reverse, and only the beats the clip plays are listed. `--what bars`,
+`accents` or `onsets` lists those instead, `--every 4` every 4th (counted
+in the file: beats 1, 5, 9 …), `--range START:END` (seconds or markers)
+narrows it. With `--json`: `tempo`, `timeline_tempo`, `confidence`,
+`tempo_range`, `meter`, `cached`, `beats` and `onsets`, each with `time`
+(timeline), `source` (file), `number` (in the file: the beat's, or the
+bar's for bars), `strength`, and `bar`/`position` or `accent`.
+
+The analysis of each media file is kept in `.dukcut/beats/` next to the
+project, under a name made of the file's full path, size and modification
+time: the first `beats`, `mark_beats` or `snap` on a file analyzes it
+(about 2 s for a 4-minute song), later ones read the answer
+(`(kept from before)`, `"cached": true`). Changing the file analyzes it
+again; deleting the folder is safe. `analyze` itself always analyzes.
+
+### Markers on the beats
+
+```bash
+dukcut edit project.json '{"op": "mark_beats", "clip": "song"}'
+# + markers bar_19..bar_25 (7 markers) on clip song 0.031-9.632
+dukcut edit project.json '{"op": "move_clip", "clip": "c4", "start": "@bar_21"}'
+```
+
+`mark_beats` puts markers on the music clip itself, so they stay on the
+music's beats when the clip is moved or trimmed. By default it marks the
+bars (`bar_N`, numbered as in the file) when they were told apart, and
+otherwise every 4th beat (`beat_N`). `"what"` takes `beats`, `bars`,
+`accents` or `onsets`; `"every": 2` every 2nd; `"range"` (a `[start, end]`
+pair or `"@id"`, as in `cut_ranges`) limits it to a stretch; `"prefix"`
+renames them (`"prefix": "song_bar"` makes `song_bar_3`), which a second
+music clip needs since ids are unique. Running it again replaces the
+clip's markers with that prefix, so it refreshes them after an edit. A
+3-minute song has about 90 bars and 360 beats: mark bars, or every 4th
+beat, or a range. `describe` lists a series of such markers as one line
+(`bar_19..bar_25  7 markers 0.031-9.632 on clip song`) and edits report
+them as one change; `dukcut markers` still lists each one.
+
+### Cutting on the beat
+
+```bash
+dukcut edit project.json '{"op": "snap", "track": "v1", "of": "song"}' --dry-run
+# ~ b duration 1.7 -> 1.6, in 8.0 -> 7.933333, start 2.1 -> 2.033333
+# note  cut a|b at 2.100 -> 2.033 (-0.067s), the beat at 2.033
+# note  cut c|d at 5.800: stays, moving it -0.167s to the beat at 5.631: clip d has only 0.000s of source before its start
+# note  snap: 2 cuts moved, 1 stayed
+```
+
+`snap` moves each cut on `track` (where one clip ends and the next
+begins) to the output frame nearest the closest beat of clip `of`, if one
+is within `within` seconds (default `0.25`). `"clips": ["c2", "c3"]`
+instead moves only the cuts at either edge of those clips; `"to"` takes
+`bars`, `accents` or `onsets`, and `"every"` as above. Each move is a
+rolling edit: the clip before the cut gets longer or shorter at its tail,
+the clip after it at its head, and nothing else on the timeline moves.
+With `speed`, the source each clip gains or loses follows its speed (or
+ramp); a clip played backwards grows at the top of its stretch at its head
+and moves its `in` at its tail. A cut stays where it is when the move would
+need source a clip does not have, leave a clip shorter than a frame, or
+stop a transition from fitting (it needs source on both sides of the cut);
+the answer's notes say why, cut by cut. Text, shapes and adjustment clips
+have no source and can always grow. Times come from the beats where the
+music clip plays them, so `of` must be on the same timeline as the cuts.
+
+`snap` is the quick way; the same by hand is `dukcut beats` for the
+times, then `trim` on both clips of a cut (`{"op":"trim","clip":"a","tail":-0.067}`
+and `{"op":"trim","clip":"b","head":-0.067}` with `move_clip` for b's
+start), or `move_clip` to `@bar_N` markers for clips laid out one by one.
+
+### Accuracy
+
+The analysis is made for music with a clear pulse: drums, a bass line,
+anything with regular attacks. On 10 Creative Commons tracks with
+published tempos (rock, electronic, dub, a waltz, metal; 77 to 150 BPM),
+9 came within 0.5 BPM of the published tempo with confidence 0.32 to 0.58,
+and 91–100% of their beats fell within 50 ms of an onset; the ambient
+one, without a beat, was off (80 for 60 BPM) at confidence 0.31. Bars
+were told apart in 2 of the 10 (one of them the waltz, as 3/4). Click
+tracks are found within 20 ms of every beat. Things to know:
+
+- Confidence under about 0.3 means the pulse is weak: listen, or check a
+  few beats with `dukcut frame`/`sheet` at their times, before cutting on
+  them. Speech, ambient and rubato music give low confidence or no beats.
+- Tempo is looked for between 40 and 240 BPM with a preference around
+  120, so a very fast or very slow piece may be reported at double or
+  half its tempo (174 BPM drum and bass as 87); the beats are then every
+  other one, or twice as many, but still on the music.
+- Beats may land on the off-beat ("and") of syncopated music. Bars are
+  4/4 or 3/4 only, and assume no beat is missing: music with a break
+  inside it can number bars wrongly after the break.
+- Beat times are within about 10 ms on clean attacks; a cut is placed on
+  the nearest frame (33 ms at 30 fps).
+
+**How it works.** The sound, mixed to mono at 22.05 kHz, gives a spectral
+flux envelope (how much a quarter-octave spectrum grows, every 5.8 ms).
+Its peaks are the onsets. Its autocorrelation over 8 s windows, scored
+with a 120 BPM prior and against octave errors, gives the tempo and how it
+changes. Dynamic programming (Ellis 2007) then finds the chain of onsets
+spaced closest to that tempo. It runs in one thread with fixed sizes, so
+the same file gives the same beats on every run, using bounded memory
+(about 8 bytes per 5.8 ms of sound); a 4-minute song takes about 2 s,
+a third of it decoding.
 
 ## Generating projects
 
@@ -1302,18 +1865,28 @@ third.track("lt_words").text("${name}", { duration: 4, position: [-0.42, 0.7], s
 build.track("titles").composition("lower_third", { start: 1, duration: 4, params: { name: "Ana Ruiz" }, fade_out: 0.3 });
 // A look over everything below it.
 build.track("look").adjustment({ start: 0, duration: 6, grade: { saturation: 0.8 }, effects: { vignette: 0.2 } });
+// Markers and notes: names for moments, intent for later.
+build.note("draft for review").marker("hook_end", 1.8, { note: "hook ends" });
+video.note("camera A").mark("smile", 11);                  // on the last clip added, in its source seconds
 
 const dukcut = new Dukcut();                                // $DUKCUT_BIN, or dukcut on the PATH
 const path = await build.save("project.json");
 await dukcut.validate(path);                                // throws DukcutError with .issues
 await dukcut.edit(path, { op: "trim", clip: "c1", tail: 0.5, ripple: true });
 await dukcut.render(path, "out.mp4");
+await dukcut.render(path, "hook.mp4", { range: [0, "@hook_end"] });   // seconds or markers
+const marks = await dukcut.markers(path);                   // where each marker is now
+await dukcut.sheet(path, "marks.png", { markers: true });   // one frame per marker
 
 // Transcripts: what is said on the timeline, cutting by it, subtitles.
 await dukcut.transcribe("media/talk.mp4", { import: "talk.srt" });
 const fillers = await dukcut.find(path, ["um", "uh"]);     // timeline times and clips
 await dukcut.edit(path, { op: "cut_ranges", ranges: fillers.map((m) => [m.start, m.next_start ?? m.end] as [number, number]) });
 await dukcut.subtitles(path);                               // from the words on the timeline
+
+// Beats of a music clip "song": at timeline times, as markers, and cuts moved onto them.
+const beats = await dukcut.beats(path, "song", { what: "bars" });
+await dukcut.edit(path, [{ op: "mark_beats", clip: "song" }, { op: "snap", track: "v", of: "song" }]);
 ```
 
 `cd sdk/typescript && bun install && bun test` runs its tests against
@@ -1325,7 +1898,9 @@ When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
 no crop, rounding, turn, shadow, color correction, effect, chroma key, blend
-mode other than `normal`, change of speed or transition in progress, and
+mode other than `normal`, change of speed (including playing backwards) or transition in progress, and
+with `"frames": "blend"` only where each output frame asks for a source frame's own time (within 1.4 µs; one
+that falls between two frames would be mixed), and
 nothing drawn over it nor an adjustment clip above it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output, in the output's
 color: BT.709, limited range, SDR (see [Source color](#source-color)).

@@ -1,6 +1,6 @@
 ---
 name: dukcut
-description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, cut by what is said (a topic, a quote, filler words) using transcripts, add titles, captions, subtitles, logos, lower thirds or fades, color correct, blur or stylize clips, key out a green screen, blend overlays such as light leaks, apply a look over the whole video, remove silences, make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
+description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, cut by what is said (a topic, a quote, filler words) using transcripts, add titles, captions, subtitles, logos, lower thirds or fades, color correct, blur or stylize clips, key out a green screen, blend overlays such as light leaks, apply a look over the whole video, remove silences, cut to the beat of music (tempo, beats, bars, accents), make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
 ---
 
 # dukcut
@@ -26,12 +26,16 @@ without asking.
   Exit code 1 is any other failure.
 - Add `--json` when you will parse the answer; the plain text is shorter to
   read.
+- Name the moments you work with as markers and refer to them as `@id`
+  instead of raw seconds, which every ripple edit changes. Leave notes for
+  whoever works on the project next, yourself included (see below).
 
 ## Workflow
 
 1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
    frame rate. `dukcut analyze file.mp4` lists silences and shot changes,
-   which is where to cut. For speech, `dukcut transcribe file.mp4` writes
+   which is where to cut, and for sound the tempo, beats, bars and accents
+   (you cannot hear the music: this is how you know where its beats are). For speech, `dukcut transcribe file.mp4` writes
    what is said, word by word (or `--import` a transcript you were given);
    name it in the asset (`"transcript": "file.mp4.transcript.json"`) and
    `dukcut words project.json` shows what is said on the timeline, at
@@ -43,10 +47,19 @@ without asking.
 4. **Look.** `dukcut sheet project.json -o cuts.png --cuts` shows the frame
    before and after every cut. `dukcut frame project.json --at 12.5 -o f.png`
    shows one moment.
-5. **Lint.** `dukcut check project.json` reports gaps, black pictures,
-   clipped audio, long silences, text running off the picture and blend
-   modes or adjustment clips with nothing beneath them, and
-   prints the loudness of the sound. For finished sound set
+5. **Lint.** Run `dukcut check project.json` after every round of edits:
+   it is how you find what you cannot see or hear. It reports gaps, black
+   pictures, flashes, soft (upscaled) footage, text that is cut off, too
+   small, too brief, hard to read or under app controls, clipping, silence,
+   clicks at cuts, cuts inside words, music too loud under speech, one-sided
+   microphones, and prints the loudness of the sound. Each `warn` line comes
+   with numbers and a fix, often the exact op: apply it, or look with
+   `frame`. `note` lines (level `info`: jump cuts, near-beat cuts, unused
+   assets, lost markers) are often intended; act only if they were not.
+   When you or the user accept a finding, add it to the project's
+   `check.ignore` (`{"op":"set_project","fields":{"check":{"ignore":["jump_cut:c4"]}}}`)
+   so it is not reported again; `--only`/`--skip` pick rules for one run
+   (see `references/commands.md`). For finished sound set
    `output.loudness` (e.g. `-14`) and `duck` the music under the voice;
    clean up a voice with `audio` (highpass, gate, compressor) on its clip
    or track (see `references/recipes.md`).
@@ -56,6 +69,69 @@ without asking.
 To find your place in a long project without reading the file, use
 `dukcut describe project.json` (compact, one line per clip), or narrow it
 with `--at 12.5`, `--clip c3` or `--range 10:20`.
+
+## Markers and notes
+
+Seconds go stale: after a ripple trim or a cut, "12.4" points at something
+else. A marker keeps its name and moves with the edits, so mark a moment as
+soon as you find it and use `@id` from then on.
+
+```sh
+# A moment and a stretch of the timeline, with what they are for
+dukcut edit project.json '[{"op":"add_marker","id":"hook_end","at":4.2,"note":"hook ends"},
+  {"op":"add_marker","id":"b_roll","at":10,"duration":6,"note":"needs b-roll"}]'
+# A moment of a clip's recording: it stays on that moment however the clip is trimmed or moved
+dukcut edit project.json '{"op":"add_marker","id":"laugh","clip":"c3","at":12.5,"note":"she laughs"}'
+dukcut markers project.json            # where each one is now, its note, what plays there
+dukcut frame project.json --at @laugh -o laugh.png
+dukcut sheet project.json -o marks.png --markers   # one labelled picture per marker
+dukcut edit project.json '{"op":"cut","start":"@hook_end","end":"@b_roll.end"}'
+dukcut render project.json -o part.mp4 --range @hook_end:@outro
+```
+
+- `@id` is where a marker starts, `@id.end` where it ends, `@id+0.5` and
+  `@id.end-1` offsets; a range is `@a:@b` (either side may be a number) or
+  `@id` for a marker with a `duration`. `--at` and `--range` of every
+  command take them, and so do the times of edit operations (`cut`,
+  `cut_ranges`, `split`, `move_clip`, `add_marker`, `set_marker`).
+- A clip's marker (`"clip": ...`) is given in timeline seconds and kept in
+  seconds of the clip's source. Use it for "the moment she says X": find it
+  with `dukcut words --find`, then mark it on the clip.
+- `cut`, `cut_ranges` and ripple edits move the timeline markers after the
+  cut; a marker inside a removed range moves to the cut, and the edit's
+  `notes` say so. Check `dukcut markers` after a big edit.
+- Write notes where they apply: `{"op":"set","clip":"c3","fields":{"note":"client wants this shorter"}}`,
+  `set_track` for a track, `{"op":"set_project","fields":{"note":"TODO: replace music"}}`
+  for the project, `"note"` on a marker. Notes and markers change nothing
+  rendered. At the start of a session, `dukcut describe` and `dukcut markers`
+  show what was left for you; when you stop with work undone, leave a note
+  saying what and where.
+
+## Cutting to music
+
+You cannot hear, so let dukcut find the beats, then work in timeline times.
+
+```sh
+dukcut beats project.json --clip song             # the music clip's beats where it plays them, a line per bar
+dukcut beats project.json --clip song --what accents   # drops, new sections: where the big cuts go
+dukcut edit project.json '{"op":"mark_beats","clip":"song"}'           # bar_N markers on the music clip
+dukcut edit project.json '{"op":"snap","track":"v1","of":"song"}' --dry-run   # each cut to the nearest beat
+```
+
+- `snap` is a rolling edit: the clips on both sides of each cut change,
+  nothing else moves. Its notes say, cut by cut, what moved and what could
+  not (no beat within `within`, default 0.25 s; not enough source; a
+  transition that would not fit). `"to": "bars"` snaps to downbeats only.
+- `mark_beats` marks bars when dukcut could tell them apart, otherwise
+  every 4th beat; use `"what"`, `"every"`, `"range"` to choose. Then place
+  clips with `@bar_12` like any marker. Do not mark every beat of a long
+  song.
+- The first `beats`/`mark_beats`/`snap` on a file analyzes it (about 2 s
+  for a song) and keeps the answer in `.dukcut/beats`; later calls are
+  instant.
+- Check `confidence`: below about 0.3 the pulse is weak (speech, ambient,
+  rubato), and with no steady pulse there are no beats at all, only onsets.
+  The tempo can come out at half or double for very fast or slow music.
 
 ## A minimal project
 
@@ -120,16 +196,20 @@ cut first and add music, titles and logos afterwards.
 ## Read these when you need them
 
 - [references/project-format.md](references/project-format.md): every field;
-  text (with styled and timed words for captions), images, shapes (boxes, lines, arrows, SVG paths), masks, fades,
+  text (with styled and timed words for captions), images, shapes (boxes, polygons, stars, lines, arrows, SVG paths, gradients), masks, fades,
   color correction and effects, chroma key, blend modes, adjustment clips,
-  keyframe animation, placement, compositions (reusable blocks and groups),
+  keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
+  cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
+  markers and notes,
   mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
-- [references/recipes.md](references/recipes.md): removing silences,
+- [references/recipes.md](references/recipes.md): marking moments and cutting
+  between them, a montage cut to the beat, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
-  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
-  cleaning up a voice recording, a microphone on one channel,
+  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
+  cleaning up a voice recording, a microphone on one channel, playing a
+  clip backwards and rewinds,
   color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
@@ -152,15 +232,25 @@ project format and of the edit operations.
   filtered with `effects` (sharpen, vignette, blur), or over everything
   beneath an adjustment clip. `chroma_key` removes one color (a green or
   blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
-  `soft_light`, `darken`, `lighten`, `add` and `difference`. Slow motion repeats frames; nothing
-  is interpolated.
+  `soft_light`, `darken`, `lighten`, `add` and `difference`.
+- `speed` plays a clip faster, slower, frozen (`0`) or backwards (`-1`;
+  the same stretch, `in` to `in + duration × |speed|`, from its end down
+  to `in`), fixed or as a ramp that keeps one direction. Slow motion
+  repeats frames unless the clip has `"frames": "blend"`, which mixes the
+  source frames around each moment (and averages them when faster, or
+  converts 24 or 60 fps footage to the output's rate). Blending is a
+  cross-fade, not optical flow: there is no motion-compensated
+  interpolation.
 - Text has one font per clip; `words` give parts of it their own color,
   size or box, and with times (`dukcut subtitles --words`) a `karaoke`
   style highlights, pops in or builds up the words as they are said.
   Letters are placed left to right without complex shaping, so Arabic,
   Hebrew and other joined or right-to-left scripts do not render correctly.
-- Shapes are rectangles, ellipses, lines, arrows and filled SVG path data
-  (`shape.path`); a whole `.svg` file works as an image asset. A clip's
+- Shapes are rectangles, ellipses, regular polygons, stars, lines, arrows
+  and filled SVG path data (`shape.path`), in one color or a linear or
+  radial `gradient` (stops can fade to clear: a scrim behind captions);
+  `output.background` takes a gradient too. A whole `.svg` file works as an
+  image asset. A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and
   change size over time, but not change kind or path.
 - Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`) and
@@ -169,3 +259,6 @@ project format and of the edit operations.
   spectral noise reduction, reverb or de-essing.
 - Transitions: dissolve, dip to a color, wipe, slide and push, between
   clips that meet on one track. Nothing fancier (no 3D, no custom masks).
+- Beats are found in music with a clear pulse (within 0.5 BPM on most
+  produced music); bars only when one beat in 4 (or 3) is clearly
+  stronger, else none are reported.

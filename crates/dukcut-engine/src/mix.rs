@@ -9,7 +9,7 @@
 //! asked for. Without them, it starts at the frame asked for, as it always
 //! has.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use anyhow::Result;
@@ -30,6 +30,19 @@ struct Chain<'a> {
     lead: usize,
     /// Each track's last `lead` samples, when anything ducks.
     delayed: Vec<VecDeque<[f32; 2]>>,
+    /// Each track's energy in each frame mixed, before ducking, when
+    /// asked for (see [`Master::record_tracks`]).
+    energy: Option<BTreeMap<i64, Vec<TrackEnergy>>>,
+}
+
+/// One track's sound during one frame, before ducking and everything done
+/// to the whole mix.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TrackEnergy {
+    /// Sums of the squares of its left and right samples.
+    pub squares: [f64; 2],
+    /// Samples in each channel.
+    pub samples: usize,
 }
 
 impl<'a> Chain<'a> {
@@ -63,6 +76,7 @@ impl<'a> Chain<'a> {
                     .collect(),
                 false => Vec::new(),
             },
+            energy: None,
         }
     }
 
@@ -70,6 +84,23 @@ impl<'a> Chain<'a> {
     /// out `lead` samples late, the first ones standing for silence.
     fn next(&mut self, out: &mut Vec<f32>) -> Result<()> {
         let buses = self.mixer.tracks(self.frame)?;
+        if let Some(energy) = &mut self.energy {
+            let each = buses
+                .iter()
+                .map(|bus| {
+                    let mut squares = [0f64; 2];
+                    for pair in bus.as_chunks::<2>().0 {
+                        squares[0] += (pair[0] as f64).powi(2);
+                        squares[1] += (pair[1] as f64).powi(2);
+                    }
+                    TrackEnergy {
+                        squares,
+                        samples: bus.len() / 2,
+                    }
+                })
+                .collect();
+            energy.insert(self.frame, each);
+        }
         self.frame += 1;
         let count = buses.first().map_or(0, |bus| bus.len() / 2);
         let start = out.len();
@@ -159,6 +190,11 @@ pub struct Master<'a> {
     /// Integrated loudness before normalization, when the timeline has a
     /// loudness target.
     pub measured: Option<f64>,
+    /// Whether to keep each track's energy per frame.
+    recording: bool,
+    /// What was kept while recording, from earlier chains (the mix
+    /// started over).
+    recorded: BTreeMap<i64, Vec<TrackEnergy>>,
 }
 
 impl<'a> Master<'a> {
@@ -195,7 +231,27 @@ impl<'a> Master<'a> {
             out: Vec::new(),
             peak: 0.0,
             measured,
+            recording: false,
+            recorded: BTreeMap::new(),
         }
+    }
+
+    /// Keeps each track's energy in every frame mixed from now on, before
+    /// ducking and everything done to the whole mix, for
+    /// [`Master::track_energy`].
+    pub fn record_tracks(&mut self) {
+        self.recording = true;
+        self.chain.energy.get_or_insert_with(BTreeMap::new);
+    }
+
+    /// Each track's energy in each frame mixed while recording, by frame.
+    pub fn track_energy(&mut self) -> BTreeMap<i64, Vec<TrackEnergy>> {
+        let mut all = std::mem::take(&mut self.recorded);
+        all.extend(self.chain.energy.take().unwrap_or_default());
+        if self.recording {
+            self.chain.energy = Some(BTreeMap::new());
+        }
+        all
     }
 
     /// The interleaved stereo samples that play during `frame`.
@@ -243,7 +299,12 @@ impl<'a> Master<'a> {
                 frame += 1;
             }
         }
+        let kept = self.chain.energy.take();
+        self.recorded.extend(kept.unwrap_or_default());
         self.chain = Chain::new(timeline, frame);
+        if self.recording {
+            self.chain.energy = Some(BTreeMap::new());
+        }
         self.limiter = timeline.limiter.as_ref().map(|limiter| {
             Limiter::new(
                 timeline.sample_rate,

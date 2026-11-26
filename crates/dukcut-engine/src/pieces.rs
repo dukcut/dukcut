@@ -58,10 +58,14 @@ pub(crate) fn split<'a>(
         .chain([timeline.frames])
         .collect();
 
-    let common = format!(
+    let mut common = format!(
         "{FORMAT} {settings} {}x{} {:?} {:?}",
         timeline.width, timeline.height, timeline.fps, timeline.background
     );
+    // Only written when there is one, so older keys stay valid.
+    if let Some(gradient) = &timeline.background_gradient {
+        common.push_str(&format!(" gradient {gradient:?}"));
+    }
     let mut pieces = Vec::new();
     let mut copies = copies.iter().peekable();
     let mut at = frames.start;
@@ -106,10 +110,13 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
         let what = match &clip.source {
             Source::Media(media) => {
                 // Only written when it is not 1, so older keys stay valid.
-                let speed = match clip.is_sped() {
+                let mut speed = match clip.is_sped() {
                     true => format!(" speed {:?}", clip.speed),
                     false => String::new(),
                 };
+                if clip.blends_frames() {
+                    speed.push_str(" frames blend");
+                }
                 format!(
                     "{} {:?} {} {:?}{speed}",
                     identity(&media.path)?,
@@ -384,6 +391,12 @@ mod tests {
     }
 
     fn media_keys_of(asset: &str, fields: &str) -> Vec<String> {
+        clip_keys(asset, &format!(r#""in": 1, "duration": 4{fields}"#))
+    }
+
+    /// The keys of the pieces of one clip at the start of the timeline,
+    /// with `fields` besides its id, asset and start.
+    fn clip_keys(asset: &str, fields: &str) -> Vec<String> {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
         // Written once: its modification time is part of every key.
@@ -394,7 +407,7 @@ mod tests {
             r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
                 "assets": {{"a": {asset}}},
                 "tracks": [{{"id": "v", "kind": "video", "clips": [
-                    {{"id": "c", "asset": "a", "start": 0, "in": 1, "duration": 4{fields}}}]}}]}}"#
+                    {{"id": "c", "asset": "a", "start": 0, {fields}}}]}}]}}"#
         );
         let project = dukcut_core::Project::parse(&json).unwrap();
         let timeline = dukcut_core::resolve(&project, &dir, &mut |_| {
@@ -424,6 +437,27 @@ mod tests {
     }
 
     #[test]
+    fn eased_keyframes_keep_the_keys_they_had() {
+        // Recorded before eases other than linear, in, out, in_out and hold
+        // existed: pieces rendered then are still found.
+        let found = keys(
+            r#", "opacity": [{"t": 0, "v": 0, "ease": "in"}, {"t": 1, "v": 1, "ease": "hold"}, {"t": 2, "v": 0.5, "ease": "out"}, {"t": 3, "v": 1}], "position": [{"t": 0, "v": [-1, 0], "ease": "in_out"}, {"t": 4, "v": [0, 0.2]}], "scale": [{"t": 0, "v": 0.5}, {"t": 4, "v": 1, "ease": "linear"}]"#,
+        );
+        assert_eq!(
+            found,
+            [
+                "492f73dbb435aa08da96a281b93eacdb",
+                "24577e5332c3ef27198630e7ba0396c7"
+            ]
+        );
+        // The same move with another ease is another picture.
+        let other = keys(
+            r#", "opacity": [{"t": 0, "v": 0, "ease": "in"}, {"t": 1, "v": 1, "ease": "hold"}, {"t": 2, "v": 0.5, "ease": "out"}, {"t": 3, "v": 1}], "position": [{"t": 0, "v": [-1, 0], "ease": "in_out_back"}, {"t": 4, "v": [0, 0.2]}], "scale": [{"t": 0, "v": 0.5}, {"t": 4, "v": 1, "ease": "linear"}]"#,
+        );
+        assert!(other.iter().all(|key| !found.contains(key)));
+    }
+
+    #[test]
     fn a_transcript_changes_no_key() {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
@@ -436,6 +470,74 @@ mod tests {
         let linked = media_keys_of(r#"{"path": "a.mp4", "transcript": "a.json"}"#, "");
         assert!(!plain.is_empty());
         assert_eq!(plain, linked);
+    }
+
+    #[test]
+    fn markers_and_notes_change_no_key() {
+        // A clip with markers and a note, on a noted track, in a project
+        // with markers and a note, playing a composition that has them too.
+        let keys_with = |marked: bool| {
+            let (project_extra, clip_extra, track_extra, composition_extra) = match marked {
+                true => (
+                    r#""note": "rough cut", "markers": [{"id": "hook", "at": 1, "note": "hook ends"}, {"id": "span", "at": 2, "duration": 1}],"#,
+                    r#", "note": "shorter?", "markers": [{"id": "laugh", "at": 2.5}]"#,
+                    r#""note": "main","#,
+                    r#""note": "lower third", "markers": [{"id": "pop", "at": 0.5}],"#,
+                ),
+                false => ("", "", "", ""),
+            };
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}}, {project_extra}
+                    "assets": {{"a": {{"path": "a.mp4"}}}},
+                    "compositions": {{"title": {{{composition_extra} "tracks": [{{"id": "t", "kind": "video", "clips": [
+                        {{"id": "band", "shape": {{"size": [1, 0.2]}}, "start": 0, "duration": 2{clip_extra}}}]}}]}}}},
+                    "tracks": [{{"id": "v", {track_extra} "kind": "video", "clips": [
+                        {{"id": "c", "asset": "a", "start": 0, "in": 1, "duration": 4{}}}]}},
+                      {{"id": "top", "kind": "video", "clips": [{{"id": "t1", "composition": "title", "start": 1, "duration": 2}}]}}]}}"#,
+                clip_extra.replace("laugh", "laugh2")
+            );
+            let dir = std::env::temp_dir().join("dukcut-piece-keys");
+            std::fs::create_dir_all(&dir).unwrap();
+            if !dir.join("a.mp4").exists() {
+                std::fs::write(dir.join("a.mp4"), "not decoded").unwrap();
+            }
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline = dukcut_core::resolve(&project, &dir, &mut |_| {
+                Ok(dukcut_core::MediaInfo {
+                    duration: dukcut_core::Time::from_secs_f64(10.0),
+                    still: false,
+                    video: Some(dukcut_core::VideoStreamInfo {
+                        codec: "h264".into(),
+                        width: 320,
+                        height: 180,
+                        fps: dukcut_core::FrameRate::new(30, 1),
+                        pixel_format: "yuv420p".into(),
+                        color: Default::default(),
+                    }),
+                    audio: None,
+                })
+            })
+            .unwrap();
+            assert_eq!(timeline.markers.is_empty(), !marked);
+            let pieces: Vec<(Range<i64>, String)> =
+                split(&timeline, &(0..timeline.frames), &[], "")
+                    .unwrap()
+                    .into_iter()
+                    .map(|piece| match piece {
+                        Piece::Encode { frames, key } => (frames, key),
+                        Piece::Copy(_) => unreachable!(),
+                    })
+                    .collect();
+            // What stream copy and the frames an edit changes would see too.
+            let plan = crate::plan::plan(&timeline, &(0..timeline.frames));
+            (pieces, format!("{:?}", plan), timeline)
+        };
+        let (plain, plain_plan, plain_timeline) = keys_with(false);
+        let (marked, marked_plan, marked_timeline) = keys_with(true);
+        assert!(plain.len() > 1);
+        assert_eq!(plain, marked);
+        assert_eq!(plain_plan, marked_plan);
+        assert!(dukcut_core::diff::changed_frames(&plain_timeline, &marked_timeline).is_empty());
     }
 
     #[test]
@@ -501,6 +603,39 @@ mod tests {
             "a freeze frame looks the same throughout"
         );
         assert_ne!(frozen[0], plain[0]);
+    }
+
+    #[test]
+    fn blending_frames_is_part_of_the_key_where_it_can_change_the_picture() {
+        let plain = media_keys("");
+        assert_eq!(media_keys(r#", "frames": "nearest""#), plain);
+        let blended = media_keys(r#", "frames": "blend""#);
+        assert!(blended.iter().all(|key| !plain.contains(key)));
+        let slow = media_keys(r#", "speed": 0.5"#);
+        let slow_blended = media_keys(r#", "speed": 0.5, "frames": "blend""#);
+        assert!(slow_blended.iter().all(|key| !slow.contains(key)));
+        // A freeze frame has nothing to blend.
+        assert_eq!(
+            media_keys(r#", "speed": 0, "frames": "blend""#),
+            media_keys(r#", "speed": 0"#)
+        );
+    }
+
+    #[test]
+    fn a_reversed_clip_has_keys_of_its_own_that_follow_what_it_shows() {
+        let plain = media_keys("");
+        let back = media_keys(r#", "speed": -1"#);
+        assert_eq!(back.len(), 2);
+        assert!(back.iter().all(|key| !plain.contains(key)));
+        assert_ne!(back[0], back[1], "the source moves on");
+        assert_ne!(back, media_keys(r#", "speed": -2"#));
+        // 1 to 5 s backwards starts with the 2 s from 5 s down to 3 s, as
+        // the clip that plays only 3 to 5 s backwards does.
+        let shorter = clip_keys(
+            r#"{"path": "a.mp4"}"#,
+            r#""in": 3, "duration": 2, "speed": -1"#,
+        );
+        assert_eq!(shorter, back[..1]);
     }
 
     /// Pieces of two 3 s shape clips that meet at 3 s, the second coming in
@@ -610,6 +745,83 @@ mod tests {
         assert_ne!(
             turning[0], turning[1],
             "a turning clip differs from piece to piece"
+        );
+    }
+
+    #[test]
+    fn shapes_and_backgrounds_without_gradients_keep_their_keys() {
+        // The key as it was made before gradients, polygons and stars:
+        // what the shape and the background write must not change.
+        let shape = "Shape { kind: Rect, size: [0.5, 0.5], color: Fixed(Color([255, 255, 255])), \
+            radius: 0.0, outline: 0.0, outline_color: Color([0, 0, 0]), points: [], width: 0.01, \
+            path: None, view: None, fill_rule: Nonzero }";
+        let look = "(None, Fixed(0.0), Contain, Fixed(1.0), Fixed([0.0, 0.0]), Fixed(1.0), \
+            Fixed(0.0), None, 0, 0)";
+        let fps = dukcut_core::FrameRate::new(30, 1);
+        let expected = hash(&format!(
+            "{FORMAT}  320x180 {fps:?} [0, 0, 0] 60 [{shape} {look} ]"
+        ));
+        assert_eq!(keys(""), [expected.clone(), expected]);
+    }
+
+    #[test]
+    fn gradients_polygons_and_stars_are_part_of_the_key() {
+        let plain = keys("");
+        let mut seen = vec![plain[0].clone()];
+        for shape in [
+            r##", "gradient": {"stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"stops": ["#ff0000", "#00ff00"]}"##,
+            r##", "gradient": {"angle": 90, "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"stops": ["#ff0000", {"at": 0.8, "color": "#0000ff"}]}"##,
+            r##", "gradient": {"stops": ["#ff0000", {"color": "#0000ff", "opacity": 0.5}]}"##,
+            r##", "gradient": {"kind": "radial", "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"kind": "radial", "radius": 0.5, "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"kind": "radial", "center": [0, 0], "stops": ["#ff0000", "#0000ff"]}"##,
+            r#", "kind": "polygon""#,
+            r#", "kind": "polygon", "sides": 5"#,
+            r#", "kind": "star""#,
+            r#", "kind": "star", "inner": 0.5"#,
+            r#", "kind": "star", "radius": 0.01"#,
+        ] {
+            let keys = keys_of(shape, "");
+            assert!(!seen.contains(&keys[0]), "{shape} changes the key");
+            assert_eq!(keys[0], keys[1], "{shape} is steady");
+            seen.push(keys[0].clone());
+        }
+        // A gradient that moves differs from piece to piece.
+        for moving in [
+            r##", "gradient": {"angle": [{"t": 0, "v": 0}, {"t": 4, "v": 90}], "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"stops": [{"color": [{"t": 0, "v": "#000000"}, {"t": 4, "v": "#ffffff"}]}, "#0000ff"]}"##,
+            r##", "gradient": {"stops": ["#ff0000", {"color": "#0000ff", "opacity": [{"t": 0, "v": 0}, {"t": 4, "v": 1}]}]}"##,
+        ] {
+            let keys = keys_of(moving, "");
+            assert_ne!(keys[0], keys[1], "{moving} moves");
+        }
+    }
+
+    #[test]
+    fn a_gradient_background_is_part_of_every_key() {
+        let shape = r#"{"id": "card", "shape": {"size": [0.5, 0.5]}, "start": 0, "duration": 4}"#;
+        let key = |background: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30{background}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [{shape}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            match &split(&timeline, &(0..timeline.frames), &[], "").unwrap()[0] {
+                Piece::Encode { key, .. } => key.clone(),
+                Piece::Copy(_) => unreachable!(),
+            }
+        };
+        let plain = key("");
+        assert_eq!(key(r##", "background": "#000000""##), plain);
+        let gradient = key(r##", "background": {"stops": ["#000000", "#ffffff"]}"##);
+        assert_ne!(gradient, plain);
+        assert_ne!(
+            key(r##", "background": {"stops": ["#000000", "#fffffe"]}"##),
+            gradient
         );
     }
 }

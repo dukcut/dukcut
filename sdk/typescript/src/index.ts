@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { Clip, Color, Duck, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
+import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Rhythm, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./types.ts";
 
@@ -48,9 +48,9 @@ export class TrackBuilder {
 
   /** Text: `content`, or `""` with `words` to show the words themselves (a caption whose `words` carry times). */
   text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
-    const { id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, ...style } = options;
+    const { id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, note, ...style } = options;
     const text = content === "" && style.words?.length ? style : { content, ...style };
-    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, text }));
+    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, note, text }));
   }
 
   shape(shape: Shape, options: Timing & Placement): this {
@@ -72,6 +72,28 @@ export class TrackBuilder {
     this.cursor = (this.cursor ?? this.end) + seconds;
     return this;
   }
+
+  /** Writes a note on the track. Changes nothing rendered. */
+  note(text: string): this {
+    this.track.note = text;
+    return this;
+  }
+
+  /**
+   * Marks a moment of the last clip added, `at` seconds of its source (the
+   * seconds of its `in`): the marker follows that moment when the clip is
+   * moved, trimmed or split.
+   */
+  mark(id: string, at: number, options: { duration?: number; note?: string } = {}): this {
+    const clip = this.track.clips[this.track.clips.length - 1];
+    if (!clip) throw new Error(`mark ${id}: the track has no clip yet`);
+    (clip.markers ??= []).push(marker(id, at, options));
+    return this;
+  }
+}
+
+function marker(id: string, at: number, options: { duration?: number; note?: string }): Marker {
+  return defined({ id, at, duration: options.duration || undefined, note: options.note });
 }
 
 /** Drops keys whose value is `undefined`, which JSON would otherwise carry as noise. */
@@ -80,11 +102,26 @@ function defined<T extends object>(value: T): T {
 }
 
 export class CompositionBuilder {
-  constructor(private readonly trackIn: (id: string, kind: TrackKind, audio?: TrackAudio) => TrackBuilder) {}
+  constructor(
+    private readonly composition: Composition,
+    private readonly trackIn: (id: string, kind: TrackKind, audio?: TrackAudio) => TrackBuilder,
+  ) {}
 
   /** Adds a track above the composition's existing ones, or returns the one with this id. Ids are unique across the project. `audio` processes its summed sound. */
   track(id: string, kind: TrackKind = "video", options: { audio?: TrackAudio } = {}): TrackBuilder {
     return this.trackIn(id, kind, options.audio);
+  }
+
+  /** Marks a moment (or with `duration`, a stretch) of the composition's own timeline. */
+  marker(id: string, at: number, options: { duration?: number; note?: string } = {}): this {
+    (this.composition.markers ??= []).push(marker(id, at, options));
+    return this;
+  }
+
+  /** Writes a note on the composition. Changes nothing rendered. */
+  note(text: string): this {
+    this.composition.note = text;
+    return this;
   }
 }
 
@@ -122,7 +159,23 @@ export class ProjectBuilder {
     const compositions = (this.project.compositions ??= {});
     const composition = (compositions[id] ??= { tracks: [] });
     if (params) composition.params = { ...composition.params, ...params };
-    return new CompositionBuilder((track, kind, audio) => this.trackIn(composition.tracks, track, kind, audio));
+    return new CompositionBuilder(composition, (track, kind, audio) => this.trackIn(composition.tracks, track, kind, audio));
+  }
+
+  /**
+   * Marks a moment (or with `duration`, a stretch) of the timeline under
+   * `id`, with a note: commands then take `@id` for its time, and it follows
+   * cuts and ripple edits.
+   */
+  marker(id: string, at: number, options: { duration?: number; note?: string } = {}): this {
+    (this.project.markers ??= []).push(marker(id, at, options));
+    return this;
+  }
+
+  /** Writes a note on the project, for whoever works on it next. Changes nothing rendered. */
+  note(text: string): this {
+    this.project.note = text;
+    return this;
   }
 
   private trackIn(tracks: Track[], id: string, kind: TrackKind, audio?: TrackAudio): TrackBuilder {
@@ -169,9 +222,17 @@ export class DukcutError extends Error {
   }
 }
 
+/** A stretch of the timeline for a command: `[start, end]`, each seconds or a marker reference such as `"@intro"`, or `"@id"` for a marker that spans a stretch. */
+export type TimeRange = [At, At] | string;
+
+function rangeFlag(range: TimeRange | undefined): string[] {
+  if (range === undefined) return [];
+  return ["--range", Array.isArray(range) ? range.join(":") : range];
+}
+
 export interface RenderOptions {
-  /** `[start, end]` in seconds. */
-  range?: [number, number];
+  /** `[start, end]` in seconds or marker references, or `"@id"` for a marker that spans a stretch. */
+  range?: TimeRange;
   /** Video codec; by default the output's extension decides. */
   codec?: "h264" | "hevc" | "prores" | "vp9" | "av1" | "gif";
   /** `ultrafast` … `veryslow`, mapped onto each encoder's speed setting. */
@@ -290,8 +351,8 @@ export interface WordsResult {
   words: SpokenWord[];
   /** The words grouped for reading, each line led by its clip (`outer/inner` inside a composition). */
   lines: { start: number; end: number; clip: string; text: string }[];
-  /** Clips with a transcript that are not heard: muted, frozen, or of an asset without sound. */
-  unheard: { clip: string; via: string[]; reason: "muted" | "frozen" | "no sound"; words: number }[];
+  /** Clips with a transcript that are not heard: muted, frozen, played backwards, or of an asset without sound. */
+  unheard: { clip: string; via: string[]; reason: "muted" | "frozen" | "reversed" | "no sound"; words: number }[];
 }
 
 export interface WordMatch {
@@ -325,12 +386,112 @@ export interface SubtitlesOptions {
   preview?: string;
 }
 
+/** A marker as `dukcut markers` lists it. */
+export interface MarkerInfo {
+  id: string;
+  /** Timeline seconds where it begins and ends (the same for a moment); null when it is not on the timeline. */
+  start: number | null;
+  end: number | null;
+  /** Whether it marks a stretch rather than a moment. */
+  span: boolean;
+  /** The frame on screen at `start`. */
+  frame: number | null;
+  /** For a stretch, the frames `--range @id` covers, end excluded. */
+  frames: [number, number] | null;
+  note: string | null;
+  /** The clip it is attached to, and its `at` in seconds of that clip's source. */
+  clip: string | null;
+  source: number | null;
+  /** The composition it belongs to, when it is not the project's own, and the clips it is seen through. */
+  composition: string | null;
+  via: string[];
+  /** On the timeline and not past its end. */
+  visible: boolean;
+  /** Why it is not on the timeline, such as `trimmed away from clip c2`. */
+  hidden: string | null;
+  past_end: boolean;
+  /** The clips playing at `frame`, top track first. */
+  playing: { track: string; clip: string }[];
+}
+
+export interface AnalyzeOptions {
+  noSilence?: boolean;
+  noScenes?: boolean;
+  noLoudness?: boolean;
+  /** Skip the tempo, beats and onsets. */
+  noBeats?: boolean;
+}
+
+export interface AnalyzeResult {
+  duration: string;
+  silences: { start: number; end: number }[];
+  /** Times of shot changes. */
+  scenes: number[];
+  loudness: number | null;
+  /** Null without sound, or with `noBeats`. */
+  rhythm: Rhythm | null;
+}
+
+/** A beat or onset where a clip plays it. */
+export interface PlacedBeat {
+  /** Seconds on the clip's timeline. */
+  time: number;
+  /** Seconds of the media file. */
+  source: number;
+  /** Its number in the file, from 1 (the bar's number for bars). */
+  number: number;
+  strength: number;
+  bar?: number;
+  position?: number;
+  accent?: boolean;
+}
+
+/** What `dukcut beats` answers. */
+export interface BeatsResult {
+  clip: string;
+  asset: string;
+  path: string;
+  /** `project`, or `composition ID` when the clip is inside one: whose seconds `time` is in. */
+  timeline: string;
+  /** Whether the analysis was kept in `.dukcut/beats` from before. */
+  cached: boolean;
+  tempo: number | null;
+  /** The tempo as heard on the timeline, at the clip's fixed speed. */
+  timeline_tempo: number | null;
+  confidence: number;
+  tempo_range: [number, number] | null;
+  meter: number | null;
+  what: BeatPick;
+  beats: PlacedBeat[];
+  onsets: PlacedBeat[];
+  /** Why there is nothing of `what` in the file at all, such as no bars told apart. */
+  missing: string | null;
+}
+
 export interface Finding {
   code: string;
   start: number;
   end: number;
   message: string;
   hint: string;
+  /** `warning`: probably a mistake. `info`: often intended, worth knowing. */
+  level: "warning" | "info";
+  /** The clip it is about: its id, or `outer/inner` inside a composition. */
+  clip?: string;
+  /** The track of that clip, or the track it is about. */
+  track?: string;
+}
+
+export interface CheckOptions {
+  range?: TimeRange;
+  /** Only these codes. */
+  only?: string[];
+  /** Not these codes. */
+  skip?: string[];
+  /** Skip looking at pictures (`black`, `low_contrast_text`), the slowest part. */
+  noPictures?: boolean;
+  /** Skip mixing the sound. */
+  noAudio?: boolean;
 }
 
 type Answer = Record<string, any>;
@@ -366,9 +527,25 @@ export class Dukcut {
     return (await this.run(["probe", file])) as ProbeResult;
   }
 
-  /** Silences and shot changes in a media file. */
-  analyze(file: string): Promise<Answer> {
-    return this.run(["analyze", file]);
+  /** Silences, shot changes, loudness and rhythm (tempo, beats, bars, onsets) of a media file. */
+  analyze(file: string, options: AnalyzeOptions = {}): Promise<AnalyzeResult> {
+    const flags = [
+      ...(options.noSilence ? ["--no-silence"] : []),
+      ...(options.noScenes ? ["--no-scenes"] : []),
+      ...(options.noLoudness ? ["--no-loudness"] : []),
+      ...(options.noBeats ? ["--no-beats"] : []),
+    ];
+    return this.run(["analyze", file, ...flags]) as Promise<AnalyzeResult>;
+  }
+
+  /** The beats (or bars, accents, onsets) of a clip's sound at the timeline times the clip plays them. */
+  beats(project: string, clip: string, options: { range?: TimeRange; what?: BeatPick; every?: number } = {}): Promise<BeatsResult> {
+    const flags = [
+      ...rangeFlag(options.range),
+      ...(options.what ? ["--what", options.what] : []),
+      ...(options.every ? ["--every", options.every] : []),
+    ];
+    return this.run(["beats", project, "--clip", clip, ...flags]) as Promise<BeatsResult>;
   }
 
   /** Writes a transcript of what is said in a media file, or converts one made elsewhere with `import`. */
@@ -385,14 +562,14 @@ export class Dukcut {
   }
 
   /** What is said on the timeline, from the transcripts the project's assets name. */
-  words(project: string, options: { range?: [number, number]; clip?: string } = {}): Promise<WordsResult> {
-    const flags = [...(options.range ? ["--range", options.range.join(":")] : []), ...(options.clip ? ["--clip", options.clip] : [])];
+  words(project: string, options: { range?: TimeRange; clip?: string } = {}): Promise<WordsResult> {
+    const flags = [...rangeFlag(options.range), ...(options.clip ? ["--clip", options.clip] : [])];
     return this.run(["words", project, ...flags]) as Promise<WordsResult>;
   }
 
   /** Where each phrase is said on the timeline, ignoring case and punctuation. */
-  async find(project: string, phrases: string | string[], options: { range?: [number, number]; clip?: string } = {}): Promise<WordMatch[]> {
-    const flags = [...(options.range ? ["--range", options.range.join(":")] : []), ...(options.clip ? ["--clip", options.clip] : [])];
+  async find(project: string, phrases: string | string[], options: { range?: TimeRange; clip?: string } = {}): Promise<WordMatch[]> {
+    const flags = [...rangeFlag(options.range), ...(options.clip ? ["--clip", options.clip] : [])];
     const finds = [phrases].flat().flatMap((phrase) => ["--find", phrase]);
     return (await this.run(["words", project, ...finds, ...flags])).matches;
   }
@@ -421,10 +598,15 @@ export class Dukcut {
     return (await this.run(["validate", project])).summary;
   }
 
-  /** The timeline as compact text, for reading rather than parsing. */
-  async describe(project: string, options: { at?: number; clip?: string } = {}): Promise<string> {
-    const extra = options.clip !== undefined ? ["--clip", options.clip] : options.at !== undefined ? ["--at", options.at] : [];
+  /** The timeline as compact text, for reading rather than parsing: all of it, one clip, one instant (`at`, seconds or `"@marker"`) or one stretch. */
+  async describe(project: string, options: { at?: At; clip?: string; range?: TimeRange } = {}): Promise<string> {
+    const extra = options.clip !== undefined ? ["--clip", options.clip] : options.at !== undefined ? ["--at", options.at] : rangeFlag(options.range);
     return (await this.run(["describe", project, ...extra])).text;
+  }
+
+  /** Every marker: where it is on the timeline, its note, what plays there. */
+  async markers(project: string): Promise<MarkerInfo[]> {
+    return (await this.run(["markers", project])).markers;
   }
 
   /** Applies all the operations, or none. */
@@ -441,29 +623,37 @@ export class Dukcut {
     return this.run(["redo", project]);
   }
 
-  /** Renders the frame at `at` seconds to a PNG file. */
-  frame(project: string, at: number, output: string, options: { width?: number } = {}): Promise<Answer> {
+  /** Renders the frame at `at` (seconds, or a marker such as `"@hook_end"`) to a PNG file. */
+  frame(project: string, at: At, output: string, options: { width?: number } = {}): Promise<Answer> {
     return this.run(["frame", project, "--at", at, "-o", output, ...(options.width ? ["--width", options.width] : [])]);
   }
 
-  /** Renders a contact sheet: many labelled frames in one PNG file. */
-  sheet(project: string, output: string, options: { count?: number; cuts?: boolean; range?: [number, number] } = {}): Promise<Answer> {
+  /** Renders a contact sheet: many labelled frames in one PNG file; with `markers`, one at each marker, labelled with its id. */
+  sheet(project: string, output: string, options: { count?: number; cuts?: boolean; markers?: boolean; range?: TimeRange } = {}): Promise<Answer> {
     const flags = [
       ...(options.count ? ["--count", options.count] : []),
       ...(options.cuts ? ["--cuts"] : []),
-      ...(options.range ? ["--range", options.range.join(":")] : []),
+      ...(options.markers ? ["--markers"] : []),
+      ...rangeFlag(options.range),
     ];
     return this.run(["sheet", project, "-o", output, ...flags]);
   }
 
-  /** Looks for likely mistakes: gaps, black pictures, clipping, text off the edge. */
-  async check(project: string): Promise<Finding[]> {
-    return (await this.run(["check", project])).findings;
+  /** Looks for likely mistakes: gaps, black pictures, flashes, soft footage, text that is small, brief, faint or near the edge, clipping, clicks, cuts inside words, music over speech. Findings the project's `check.ignore` names are left out. */
+  async check(project: string, options: CheckOptions = {}): Promise<Finding[]> {
+    const flags = [
+      ...rangeFlag(options.range),
+      ...(options.only?.length ? ["--only", options.only.join(",")] : []),
+      ...(options.skip?.length ? ["--skip", options.skip.join(",")] : []),
+      ...(options.noPictures ? ["--no-pictures"] : []),
+      ...(options.noAudio ? ["--no-audio"] : []),
+    ];
+    return (await this.run(["check", project, ...flags])).findings;
   }
 
   render(project: string, output: string, options: RenderOptions = {}): Promise<RenderResult> {
     const flags = [
-      ...(options.range ? ["--range", options.range.join(":")] : []),
+      ...rangeFlag(options.range),
       ...(options.codec ? ["--codec", options.codec] : []),
       ...(options.preset ? ["--preset", options.preset] : []),
       ...(options.crf !== undefined ? ["--crf", options.crf] : []),

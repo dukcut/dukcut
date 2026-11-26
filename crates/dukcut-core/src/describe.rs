@@ -4,7 +4,10 @@
 use std::fmt::Write;
 use std::ops::Range;
 
-use crate::project::{Animated, Blend, Shape, ShapeKind};
+use crate::marker::Placed;
+use crate::project::{
+    Animated, Blend, Ease, Gradient, GradientKind, GradientStop, Shape, ShapeKind,
+};
 use crate::timeline::{Clip, Entering, Playing, Source, Timeline, Track};
 use crate::{Time, TrackKind};
 
@@ -37,22 +40,34 @@ fn color(value: &Animated<crate::project::Color>) -> String {
     value.fixed().map_or("animated".into(), String::from)
 }
 
-/// `rect 1x0.2 #000000`, or `arrow 2 points width 0.01 #000000`.
+/// `rect 1x0.2 #000000`, `star 0.2x0.2 5 points linear gradient
+/// #ff512f..#dd2476`, or `arrow 2 points width 0.01 #000000`.
 fn shape_summary(shape: &Shape) -> String {
     let kind = format!("{:?}", shape.kind).to_lowercase();
+    let fill = match &shape.gradient {
+        None => color(&shape.color),
+        Some(gradient) => gradient_summary(gradient),
+    };
     let mut out = match shape.kind {
         ShapeKind::Line | ShapeKind::Arrow => format!(
-            "{kind} {} points width {} {}",
+            "{kind} {} points width {} {fill}",
             shape.points.len(),
             shape.width,
-            color(&shape.color)
         ),
-        _ => format!(
-            "{kind} {}x{} {}",
+        ShapeKind::Polygon => format!(
+            "{kind} {}x{} {} sides {fill}",
             shape.size[0],
             shape.size[1],
-            color(&shape.color)
+            shape.corners()
         ),
+        ShapeKind::Star => format!(
+            "{kind} {}x{} {} points inner {} {fill}",
+            shape.size[0],
+            shape.size[1],
+            shape.corners(),
+            shape.inner_ratio()
+        ),
+        _ => format!("{kind} {}x{} {fill}", shape.size[0], shape.size[1]),
     };
     if shape.outline > 0.0 {
         write!(
@@ -64,6 +79,32 @@ fn shape_summary(shape: &Shape) -> String {
         .unwrap();
     }
     out
+}
+
+/// `linear 90deg gradient #ff512f..#dd2476`, with `animated` for what moves
+/// and the opacity of a stop that is not opaque after it.
+pub fn gradient_summary(gradient: &Gradient) -> String {
+    let stops: Vec<String> = gradient
+        .stops
+        .iter()
+        .map(|stop| match stop {
+            GradientStop::Color(color) => String::from(*color),
+            GradientStop::At(stop) => {
+                let mut out = color(&stop.color);
+                match stop.opacity.fixed() {
+                    Some(1.0) => {}
+                    Some(opacity) => write!(out, "@{opacity}").unwrap(),
+                    None => out.push_str("@animated"),
+                }
+                out
+            }
+        })
+        .collect();
+    let how = match gradient.kind {
+        GradientKind::Linear => format!("linear {}deg", shown(&gradient.angle)),
+        GradientKind::Radial => "radial".into(),
+    };
+    format!("{how} gradient {}", stops.join(".."))
 }
 
 /// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` 2 styled
@@ -138,12 +179,15 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
         Source::Media(media) => {
             let length =
                 timeline.fps.frame_time(clip.end_frame) - timeline.fps.frame_time(clip.start_frame);
-            format!(
-                "{} {:.3}-{:.3}",
-                media.asset,
+            let (from, to) = (
                 media.source_in.as_secs_f64(),
-                (media.source_in + clip.source_span(length)).as_secs_f64()
-            )
+                (media.source_in + clip.source_span(length)).as_secs_f64(),
+            );
+            // In the order it plays them.
+            match clip.reversed() {
+                true => format!("{} {to:.3}-{from:.3} reversed", media.asset),
+                false => format!("{} {from:.3}-{to:.3}", media.asset),
+            }
         }
         Source::Text { text, .. } => {
             let line: String = text
@@ -171,6 +215,71 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
     }
 }
 
+/// The keys of an animated property, e.g. `0s 0.5 out_back, 0.8s 1`:
+/// each key's time, value and the ease to the next (none when linear).
+/// `None` for a fixed value.
+fn keys<T: Blend>(value: &Animated<T>, show: impl Fn(&T) -> String) -> Option<String> {
+    let Animated::Keys(keys) = value else {
+        return None;
+    };
+    let shown: Vec<String> = keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| {
+            let mut line = format!("{}s {}", key.t, show(&key.v));
+            if index + 1 < keys.len() && key.ease != Ease::default() {
+                write!(line, " {}", key.ease.name()).unwrap();
+            }
+            line
+        })
+        .collect();
+    Some(shown.join(", "))
+}
+
+fn numbers<T: Blend>(value: &T) -> String {
+    value
+        .components()
+        .iter()
+        .map(f64::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// One `keys` line for each animated property of `clip`.
+fn animations(clip: &Clip) -> Vec<String> {
+    let mut found: Vec<(String, Option<String>)> = vec![
+        ("speed".into(), keys(&clip.speed, numbers)),
+        ("scale".into(), keys(&clip.scale, numbers)),
+        ("position".into(), keys(&clip.position, numbers)),
+        ("opacity".into(), keys(&clip.opacity, numbers)),
+        ("rotation".into(), keys(&clip.rotation, numbers)),
+        ("radius".into(), keys(&clip.radius, numbers)),
+        ("gain_db".into(), keys(&clip.gain_db, numbers)),
+        ("pan".into(), keys(&clip.audio.pan, numbers)),
+    ];
+    if let Some(crop) = &clip.crop {
+        found.push(("crop".into(), keys(crop, numbers)));
+    }
+    let color = match &clip.source {
+        Source::Text { text, .. } => Some(&text.color),
+        Source::Shape(shape) => Some(&shape.color),
+        _ => None,
+    };
+    if let Some(color) = color {
+        found.push(("color".into(), keys(color, |c| String::from(*c))));
+    }
+    for (name, value, _) in clip.grade.values() {
+        found.push((format!("grade {name}"), keys(value, numbers)));
+    }
+    for (name, value, _) in clip.effects.values() {
+        found.push((format!("effects {name}"), keys(value, numbers)));
+    }
+    found
+        .into_iter()
+        .filter_map(|(name, keys)| Some(format!("{name} {}", keys?)))
+        .collect()
+}
+
 /// Settings that differ from the defaults, e.g. ` scale 0.3 opacity 0.9`.
 fn settings(clip: &Clip) -> String {
     let mut out = String::new();
@@ -179,6 +288,9 @@ fn settings(clip: &Clip) -> String {
         if clip.plays_audio() && clip.pitch == crate::project::Pitch::Shift {
             out.push_str(" pitch shift");
         }
+    }
+    if clip.frames != crate::project::Frames::Nearest {
+        write!(out, " frames {}", clip.frames.name()).unwrap();
     }
     if clip.changes_picture() {
         if let Some(key) = &clip.chroma_key {
@@ -346,6 +458,159 @@ fn ducking(timeline: &Timeline, track: &Track) -> String {
     format!(" duck under {} {}dB", under.join(","), duck.amount_db)
 }
 
+/// ` note "..."` when there is a note.
+fn note(note: &Option<String>) -> String {
+    note.as_ref()
+        .map_or(String::new(), |note| format!(" note {note:?}"))
+}
+
+/// The output frame on screen at `seconds`.
+fn frame_of(timeline: &Timeline, seconds: f64) -> i64 {
+    Time::from_secs_f64(seconds).frame_index(timeline.fps)
+}
+
+/// `hook_end  4.200 note "hook ends"`, `b_roll  10.000-16.000`, `laugh
+/// 2.500 on clip a (source 12.500)`, `gone  - on clip a (source 30.000),
+/// not on the timeline: trimmed away from clip a`.
+pub fn marker_line(placed: &Placed) -> String {
+    marker_line_with(placed, "")
+}
+
+/// [`marker_line`] with `extra` right after its time.
+pub fn marker_line_with(placed: &Placed, extra: &str) -> String {
+    let when = match placed.times() {
+        Some((start, end)) if placed.span => format!("{start:.3}-{end:.3}"),
+        Some((start, _)) => format!("{start:.3}"),
+        None => "-".into(),
+    };
+    let mut out = format!("{}  {when}{extra}", placed.id);
+    let path = |last: &str| {
+        placed
+            .via
+            .iter()
+            .map(String::as_str)
+            .chain([last])
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    match (&placed.clip, &placed.composition) {
+        (Some(clip), _) => write!(
+            out,
+            " on clip {} (source {:.3})",
+            path(clip),
+            placed.source.unwrap_or_default()
+        )
+        .unwrap(),
+        (None, Some(composition)) if !placed.via.is_empty() => write!(
+            out,
+            " in composition {composition} via {}",
+            placed.via.join("/")
+        )
+        .unwrap(),
+        (None, Some(composition)) => write!(out, " in composition {composition}").unwrap(),
+        (None, None) => {}
+    }
+    if let Some(why) = &placed.hidden {
+        write!(out, ", not on the timeline: {why}").unwrap();
+    }
+    out + &note(&placed.note)
+}
+
+/// A `markers` block: those touching `within`, or all of them, hidden
+/// ones included, when it is the whole timeline.
+fn markers(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &str) {
+    let whole = *within == (0..timeline.frames);
+    let shown: Vec<&Placed> = timeline
+        .markers
+        .iter()
+        .filter(|placed| match placed.times() {
+            None => whole,
+            Some((start, end)) => {
+                let (first, last) = (frame_of(timeline, start), frame_of(timeline, end));
+                whole || (first < within.end && last.max(first + 1) > within.start)
+            }
+        })
+        .collect();
+    if shown.is_empty() {
+        return;
+    }
+    writeln!(out, "{indent}markers").unwrap();
+    for line in marker_lines(&shown) {
+        writeln!(out, "{indent}  {line}").unwrap();
+    }
+}
+
+/// How many markers in a row of one series (`bar_1`, `bar_2` …) are
+/// written as one line.
+const SERIES: usize = 4;
+
+/// One line per marker, except that a series of [`SERIES`] or more that
+/// only differ by number (`bar_2` … `bar_45`, as `mark_beats` makes them:
+/// same prefix, same clip, no note) is one line where its first one would
+/// be: `bar_2..bar_45  44 markers 3.000-89.000 on clip song`.
+pub fn marker_lines(placed: &[&Placed]) -> Vec<String> {
+    // What the markers of a series share.
+    let series = |placed: &Placed| {
+        let (prefix, number) = placed.id.rsplit_once('_')?;
+        let plain = placed.note.is_none() && !placed.span && !number.is_empty();
+        (plain && number.chars().all(|c| c.is_ascii_digit())).then(|| {
+            (
+                prefix.to_string(),
+                placed.clip.clone(),
+                placed.via.clone(),
+                placed.hidden.is_some(),
+            )
+        })
+    };
+    let keys: Vec<_> = placed.iter().map(|p| series(p)).collect();
+    let mut lines = Vec::new();
+    let mut done = vec![false; placed.len()];
+    for at in 0..placed.len() {
+        if done[at] {
+            continue;
+        }
+        let members: Vec<usize> = match &keys[at] {
+            Some(key) => (at..placed.len())
+                .filter(|&i| keys[i].as_ref() == Some(key))
+                .collect(),
+            None => vec![at],
+        };
+        if members.len() < SERIES {
+            done[at] = true;
+            lines.push(marker_line(placed[at]));
+            continue;
+        }
+        members.iter().for_each(|&i| done[i] = true);
+        let (first, last) = (placed[members[0]], placed[*members.last().unwrap()]);
+        let when = match (first.times(), last.times()) {
+            (Some((start, _)), Some((end, _))) => format!("{start:.3}-{end:.3}"),
+            _ => "-".into(),
+        };
+        let mut line = format!(
+            "{}..{}  {} markers {when}",
+            first.id,
+            last.id,
+            members.len()
+        );
+        if let Some(clip) = &first.clip {
+            let path: Vec<&str> = first
+                .via
+                .iter()
+                .map(String::as_str)
+                .chain([clip.as_str()])
+                .collect();
+            write!(line, " on clip {}", path.join("/")).unwrap();
+        } else if let Some(composition) = &first.composition {
+            write!(line, " in composition {composition}").unwrap();
+        }
+        if first.hidden.is_some() {
+            line.push_str(", not on the timeline");
+        }
+        lines.push(line);
+    }
+    lines
+}
+
 /// Stretches of `frames` where no video clip shows a picture.
 pub fn gaps(timeline: &Timeline, frames: Range<i64>) -> Vec<Range<i64>> {
     let mut covered: Vec<Range<i64>> = timeline
@@ -387,6 +652,9 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
         timeline.tracks.len(),
         timeline.clip_count()
     );
+    if let Some(text) = &timeline.note {
+        writeln!(out, "note {text:?}").unwrap();
+    }
     if let Some(mix) = mix(timeline) {
         writeln!(out, "mix{mix}").unwrap();
     }
@@ -400,6 +668,7 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
         .unwrap();
     }
     tracks(&mut out, timeline, &within, "");
+    markers(&mut out, timeline, &within, "");
     if timeline
         .tracks
         .iter()
@@ -419,12 +688,14 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
     for (id, composition) in &timeline.compositions {
         writeln!(
             out,
-            "composition {id}  {:.3}s ({} frames)",
+            "composition {id}  {:.3}s ({} frames){}",
             seconds(composition, composition.frames),
-            composition.frames
+            composition.frames,
+            note(&composition.note)
         )
         .unwrap();
         tracks(&mut out, composition, &(0..composition.frames), "  ");
+        markers(&mut out, composition, &(0..composition.frames), "  ");
     }
     out
 }
@@ -434,11 +705,12 @@ fn tracks(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &s
     for track in &timeline.tracks {
         writeln!(
             out,
-            "{indent}{} {}{}{}",
+            "{indent}{} {}{}{}{}",
             track.id,
             kind(track),
             sound(track.audio.chain()),
-            ducking(timeline, track)
+            ducking(timeline, track),
+            note(&track.note)
         )
         .unwrap();
         for clip in track
@@ -452,10 +724,11 @@ fn tracks(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &s
             );
             writeln!(
                 out,
-                "{indent}  {}  {start:.3}-{end:.3}  {}{}",
+                "{indent}  {}  {start:.3}-{end:.3}  {}{}{}",
                 clip.id,
                 source(timeline, clip),
-                settings(clip)
+                settings(clip),
+                note(&clip.note)
             )
             .unwrap();
         }
@@ -471,6 +744,22 @@ pub fn at(timeline: &Timeline, frame: i64) -> String {
     );
     if !playing(&mut out, timeline, frame, "") {
         out.push_str("nothing plays here\n");
+    }
+    let here: Vec<String> = timeline
+        .markers
+        .iter()
+        .filter_map(|placed| {
+            let (start, end) = placed.times()?;
+            let (first, last) = (frame_of(timeline, start), frame_of(timeline, end));
+            let inside = match placed.span {
+                true => first <= frame && frame < last.max(first + 1),
+                false => first == frame,
+            };
+            inside.then(|| marker_line(placed))
+        })
+        .collect();
+    for line in here {
+        writeln!(out, "marker  {line}").unwrap();
     }
     out
 }
@@ -623,6 +912,36 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
         Source::Media(media) if media.still => {
             writeln!(out, "source    {} (still image)", media.asset).unwrap()
         }
+        Source::Media(media) if clip.reversed() => {
+            let source_out = media.source_in + clip.source_span(length);
+            let after = Time((media.source_duration - source_out).0.max(0));
+            let (from, to, total) = (
+                media.source_in.as_secs_f64(),
+                source_out.as_secs_f64(),
+                media.source_duration.as_secs_f64(),
+            );
+            writeln!(
+                out,
+                "source    {} {from:.3}-{to:.3} of {total:.3}s, played backwards from {to:.3} to {from:.3}",
+                media.asset
+            )
+            .unwrap();
+            // Its start goes on into the source above that stretch, its end
+            // into the source below `in`.
+            let (at_start, at_end) = clip.spare(fps);
+            let pace = match clip.speed.fixed() {
+                Some(speed) => format!("at speed {speed}"),
+                None => "along the speed ramp".to_string(),
+            };
+            writeln!(
+                out,
+                "handles   {:.3}s after it at the clip's start, {from:.3}s before it at its end; {pace} that is {:.3}s and {:.3}s of timeline",
+                after.as_secs_f64(),
+                at_start.unwrap_or(0.0),
+                at_end.unwrap_or(0.0)
+            )
+            .unwrap();
+        }
         Source::Media(media) => {
             let source_out = media.source_in + clip.source_span(length);
             let after = Time((media.source_duration - source_out).0.max(0));
@@ -715,6 +1034,9 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
         }
         None => writeln!(out, "settings {}", settings(clip)).unwrap(),
     }
+    for line in animations(clip) {
+        writeln!(out, "keys      {line}").unwrap();
+    }
     if let Some(entering) = &clip.transition {
         writeln!(
             out,
@@ -737,6 +1059,20 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             entering.after
         )
         .unwrap();
+    }
+    if let Some(text) = &clip.note {
+        writeln!(out, "note      {text:?}").unwrap();
+    }
+    let own = match inside {
+        Some(name) => &timeline.compositions[name],
+        None => timeline,
+    };
+    for placed in own
+        .markers
+        .iter()
+        .filter(|placed| placed.clip.as_deref() == Some(id) && placed.via.is_empty())
+    {
+        writeln!(out, "marker    {}", marker_line(placed)).unwrap();
     }
     let previous = neighbours(index.checked_sub(1).and_then(|i| track.clips.get(i)));
     writeln!(

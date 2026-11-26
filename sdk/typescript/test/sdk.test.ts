@@ -81,6 +81,19 @@ test("adjustment clips, blend modes and chroma keys build and validate", async (
   expect(await dukcut.describe(path)).toContain("c6  0.000-3.000  adjustment");
 });
 
+test("gradients, polygons and stars build and validate", async () => {
+  const build = project({ width: 320, height: 180, fps: 30, background: { angle: 135, stops: ["#1e3c72", "#b06ab3"] } });
+  const v = build.track("v");
+  v.shape({ kind: "star", size: [0.3, 0.5], outline: 0.01, outline_color: "#ffffff", gradient: { kind: "radial", stops: ["#fff3b0", "#ff512f"] } }, { id: "star", duration: 2 });
+  build.track("scrim").shape({ size: [1, 0.4], gradient: { stops: [{ color: "#000000", opacity: 0 }, { color: "#000000", opacity: 0.8 }] } }, { id: "scrim", duration: 2, position: [0, 0.6] });
+  build.track("hex").shape({ kind: "polygon", sides: 6, size: [0.2, 0.3], radius: 0.01, color: "#ffd400" }, { id: "hex", duration: 2 });
+  const path = await build.save(join(dir, "gradients.json"));
+  expect(await dukcut.validate(path)).toMatchObject({ clips: 3, frames: 60 });
+  const described = await dukcut.describe(path);
+  expect(described).toContain("star 0.3x0.5 5 points inner 0.4 radial gradient #fff3b0..#ff512f");
+  expect(described).toContain("hex  0.000-2.000  polygon 0.2x0.3 6 sides #ffd400");
+});
+
 test("clips laid end to end can come in with a transition", async () => {
   const build = project({ width: 320, height: 180, fps: 30 });
   const track = build.track("v");
@@ -241,4 +254,65 @@ test("problems come back as issues", async () => {
 
   const refused = await dukcut.edit(await cards().save(join(dir, "ok.json")), { op: "trim", clip: "nobody", tail: 1 }).catch((caught) => caught);
   expect(refused.issues[0].code).toBe("edit_failed");
+});
+
+test("markers and notes are built, listed and used as times", async () => {
+  const build = cards();
+  build.note("first cut").marker("hook_end", 1.2, { note: "hook ends" }).marker("middle", 0.5, { duration: 1 });
+  build.track("back").note("cards").shape({ size: [1, 1] }, { duration: 1, note: "spare" }).mark("spare_mid", 0.5);
+  build.track("front").text("hi", { duration: 1, note: "say hi" });
+  expect(build.project).toMatchObject({ note: "first cut", markers: [{ id: "hook_end", at: 1.2, note: "hook ends" }, { id: "middle", at: 0.5, duration: 1 }] });
+  expect(build.project.tracks[1]!.clips[1]).toMatchObject({ note: "say hi", text: { content: "hi" } });
+  const path = await build.save(join(dir, "markers.json"));
+  const listed = await dukcut.markers(path);
+  expect(listed.map((marker) => [marker.id, marker.start, marker.frame])).toEqual([
+    ["middle", 0.5, 15],
+    ["hook_end", 1.2, 36],
+    ["spare_mid", 3.5, 105],
+  ]);
+  expect(listed[2]).toMatchObject({ clip: "c5", source: 0.5, visible: true });
+  expect(await dukcut.describe(path, { at: "@hook_end" })).toContain("marker  hook_end  1.200");
+  const frame = await dukcut.frame(path, "@middle.end", join(dir, "middle.png"));
+  expect(frame.frame).toBe(45);
+  const sheet = await dukcut.sheet(path, join(dir, "markers.png"), { markers: true, range: ["@middle", "@hook_end+0.1"] });
+  expect(sheet.cells).toEqual(["middle 0.500s dot", "middle.end 1.467s dot", "hook_end 1.200s dot"]);
+  const cut = await dukcut.edit(path, [{ op: "cut", start: "@middle", end: "@middle.end" }, { op: "set_marker", id: "hook_end", note: "" }]);
+  expect(cut.notes.join("\n")).toContain("marker middle lay inside the removed 0.500-1.500");
+  expect((await dukcut.markers(path)).find((marker) => marker.id === "hook_end")).toMatchObject({ start: 0.5, note: null });
+  await expect(dukcut.frame(path, "@nope", join(dir, "nope.png"))).rejects.toThrow('no marker named "nope"');
+});
+
+test("beats are found, placed on the timeline, marked and cut to", async () => {
+  // 6 s of clicks at 120 BPM from 0.5 s, as a 22.05 kHz mono WAV.
+  const rate = 22_050;
+  const frames = rate * 6;
+  const wav = Buffer.alloc(44 + frames * 2);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + frames * 2, 4);
+  wav.write("WAVEfmt ", 8);
+  [16, 0x10001, rate, rate * 2, 0x100002].forEach((value, i) => wav.writeUInt32LE(value, 16 + 4 * i));
+  wav.write("data", 36);
+  wav.writeUInt32LE(frames * 2, 40);
+  let seed = 1;
+  for (let beat = 0.5; beat < 5.9; beat += 0.5) {
+    for (let i = 0; i < rate * 0.03; i++) {
+      seed = (seed * 1_664_525 + 1_013_904_223) % 4_294_967_296;
+      const value = (seed / 4_294_967_296) * 2 - 1;
+      wav.writeInt16LE(Math.round(value * Math.exp(-i / (rate * 0.005)) * 20_000), 44 + (Math.round(beat * rate) + i) * 2);
+    }
+  }
+  await writeFile(join(dir, "clicks.wav"), wav);
+  const found = await dukcut.analyze(join(dir, "clicks.wav"), { noScenes: true, noSilence: true });
+  expect(Math.round(found.rhythm!.tempo!)).toBe(120);
+
+  const build = cards().asset("music", "clicks.wav");
+  build.track("m", "audio").media("music", { id: "song", start: 0, in: 0.25, duration: 3 });
+  const path = await build.save(join(dir, "beats.json"));
+  const placed = await dukcut.beats(path, "song");
+  expect(placed.beats.map((beat) => Math.round(beat.time * 100) / 100)).toEqual([0.25, 0.75, 1.25, 1.75, 2.25, 2.75]);
+  expect((await dukcut.beats(path, "song", { range: [1, 2] })).cached).toBe(true);
+  const marked = await dukcut.edit(path, { op: "mark_beats", clip: "song", what: "beats", every: 2 });
+  expect(marked.notes[0]).toContain("marked 3 beats of clip song");
+  const snapped = await dukcut.edit(path, { op: "snap", track: "back", of: "song", within: 0.3 });
+  expect(snapped.notes.at(-1)).toBe("snap: 2 cuts moved, 0 stayed");
 });

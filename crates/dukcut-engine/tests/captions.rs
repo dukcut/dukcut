@@ -353,6 +353,7 @@ fn the_edge_check_leaves_room_for_a_growing_word() {
         pictures: false,
         audio: false,
         frames: None,
+        ..Default::default()
     };
     let codes = |karaoke: &str| {
         let timeline = timeline(

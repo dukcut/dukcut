@@ -57,6 +57,43 @@ goes too and the next sentence starts cleanly. To find the best quote,
 read `dukcut words` (lines are phrases with their start time) and keep
 the clip with `trim` or `split`.
 
+## Mark the moments, then cut between them
+
+Name a moment as soon as you find it, then work with the name: later cuts
+and ripple edits keep it right, where a remembered number would not.
+
+```sh
+dukcut words project.json --find "pricing" --json          # say it starts at 41.2, the next topic at 68.9
+dukcut edit project.json '[{"op":"add_marker","id":"pricing","at":41.2,"duration":27.7,"note":"cut? client unsure"},
+  {"op":"add_marker","id":"best_quote","clip":"c4","at":80.3,"note":"use as the hook"}]'
+dukcut sheet project.json -o marks.png --markers                 # look at exactly those moments
+dukcut edit project.json '{"op":"cut_ranges","ranges":["@pricing"]}' --preview cut.png
+dukcut markers project.json                                      # where everything is now
+dukcut render project.json -o hook.mp4 --range @best_quote-1:@best_quote+4
+```
+
+`best_quote` is on clip `c4`, in seconds of its recording: trimming,
+moving or splitting `c4` keeps it on the same words. The project's
+markers after a cut move earlier with it; the cut's `notes` say when one
+was inside the removed range (it moves to the cut).
+
+## Leave notes for the next session
+
+Write down intent where it applies, so the next session (or a person)
+knows why things are the way they are and what is left to do:
+
+```sh
+dukcut edit project.json '[{"op":"set_project","fields":{"note":"v2 for the client; music is a placeholder"}},
+  {"op":"set_track","track":"m","fields":{"note":"TODO: licensed track"}},
+  {"op":"set","clip":"c3","fields":{"note":"client wants this shorter"}},
+  {"op":"add_marker","id":"fix_audio","at":"@best_quote+2","note":"plosive here, try a highpass"}]'
+dukcut describe project.json      # notes at the end of their lines, markers after the tracks
+```
+
+Start a session by reading `dukcut describe` and `dukcut markers`; take
+off a note (`{"note": null}`, or `"note": ""` in `set_marker`) once it is
+done.
+
 ## Remove filler words
 
 ```sh
@@ -169,12 +206,46 @@ wobbles once, and soft shadows under both so they lift off the footage:
 {"id": "card", "shape": {"size": [0.8, 0.22], "color": "#ffffff", "radius": 0.02, "outline": 0.006, "outline_color": "#101418"},
  "start": 1, "duration": 4, "position": [0, 0.55], "shadow": {"opacity": 0.4, "offset": [0, 0.012], "blur": 0.03}}
 {"id": "sticker", "asset": "badge", "start": 1.3, "duration": 3.7, "scale": 0.18, "position": [0.32, 0.42],
- "rotation": [{"t": 0, "v": -20, "ease": "out"}, {"t": 0.5, "v": -8}], "shadow": {}}
+ "rotation": [{"t": 0, "v": -20, "ease": "out_back"}, {"t": 0.5, "v": -8}], "shadow": {}}
 ```
 
 They go on two tracks, the sticker above. A caption gets the same lift from
 `"shadow": {"blur": 0.005}` on its text clip. Turns are clockwise in
 degrees; `check` judges turned text by the upright box around it.
+
+## Pop in with a little bounce
+
+A badge, sticker or word that grows from nothing, goes a little past its
+size and settles, fading in as it starts:
+
+```json
+{"id": "badge", "asset": "badge", "start": 2, "duration": 3, "position": [0.6, -0.5], "fade_out": 0.3,
+ "scale": [{"t": 0, "v": 0.01, "ease": {"kind": "spring", "bounce": 0.4}}, {"t": 0.6, "v": 0.2}],
+ "opacity": [{"t": 0, "v": 0}, {"t": 0.15, "v": 1}]}
+```
+
+`bounce` sets how lively it is: `0.2` a single soft overshoot, `0.5` a
+couple of wobbles; the spring always lands on the last key at its time.
+`"ease": "out_back"` gives one clean overshoot of about 10% instead, and
+`"out_elastic"` a springy ring. A scale that an ease takes below 0 shows
+nothing, so start from a small positive value.
+
+## Slide in and settle
+
+A title or card that slides in from off the left edge, runs a little past
+its place and eases back into it:
+
+```json
+{"id": "card", "shape": {"size": [0.6, 0.18], "color": "#101418", "radius": 0.03},
+ "start": 1, "duration": 4, "fade_out": 0.3,
+ "position": [{"t": 0, "v": [-1.6, 0.6], "ease": "out_back"}, {"t": 0.7, "v": [0, 0.6]}]}
+```
+
+For a slide that arrives without overshooting, `out_quart` or `out_expo`
+decelerate hard and stop clean; a CSS curve works too:
+`"ease": [0.22, 1, 0.36, 1]`. `{"kind": "spring", "bounce": 0.3}` settles
+with a softer, longer wobble. `out_bounce` drops it in and bounces it on
+its place, never past it.
 
 ## Webcam card from a stream recording
 
@@ -225,6 +296,23 @@ it judges the edges with the words at their largest. If the transcript's
 times were estimated (from an `.srt`), the answer says so: watch a few
 captions before trusting the highlighting.
 
+### A scrim under the captions
+
+Over bright footage, a band that fades from clear to dark keeps white
+captions legible without the hard edge of a box. Put it on a track between
+the footage and the captions, over the lower part of the picture:
+
+```json
+{"id": "scrim", "kind": "video", "clips": [
+  {"id": "scrim", "start": 0, "duration": 60, "position": [0, 0.6],
+   "shape": {"size": [1, 0.4],
+             "gradient": {"stops": [{"color": "#000000", "opacity": 0}, {"color": "#000000", "opacity": 0.75}]}}}]}
+```
+
+The default direction runs from top (`opacity` 0) to bottom (0.75). For
+captions at the top, `"angle": 0` turns it round. A text box
+(`--no-background` left out) is the other way to make captions readable.
+
 A title with one part in another color still uses `highlight`:
 
 ```json
@@ -263,6 +351,56 @@ and fade the first one's sound with `gain_db` keys
 (`[{"t": 4, "v": 0}, {"t": 5, "v": -60}]`), not `fade_out`, which would
 also darken its picture.
 
+## Slow motion
+
+`speed` below `1` slows a clip down; `"frames": "blend"` makes the frames in
+between by mixing the two source frames around each moment instead of
+showing each one several times, which stutters:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"jump","fields":{"speed":0.25,"frames":"blend","pitch":"shift"}}'
+```
+
+`duration` stays the clip's length on the timeline, so it now plays a
+quarter as much source: `dukcut describe project.json --clip jump` shows the
+stretch. Its sound is slowed with it; `pitch` `shift` turns it into a deep
+rumble, `mute` silences it, and below `0.5` with the pitch kept `check`
+warns that it sounds choppy. Blending is a cross-fade of whole frames, not
+optical flow: something moving fast looks doubled between frames, so it
+suits `0.5` to `0.25` best; footage shot at a high frame rate (60, 120 fps)
+slowed by its own factor needs no blending at all. The same setting turns
+24 fps footage on a 30 fps timeline, or 60 fps footage on a 30 fps one,
+into smooth motion, and averages the frames a sped-up clip skips (a speed
+ramp with `blend` gets motion blur in its fast part). A clip at speed `1`
+from a source of the output's rate is unchanged by it and still copied.
+
+## Play it backwards, or rewind
+
+A negative `speed` plays a clip backwards. Flip the sign to reverse a clip
+in place: it plays the same stretch of source, from its end down to `in`.
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"jump","fields":{"speed":-1}}'
+```
+
+A rewind, the picture running back over what was just seen, is the
+forward clip followed by the same stretch at a faster negative speed, here
+3 s played back in 1 s, picking up speed, with the sound muted:
+
+```json
+{"id": "run", "asset": "skate", "start": 0, "in": 20, "duration": 3},
+{"id": "rewind", "asset": "skate", "start": 3, "in": 20, "duration": 1, "mute": true,
+ "speed": [{"t": 0, "v": -1.5}, {"t": 0.5, "v": -3.5}]}
+```
+
+The speeds must add up to the 3 s: check with
+`dukcut describe project.json --clip rewind`, which shows the stretch and
+`played backwards from … to …`. A ramp cannot change direction, so
+"slow down, stop, rewind" is two clips: one ramping down to `0.1`, then one
+ramping from `-0.1`. Reversed speech is unintelligible: `dukcut words`
+lists the clip as `unheard`, and music under it usually works better than
+its own sound.
+
 ## Music under speech
 
 Music on an `audio` track, well below the voice, fading out at the end:
@@ -294,6 +432,72 @@ For a dip at one moment that has nothing to do with speech, animate
 ```json
 "gain_db": [{"t": 0, "v": -8}, {"t": 4.5, "v": -8}, {"t": 5, "v": -20}, {"t": 30, "v": -20}, {"t": 31, "v": -8}]
 ```
+
+## Montage cut to the beat
+
+Many short clips, each lasting one bar (or two beats) and each starting on
+a beat. Put the music clip on its own audio track first, then find where
+its bars fall on the timeline:
+
+```sh
+dukcut beats project.json --clip song --what bars
+# song  media/song.mp3  tempo 124.0 BPM, confidence 0.55, 4 beats a bar
+# bar 3      0.512    2.448    4.383    6.319    8.255   10.190   12.124   14.061
+```
+
+At 124 BPM a bar is 4 × 60 / 124 = 1.935 s. Lay the clips end to end at
+roughly that length from the first downbeat, then let `snap` put every
+cut on the real downbeat (the beats drift from a fixed grid; `snap`
+follows them):
+
+```sh
+dukcut edit project.json '[
+  {"op":"add_clip","track":"v1","clip":{"id":"m1","asset":"shots","in":3,"start":0.512,"duration":1.935}},
+  {"op":"add_clip","track":"v1","clip":{"id":"m2","asset":"shots","in":17,"start":2.447,"duration":1.935}},
+  {"op":"add_clip","track":"v1","clip":{"id":"m3","asset":"shots","in":42,"start":4.382,"duration":1.935}}]'
+dukcut edit project.json '{"op":"snap","track":"v1","of":"song","to":"bars","within":0.5}' --dry-run
+dukcut edit project.json '{"op":"snap","track":"v1","of":"song","to":"bars","within":0.5}'
+dukcut sheet project.json -o cuts.png --cuts
+```
+
+- Two beats per clip: lay them at half a bar and snap with `"to": "beats"`
+  (`"every": 2` keeps to every other beat of the song).
+- No bars (`bars  not told apart`, `"to": "bars"` refuses): use
+  `"to": "beats", "every": 4`, which lands every cut four beats apart,
+  though not necessarily on the "one".
+- The notes list any cut that stayed and why: usually a clip without
+  enough footage before its `in` to start earlier. Give it a later `in`
+  and snap again.
+- With the SDK, build the clips straight from the bar times:
+
+```ts
+const { beats: bars } = await dukcut.beats(path, "song", { what: "bars" });
+const ops = bars.slice(0, -1).map((bar, i) => ({
+  op: "add_clip" as const, track: "v1",
+  clip: { id: `m${i + 1}`, asset: "shots", in: 5 * i, start: bar.time, duration: bars[i + 1]!.time - bar.time },
+}));
+await dukcut.edit(path, ops);
+```
+
+Clip edges are rounded to frames when rendered; clips made from the same
+bar times stay adjacent.
+
+## A big cut on the drop
+
+Accents are where the music gets much louder: the drop, the chorus
+coming in. Put the hero shot there:
+
+```sh
+dukcut beats project.json --clip song --what accents
+# accent 1    0.512   15.983   46.940
+dukcut edit project.json '{"op":"mark_beats","clip":"song","what":"accents"}'
+dukcut edit project.json '{"op":"move_clip","clip":"hero","start":"@accent_2"}'
+```
+
+or, when the hero clip already follows another clip near the drop, roll
+that cut onto it: `{"op":"snap","clips":["hero"],"of":"song","to":"accents","within":1}`.
+The markers are on the music clip, so they stay on the drop when the song
+is moved or trimmed; `mark_beats` again refreshes them.
 
 ## Finishing the sound
 
@@ -513,6 +717,28 @@ A full-canvas shape with text over it; no footage needed:
 {"id": "titles", "kind": "video", "clips": [
   {"id": "title", "text": {"content": "Chapter one", "size": 0.1}, "start": 0.3, "duration": 2.2, "fade_in": 0.4, "fade_out": 0.4}]}
 ```
+
+With a gradient behind it instead: on a shape, so it can fade out with the
+card (or, for the whole video, `"output": {..., "background": {"angle":
+135, "stops": ["#1e3c72", "#2a5298", "#b06ab3"]}}`, which shows wherever
+nothing else does), and a star with a soft drop shadow:
+
+```json
+{"id": "cards", "kind": "video", "clips": [
+  {"id": "card", "start": 0, "duration": 2.5, "fade_out": 0.4,
+   "shape": {"size": [1, 1], "gradient": {"angle": 135, "stops": ["#1e3c72", "#2a5298", "#b06ab3"]}}}]},
+{"id": "marks", "kind": "video", "clips": [
+  {"id": "star", "start": 0.2, "duration": 2.3, "position": [0, -0.35], "fade_in": 0.3, "fade_out": 0.4,
+   "shadow": {"opacity": 0.5, "blur": 0.015},
+   "shape": {"kind": "star", "size": [0.15, 0.2], "outline": 0.004, "outline_color": "#ffffff",
+             "gradient": {"kind": "radial", "stops": ["#fff3b0", "#ffb000", "#ff512f"]}}}]},
+{"id": "titles", "kind": "video", "clips": [
+  {"id": "title", "text": {"content": "Chapter one", "size": 0.1}, "start": 0.3, "duration": 2.2, "fade_in": 0.4, "fade_out": 0.4}]}
+```
+
+A gradient whose stop colors or `angle` move (keyframes, like any color)
+makes a slowly shifting backdrop; it is drawn again for every frame, so keep
+it to the shape, not the background, which cannot move.
 
 ## Many videos from one template
 

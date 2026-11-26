@@ -3,29 +3,32 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use dukcut_core::caption::{Timing, WordsAt};
 use dukcut_core::path;
 use dukcut_core::project::{
-    Align, Animated, BlendMode, ChromaKey, Direction, Entrance, FillRule, Mask, MaskKind, Shape,
-    ShapeKind, Text, Transition,
+    Align, Animated, BlendMode, ChromaKey, Direction, Entrance, FillRule, Gradient, GradientKind,
+    Mask, MaskKind, Shape, ShapeKind, Text, Transition,
 };
+use dukcut_core::timeline::look_range;
 use dukcut_core::{Clip, Fit, FrameRate, Playing, Source, Timeline};
-use dukcut_media::{AudioReader, VideoReader, alpha_plane};
+use dukcut_media::{AudioReader, ReverseAudioReader, VideoReader};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
-use dukcut_render::{Yuv420, caption, shape, text};
+use dukcut_render::{Yuv420, caption, gradient, shape, text};
 
+use crate::interpolate;
 use crate::sound::{self, Processor};
 use crate::speed::{Pace, Sped};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
 
-/// What a text or shape sprite was drawn for: its color, and how far the
-/// words of a caption had got.
-type Drawn = ([u8; 3], Option<WordsAt>);
+/// What a text or shape sprite was drawn for: its color, how far the
+/// words of a caption had got, and a shape's gradient.
+type Drawn = ([u8; 3], Option<WordsAt>, Option<gradient::Gradient>);
 
 /// A rounded-corner mask, with the picture width and height and the radius
 /// (as bits) it was made for.
@@ -37,7 +40,7 @@ type Corners = ((u32, u32, u32), Vec<u8>);
 /// decodes each source sequentially.
 pub struct Compositor<'a> {
     timeline: &'a Timeline,
-    background: [u8; 3],
+    background: Background,
     /// Decoders by track, each with the file it reads and the clip it last
     /// read for. One per track, or two on a track with transitions.
     pictures: Vec<Vec<(PathBuf, usize, VideoReader)>>,
@@ -80,6 +83,10 @@ struct Scratch {
     blending: Blending,
     /// What the canvas holds, for an adjustment clip to change.
     canvas: Picture,
+    /// Source frames being mixed, for a clip with `frames: blend`, and
+    /// their mix.
+    mix: cpu::Mix,
+    tween: Picture,
 }
 
 /// What a frame is drawn on: the picture, and when the clips of a
@@ -316,7 +323,7 @@ impl<'a> Compositor<'a> {
     pub fn new(timeline: &'a Timeline) -> Self {
         Compositor {
             timeline,
-            background: cpu::rgb_to_yuv709(timeline.background),
+            background: Background::of(timeline),
             pictures: timeline.tracks.iter().map(|_| Vec::new()).collect(),
             groups: HashMap::new(),
             spare: Spare::default(),
@@ -345,7 +352,7 @@ impl<'a> Compositor<'a> {
         };
         self.draw_on(frame, &mut surface, &mut cleared, [0.0; 2])?;
         if !cleared {
-            cpu::clear(canvas, self.background);
+            self.background.fill(canvas);
         }
         Ok(())
     }
@@ -398,7 +405,7 @@ impl<'a> Compositor<'a> {
             // track: each clip is drawn over what is below as it would be on
             // its own, then the two results are combined.
             if !*cleared {
-                cpu::clear(surface.picture, self.background);
+                self.background.fill(surface.picture);
                 *cleared = true;
             }
             let progress = entering.progress(step) as f32;
@@ -559,7 +566,11 @@ impl<'a> Compositor<'a> {
             return Ok(());
         }
         let local = clip.local_seconds(frame, fps);
-        let scale = clip.scale.at(local).unwrap_or(1.0) as f32;
+        // An ease that overshoots can take the scale to 0 and below: nothing shows.
+        let scale = clip.scale.at(local).unwrap_or(1.0).max(0.0) as f32;
+        if scale <= 0.0 {
+            return Ok(());
+        }
         let position = clip
             .position
             .at(local)
@@ -590,7 +601,7 @@ impl<'a> Compositor<'a> {
             local,
             scale,
             position,
-            background: self.background,
+            background: self.background.clone(),
         };
 
         match &clip.source {
@@ -612,18 +623,38 @@ impl<'a> Compositor<'a> {
                     &media.path,
                     busy,
                 )?;
-                let picture = reader
-                    .frame_at(clip.source_time(frame, fps))
-                    .with_context(|| format!("clip {}", clip.id))?;
-                let strides = [0, 1, 2].map(|p| picture.stride(p));
-                let whole = Yuv420 {
-                    width: picture.width(),
-                    height: picture.height(),
-                    planes: [picture.data(0), picture.data(1), picture.data(2)],
-                    strides: strides.map(|stride| stride as u32),
-                    alpha: alpha_plane(picture).map(|(plane, stride)| (plane, stride as u32)),
-                };
-                placing.place(&whole, &brush, surface, cleared, &mut self.scratch);
+                if clip.blends_frames() {
+                    let mut tween = std::mem::take(&mut self.scratch.tween);
+                    let mixed = interpolate::blend(
+                        reader,
+                        clip.reversed(),
+                        clip.source_frame_span(frame, fps),
+                        &mut self.scratch.mix,
+                        &mut tween,
+                    )
+                    .with_context(|| format!("clip {}", clip.id));
+                    if let Ok(true) = mixed {
+                        placing.place(&tween.layer(), &brush, surface, cleared, &mut self.scratch);
+                    }
+                    self.scratch.tween = tween;
+                    // Otherwise it is one source frame as it is, shown below.
+                    if mixed? {
+                        return Ok(());
+                    }
+                }
+                let time = clip.source_time(frame, fps);
+                let picture = match clip.reversed() {
+                    true => reader.frame_at_backward(time),
+                    false => reader.frame_at(time),
+                }
+                .with_context(|| format!("clip {}", clip.id))?;
+                placing.place(
+                    &interpolate::view(picture),
+                    &brush,
+                    surface,
+                    cleared,
+                    &mut self.scratch,
+                );
             }
             Source::Composition(nested) => {
                 let inside = frame - clip.start_frame + nested.first;
@@ -631,7 +662,7 @@ impl<'a> Compositor<'a> {
                 let mut group = self.groups.remove(&key).unwrap_or_else(|| {
                     Box::new(Group {
                         compositor: Compositor {
-                            background: self.background,
+                            background: self.background.clone(),
                             decoder_threads: self.decoder_threads,
                             ..Compositor::new(&nested.timeline)
                         },
@@ -646,7 +677,7 @@ impl<'a> Compositor<'a> {
                     && opacity >= 1.0
                     && brush.shadow.is_none()
                     && clip.crop.is_none()
-                    && clip.radius.at(local).unwrap_or(0.0) <= 0.0
+                    && radius_at(clip, local) <= 0.0
                     && clip.mask.is_none()
                     && look_at(clip, local, 1.0).is_neutral()
                     && clip.chroma_key.is_none()
@@ -680,9 +711,18 @@ impl<'a> Compositor<'a> {
                 .map_or([255; 3], |color| color.0);
                 // How far a caption's words have got.
                 let words = clip.words_at(frame, fps);
-                // Drawn again only while the color moves or the words change.
+                let fill = match &clip.source {
+                    Source::Shape(shape) => shape
+                        .gradient
+                        .as_ref()
+                        .map(|gradient| gradient_at(gradient, local)),
+                    _ => None,
+                };
+                // Drawn again only while the color or the gradient moves,
+                // or the words change.
+                let drawn = (color, words, fill);
                 let fresh = match self.sprites.entry(key) {
-                    Entry::Occupied(slot) => slot.get().0 != (color, words.clone()),
+                    Entry::Occupied(slot) => slot.get().0 != drawn,
                     Entry::Vacant(_) => true,
                 };
                 if fresh {
@@ -696,20 +736,20 @@ impl<'a> Compositor<'a> {
                                         .with_context(|| format!("clip {}", clip.id))?,
                                 ),
                             };
-                            caption.draw(color, &word_looks(text, words.as_ref(), fps))
+                            caption.draw(color, &word_looks(text, drawn.1.as_ref(), fps))
                         }
                         Source::Text { text, font } => {
                             text_sprite(text, color, font.as_deref(), size)
                                 .with_context(|| format!("clip {}", clip.id))?
                         }
-                        Source::Shape(shape) => shape_sprite(shape, color, size),
+                        Source::Shape(shape) => shape_sprite(shape, color, drawn.2.as_ref(), size),
                         _ => unreachable!(),
                     };
-                    self.sprites.insert(key, ((color, words), sprite));
+                    self.sprites.insert(key, (drawn, sprite));
                 }
                 let sprite = &self.sprites[&key].1;
                 if !*cleared {
-                    cpu::clear(surface.picture, self.background);
+                    self.background.fill(surface.picture);
                     *cleared = true;
                 }
                 let mut layer = sprite.layer();
@@ -752,7 +792,7 @@ impl<'a> Compositor<'a> {
             }
             Source::Adjustment => {
                 if !*cleared {
-                    cpu::clear(surface.picture, self.background);
+                    self.background.fill(surface.picture);
                     *cleared = true;
                 }
                 // Its picture is the canvas, at scale 1.
@@ -797,9 +837,16 @@ fn blend_of(mode: BlendMode) -> cpu::Blend {
     }
 }
 
+/// A clip's corner radius `local` seconds into it, from 0 to 4.
+fn radius_at(clip: &Clip, local: f64) -> f64 {
+    clip.radius.at(local).unwrap_or(0.0).clamp(0.0, 4.0)
+}
+
 /// A clip's chroma key `local` seconds into it.
 fn key_at(key: &ChromaKey, local: f64) -> look::ChromaKey {
-    let at = |value: &Animated<f64>, default: f64| value.at(local).unwrap_or(default) as f32;
+    let at = |value: &Animated<f64>, default: f64| {
+        value.at(local).unwrap_or(default).clamp(0.0, 1.0) as f32
+    };
     look::ChromaKey {
         color: key.color.0,
         tolerance: at(&key.tolerance, 0.15),
@@ -960,7 +1007,7 @@ struct Placing<'c> {
     local: f64,
     scale: f32,
     position: [f32; 2],
-    background: [u8; 3],
+    background: Background,
 }
 
 impl Placing<'_> {
@@ -1013,7 +1060,7 @@ impl Placing<'_> {
         // that are set at scale 1 and grow with the picture.
         let unscaled = placement(clip.fit, 1.0, self.position, (width, height), size);
         let density = height as f32 / unscaled.height;
-        let radius = clip.radius.at(local).unwrap_or(0.0);
+        let radius = radius_at(clip, local);
         if radius > 0.0 {
             let radius = radius as f32 * size.1 as f32 * density;
             // Made again only while the crop or the radius moves.
@@ -1060,7 +1107,7 @@ impl Placing<'_> {
             && brush.shadow.is_none()
             && brush.blend == cpu::Blend::Normal;
         if !*cleared && !covers {
-            cpu::clear(surface.picture, self.background);
+            self.background.fill(surface.picture);
         }
         *cleared = true;
         brush.paint(
@@ -1078,7 +1125,12 @@ impl Placing<'_> {
 fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
     let grade = &clip.grade;
     let effects = &clip.effects;
+    // Kept within each setting's range, which an overshooting ease can leave.
     let at = |value: &Animated<f64>, neutral: f64| value.at(local).unwrap_or(neutral) as f32;
+    let within = |name: &str, value: &Animated<f64>, neutral: f64| {
+        let (low, high, _) = look_range(name);
+        value.at(local).unwrap_or(neutral).clamp(low, high) as f32
+    };
     let curves = &grade.curves;
     Look {
         tone: Tone {
@@ -1100,17 +1152,17 @@ fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
                 .map_or(0.0, |lut| at(&lut.intensity, 1.0).clamp(0.0, 1.0)),
         },
         grade: Grade {
-            brightness: at(&grade.brightness, 0.0),
-            contrast: at(&grade.contrast, 1.0),
-            gamma: at(&grade.gamma, 1.0),
-            saturation: at(&grade.saturation, 1.0),
+            brightness: within("brightness", &grade.brightness, 0.0),
+            contrast: within("contrast", &grade.contrast, 1.0),
+            gamma: within("gamma", &grade.gamma, 1.0),
+            saturation: within("saturation", &grade.saturation, 1.0),
             hue: at(&grade.hue, 0.0),
-            temperature: at(&grade.temperature, 0.0),
-            tint: at(&grade.tint, 0.0),
+            temperature: within("temperature", &grade.temperature, 0.0),
+            tint: within("tint", &grade.tint, 0.0),
         },
-        sharpen: at(&effects.sharpen, 0.0),
-        vignette: at(&effects.vignette, 0.0),
-        blur: at(&effects.blur, 0.0) * unit,
+        sharpen: within("sharpen", &effects.sharpen, 0.0),
+        vignette: within("vignette", &effects.vignette, 0.0),
+        blur: within("blur", &effects.blur, 0.0) * unit,
     }
 }
 
@@ -1324,16 +1376,25 @@ type MaskAt = (u32, u32, [u32; 6]);
 /// Where `mask` is `local` seconds into its clip, on a `width`×`height` picture.
 fn mask_at(mask: &Mask, local: f64, width: u32, height: u32) -> MaskAt {
     let (w, h) = (width as f32, height as f32);
-    let size = mask.size.at(local).unwrap_or([1.0; 2]);
-    let position = mask.position.at(local).unwrap_or([0.0; 2]);
+    // Kept within the ranges of their keys, which an overshooting ease can leave.
+    let size = mask
+        .size
+        .at(local)
+        .unwrap_or([1.0; 2])
+        .map(|v| if v > 0.0 { v.min(4.0) } else { 1e-9 });
+    let position = mask
+        .position
+        .at(local)
+        .unwrap_or([0.0; 2])
+        .map(|v| v.clamp(-4.0, 4.0));
     let (bw, bh) = (size[0] as f32 * w, size[1] as f32 * h);
     let values = [
         (1.0 + position[0] as f32) * w / 2.0 - bw / 2.0,
         (1.0 + position[1] as f32) * h / 2.0 - bh / 2.0,
         bw,
         bh,
-        mask.radius.at(local).unwrap_or(0.0) as f32 * h,
-        mask.feather.at(local).unwrap_or(0.0) as f32 * h,
+        mask.radius.at(local).unwrap_or(0.0).clamp(0.0, 4.0) as f32 * h,
+        mask.feather.at(local).unwrap_or(0.0).clamp(0.0, 1.0) as f32 * h,
     ];
     (width, height, values.map(f32::to_bits))
 }
@@ -1394,13 +1455,111 @@ fn line_box(shape: &Shape, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
     (corner, (side(0), side(1)))
 }
 
-/// Renders a shape clip in `color` for a canvas of the given size.
-fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Sprite {
+/// A shape's gradient as it is `local` seconds into its clip.
+fn gradient_at(gradient: &Gradient, local: f64) -> gradient::Gradient {
+    let kind = match gradient.kind {
+        GradientKind::Linear => gradient::Kind::Linear {
+            angle: gradient.angle.at(local).unwrap_or(180.0) as f32,
+        },
+        GradientKind::Radial => gradient::Kind::Radial {
+            center: gradient.center.map(|v| v as f32),
+            radius: gradient.radius.map(|v| v as f32),
+        },
+    };
+    let stops = gradient
+        .positions()
+        .into_iter()
+        .zip(&gradient.stops)
+        .map(|(at, stop)| gradient::Stop {
+            at: at as f32,
+            color: stop.color_at(local).0,
+            opacity: stop.opacity_at(local) as f32,
+        })
+        .collect();
+    gradient::Gradient { kind, stops }
+}
+
+/// What the canvas shows where no clip covers it: one Y'CbCr color, or a
+/// gradient drawn once for each size of canvas.
+#[derive(Clone)]
+struct Background {
+    color: [u8; 3],
+    gradient: Option<Arc<Painted>>,
+}
+
+/// A background gradient, and its pictures by canvas size.
+struct Painted {
+    gradient: gradient::Gradient,
+    pictures: Mutex<HashMap<(u32, u32), Arc<text::Sprite>>>,
+}
+
+impl Background {
+    fn of(timeline: &Timeline) -> Self {
+        Background {
+            color: cpu::rgb_to_yuv709(timeline.background),
+            gradient: timeline.background_gradient.as_ref().map(|gradient| {
+                Arc::new(Painted {
+                    gradient: gradient_at(gradient, 0.0),
+                    pictures: Mutex::new(HashMap::new()),
+                })
+            }),
+        }
+    }
+
+    /// Fills the whole canvas with the background.
+    fn fill(&self, canvas: &mut Yuv420Mut<'_>) {
+        let Some(painted) = &self.gradient else {
+            cpu::clear(canvas, self.color);
+            return;
+        };
+        let (width, height) = (canvas.width, canvas.height);
+        let picture = painted
+            .pictures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry((width, height))
+            .or_insert_with(|| {
+                let even = |side: u32| side.max(2).div_ceil(2) * 2;
+                Arc::new(gradient::picture(
+                    &painted.gradient,
+                    even(width),
+                    even(height),
+                ))
+            })
+            .clone();
+        let layer = picture.layer();
+        for p in 0..3 {
+            let (w, h) = match p {
+                0 => (width as usize, height as usize),
+                _ => (width.div_ceil(2) as usize, height.div_ceil(2) as usize),
+            };
+            let (from, to) = (layer.strides[p] as usize, canvas.strides[p] as usize);
+            for row in 0..h {
+                canvas.planes[p][row * to..row * to + w]
+                    .copy_from_slice(&layer.planes[p][row * from..row * from + w]);
+            }
+        }
+    }
+}
+
+/// Renders a shape clip in `color`, or `fill` when it has a gradient, for
+/// a canvas of the given size.
+fn shape_sprite(
+    shape: &Shape,
+    color: [u8; 3],
+    fill: Option<&gradient::Gradient>,
+    canvas: (u32, u32),
+) -> text::Sprite {
     let width = (shape.size[0] * canvas.0 as f64) as f32;
     let height = (shape.size[1] * canvas.1 as f64) as f32;
     let radius = (shape.radius * canvas.1 as f64) as f32;
     let border = (shape.outline * canvas.1 as f64) as f32;
     let outline = (shape.outline > 0.0).then_some((shape.outline_color.0, border));
+    let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
+    let painted = |w: u32, h: u32, depths: &[f32]| match fill {
+        Some(fill) => shape::gradient_sprite(w, h, depths, fill, outline),
+        None => shape::sprite(w, h, depths, color, outline),
+    };
     let kind = match shape.kind {
         ShapeKind::Rect => shape::Kind::Rect,
         ShapeKind::Ellipse => shape::Kind::Ellipse,
@@ -1412,11 +1571,10 @@ fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Spri
             }
             let head = shape.kind == ShapeKind::Arrow;
             let depths = shape::stroke_depths(w, h, &points, thickness, head);
-            return shape::sprite(w, h, &depths, color, outline);
+            return painted(w, h, &depths);
         }
         ShapeKind::Path => {
             let (contours, view) = outlines(shape.path.as_deref(), shape.view);
-            let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
             let (w, h) = contained(view, width, height);
             let (w, h) = (even(w), even(h));
             let depths = shape::polygon_depths(
@@ -1426,9 +1584,40 @@ fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Spri
                 shape.fill_rule == FillRule::Evenodd,
                 border + 1.0,
             );
-            return shape::sprite(w, h, &depths, color, outline);
+            return painted(w, h, &depths);
+        }
+        ShapeKind::Polygon | ShapeKind::Star => {
+            let inner = (shape.kind == ShapeKind::Star).then(|| shape.inner_ratio() as f32);
+            let corners = shape::polygon(shape.corners(), inner);
+            let low = |i: usize| corners.iter().map(|c| c[i]).fold(f32::MAX, f32::min);
+            let high = |i: usize| corners.iter().map(|c| c[i]).fold(f32::MIN, f32::max);
+            let view = [low(0), low(1), high(0) - low(0), high(1) - low(1)];
+            // As large as fits, regular, in the middle of a box of even size.
+            let by = (width / view[2]).min(height / view[3]);
+            let (w, h) = (even(view[2] * by), even(view[3] * by));
+            let offset = [
+                (w as f32 - view[2] * by) / 2.0,
+                (h as f32 - view[3] * by) / 2.0,
+            ];
+            let placed: Vec<[f32; 2]> = corners
+                .iter()
+                .map(|c| [0, 1].map(|i| offset[i] + (c[i] - view[i]) * by))
+                .collect();
+            let depths = shape::polygon_depths(
+                w,
+                h,
+                &[shape::rounded(&placed, radius)],
+                false,
+                border + 1.0,
+            );
+            return painted(w, h, &depths);
         }
     };
+    if let Some(fill) = fill {
+        let (w, h) = (even(width), even(height));
+        let depths = shape::box_depths(kind, w, h, [0.0, 0.0, w as f32, h as f32], radius);
+        return shape::gradient_sprite(w, h, &depths, fill, outline);
+    }
     match outline {
         Some(outline) => shape::rasterize_outlined(kind, width, height, radius, color, outline),
         None => shape::rasterize(kind, width, height, radius, color),
@@ -1690,7 +1879,9 @@ impl Crossfade {
 enum Sound<'a> {
     /// The source as it is, read from wherever the clip was joined.
     Plain(AudioReader),
-    /// The source at another speed.
+    /// The source backwards at normal speed.
+    Reverse(ReverseAudioReader),
+    /// The source at another speed, or backwards at another speed.
     Sped(Box<Sped>),
     /// The mix of the composition the clip plays.
     Nested(Box<Mixer<'a>>),
@@ -1819,16 +2010,39 @@ impl<'a> Mixer<'a> {
                                 rate,
                                 clip.source_time(frame, fps),
                             )?),
+                            // Backwards at normal speed: sample n after the
+                            // clip's start is the one n + 1 below the top of
+                            // its stretch of source, as at speed 1 it is n
+                            // above `in`.
+                            (Source::Media(media), true) if clip.speed.fixed() == Some(-1.0) => {
+                                let length = fps.frame_time(clip.end_frame)
+                                    - fps.frame_time(clip.start_frame);
+                                let top = (media.source_in + length).sample_index(rate);
+                                let into = time.sample_index(rate)
+                                    - fps.frame_time(clip.start_frame).sample_index(rate);
+                                Sound::Reverse(ReverseAudioReader::open(
+                                    &media.path,
+                                    rate,
+                                    top - into,
+                                )?)
+                            }
                             // Always from the clip's first sample, so that it
                             // sounds the same wherever the mix starts.
                             (Source::Media(media), true) => {
                                 let first = clip.shown().start;
+                                let elapsed =
+                                    fps.frame_time(first) - fps.frame_time(clip.start_frame);
                                 let mut sped = Sped::open(
                                     &media.path,
                                     rate,
-                                    clip.source_time(first, fps),
-                                    Pace::new(&clip.speed, clip.local_seconds(first, fps), rate),
+                                    clip.source_position(elapsed, fps),
+                                    Pace::new(
+                                        &clip.speed.magnitude(),
+                                        clip.local_seconds(first, fps),
+                                        rate,
+                                    ),
                                     clip.pitch,
+                                    clip.reversed(),
                                 )?;
                                 let into = time.sample_index(rate)
                                     - fps.frame_time(first).sample_index(rate);
@@ -1846,6 +2060,7 @@ impl<'a> Mixer<'a> {
                 let (_, sound, own) = &mut voices[voice];
                 let read = match sound {
                     Sound::Plain(reader) => reader.read(&mut self.scratch),
+                    Sound::Reverse(reader) => reader.read(&mut self.scratch).map(|()| samples),
                     Sound::Sped(sped) => sped.read(&mut self.scratch).map(|()| samples),
                     Sound::Nested(mixer) => {
                         let inside = clip.nested(frame).map_or(frame, |(_, inside)| inside);

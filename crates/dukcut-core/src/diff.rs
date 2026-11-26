@@ -5,13 +5,31 @@ use std::ops::Range;
 
 use serde_json::Value;
 
-use crate::project::{Clip, Composition, Project, Track};
+use crate::project::{Clip, Composition, Marker, Project, Track};
 use crate::timeline::{Playing, Source, Timeline};
 
 /// One line per change, most structural first. Empty when nothing changed.
 pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     let mut lines = Vec::new();
 
+    if old.note != new.note {
+        lines.push(format!(
+            "~ project note {} -> {}",
+            shown_note(&old.note),
+            shown_note(&new.note)
+        ));
+    }
+    if old.check != new.check {
+        let ignored = |project: &Project| match &project.check {
+            Some(check) if !check.ignore.is_empty() => check.ignore.join(", "),
+            _ => "nothing".into(),
+        };
+        lines.push(format!(
+            "~ project check ignores {} -> {}",
+            ignored(old),
+            ignored(new)
+        ));
+    }
     for (name, before, after) in changed_fields(&old.output, &new.output) {
         lines.push(format!("~ output {name} {before} -> {after}"));
     }
@@ -50,6 +68,7 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
                 // Its tracks and clips are reported with the others below.
                 let settings = |composition: &Composition| Composition {
                     tracks: Vec::new(),
+                    markers: Vec::new(),
                     ..composition.clone()
                 };
                 for (name, before, after) in
@@ -165,7 +184,17 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
             ));
             continue;
         };
-        let mut changes = changed_fields(old_clip, clip);
+        // Its markers are reported with the others below.
+        let mut changes = changed_fields(
+            &Clip {
+                markers: Vec::new(),
+                ..old_clip.clone()
+            },
+            &Clip {
+                markers: Vec::new(),
+                ..clip.clone()
+            },
+        );
         if *old_track != track.id {
             changes.insert(0, ("track".into(), old_track.clone(), track.id.clone()));
         }
@@ -192,8 +221,235 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         }
     }
     flush(&mut moved, &mut lines);
+    lines.extend(marker_changes(old, new));
     lines
 }
+
+fn shown_note(note: &Option<String>) -> String {
+    note.as_ref()
+        .map_or("default".into(), |note| format!("{note:?}"))
+}
+
+/// A marker as an edit sees it: whose it is and where it is on its own
+/// timeline (`None` when trimmed away).
+struct Mark {
+    /// `""` for the project's, `composition X` or `clip X`.
+    owner: String,
+    marker: Marker,
+    at: Option<(f64, f64)>,
+}
+
+impl Mark {
+    /// `4.200`, `10.000-16.000`, `on clip a at 2.500 (source 12.500)`,
+    /// `in composition title at 1.000`.
+    fn place(&self) -> String {
+        let times = |(start, end): (f64, f64)| match self.marker.duration > 0.0 {
+            true => format!("{start:.3}-{end:.3}"),
+            false => format!("{start:.3}"),
+        };
+        match (self.owner.as_str(), self.at) {
+            ("", Some(at)) => times(at),
+            (owner, Some(at)) if owner.starts_with("clip ") => {
+                format!("on {owner} at {} (source {:.3})", times(at), self.marker.at)
+            }
+            (owner, Some(at)) => format!("in {owner} at {}", times(at)),
+            (owner, None) => format!("on {owner}, trimmed away (source {:.3})", self.marker.at),
+        }
+    }
+}
+
+fn marks(project: &Project) -> BTreeMap<String, Mark> {
+    let mut found = BTreeMap::new();
+    let mut timeline = |owner: String, markers: &[Marker]| {
+        for marker in markers {
+            found.insert(
+                marker.id.clone(),
+                Mark {
+                    owner: owner.clone(),
+                    at: Some((marker.at, marker.end())),
+                    marker: marker.clone(),
+                },
+            );
+        }
+    };
+    timeline(String::new(), &project.markers);
+    for (id, composition) in &project.compositions {
+        timeline(format!("composition {id}"), &composition.markers);
+    }
+    for (_, clip) in project.clips() {
+        for marker in &clip.markers {
+            found.insert(
+                marker.id.clone(),
+                Mark {
+                    owner: format!("clip {}", clip.id),
+                    at: crate::marker::on_clip(clip, marker).times(),
+                    marker: marker.clone(),
+                },
+            );
+        }
+    }
+    found
+}
+
+/// One line per marker added, removed or changed; markers that only moved
+/// by the same amount are reported together, like clips.
+fn marker_changes(old: &Project, new: &Project) -> Vec<String> {
+    let (before, after) = (marks(old), marks(new));
+    let mut lines = Vec::new();
+    // Many removed from one owner (as `mark_beats` replaces them) make
+    // one line.
+    let removed: Vec<(&String, &Mark)> = before
+        .iter()
+        .filter(|(id, _)| !after.contains_key(*id))
+        .collect();
+    let mut owners: Vec<&str> = removed.iter().map(|(_, m)| m.owner.as_str()).collect();
+    owners.dedup();
+    owners.sort();
+    owners.dedup();
+    for owner in owners {
+        let theirs: Vec<&(&String, &Mark)> =
+            removed.iter().filter(|(_, m)| m.owner == owner).collect();
+        if theirs.len() >= MANY {
+            let whose = match owner {
+                "" => "the timeline".to_string(),
+                owner => owner.to_string(),
+            };
+            lines.push(format!("- {} markers of {whose}", theirs.len()));
+        } else {
+            for (id, mark) in theirs {
+                lines.push(format!("- marker {id} ({})", mark.place()));
+            }
+        }
+    }
+    let mut order: Vec<(&String, &Mark)> = after.iter().collect();
+    let start = |mark: &Mark| mark.at.map_or(f64::INFINITY, |(start, _)| start);
+    order.sort_by(|a, b| start(a.1).total_cmp(&start(b.1)).then(a.0.cmp(b.0)));
+    let mut moved: Vec<(String, f64)> = Vec::new();
+    let flush = |moved: &mut Vec<(String, f64)>, lines: &mut Vec<String>| {
+        if let (Some((first, delta)), Some((last, _))) = (moved.first(), moved.last()) {
+            let who = match moved.len() {
+                1 => format!("marker {first}"),
+                count => format!("markers {first}..{last} ({count} markers)"),
+            };
+            lines.push(format!("~ {who} moved {delta:+.3}s"));
+        }
+        moved.clear();
+    };
+    // Markers added in a row to one owner without notes (a series, as
+    // `mark_beats` makes) are one line when there are many.
+    let mut added: Vec<(&String, &Mark)> = Vec::new();
+    let flush_added = |added: &mut Vec<(&String, &Mark)>, lines: &mut Vec<String>| {
+        match added.len() >= MANY {
+            true => {
+                let (first, last) = (added[0], added[added.len() - 1]);
+                let at = |mark: &Mark| mark.at.map_or("-".to_string(), |(s, _)| format!("{s:.3}"));
+                let whose = match first.1.owner.as_str() {
+                    "" => String::new(),
+                    owner => format!(" on {owner}"),
+                };
+                lines.push(format!(
+                    "+ markers {}..{} ({} markers){whose} {}-{}",
+                    first.0,
+                    last.0,
+                    added.len(),
+                    at(first.1),
+                    at(last.1)
+                ));
+            }
+            false => {
+                for (id, mark) in added.iter() {
+                    let note = mark
+                        .marker
+                        .note
+                        .as_ref()
+                        .map_or(String::new(), |note| format!(" note {note:?}"));
+                    lines.push(format!("+ marker {id} {}{note}", mark.place()));
+                }
+            }
+        }
+        added.clear();
+    };
+    for (id, mark) in order {
+        let Some(was) = before.get(id) else {
+            flush(&mut moved, &mut lines);
+            let joins = added
+                .last()
+                .is_none_or(|(_, last)| last.owner == mark.owner)
+                && mark.marker.note.is_none();
+            if !joins {
+                flush_added(&mut added, &mut lines);
+            }
+            added.push((id, mark));
+            if mark.marker.note.is_some() {
+                flush_added(&mut added, &mut lines);
+            }
+            continue;
+        };
+        let mut changes = Vec::new();
+        if was.owner != mark.owner {
+            changes.push(format!("{} -> {}", was.owner, mark.owner));
+        }
+        if was.marker.note != mark.marker.note {
+            changes.push(format!(
+                "note {} -> {}",
+                shown_note(&was.marker.note),
+                shown_note(&mark.marker.note)
+            ));
+        }
+        let length = |mark: &Mark| mark.at.map(|(start, end)| end - start);
+        let mut shift = None;
+        match (was.at, mark.at) {
+            (Some(_), None) => changes.push(format!("trimmed away from {}", mark.owner)),
+            (None, Some(_)) => changes.push(format!("shown again {}", mark.place())),
+            (Some((a, _)), Some((b, _))) => {
+                if (length(was).unwrap() - length(mark).unwrap()).abs() > 1e-6 {
+                    changes.push(format!(
+                        "length {:.3} -> {:.3}",
+                        length(was).unwrap(),
+                        length(mark).unwrap()
+                    ));
+                }
+                if (a - b).abs() > 1e-6 {
+                    shift = Some(b - a);
+                }
+            }
+            (None, None) => {}
+        }
+        if was.marker.at != mark.marker.at && was.at.is_none() && mark.at.is_none() {
+            changes.push(format!(
+                "source {:.3} -> {:.3}",
+                was.marker.at, mark.marker.at
+            ));
+        }
+        match (changes.is_empty(), shift) {
+            (true, None) => {}
+            (true, Some(delta)) => {
+                flush_added(&mut added, &mut lines);
+                if moved
+                    .last()
+                    .is_some_and(|(_, previous)| (previous - delta).abs() > 1e-9)
+                {
+                    flush(&mut moved, &mut lines);
+                }
+                moved.push((id.clone(), delta));
+            }
+            (false, shift) => {
+                flush_added(&mut added, &mut lines);
+                flush(&mut moved, &mut lines);
+                if let Some(delta) = shift {
+                    changes.push(format!("moved {delta:+.3}s"));
+                }
+                lines.push(format!("~ marker {id} {}", changes.join(", ")));
+            }
+        }
+    }
+    flush(&mut moved, &mut lines);
+    flush_added(&mut added, &mut lines);
+    lines
+}
+
+/// From how many markers a series is reported in one line.
+const MANY: usize = 4;
 
 fn span(clip: &Clip) -> String {
     format!("{:.3}-{:.3}", clip.start, clip.end())
@@ -222,9 +478,17 @@ fn changed_fields<T: serde::Serialize>(old: &T, new: &T) -> Vec<(String, String,
 /// as sorted, merged ranges.
 pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
     let total = old.frames.max(new.frames);
-    let format_differs = (old.width, old.height, old.background)
-        != (new.width, new.height, new.background)
-        || !old.fps.is_same_rate(new.fps);
+    let format_differs = (
+        old.width,
+        old.height,
+        old.background,
+        &old.background_gradient,
+    ) != (
+        new.width,
+        new.height,
+        new.background,
+        &new.background_gradient,
+    ) || !old.fps.is_same_rate(new.fps);
     if format_differs {
         return vec![0..total];
     }
@@ -293,6 +557,7 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                     (
                         &clip.speed,
                         clip.pitch,
+                        clip.frames,
                         &clip.grade,
                         clip.lut.as_ref().map(|cube| &cube.digest),
                         &clip.effects,
@@ -516,5 +781,73 @@ mod tests {
             clip.starts_with("band  on title_v2 (video) of composition title\n"),
             "{clip}"
         );
+    }
+
+    #[test]
+    fn markers_and_notes_show_in_the_changes_and_the_descriptions() {
+        let marked = r#"[{"op": "add_marker", "id": "hook_end", "at": 4.2, "note": "hook ends"},
+            {"op": "add_marker", "id": "b_roll", "at": 10, "duration": 3, "note": "needs b-roll"},
+            {"op": "add_marker", "id": "late", "at": 13},
+            {"op": "add_marker", "id": "laugh", "clip": "b", "at": 5},
+            {"op": "set", "clip": "a", "fields": {"note": "shorter?"}},
+            {"op": "set_track", "track": "v1", "fields": {"note": "main"}},
+            {"op": "set_project", "fields": {"note": "rough cut"}}]"#;
+        assert_eq!(
+            after(marked),
+            [
+                r#"~ project note default -> "rough cut""#,
+                r#"~ track v1 note default -> "main""#,
+                r#"~ a note default -> "shorter?""#,
+                r#"+ marker hook_end 4.200 note "hook ends""#,
+                "+ marker laugh on clip b at 5.000 (source 21.000)",
+                r#"+ marker b_roll 10.000-13.000 note "needs b-roll""#,
+                "+ marker late 13.000",
+            ]
+        );
+        let mut before = project();
+        for op in serde_json::from_str::<Vec<Op>>(marked).unwrap() {
+            apply(&mut before, &op).unwrap();
+        }
+        let mut edited = before.clone();
+        let ops = r#"[{"op": "cut", "start": 4.5, "end": 6}, {"op": "set_marker", "id": "late", "note": "x"}]"#;
+        for op in serde_json::from_str::<Vec<Op>>(ops).unwrap() {
+            apply(&mut edited, &op).unwrap();
+        }
+        assert_eq!(
+            diff(&before, &edited),
+            [
+                "~ b duration 6.0 -> 0.5",
+                "+ b_2 (v1 4.500-8.500, x from 22.000)",
+                "~ c..d (2 clips) moved -1.500s",
+                "~ marker b_roll moved -1.500s",
+                r#"~ marker late note default -> "x", moved -1.500s"#,
+                "~ marker laugh trimmed away from clip b",
+            ]
+        );
+        let text = crate::describe::overview(&resolve(&edited), None);
+        assert!(
+            text.contains("note \"rough cut\"\nv1 video note \"main\"\n  a  0.000-4.000  x 0.000-4.000 silent note \"shorter?\"\n")
+                && text.contains(
+                    "markers\n  hook_end  4.200 note \"hook ends\"\n  b_roll  8.500-11.500 note \"needs b-roll\"\n  late  11.500 note \"x\"\n  laugh  - on clip b (source 21.000), not on the timeline: trimmed away from clip b\n"
+                ),
+            "{text}"
+        );
+        let part = crate::describe::overview(&resolve(&edited), Some(0..150));
+        assert!(
+            part.ends_with("markers\n  hook_end  4.200 note \"hook ends\"\n"),
+            "{part}"
+        );
+        let at = crate::describe::at(&resolve(&edited), 126);
+        assert!(
+            at.ends_with("marker  hook_end  4.200 note \"hook ends\"\n"),
+            "{at}"
+        );
+        let clip = crate::describe::clip(&resolve(&before), "b").unwrap();
+        assert!(
+            clip.contains("marker    laugh  5.000 on clip b (source 21.000)\n"),
+            "{clip}"
+        );
+        // Markers and notes change no frame.
+        assert!(changed_frames(&resolve(&project()), &resolve(&before)).is_empty());
     }
 }

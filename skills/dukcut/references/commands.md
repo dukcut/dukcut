@@ -4,12 +4,20 @@ Every command takes `--json` for a machine-readable answer. Exit code `0` is
 success, `2` means the project or the edit is invalid, `1` is anything else.
 Ranges are written `START:END` in seconds, e.g. `--range 2.5:10`.
 
+Wherever a command takes a time (`--at`) or a range (`--range`), a marker
+can stand in for the seconds: `--at @hook_end` (where it starts),
+`--at @b_roll.end` (where it ends), `--at @hook_end+0.5` or `@b_roll.end-1`
+(offsets in seconds), `--range @intro:@outro` (either side may be a
+number: `--range @intro:12`), and `--range @b_roll` for a marker with a
+`duration`. An unknown or trimmed-away marker fails with
+`invalid_argument` (exit 2) and names the markers there are.
+
 ## Media
 
 | Command | Answer |
 |---|---|
 | `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG) |
-| `dukcut analyze FILE` | Its `loudness` in LUFS, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
+| `dukcut analyze FILE` | Its `loudness` in LUFS, its `tempo` (BPM, confidence, whether it varies), `bars`, `beats` (count and the first 16 times), `accents` and `onsets`, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
 | `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
 | `dukcut transcribe FILE --import T` | The same from another tool's transcript: whisper.cpp JSON (`-oj`/`-ojf`), OpenAI Whisper JSON (`verbose_json`, or `whisper --word_timestamps True --output_format json`), `.srt`, `.vtt` |
@@ -28,9 +36,31 @@ https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin`.
 `analyze` options: `--silence-db -35` (level below which sound is silence),
 `--min-silence 0.5` (shortest silence reported), `--scene-threshold 0.3`
 (lower finds more shot changes), `--no-silence`, `--no-scenes`,
-`--no-loudness`. Shot
+`--no-loudness`, `--no-beats`, `--all` (every beat and accent, not the
+first 16). Shot
 detection decodes the whole video; pass `--no-scenes` when you only want
 silences.
+
+Its rhythm part, in seconds of the file:
+
+```
+tempo     149.9 BPM, confidence 0.49
+bars      4 beats a bar, first downbeat 1.230
+beats     576 from 0.432 to 230.438
+          0.432 0.838 1.230 1.634 ... 560 more
+accents   1  0.431
+onsets    1644  (--json lists them with their strength)
+```
+
+`tempo` says `none: no steady pulse (confidence 0.04)` for speech,
+silence or ambient sound, `(low: check the beats)` under confidence 0.3,
+and `varies 100.0-110.0` when it drifts. `bars  not told apart` when no
+beat in 4 (or 3) is clearly stronger. With `--json`, `rhythm` is
+`{"tempo", "confidence", "tempo_range", "meter", "beats": [{"time",
+"strength", "bar", "position"}], "onsets": [{"time", "strength",
+"accent"}]}` (`null` without sound or with `--no-beats`). An accent is an
+onset where the sound gets at least 4 dB louder for the next second: a
+drop, a new section.
 
 ## Reading a project
 
@@ -41,6 +71,8 @@ silences.
 | `dukcut describe PROJECT --at 12.5` | What is on screen and audible at that time, track by track; inside a transition, both clips and how far it has gone |
 | `dukcut describe PROJECT --clip c3` | One clip in full: timeline and source range, spare footage before and after, neighbours |
 | `dukcut describe PROJECT --range 10:20` | Only clips touching that range |
+| `dukcut beats PROJECT --clip song` | The music clip's beats at the timeline times it plays them, one line per bar (`bar 20   1.630  2.033 …`, `-` for beats of a bar it does not play), or 8 a line without bars; then its `accents` and counts |
+| `dukcut markers PROJECT` | Every marker in time order: `id  TIME  frame N, plays CLIPS  note "…"`; for a clip's marker `on clip ID (source S)`; one not on the timeline says why (trimmed away, or in a composition not played) |
 | `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
 | `dukcut words PROJECT` | What is said on the timeline: one line per phrase, `TIME  CLIP  words`, from the transcripts the assets name |
 | `dukcut words PROJECT --find "um" --find "the pricing"` | Each place a phrase is said, `START-END  CLIP  text`, then how many |
@@ -50,8 +82,9 @@ composition it plays), `--find PHRASE` (repeatable; case and punctuation
 do not matter; matches across cuts). Words are those of each clip's own
 source range (through `in`, `speed` and ramps), at timeline times; a word
 an edit cut through goes to the clip holding its middle and is marked
-`partial`. Muted clips, freeze frames and muted compositions say nothing
-and are listed as `unheard`. Lines inside a composition name `outer/inner`
+`partial`. Muted clips, freeze frames, clips played backwards and muted
+compositions say nothing and are listed as `unheard` (reason `muted`,
+`frozen`, `reversed` or `no sound`). Lines inside a composition name `outer/inner`
 clips. With `--json`: `words` (each with `text`, `start`, `end`, `clip`,
 `track`, `asset`, `source_start`, `source_end`, and when they apply `via`,
 `probability`, `estimated`, `partial`), `lines` and `unheard`; with `--find`,
@@ -59,6 +92,30 @@ clips. With `--json`: `words` (each with `text`, `start`, `end`, `clip`,
 `previous_end` and `next_start` (where the words around it end and start:
 cut `[start, next_start]` to take the pause after it too). Without any
 asset naming a transcript it fails with `no_transcript` (exit 2).
+
+`beats` options: `--what beats|bars|accents|onsets`, `--every N` (every
+Nth, counted in the file), `--range START:END` (seconds or markers). Times
+follow the clip's `start`, `in`, `speed`, ramp and direction; a clip in a
+composition gives the composition's seconds. The first call on a media
+file analyzes it and keeps the answer in `.dukcut/beats/` (keyed by path,
+size and modification time), so later calls, `mark_beats` and `snap` are
+instant; the header says `(kept from before)`. With `--json`: `tempo`,
+`timeline_tempo` (at the clip's speed), `confidence`, `tempo_range`,
+`meter`, `cached`, `missing` (why there is nothing of `--what`, e.g. no
+bars told apart), `beats` and `onsets`, each `{"time", "source", "number",
+"strength", "bar", "position", "accent"}`.
+
+`describe` shows the project's note, track and clip notes (` note "…"` at
+the end of their line), and a `markers` block in time order after the
+tracks (with `--range`, those touching it); `--at` adds a `marker` line for
+each marker at that frame, `--clip` the clip's `note` and its `marker`s.
+`markers --json` answers `markers`, each with `id`, `start`, `end` (timeline
+seconds; `null` when not on the timeline), `span`, `frame` (on screen at
+`start`), `frames` (`[first, end)` of a stretch), `note`, `clip` and
+`source` (a clip's marker, in seconds of its source), `composition`, `via`
+(the clips playing the compositions it is seen through), `visible`,
+`hidden` (why not), `past_end` and `playing` (`[{"track", "clip"}]`, top
+track first).
 
 A problem looks like this, and as an object with the same four fields under
 `issues` with `--json`:
@@ -102,6 +159,28 @@ with the state before the edit on the top row and after it below.
 | `remove_composition` | `id` | Removes one no clip plays |
 | `set_composition` | `composition`, `fields` | Sets its `params`, e.g. `{"params": {"name": "Name"}}` |
 | `group` | `clips`, `composition`, `clip`?, `track`? | Moves those clips into a new composition and leaves one clip playing it: id `clip` (default the composition's id), on `track` (default the topmost track they were on). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its clips |
+| `add_marker` | `id`, `at`, `duration`?, `note`?, `clip`?, `composition`? | Marks a moment (or a stretch of `duration` seconds) on the project's timeline, a composition's, or a clip. Times are timeline seconds; a clip's marker must lie within the clip and is kept in seconds of its source |
+| `remove_marker` | `id` | Removes a marker |
+| `set_marker` | `id`, `at`?, `duration`?, `note`?, `rename`? | Moves it, changes its length or note (`""` removes the note), or renames it |
+| `set_project` | `fields` | Sets the project's `note` or `check` (`{"ignore": ["jump_cut"]}`); `null` removes one |
+| `mark_beats` | `clip`, `what`?, `every`?, `prefix`?, `range`? | Marks the music clip's `bars` (default, when told apart; else every 4th of the `beats`), `beats`, `accents` or `onsets` as markers on it, in its source seconds: `bar_N`, `beat_N`, `accent_N`, `onset_N` (numbered in the file; `prefix` changes the name). Replaces that clip's markers with the same prefix |
+| `snap` | `track` or `clips`, `of`, `to`?, `every`?, `within`? | Moves each cut of `track` (or at the edges of the `clips`) to the frame nearest the closest of clip `of`'s `beats` (or `bars`, `accents`, `onsets`) within `within` seconds (0.25): a rolling edit, the clip before the cut changes at its tail and the one after at its head. Cuts that cannot move stay; the notes say why |
+
+Times of operations (`cut`'s `start`/`end`, `split`'s `at`, `move_clip`'s
+`start`, `add_marker`/`set_marker`'s `at`) take a marker reference as a
+string, `"@hook_end"`, `"@b_roll.end-0.5"`; a `cut_ranges` range is
+`[start, end]` (either side a reference) or `"@id"` for a marker that spans
+a stretch. References are read on the timeline the time is for, as it is
+before that operation. Notes go on clips with `set` (`{"note": "…"}`), on
+tracks with `set_track`, on compositions with `set_composition`.
+
+Timeline markers move with the edits that move everything after a point:
+`cut` and `cut_ranges` (the project's markers), ripple `trim` and ripple
+`remove_clip` (the markers of that clip's timeline). A marker inside a
+removed range moves to the cut, a stretch across it gets shorter; the
+answer's `notes` say so (`note  marker m was inside the removed …`). A
+clip's markers move with the clip; trimming hides those outside it, `split`
+and a `cut` through a clip give each part the ones it shows.
 
 Each is written `{"op": "<name>", ...fields}`. Examples:
 
@@ -113,10 +192,21 @@ Each is written `{"op": "<name>", ...fields}`. Examples:
 {"op": "group", "clips": ["band", "name"], "composition": "title"}
 ```
 
+`snap` answers with one note per cut: `cut a|b at 2.100 -> 2.033 (-0.067s),
+the beat at 2.033`, or `cut c|d at 5.800: stays, …` with the reason (no beat
+within `within`, a clip without enough source, a transition that would no
+longer fit, a clip shorter than a frame), then `snap: N cuts moved, M
+stayed`. Try it with `--dry-run` first. `mark_beats` answers `marked 7 bars
+of clip song: bar_19 at 0.031 to bar_25 at 9.632`; many markers added or
+removed at once show as one change (`+ markers bar_19..bar_25 (7 markers)
+…`), and `describe` lists such a series in one line.
+
 `trim` with `head` keeps the rest of the clip where it was on the timeline
 unless `ripple` is set. Edits keep keyframe animations in place on the
 timeline. On a clip with a `speed`, `trim` and `split` times are timeline
-seconds and `in` moves by the source they play, along a speed ramp too. An edit that leaves a gap
+seconds and `in` moves by the source they play, along a speed ramp too.
+A clip played backwards ends on its `in`: `tail` moves it, `head` does not,
+and the second half of a `split` keeps it. An edit that leaves a gap
 before a clip with a `transition` drops the transition (the answer shows
 `~ c2 transition {...} -> default`); `split` joins its halves with a plain
 cut.
@@ -136,40 +226,75 @@ changes made to the file by hand, so `undo` works after those too.
 | `dukcut frame PROJECT --at 12.5 -o f.png` | One frame. `--width 640` scales it down |
 | `dukcut sheet PROJECT -o sheet.png` | 12 frames spread evenly, each labelled with its time and topmost clip |
 | `dukcut sheet PROJECT -o cuts.png --cuts` | The frame before and after every cut |
+| `dukcut sheet PROJECT -o marks.png --markers` | The frame at every marker, labelled `id TIME CLIP` |
 
 `sheet` options: `--count 12`, `--range START:END`, `--columns 4`,
 `--width 480` (of each frame). Use `--range` with `--count` to look closely
-at one stretch, such as an animation.
+at one stretch, such as an animation. `--markers` instead shows the frame at
+every marker on the timeline, labelled with its id (a marker that spans a
+stretch: its first frame and, labelled `id.end`, its last).
 
 ## Checking
 
-`dukcut check PROJECT` prints one finding per line, or `ok  nothing found`:
+`dukcut check PROJECT` prints one finding per line, earliest first, with
+the measured numbers and a fix (often the exact edit op), or
+`ok  nothing found`. `warn` lines are probably mistakes; `note` lines
+(level `info`) are often intended: read them, act only if it was not
+meant. The exit status is `0` either way for a valid project. More than
+three of one code on one track show as the first two and a `… and N more`
+line; `--all` lists them all.
 
-| Code | Meaning |
-|---|---|
-| `gap` | A stretch where no clip shows a picture |
-| `black` | The picture is black |
-| `clipping` | The mixed sound exceeds full scale; lower a `gain_db` or set `output.limiter` |
-| `silence` | A long stretch without sound |
-| `text_clipped` | Text extends past the edge of the picture |
-| `stretched_audio` | A clip keeps its pitch at a speed below 0.5 or above 2, which sounds choppy; set `pitch` to `shift` or `mute` it |
-| `text_near_edge` | Text sits closer to the edge than 2.5% |
-| `nothing_beneath` | A clip with a `blend` mode, or an adjustment clip, has nothing but the background beneath it; move it above the clips it should work on |
+| Code | Level | Meaning | Threshold | Usual fix |
+|---|---|---|---|---|
+| `gap` | warning | No clip shows a picture | any frame | Extend a clip or `cut` the range |
+| `black` | warning | The picture is black (dips and pictures fading in/out excluded) | luma ≤ 22, sampled once a second | Check `in`, or trim |
+| `short_clip` | warning | Footage seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen |
+| `upscaled` | warning | Media drawn larger than its source (crop, fit, largest scale, compositions); not SVGs or blurred clips | under 0.66 source px per output px | Larger source or less `scale` |
+| `jump_cut` | info | Adjacent clips of one recording, framed alike, no transition, a little left out | 1.5 frames–0.3 s | Intended? else short dissolve or punch-in |
+| `repeated_frames` | warning | The next clip replays what the previous one of the same recording just played | 1.5 frames–0.5 s, under half the clip | `trim` `head` with `ripple` (given) |
+| `nothing_beneath` | warning | A `blend` mode or adjustment clip over nothing but the background | | Move it above the clips it should work on |
+| `text_clipped` | warning | Text extends past the edge of the picture | | Move it in or make it smaller |
+| `text_near_edge` | warning | Text closer to an edge than screens reliably show | under 2.5% | Move it in |
+| `unsafe_area` | warning | Text in the title-safe margin, or on a vertical video under the top/bottom app controls | 5% each side; vertical (h ≥ 1.7 w): 7% top, 15% bottom | The `position` given |
+| `text_too_small` | warning | Letters too small for a phone, at the scale held most of the clip | `size` × `scale` < 0.022 | Raise `text.size` |
+| `text_too_brief` | warning | Not on screen long enough to read (captions with word times exempt) | < 0.3 s + 1 s per 25 characters | Lengthen it (`trim` given) or say less |
+| `low_contrast_text` | warning | Letters too close in brightness to the picture around them, on most frames looked at; a contrasting `outline` ≥ 0.05 counts as readable | WCAG < 3:1 | `outline`, `background` box or another color |
+| `clipping` | warning | The mix exceeds full scale | > 0 dBFS after the limiter | Lower `gain_db` or set `output.limiter` |
+| `silence` | warning | A long stretch without sound | < −60 dBFS for 1 s | Add sound or cut it |
+| `stretched_audio` | warning | Pitch kept at a speed below 0.5 or above 2 (`-4` counts as 4) | | `pitch: shift` or `mute` |
+| `loudness` | warning | No `output.loudness` and the mix is far from usual levels (whole timeline only) | < −24 or > −10 LUFS | `set_output` `loudness: -14` |
+| `abrupt_audio` | warning | Sound starts/stops at a hard cut without fade: a click (not where the video starts or ends; jump cuts in one recording only when the jump is large) | ≥ −30 dBFS at the edge and a 20 dB step or a sample jump | `fade_in`/`fade_out` 0.03, or a 2-frame dissolve between pictures |
+| `audio_cut_mid_word` | warning | A hard cut inside a transcript word | > 0.03 s inside | The `trim` given (to the nearer word edge) |
+| `music_over_voice` | warning | While words are said, another track not ducked under the speech is nearly as loud | < 10 dB below the voice, over ≥ 1 s | `duck` (op given) or lower it |
+| `mono_side` | warning | A clip's source has sound on one channel only | other side ≥ 40 dB lower | `audio.channels` `left`/`right` (op given) |
+| `offbeat_cut` | info | With `mark_beats` markers, a cut just missing a beat on a track otherwise cut on them | 0.04–0.25 s off | `snap` |
+| `unused_asset`, `unused_composition` | info | Nothing plays it (whole timeline only) | | `remove_asset`, `remove_composition` |
+| `marker_past_end`, `hidden_marker` | info | A marker after the end, or trimmed out of view (whole timeline only) | | `set_marker`, or keep/remove it |
 
 It also prints the loudness (LUFS) and peak of the mix as it will be
 rendered, after ducking, normalization and limiter: `audio  -14.0 LUFS, peak
--1.0 dBFS`. With `--range`, of that range only. With `--json` that is `"audio": {"loudness", "peak_db",
-"before_normalization"}`.
+-1.0 dBFS`. With `--range`, of that range only. With `--json`:
+`{"ok": true, "findings": [...], "audio": {"loudness", "peak_db",
+"before_normalization"}, "ignored": N}`, each finding with `code`, `start`,
+`end`, `message`, `hint`, `level` (`warning` or `info`), and `clip`
+(`outer/inner` inside a composition) and `track` when it is about one.
 
-Options: `--range START:END`, `--no-pictures` (skips the slowest check),
-`--no-audio`. A finding is something to look at, not always a mistake: a
-deliberate black pause is reported too.
+Options: `--range START:END`, `--no-pictures` (skips `black` and
+`low_contrast_text`, the slowest part), `--no-audio` (skips the sound
+rules), `--only CODE,CODE`, `--skip CODE,CODE`, `--all`.
+
+A finding you looked at and accept goes in the project, so later checks
+stop repeating it: `{"op":"set_project","fields":{"check":{"ignore":["jump_cut","upscaled:logo"]}}}`.
+An entry is a code (all of them) or `code:id` with a clip or track id
+(a composition clip covers the clips inside it). Ignored findings are
+counted (`(2 ignored by check.ignore)`). It changes nothing rendered.
 
 ## Rendering
 
 ```sh
 dukcut render PROJECT -o out.mp4
 dukcut render PROJECT -o part.mp4 --range 2.5:10
+dukcut render PROJECT -o hook.mp4 --range @start:@hook_end
 dukcut render PROJECT -o out.mov --codec prores   # for an editor
 dukcut render PROJECT -o mix.wav                  # only the sound
 dukcut render PROJECT -o clip.gif --width 400 --fps 12

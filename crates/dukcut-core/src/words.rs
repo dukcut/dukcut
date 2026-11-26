@@ -7,7 +7,8 @@
 //! the clip that keeps most of it, with its times kept inside that clip.
 //! The frames a clip plays into a neighbour's transition are not its own
 //! and add nothing. Clips that are not heard (muted, frozen, or playing a
-//! composition that is) say nothing; they are listed as [`Unheard`].
+//! composition that is) say nothing, nor do clips played backwards, whose
+//! words cannot be made out; they are listed as [`Unheard`].
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -44,7 +45,8 @@ pub struct Spoken {
 pub struct Unheard {
     pub clip: String,
     pub via: Vec<String>,
-    /// `muted`, `frozen`, or `no sound` when the asset has none.
+    /// `muted`, `frozen`, `reversed` (played backwards), or `no sound`
+    /// when the asset has none.
     pub reason: &'static str,
     /// Words of its source range that are not heard.
     pub words: usize,
@@ -95,9 +97,20 @@ fn collect(
                     let elapsed = |frame: i64| {
                         timeline.fps.frame_time(frame) - timeline.fps.frame_time(clip.start_frame)
                     };
-                    let from =
-                        (media.source_in + clip.source_span(elapsed(own.start))).as_secs_f64();
-                    let to = (media.source_in + clip.source_span(elapsed(own.end))).as_secs_f64();
+                    let (mut from, mut to) = (
+                        (media.source_in + clip.source_span(elapsed(own.start))).as_secs_f64(),
+                        (media.source_in + clip.source_span(elapsed(own.end))).as_secs_f64(),
+                    );
+                    if clip.reversed() {
+                        // Its frames play the stretch from its top down.
+                        let top = clip.source_span(elapsed(clip.end_frame));
+                        (from, to) = (
+                            (media.source_in + top - clip.source_span(elapsed(own.end)))
+                                .as_secs_f64(),
+                            (media.source_in + top - clip.source_span(elapsed(own.start)))
+                                .as_secs_f64(),
+                        );
+                    }
                     let inside: Vec<_> = transcript
                         .words()
                         .filter(|word| {
@@ -105,8 +118,9 @@ fn collect(
                             from <= middle && middle < to
                         })
                         .collect();
-                    if clip.is_frozen() || !media.audio {
-                        // A freeze frame holds one picture and is silent.
+                    if clip.is_frozen() || clip.reversed() || !media.audio {
+                        // A freeze frame holds one picture and is silent;
+                        // speech played backwards says no words.
                         let count = match clip.is_frozen() {
                             true => 0,
                             false => inside.len(),
@@ -114,10 +128,11 @@ fn collect(
                         unheard.push(Unheard {
                             clip: clip.id.clone(),
                             via: Vec::new(),
-                            reason: match (clip.is_frozen(), media.has_sound) {
-                                (true, _) => "frozen",
-                                (false, true) => "muted",
-                                (false, false) => "no sound",
+                            reason: match (clip.is_frozen(), media.audio, media.has_sound) {
+                                (true, _, _) => "frozen",
+                                (false, _, false) => "no sound",
+                                (false, false, true) => "muted",
+                                (false, true, true) => "reversed",
                             },
                             words: count,
                         });
@@ -507,12 +522,13 @@ mod tests {
     }
 
     #[test]
-    fn a_freeze_frame_and_a_muted_clip_say_nothing() {
+    fn a_freeze_frame_a_muted_clip_and_a_reversed_one_say_nothing() {
         let dir = dir();
         let tracks = r#"{"id": "a", "kind": "audio", "clips": [
             {"id": "frozen", "asset": "talk", "start": 0, "duration": 2, "speed": 0},
             {"id": "muted", "asset": "talk", "start": 2, "in": 4, "duration": 2, "mute": true},
-            {"id": "heard", "asset": "talk", "start": 4, "in": 8, "duration": 1}]}"#;
+            {"id": "heard", "asset": "talk", "start": 4, "in": 8, "duration": 1},
+            {"id": "back", "asset": "talk", "start": 5, "in": 5, "duration": 2, "speed": -1}]}"#;
         let (words, unheard) = spoken(&timeline_in(&dir, "", tracks));
         let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
         assert_eq!(texts, ["w8"]);
@@ -529,6 +545,13 @@ mod tests {
                     clip: "muted".into(),
                     via: vec![],
                     reason: "muted",
+                    words: 2
+                },
+                // Backwards, its words cannot be made out.
+                Unheard {
+                    clip: "back".into(),
+                    via: vec![],
+                    reason: "reversed",
                     words: 2
                 },
             ]

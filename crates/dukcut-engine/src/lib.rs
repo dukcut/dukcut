@@ -1,11 +1,13 @@
 //! Ties the crates together: load a project from disk, look at it, render it.
 
 pub mod analyze;
+pub mod beats;
 pub mod check;
 mod compose;
 mod dynamics;
 pub mod history;
 pub mod image;
+mod interpolate;
 pub mod mix;
 mod pieces;
 mod plan;

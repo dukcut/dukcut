@@ -297,6 +297,7 @@ fn text_is_drawn_and_checked_against_the_edges() {
         pictures: false,
         audio: false,
         frames: None,
+        ..Default::default()
     };
     assert_eq!(check(&centered, &quick).unwrap(), []);
     let codes = |position: &str| {
@@ -307,12 +308,21 @@ fn text_is_drawn_and_checked_against_the_edges() {
             .collect::<Vec<_>>()
     };
     assert_eq!(codes("[0.9, 0]"), ["text_clipped"]);
-    // Sliding the text down, it is first fine, then too close to the edge, then cut off.
+    // Sliding the text down, it is first fine, then outside the title-safe
+    // margin, then too close to the edge, then cut off.
     let mut seen: Vec<Vec<&str>> = (0..100)
         .map(|step| codes(&format!("[0, {}]", step as f64 / 100.0)))
         .collect();
     seen.dedup();
-    assert_eq!(seen, [vec![], vec!["text_near_edge"], vec!["text_clipped"]]);
+    assert_eq!(
+        seen,
+        [
+            vec![],
+            vec!["unsafe_area"],
+            vec!["text_near_edge"],
+            vec!["text_clipped"]
+        ]
+    );
     // An animated position is judged at its worst keyframe.
     assert_eq!(
         codes(r#"[{"t": 0, "v": [0, 0]}, {"t": 1, "v": [0, 0.99]}]"#),

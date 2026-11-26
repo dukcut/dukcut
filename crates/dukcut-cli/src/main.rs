@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -5,10 +6,13 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use dukcut_core::beats::{self, Pick, Rhythm};
 use dukcut_core::edit::Op;
 use dukcut_core::transcript::{self, Transcript};
 use dukcut_core::words::{self, CueOptions, Spoken};
-use dukcut_core::{FrameRate, Issue, Project, Time, Timeline, describe, diff, edit, srt, template};
+use dukcut_core::{
+    FrameRate, Issue, Project, Time, Timeline, describe, diff, edit, marker, srt, template,
+};
 use dukcut_engine::check::CheckOptions;
 use dukcut_engine::{
     EncodeOptions, ProresProfile, RenderOptions, VideoCodec, analyze, check, history, stills,
@@ -30,6 +34,26 @@ struct Cli {
     command: Command,
 }
 
+/// What `beats --what` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum BeatPick {
+    Beats,
+    Bars,
+    Accents,
+    Onsets,
+}
+
+impl BeatPick {
+    fn pick(self) -> Pick {
+        match self {
+            BeatPick::Beats => Pick::Beats,
+            BeatPick::Bars => Pick::Bars,
+            BeatPick::Accents => Pick::Accents,
+            BeatPick::Onsets => Pick::Onsets,
+        }
+    }
+}
+
 /// How `subtitles --words` styles its captions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 enum CaptionStyle {
@@ -43,7 +67,8 @@ enum CaptionStyle {
 enum Command {
     /// Show a media file's duration and stream properties.
     Probe { file: PathBuf },
-    /// Find silences and shot changes in a media file.
+    /// Find silences, shot changes, loudness and the rhythm (tempo, beats,
+    /// bars, onsets) of a media file.
     Analyze {
         file: PathBuf,
         /// Audio below this level, in dB relative to full scale, is silence.
@@ -64,6 +89,12 @@ enum Command {
         /// Skip measuring loudness.
         #[arg(long)]
         no_loudness: bool,
+        /// Skip finding the tempo, beats and onsets.
+        #[arg(long)]
+        no_beats: bool,
+        /// List every beat and accent, not only the first ones.
+        #[arg(long)]
+        all: bool,
     },
     /// Write down what is said in a media file, word by word, as a
     /// transcript next to it (`<media>.transcript.json`).
@@ -95,25 +126,54 @@ enum Command {
     /// Check a project without rendering it.
     Validate { project: PathBuf },
     /// Summarize a project's timeline, or one part of it.
+    ///
+    /// Times and ranges take markers too: --at @hook_end, --range
+    /// @intro:@outro, --range @b_roll (a marker that spans a stretch).
     Describe {
         project: PathBuf,
-        /// What plays at this time, in seconds.
-        #[arg(long)]
-        at: Option<f64>,
+        /// What plays at this time: seconds, or a marker (@id, @id.end, @id+0.5).
+        #[arg(long, value_name = "TIME")]
+        at: Option<String>,
         /// Everything about one clip.
         #[arg(long)]
         clip: Option<String>,
-        /// Only clips touching START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
+        /// Only clips and markers touching START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
     },
+    /// The beats of a clip's sound where the clip plays them: in seconds
+    /// of the timeline it is on, through its start, in, speed and
+    /// direction, with the tempo, bars and accents.
+    ///
+    /// The rhythm of each media file is found once and kept in
+    /// `.dukcut/beats` next to the project.
+    Beats {
+        project: PathBuf,
+        /// The clip that plays the music.
+        #[arg(long)]
+        clip: String,
+        /// Only those within START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
+        /// What to list: beats, bars (first beats of bars), accents or
+        /// onsets.
+        #[arg(long, value_enum, default_value_t = BeatPick::Beats)]
+        what: BeatPick,
+        /// Only every Nth, counted in the file (beats 1, 5, 9 … for 4).
+        #[arg(long, default_value_t = 1)]
+        every: u32,
+    },
+    /// List the markers: where each is on the timeline (seconds and
+    /// frames), its note, what plays there, and for a clip's marker the
+    /// clip and whether it is trimmed away.
+    Markers { project: PathBuf },
     /// What is said on the timeline: the words of the assets' transcripts
     /// where the clips play them, in timeline seconds.
     Words {
         project: PathBuf,
-        /// Only words within START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
+        /// Only words within START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
         /// Only the words of one clip (or of the composition it plays).
         #[arg(long)]
         clip: Option<String>,
@@ -205,9 +265,9 @@ enum Command {
     /// Render one frame to a PNG file.
     Frame {
         project: PathBuf,
-        /// Time of the frame, in seconds.
-        #[arg(long)]
-        at: f64,
+        /// Time of the frame: seconds, or a marker (@id, @id.end, @id+0.5).
+        #[arg(long, value_name = "TIME")]
+        at: String,
         #[arg(short, long)]
         output: PathBuf,
         /// Scale the picture down to this width.
@@ -219,33 +279,49 @@ enum Command {
         project: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
-        /// Only frames within START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
+        /// Only frames within START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
         /// How many frames to show, spread evenly.
         #[arg(long, default_value_t = 12)]
         count: usize,
         /// Show the frame before and after every cut instead.
         #[arg(long)]
         cuts: bool,
+        /// Show the frame at every marker instead, labelled with its id (a
+        /// marker that spans a stretch: its first and last frames).
+        #[arg(long, conflicts_with = "cuts")]
+        markers: bool,
         #[arg(long, default_value_t = 4)]
         columns: usize,
         /// Width of each frame in the sheet.
         #[arg(long, default_value_t = 480)]
         width: u32,
     },
-    /// Look for likely mistakes: gaps, black pictures, clipping, silence.
+    /// Look for likely mistakes: gaps, black pictures, flashes, soft
+    /// footage, text that is too small, brief, faint or near the edge,
+    /// clipping, silence, clicks, cuts inside words, music over speech.
     Check {
         project: PathBuf,
-        /// Only inspect START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
-        /// Skip looking for black pictures, the slowest check.
+        /// Only inspect START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
+        /// Skip looking at pictures (black, low_contrast_text), the slowest check.
         #[arg(long)]
         no_pictures: bool,
-        /// Skip looking for clipping and silence.
+        /// Skip mixing the sound (clipping, silence and the other sound rules).
         #[arg(long)]
         no_audio: bool,
+        /// Only these codes, comma-separated.
+        #[arg(long, value_delimiter = ',', value_parser = parse_check_code)]
+        only: Option<Vec<String>>,
+        /// Not these codes, comma-separated.
+        #[arg(long, value_delimiter = ',', value_parser = parse_check_code)]
+        skip: Vec<String>,
+        /// List every finding; by default many of one kind on one track are
+        /// summed up after the first two.
+        #[arg(long)]
+        all: bool,
     },
     /// Render a project to a video, GIF or audio file.
     ///
@@ -255,9 +331,10 @@ enum Command {
         project: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
-        /// Render only START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
+        /// Render only START:END, in seconds or markers (@intro:@outro,
+        /// or @id for a marker that spans a stretch).
+        #[arg(long)]
+        range: Option<String>,
         /// Video codec: h264, hevc, prores, vp9, av1 or gif; by default
         /// h264, or vp9 for .webm and gif for .gif.
         #[arg(long, value_parser = parse_codec)]
@@ -325,6 +402,58 @@ enum Command {
     },
 }
 
+fn parse_check_code(code: &str) -> Result<String, String> {
+    match dukcut_core::project::CHECK_CODES.contains(&code) {
+        true => Ok(code.to_string()),
+        false => Err(format!(
+            "not a check code; the codes are {}",
+            dukcut_core::project::CHECK_CODES.join(", ")
+        )),
+    }
+}
+
+/// Prints findings one by one, earliest first. Of more than three of one
+/// code on one track (or on none), only the first two are listed and the
+/// rest summed up, unless `all`.
+fn print_findings(findings: &[check::Finding], all: bool) {
+    let group = |finding: &check::Finding| (finding.code, finding.track.clone());
+    let mut sizes: HashMap<(&str, Option<String>), Vec<&check::Finding>> = HashMap::new();
+    for finding in findings {
+        sizes.entry(group(finding)).or_default().push(finding);
+    }
+    let mut printed: HashMap<(&str, Option<String>), usize> = HashMap::new();
+    for finding in findings {
+        let key = group(finding);
+        let members = &sizes[&key];
+        let count = printed.entry(key.clone()).or_default();
+        *count += 1;
+        let level = match finding.level {
+            check::Level::Warning => "warn",
+            check::Level::Info => "note",
+        };
+        if all || members.len() <= 3 || *count <= 2 {
+            println!(
+                "{level}  {}  {:.3}-{:.3}  {}",
+                finding.code, finding.start, finding.end, finding.message
+            );
+            println!("      fix: {}", finding.hint);
+        } else if *count == 3 {
+            let rest = &members[2..];
+            let on = match &key.1 {
+                Some(track) => format!(" on track {track}"),
+                None => String::new(),
+            };
+            println!(
+                "{level}  {}  {:.3}-{:.3}  … and {} more{on} (--all or --json lists them)",
+                finding.code,
+                rest[0].start,
+                rest[rest.len() - 1].end,
+                rest.len()
+            );
+        }
+    }
+}
+
 fn parse_codec(text: &str) -> Result<VideoCodec, String> {
     VideoCodec::parse(text).ok_or_else(|| "expected h264, hevc, prores, vp9, av1 or gif".into())
 }
@@ -339,13 +468,36 @@ fn parse_fps(text: &str) -> Result<FrameRate, String> {
         .ok_or_else(|| "expected frames per second, e.g. 12 or 25/2".into())
 }
 
-fn parse_range(text: &str) -> Result<(f64, f64), String> {
-    let parsed = text
-        .split_once(':')
-        .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)));
-    parsed
-        .filter(|(start, end)| 0.0 <= *start && start < end)
-        .ok_or_else(|| "expected START:END in seconds, e.g. 2.5:10".into())
+/// The seconds a `--at` stands for: a number, or a marker on the timeline.
+fn time_arg(timeline: &Timeline, flag: &str, text: &str) -> Result<f64, Issue> {
+    marker::seconds(text, &timeline.markers).map_err(|error| argument_issue(flag, text, error))
+}
+
+/// The seconds a `--range` stands for: `START:END`, each a number or a
+/// marker, or `@id` for a marker that spans a stretch.
+fn range_arg(timeline: &Timeline, text: &str) -> Result<(f64, f64), Issue> {
+    marker::range(text, &timeline.markers).map_err(|error| argument_issue("--range", text, error))
+}
+
+fn argument_issue(flag: &str, text: &str, error: marker::RefError) -> Issue {
+    let mut issue = Issue::new(
+        "invalid_argument",
+        "",
+        format!("{flag} {text}: {}", error.message),
+    );
+    issue.hint = error.hint;
+    issue
+}
+
+/// `range` read with [`range_arg`], when there is one.
+fn optional_range(
+    timeline: &Timeline,
+    range: &Option<String>,
+) -> Result<Option<(f64, f64)>, Issue> {
+    range
+        .as_deref()
+        .map(|text| range_arg(timeline, text))
+        .transpose()
 }
 
 /// Exit status when the project or the requested edit is at fault, so callers
@@ -416,6 +568,8 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             no_silence,
             no_scenes,
             no_loudness,
+            no_beats,
+            all,
         } => {
             let info = dukcut_media::probe(file)
                 .with_context(|| format!("cannot read {}", file.display()))?;
@@ -431,6 +585,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 true => analyze::loudness(file)?,
                 false => None,
             };
+            let rhythm = match info.audio.is_some() && !no_beats {
+                true => Some(analyze::rhythm(file)?),
+                false => None,
+            };
             if cli.json {
                 let silences: Vec<Value> = silences
                     .iter()
@@ -440,12 +598,16 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 println!(
                     "{}",
                     json!({"duration": info.duration, "silences": silences, "scenes": scenes,
-                        "loudness": loudness.map(|lufs| (lufs * 10.0).round() / 10.0)})
+                        "loudness": loudness.map(|lufs| (lufs * 10.0).round() / 10.0),
+                        "rhythm": rhythm.as_ref().map(rhythm_json)})
                 );
             } else {
                 println!("duration  {}", info.duration);
                 if let Some(lufs) = loudness {
                     println!("loudness  {lufs:.1} LUFS");
+                }
+                if let Some(rhythm) = &rhythm {
+                    print_rhythm(rhythm, *all);
                 }
                 for (start, end) in &silences {
                     println!("silence   {start:.3}-{end:.3}  {:.3}s", end - start);
@@ -453,7 +615,8 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 for time in &scenes {
                     println!("scene     {time:.3}");
                 }
-                if silences.is_empty() && scenes.is_empty() {
+                let pulse = rhythm.as_ref().is_some_and(|r| !r.onsets.is_empty());
+                if silences.is_empty() && scenes.is_empty() && !pulse {
                     println!("nothing found");
                 }
             }
@@ -557,6 +720,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
+            let range = match optional_range(&timeline, range) {
+                Ok(range) => range,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
+            };
             let linked = dukcut_engine::read(project)
                 .map(|project| {
                     project
@@ -617,8 +787,20 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
+            let (at, range) = match (
+                at.as_deref()
+                    .map(|at| time_arg(&timeline, "--at", at))
+                    .transpose(),
+                optional_range(&timeline, range),
+            ) {
+                (Ok(at), Ok(range)) => (at, range),
+                (Err(issue), _) | (_, Err(issue)) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
+            };
             let text = if let Some(at) = at {
-                describe::at(&timeline, frame_at(&timeline, *at))
+                describe::at(&timeline, frame_at(&timeline, at))
             } else if let Some(id) = clip {
                 let known: Vec<&str> = std::iter::once(&timeline)
                     .chain(timeline.compositions.values())
@@ -657,6 +839,19 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
             };
             return apply_ops(cli, project, &ops, *dry_run, preview.as_deref(), &[]);
+        }
+        Command::Beats {
+            project,
+            clip,
+            range,
+            what,
+            every,
+        } => return beats_command(cli, project, clip, range.as_deref(), what.pick(), *every),
+        Command::Markers { project } => {
+            let Some(timeline) = load(project, cli.json) else {
+                return invalid;
+            };
+            print_markers(cli.json, &timeline);
         }
         Command::Subtitles {
             project,
@@ -875,7 +1070,14 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
-            let frame = frame_at(&timeline, *at);
+            let at = match time_arg(&timeline, "--at", at) {
+                Ok(at) => at,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
+            };
+            let frame = frame_at(&timeline, at);
             let image = stills::frame(&timeline, frame, *width)?;
             image.save_png(output)?;
             let seconds = timeline.fps.frame_time(frame).as_secs_f64();
@@ -899,18 +1101,35 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             range,
             count,
             cuts,
+            markers,
             columns,
             width,
         } => {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
-            let within = range.map_or(0..timeline.frames, |range| frames(&timeline, range));
-            let cells = match cuts {
-                true => stills::cuts(&timeline, within),
-                false => stills::spread(&timeline, within, *count),
+            let range = match optional_range(&timeline, range) {
+                Ok(range) => range,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
             };
-            anyhow::ensure!(!cells.is_empty(), "there are no cuts in that range");
+            let within = range.map_or(0..timeline.frames, |range| frames(&timeline, range));
+            let cells = match (cuts, markers) {
+                (true, _) => stills::cuts(&timeline, within),
+                (_, true) => stills::marked(&timeline, within),
+                _ => stills::spread(&timeline, within, *count),
+            };
+            anyhow::ensure!(
+                !cells.is_empty(),
+                "there are no {} in that range",
+                if *markers {
+                    "markers on the timeline"
+                } else {
+                    "cuts"
+                }
+            );
             // Pairs of before/after frames read best side by side.
             let columns = if *cuts { columns / 2 * 2 } else { *columns }.max(1);
             let image = stills::sheet(&timeline, &cells, columns, *width)?;
@@ -937,16 +1156,32 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             range,
             no_pictures,
             no_audio,
+            only,
+            skip,
+            all,
         } => {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
+            };
+            let range = match optional_range(&timeline, range) {
+                Ok(range) => range,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
             };
             let options = CheckOptions {
                 frames: range.map(|range| frames(&timeline, range)),
                 pictures: !no_pictures,
                 audio: !no_audio,
+                only: only.clone(),
+                skip: skip.clone(),
             };
-            let check::Report { findings, audio } = check::inspect(&timeline, &options)?;
+            let check::Report {
+                findings,
+                audio,
+                ignored,
+            } = check::inspect(&timeline, &options)?;
             if cli.json {
                 let audio = audio.map(|audio| {
                     let tenth = |value: f64| (value * 10.0).round() / 10.0;
@@ -955,16 +1190,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 });
                 println!(
                     "{}",
-                    json!({"ok": true, "findings": findings, "audio": audio})
+                    json!({"ok": true, "findings": findings, "audio": audio, "ignored": ignored})
                 );
             } else {
-                for finding in &findings {
-                    println!(
-                        "warn  {}  {:.3}-{:.3}  {}",
-                        finding.code, finding.start, finding.end, finding.message
-                    );
-                    println!("      fix: {}", finding.hint);
-                }
+                print_findings(&findings, *all);
                 if let Some(audio) = audio {
                     let loudness = match audio.integrated {
                         Some(lufs) => format!("{lufs:.1} LUFS"),
@@ -976,8 +1205,14 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     };
                     println!("audio  {loudness}, peak {:.1} dBFS{before}", audio.peak_db);
                 }
+                let ignored = match ignored {
+                    0 => String::new(),
+                    n => format!(" ({n} ignored by check.ignore)"),
+                };
                 if findings.is_empty() {
-                    println!("ok  nothing found");
+                    println!("ok  nothing found{ignored}");
+                } else if !ignored.is_empty() {
+                    println!("ok {ignored}");
                 }
             }
         }
@@ -1010,6 +1245,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             dukcut_engine::output_format(output, &encode)?;
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
+            };
+            let range = match optional_range(&timeline, range) {
+                Ok(range) => range,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
             };
             let cache = project
                 .parent()
@@ -1075,6 +1317,172 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// A rhythm as `analyze --json` gives it: the file's own seconds.
+fn rhythm_json(rhythm: &Rhythm) -> Value {
+    json!({"tempo": rhythm.tempo, "confidence": rhythm.confidence, "tempo_range": rhythm.tempo_range,
+        "meter": rhythm.meter, "beats": rhythm.beats, "onsets": rhythm.onsets})
+}
+
+/// How many beats and accents the text answers list before saying how
+/// to see the rest.
+const LISTED: usize = 16;
+
+/// `times`, at most [`LISTED`] of them unless `all`, as one line of text.
+fn time_list(times: &[f64], all: bool) -> String {
+    let shown = match all {
+        true => times.len(),
+        false => times.len().min(LISTED),
+    };
+    let mut line = times[..shown]
+        .iter()
+        .map(|t| format!("{t:.3}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if shown < times.len() {
+        line.push_str(&format!(" ... {} more", times.len() - shown));
+    }
+    line
+}
+
+/// The tempo line of a rhythm: `124.0 BPM, confidence 0.62` and how
+/// steady it is.
+fn tempo_text(rhythm: &Rhythm) -> String {
+    match rhythm.tempo {
+        Some(bpm) => {
+            let steadiness = match rhythm.tempo_range {
+                Some([low, high]) => format!(", varies {low:.1}-{high:.1}"),
+                None => String::new(),
+            };
+            let low = match rhythm.confidence < 0.3 {
+                true => " (low: check the beats)",
+                false => "",
+            };
+            format!(
+                "{bpm:.1} BPM, confidence {:.2}{low}{steadiness}",
+                rhythm.confidence
+            )
+        }
+        None => format!(
+            "none: no steady pulse (confidence {:.2})",
+            rhythm.confidence
+        ),
+    }
+}
+
+/// The rhythm part of `analyze`'s text answer.
+fn print_rhythm(rhythm: &Rhythm, all: bool) {
+    println!("tempo     {}", tempo_text(rhythm));
+    if let (Some(first), Some(last)) = (rhythm.beats.first(), rhythm.beats.last()) {
+        match (rhythm.meter, rhythm.beats.iter().find(|b| b.downbeat())) {
+            (Some(meter), Some(down)) => println!(
+                "bars      {meter} beats a bar, first downbeat {:.3}",
+                down.time
+            ),
+            _ => println!("bars      not told apart"),
+        }
+        println!(
+            "beats     {} from {:.3} to {:.3}",
+            rhythm.beats.len(),
+            first.time,
+            last.time
+        );
+        let times: Vec<f64> = rhythm.beats.iter().map(|b| b.time).collect();
+        println!("          {}", time_list(&times, all));
+    }
+    let accents: Vec<f64> = rhythm
+        .onsets
+        .iter()
+        .filter(|o| o.accent)
+        .map(|o| o.time)
+        .collect();
+    if !accents.is_empty() {
+        println!("accents   {}  {}", accents.len(), time_list(&accents, all));
+    }
+    if !rhythm.onsets.is_empty() {
+        println!(
+            "onsets    {}  (--json lists them with their strength)",
+            rhythm.onsets.len()
+        );
+    }
+}
+
+/// Prints `dukcut markers`: every marker, where it is and what plays there.
+fn print_markers(as_json: bool, timeline: &Timeline) {
+    let end = timeline.duration().as_secs_f64();
+    let frame = |seconds: f64| Time::from_secs_f64(seconds).frame_index(timeline.fps);
+    // What plays at a frame, top track first, as (track, clip).
+    let playing = |at: i64| -> Vec<(String, String)> {
+        timeline
+            .tracks
+            .iter()
+            .rev()
+            .flat_map(|track| {
+                let clips = track.playing(at).map(|now| now.clips()).unwrap_or_default();
+                clips
+                    .into_iter()
+                    .map(|(_, clip)| (track.id.clone(), clip.id.clone()))
+            })
+            .collect()
+    };
+    let mut entries = Vec::new();
+    let mut lines = Vec::new();
+    for placed in &timeline.markers {
+        let times = placed.times();
+        let past_end = times.is_some_and(|(start, _)| start > end + 1e-9);
+        let first = times.map(|(start, _)| frame(start).min(timeline.frames - 1));
+        let span = times
+            .filter(|_| placed.span)
+            .map(|range| frames(timeline, range));
+        let here = first
+            .filter(|_| !past_end)
+            .map(&playing)
+            .unwrap_or_default();
+        entries.push(json!({
+            "id": placed.id,
+            "start": times.map(|(start, _)| start),
+            "end": times.map(|(_, end)| end),
+            "span": placed.span,
+            "frame": first,
+            "frames": span.as_ref().map(|range| [range.start, range.end]),
+            "note": placed.note,
+            "clip": placed.clip,
+            "source": placed.source,
+            "composition": placed.composition,
+            "via": placed.via,
+            "visible": times.is_some() && !past_end,
+            "hidden": placed.hidden,
+            "past_end": past_end,
+            "playing": here.iter().map(|(track, clip)| json!({"track": track, "clip": clip})).collect::<Vec<_>>(),
+        }));
+        let place = match (span, first) {
+            (Some(range), _) => format!("frames {}-{}", range.start, range.end),
+            (None, Some(first)) => format!("frame {first}"),
+            (None, None) => String::new(),
+        };
+        let extra = match (place.is_empty(), past_end, here.is_empty()) {
+            (true, ..) => String::new(),
+            (false, true, _) => format!("  {place}, past the end ({end:.3})"),
+            (false, false, true) => format!("  {place}, nothing plays"),
+            (false, false, false) => format!(
+                "  {place}, plays {}",
+                here.iter()
+                    .map(|(_, clip)| clip.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        let line = describe::marker_line_with(placed, &extra);
+        lines.push(line);
+    }
+    if as_json {
+        println!("{}", json!({"ok": true, "markers": entries}));
+    } else if lines.is_empty() {
+        println!("no markers");
+    } else {
+        lines.iter().for_each(|line| println!("{line}"));
+    }
 }
 
 /// Prints what `dukcut words` found: lines of words, or where each phrase
@@ -1195,6 +1603,10 @@ fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard], find:
         };
         match entry.reason {
             "frozen" => println!("  unheard  {clip}  a freeze frame says nothing"),
+            "reversed" => println!(
+                "  unheard  {clip}  played backwards: {} words not heard",
+                entry.words
+            ),
             reason => println!(
                 "  unheard  {clip}  {reason}: {} words not heard",
                 entry.words
@@ -1227,8 +1639,10 @@ fn apply_ops(
         }
     };
     let mut after = before.clone();
+    let mut notes = notes.to_vec();
+    let context = Media::new(path);
     for (index, op) in ops.iter().enumerate() {
-        if let Err(error) = edit::apply(&mut after, op) {
+        if let Err(error) = edit::apply_in(&mut after, op, &mut notes, &context) {
             let issue = Issue {
                 hint: error.hint,
                 ..Issue::new("edit_failed", format!("/{index}"), error.message)
@@ -1286,6 +1700,213 @@ fn apply_ops(
             summary(&timeline)
         );
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The media of the project at `path`, for the edits that need it: the
+/// rhythm of a file, found once and kept in `.dukcut/beats`, and whether
+/// a changed project still holds together.
+struct Media {
+    project: PathBuf,
+    /// Rhythms found during this run, by the asset's path.
+    found: std::cell::RefCell<std::collections::HashMap<String, Rhythm>>,
+}
+
+impl Media {
+    fn new(project: &Path) -> Self {
+        Media {
+            project: project.to_path_buf(),
+            found: Default::default(),
+        }
+    }
+
+    /// The rhythm of the file at `path` (as an asset writes it), and
+    /// whether it was kept from before.
+    fn rhythm_of(&self, path: &str) -> Result<(Rhythm, bool)> {
+        if let Some(found) = self.found.borrow().get(path) {
+            return Ok((found.clone(), true));
+        }
+        let file = self.project.parent().unwrap_or(Path::new("")).join(path);
+        let (found, cached) = analyze::rhythm_cached(&file, &analyze::rhythm_folder(&self.project))
+            .with_context(|| format!("cannot find the beats of {}", file.display()))?;
+        self.found
+            .borrow_mut()
+            .insert(path.to_string(), found.clone());
+        Ok((found, cached))
+    }
+}
+
+impl edit::Context for Media {
+    fn rhythm(&self, path: &str) -> Result<Rhythm, String> {
+        self.rhythm_of(path)
+            .map(|(found, _)| found)
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    fn problems(&self, project: &Project) -> Vec<Issue> {
+        dukcut_engine::resolve(project, &self.project)
+            .err()
+            .unwrap_or_default()
+    }
+}
+
+/// `dukcut beats`.
+fn beats_command(
+    cli: &Cli,
+    path: &Path,
+    id: &str,
+    range: Option<&str>,
+    what: Pick,
+    every: u32,
+) -> Result<ExitCode> {
+    let invalid = Ok(ExitCode::from(INVALID));
+    // Validated first, so the clip's asset is known to be readable.
+    if load(path, cli.json).is_none() {
+        return invalid;
+    }
+    let project = dukcut_engine::read(path).map_err(|issues| {
+        anyhow::anyhow!(
+            "{}",
+            issues
+                .iter()
+                .map(|i| i.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
+    let Some((scope, clip)) = beats::find_clip(&project, id) else {
+        let known: Vec<&str> = project.clips().map(|(_, c)| c.id.as_str()).collect();
+        let issue = Issue {
+            hint: Some(format!("clips: {}", known.join(", "))),
+            ..Issue::new(
+                "invalid_argument",
+                "",
+                format!("--clip {id}: no clip named {id:?}"),
+            )
+        };
+        report(&[issue], cli.json);
+        return invalid;
+    };
+    let Some(asset) = clip
+        .asset
+        .as_ref()
+        .and_then(|a| project.assets.get(a).map(|x| (a, x)))
+    else {
+        let issue = Issue {
+            hint: Some("name the clip that plays the music".into()),
+            ..Issue::new(
+                "invalid_argument",
+                "",
+                format!("--clip {id}: the clip plays no media file"),
+            )
+        };
+        report(&[issue], cli.json);
+        return invalid;
+    };
+    let within = match range {
+        Some(text) => match marker::range(text, &marker::place(&project, scope)) {
+            Ok(range) => Some(range),
+            Err(error) => {
+                report(&[argument_issue("--range", text, error)], cli.json);
+                return invalid;
+            }
+        },
+        None => None,
+    };
+    anyhow::ensure!(every >= 1, "--every must be 1 or more");
+    let media = Media::new(path);
+    let (rhythm, cached) = media.rhythm_of(&asset.1.path)?;
+    let inside = |placed: &beats::Placed| {
+        within.is_none_or(|(from, to)| placed.time >= from - 1e-9 && placed.time < to)
+    };
+    let picked: Vec<beats::Placed> = beats::place(clip, &rhythm, what, every)
+        .into_iter()
+        .filter(inside)
+        .collect();
+    let accents: Vec<beats::Placed> = beats::place(clip, &rhythm, Pick::Accents, 1)
+        .into_iter()
+        .filter(inside)
+        .collect();
+    let onsets: Vec<beats::Placed> = beats::place(clip, &rhythm, Pick::Onsets, 1)
+        .into_iter()
+        .filter(inside)
+        .collect();
+    // The pace on the timeline, when the clip plays at one fixed speed.
+    let speed = clip.speed.fixed().map(f64::abs);
+    let timeline_tempo = rhythm
+        .tempo
+        .zip(speed)
+        .map(|(bpm, speed)| (bpm * speed * 100.0).round() / 100.0);
+    let missing = beats::missing(&rhythm, what);
+    let on = match scope {
+        Some(composition) => format!("composition {composition}"),
+        None => "project".to_string(),
+    };
+    if cli.json {
+        println!(
+            "{}",
+            json!({"ok": true, "clip": id, "asset": asset.0, "path": asset.1.path, "timeline": on,
+                "cached": cached, "tempo": rhythm.tempo, "timeline_tempo": timeline_tempo,
+                "confidence": rhythm.confidence, "tempo_range": rhythm.tempo_range, "meter": rhythm.meter,
+                "what": what.name(), "beats": picked, "onsets": onsets, "missing": missing})
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut head = format!("{id}  {}  tempo {}", asset.1.path, tempo_text(&rhythm));
+    if let (Some(at), Some(speed)) = (timeline_tempo, speed)
+        && speed != 1.0
+    {
+        head.push_str(&format!(", {at:.1} BPM on the timeline at speed {speed}"));
+    }
+    if let Some(meter) = rhythm.meter {
+        head.push_str(&format!(", {meter} beats a bar"));
+    }
+    if scope.is_some() {
+        head.push_str(&format!(", in the seconds of {on}"));
+    }
+    if cached {
+        head.push_str(" (kept from before)");
+    }
+    println!("{head}");
+    if let Some(why) = &missing {
+        println!("no {}: {why}", what.name());
+    } else if picked.is_empty() {
+        println!("no {} where the clip plays", what.name());
+    } else if what == Pick::Beats && rhythm.meter.is_some() && every == 1 {
+        // A line per bar.
+        let mut line = String::new();
+        let mut bar = None;
+        for placed in &picked {
+            if placed.bar != bar {
+                if !line.is_empty() {
+                    println!("{line}");
+                }
+                line = format!("bar {:<4}", placed.bar.unwrap_or(0));
+                // A bar cut into: its first beats are not played.
+                for _ in 1..placed.position.unwrap_or(1) {
+                    line.push_str("        -");
+                }
+                bar = placed.bar;
+            }
+            line.push_str(&format!(" {:>8.3}", placed.time));
+        }
+        println!("{line}");
+    } else {
+        for row in picked.chunks(8) {
+            let label = format!("{} {}", what.prefix(), row[0].number);
+            let times: Vec<String> = row.iter().map(|p| format!("{:>8.3}", p.time)).collect();
+            println!("{label:<10}{}", times.join(" "));
+        }
+    }
+    if what != Pick::Accents && !accents.is_empty() {
+        let times: Vec<f64> = accents.iter().map(|p| p.time).collect();
+        println!("accents   {}", time_list(&times, true));
+    }
+    let count = match what {
+        Pick::Onsets => String::new(),
+        _ => format!(", {} onsets (--what onsets)", onsets.len()),
+    };
+    println!("{} {}{count}", picked.len(), what.name());
     Ok(ExitCode::SUCCESS)
 }
 

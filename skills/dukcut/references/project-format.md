@@ -12,12 +12,15 @@ relative to the project file, and unknown fields are rejected.
 | `output.width`, `output.height` | Even numbers of pixels |
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
+| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
-| `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips` |
+| `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
+| `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
+| `note` | Free text about the project, for whoever works on it next |
+| `check` | `{"ignore": ["jump_cut", "upscaled:logo"]}`: findings of `dukcut check` that were accepted, by code or `code:clip-or-track-id`. Changes nothing rendered |
 
 A `video` track's clips show their picture and play their own sound. An
 `audio` track's clips only contribute sound; put music and voice-over there.
@@ -95,10 +98,11 @@ exactly like the full render.
 | `asset` / `text` / `shape` / `composition` / `adjustment` | What it shows, or `"adjustment": {}` for a clip that changes what is beneath it (see [Adjustment clips](#adjustment-clips)). Exactly one of the five |
 | `params` | Values for the params of the composition it plays. Compositions only |
 | `start` | Where the clip begins on the timeline |
-| `in` | Offset into the asset or composition where playback begins, default `0` |
+| `in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
 | `duration` | How long the clip plays, on the timeline |
-| `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently. Default `1`. Assets only. Can be animated (a speed ramp, keys from `0.1` to `10`) |
+| `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently; `-1` plays it backwards (`-10` to `-0.1`). Default `1`. Assets only. Can be animated (a speed ramp, keys all from `0.1` to `10` or all from `-10` to `-0.1`) |
 | `pitch` | How the sound follows `speed`: `keep` (default) keeps its pitch, `shift` lets it rise and fall like a tape |
+| `frames` | How pictures are made where source and output frames do not line up (slow or fast motion, ramps, a source of another frame rate): `nearest` (default) repeats or skips source frames, `blend` mixes them. Assets only. See [Speed](#speed) |
 | `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets and compositions only. Can be animated |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
 | `mask` | Shows only the part of the clip inside a shape (see [Masks](#masks)) |
@@ -117,20 +121,48 @@ exactly like the full render.
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
 | `audio` | Channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
+| `note` | Free text about the clip. Changes nothing rendered |
+| `markers` | Markers on moments of its source, in seconds of its asset or composition (like `in`). See [Markers and notes](#markers-and-notes) |
 
-Clip edges snap to the nearest output frame. `in + duration × speed` cannot
+Clip edges snap to the nearest output frame. `in + duration × |speed|` cannot
 run past the end of the asset.
 
 ### Speed
 
 `duration` is always the length on the timeline: at `"speed": 2` a 3 s clip
 plays 6 s of the asset. Output frame `n` of the clip shows the source frame
-at `in + n / fps × speed`; slow motion repeats frames, nothing is
-interpolated. `"speed": 0` holds the frame at `in` (a freeze frame) and is
+at `in + n / fps × speed`; slow motion repeats frames. `"frames": "blend"`
+mixes them instead: a moment between two source frames shows both, weighted
+by how close each is (at `0.25`: 100/0, 75/25, 50/50, 25/75), and a frame
+that spans several source frames (faster than `1`, or 60 fps footage on a
+30 fps timeline) is their average, of at most 8. A moment on a source frame
+shows it untouched, so at speed `1` on a source of the output's rate nothing
+changes. 24 fps footage on a 30 fps timeline is converted the same way. It
+is a cross-fade, not motion-compensated interpolation: moving things look
+doubled between frames rather than moved, which is the smoother choice for
+slow motion and frame-rate conversion but softer than the source; there is
+no optical-flow mode. `"speed": 0` holds the frame at `in` (a freeze frame) and is
 silent. Sound with `pitch` `keep` is time-stretched: fine between `0.5` and
 `2`, choppy beyond (`check` reports `stretched_audio`); use `shift` or `mute`
 there. `trim`, `split` and `cut` work in timeline seconds and move `in` by the
 source those seconds play.
+
+A negative `speed` plays the asset backwards: the same stretch as at the
+positive speed, `in` to `in + duration × |speed|`, from its end down to
+`in`. Flipping the sign reverses a clip without touching `in`; at `-1` its
+frames are those at `1` in reverse order, and its sound is the samples in
+reverse order. Since the clip ends on `in`, trimming its `head` keeps `in`
+and trimming its `tail` moves `in` up; of a `split`, the second half keeps
+`in`. In a transition it plays on into the source above its stretch before
+its start and below `in` after its end. Its words are not heard (`words`
+lists it as `unheard`, `reversed`). Never copied from the source; renders a
+few times slower than forwards.
+
+```json
+{"id": "rewind", "asset": "interview", "start": 7, "in": 20, "duration": 3, "speed": -2}
+```
+
+plays 26 s down to 20 s of the asset.
 
 Keyframes on `speed` make a ramp, here up to 4× and back:
 
@@ -142,7 +174,11 @@ Keyframes on `speed` make a ramp, here up to 4× and back:
 The clip then plays as much of the asset as its speeds add up to (the area
 under the curve: 9 s here), which cannot run past the asset's end;
 `describe --clip ID` shows the source range, `describe --at T` the speed at
-one moment. Every key must be between `0.1` and `10`: to end a ramp on a
+one moment. Every key must be between `0.1` and `10`, or every one between
+`-10` and `-0.1` (a ramp backwards): a ramp cannot change direction, so
+slowing to a stop and rewinding is two clips. A ramp's eases must not
+overshoot (no `back`, `elastic`, spring with bounce, or bezier with y
+outside 0..1). To end a ramp on a
 still picture, follow the clip with one at speed `0`. The sound follows the
 ramp with either `pitch`. Edits keep a ramp in place on the timeline.
 
@@ -262,10 +298,11 @@ closer than 2.5% to an edge.
 
 | Field | Meaning |
 |---|---|
-| `shape.kind` | `rect` (default), `ellipse`, `line`, `arrow` or `path` |
-| `shape.size` | Width and height as fractions of the canvas width and height. Required for `rect`, `ellipse` and `path`; not allowed on a `line` or an `arrow` |
+| `shape.kind` | `rect` (default), `ellipse`, `polygon`, `star`, `line`, `arrow` or `path` |
+| `shape.size` | Width and height as fractions of the canvas width and height. Required for `rect`, `ellipse`, `polygon`, `star` and `path`; not allowed on a `line` or an `arrow` |
 | `shape.color` | `"#rrggbb"`, default white. Can be animated |
-| `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+| `shape.gradient` | A [gradient](#gradients) fill instead of `color`; both is `color_and_gradient` |
+| `shape.radius` | Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height |
 | `shape.outline` | Width of a border, as a fraction of the canvas height |
 | `shape.outline_color` | Color of the border, default black |
 | `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
@@ -273,8 +310,10 @@ closer than 2.5% to an edge.
 | `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
 | `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
 | `shape.fill_rule` | `nonzero` (default) or `evenodd`, as in SVG |
+| `shape.sides` | Sides of a `polygon` (default `6`) or points of a `star` (default `5`), `3` to `100` |
+| `shape.inner` | A `star`'s inner corners' distance from its middle as a fraction of its points', above `0` and below `1`, default `0.4` (smaller is spikier) |
 
-A shape is one solid color, centered on `position`. `[1, 1]` covers the
+A shape is one color or a gradient, centered on `position`. `[1, 1]` covers the
 canvas. For a circle, the two sizes must account for the canvas shape: on a
 16:9 canvas `[0.1, 0.1778]` is round. The border is drawn inside the edge,
 so `size` stays the outer size; it follows `radius` and ellipses.
@@ -296,8 +335,56 @@ command, curves and arcs included), so the `d` of an icon or a logo can be
 pasted in. It keeps its proportions and is as large as fits in `size`. To
 build a drawing from several paths of one SVG, give each its own clip with
 the same `size`, `position` and `view` (the SVG's `viewBox`), so they line
-up. `outline` works on all of them. Only fills are drawn, in one color: for
-strokes, gradients or a whole drawing, use the `.svg` file as an asset.
+up. `outline` works on all of them. Only fills are drawn: for strokes or a
+whole drawing, use the `.svg` file as an asset.
+- A `polygon` is regular with a corner at the top (`"sides": 3` is a
+triangle pointing up, `6` a hexagon); a `star` has `sides` points, one at
+the top. Both keep their proportions and are as large as fits in `size`,
+centered in it, so `[0.2, 0.2]` on a 16:9 canvas is limited by its height.
+`radius` rounds every corner; outline, gradient, mask, shadow, rotation
+work as on any shape. No need to write their SVG path by hand.
+
+```json
+{"id": "badge", "start": 0, "duration": 3, "position": [0.6, 0],
+ "shape": {"kind": "star", "size": [0.25, 0.4], "inner": 0.45, "outline": 0.006,
+           "outline_color": "#ffffff", "gradient": {"stops": ["#ffe066", "#ff8a00"]}}}
+{"id": "hex", "start": 0, "duration": 3, "position": [-0.6, 0],
+ "shape": {"kind": "polygon", "sides": 6, "size": [0.25, 0.4], "radius": 0.01, "color": "#7c3aed"}}
+```
+
+### Gradients
+
+```json
+"gradient": {"stops": ["#ff512f", "#dd2476"]}
+"gradient": {"angle": 90, "stops": ["#ff512f", {"at": 0.3, "color": "#f09819"}, "#dd2476"]}
+"gradient": {"kind": "radial", "center": [0.5, 0.4], "radius": 0.7, "stops": ["#ffffff", "#1e1e2e"]}
+"gradient": {"stops": [{"color": "#000000", "opacity": 0}, {"color": "#000000", "opacity": 0.8}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `linear` (default) or `radial` |
+| `stops` | Two or more, from the start to the end: `"#rrggbb"` or `{"at": 0.3, "color": "#rrggbb", "opacity": 0.5}`. Without `at`, stops are spread evenly between their neighbours (first `0`, last `1`), as in CSS; two at one `at` make a hard edge |
+| `stop.color`, `stop.opacity` | `opacity` `0` (clear) to `1` (default). Both can be animated |
+| `angle` | `linear` only. Degrees as in CSS `linear-gradient`: the way it goes, clockwise from up. `180` (default) top to bottom, `90` left to right, `0` bottom to top, `135` top-left to bottom-right. Can be animated |
+| `center` | `radial` only. `[x, y]` as fractions of the box, default `[0.5, 0.5]` |
+| `radius` | `radial` only. Where the last stop is reached, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner by default. An ellipse in a box that is not square |
+
+- It is laid over the shape's box (for a polygon, star or path, the box it
+  fits in; for a line, the box around its points) and turns and scales with
+  the shape; on `output.background`, over the whole canvas. The `outline`
+  keeps its solid color.
+- Colors mix in R'G'B' as written, like CSS, with opacity premultiplied (a
+  color fading to clear keeps its hue). Drawing is dithered, so slow
+  gradients do not band.
+- Where stops are not opaque the shape is see-through, and its shadow fades
+  with it. The scrim behind captions: a black stop at opacity `0` going to
+  one at `0.8` (see recipes).
+- Issues: `invalid_gradient` (fewer than two stops, `at` outside `0`–`1` or
+  out of order), `color_and_gradient`, `invalid_value` (`angle` on a radial
+  gradient, `center`/`radius` on a linear one). A background gradient
+  cannot be animated (`invalid_animation`); its stops that are not opaque
+  show black.
 
 ## Masks
 
@@ -542,25 +629,51 @@ intro, an end card) or to move, fade or filter several clips together.
   (`audio` on them works).
 - `dukcut describe` lists each composition once, after the tracks, in its
   own time; `describe --at` shows what plays inside at that moment.
+- A composition can have `markers` of its own (in its seconds) and a
+  `note`.
 
 ## Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `audio.pan`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
-`feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
+`gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's
+`gradient.angle` and its stops' `color` and `opacity`, the `size`,
+`position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and `effects`, and the
 `tolerance`, `softness` and `spill` of a `chroma_key` take either one value or a list of keyframes:
 
 ```json
-"position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],
+"position": [{"t": 0, "v": [-1.3, 0], "ease": "out_cubic"}, {"t": 0.8, "v": [0, 0]}],
 "opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}]
 ```
 
-- `t` is seconds from the start of the clip, in increasing order.
-- `ease` shapes the move from that key to the next: `linear` (default), `in`
-  (starts slowly), `out` (ends slowly), `in_out`, or `hold` (stays, then
-  jumps).
+- `t` is seconds from the start of the clip, in increasing order. Keys may
+  lie before 0 or after the clip's end.
+- `ease` shapes the move from that key to the next (the last key's ease is
+  unused):
+
+  | `ease` | Move |
+  |---|---|
+  | `linear` | Constant speed (default) |
+  | `in`, `out`, `in_out` | Starts slowly / ends slowly / both; the same as `in_cubic`, `out_cubic`, `in_out_cubic` |
+  | `hold` | Stays, then jumps at the next key |
+  | `in_X`, `out_X`, `in_out_X` with X = `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ` | Gentlest (`sine`) to sharpest (`expo`, `circ`). `out_X` is the usual choice for something arriving, `in_X` for leaving |
+  | `in_back`, `out_back`, `in_out_back` | Goes about 10% past the next key and settles back (or pulls back first). Overshoots |
+  | `in_elastic`, `out_elastic`, `in_out_elastic` | Rings past the next key several times. Overshoots |
+  | `in_bounce`, `out_bounce`, `in_out_bounce` | Bounces on the next key like a dropped ball, never past it |
+  | `[x1, y1, x2, y2]` | CSS `cubic-bezier`: `[0.25, 0.1, 0.25, 1]` is CSS `ease`, `[0.42, 0, 0.58, 1]` `ease-in-out`. x1, x2 in 0..1; y outside 0..1 overshoots |
+  | `{"kind": "spring", "bounce": 0.3}` | Damped spring that lands exactly on the next key at its time. `bounce` 0 (no overshoot) to 0.9; default 0.3 |
+  | `{"kind": "steps", "count": 4}` | Stop-motion: 4 equal jumps, the last landing on the next key |
+
+- Overshoot: a value pushed past its keys is held inside its field's range
+  (opacity, radius, crop, pan, grade except hue, effects, chroma key, LUT
+  intensity, mask values, gradient stop opacity, each color channel; scale
+  at or below 0 shows nothing). `position`, `rotation`, `gain_db`, `hue`
+  and gradient `angle` overshoot freely.
+- `speed` refuses overshooting eases (back, elastic, spring with bounce,
+  bezier with y outside 0..1); `out_bounce`, `{"kind": "spring", "bounce": 0}`,
+  the cubic family and the rest are fine.
 - Before the first key and after the last, the value holds.
+- `dukcut describe project.json --clip ID` lists the keys and eases.
 - Colors move channel by channel: `"color": [{"t": 0, "v": "#ffffff"}, {"t": 0.3, "v": "#ffd400"}]`.
 - An animated `crop` moves in steps of two pixels of the asset; for a slow,
   smooth push-in animate `scale` and `position` instead.
@@ -569,6 +682,50 @@ included, the points of `grade.curves` not) and `effects`, and the
 
 For a plain fade use `fade_in` / `fade_out` rather than opacity keyframes:
 they also fade the sound and are kept correct by edits.
+
+## Markers and notes
+
+A marker names a moment (or, with `duration`, a stretch) so that edits,
+looks and renders can refer to it as `@id` instead of seconds that change
+with every ripple edit. A note is free text where it applies. Neither
+changes anything rendered: no pixel, no sample, no cached piece.
+
+```json
+"note": "Rough cut; TODO replace the music",
+"markers": [
+  {"id": "hook_end", "at": 4.2, "note": "hook ends"},
+  {"id": "b_roll", "at": 10, "duration": 6, "note": "needs b-roll"}
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique among all markers (project, compositions, clips). Letters, digits and `_` |
+| `at` | Seconds of the timeline it is on; on a clip, seconds of the clip's source. Not snapped: used as that many seconds would be |
+| `duration` | Seconds it spans; `0` (default) is a moment |
+| `note` | Free text |
+
+- Where: `markers` of the project, of a composition (its own seconds), or
+  of a clip. `note` also goes on the project, a track, a clip and a
+  composition.
+- A clip's markers are in seconds of its source, the same seconds as its
+  `in`: they stay on that moment of the recording when the clip is moved,
+  trimmed (a trimmed-away marker is kept, hidden, and comes back when the
+  clip is lengthened), split (each half keeps what it shows; the second
+  half from the split on), sped up, ramped or reversed. Add them with
+  `add_marker` and `clip`, in timeline seconds; dukcut converts.
+- The project's markers follow `cut` and `cut_ranges`: later ones move
+  earlier, one inside the removed range moves to the cut, a stretch across
+  it loses what was inside. Ripple `trim` and ripple `remove_clip` do the
+  same to the markers of their timeline (they move every later clip on all
+  of its tracks). Nothing else moves a timeline marker.
+- A marker may lie past the end; one at exactly the end names it.
+- `@id` (start), `@id.end`, `@id+0.5`, `@id.end-1` are times; `@a:@b` and
+  `@id` (a marker with a duration) are ranges. See `commands.md`.
+- From the project's timeline, a marker inside a composition is where a
+  clip first plays it.
+- Problems: `invalid_marker` (an id with other characters),
+  `duplicate_id`, `invalid_time` (`at` or `duration` below 0).
 
 ## Transcripts
 

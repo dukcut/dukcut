@@ -1246,6 +1246,292 @@ fn blur_lanes<const L: usize>(lines: &mut Vec<[f32; L]>, spare: &mut Vec<[f32; L
     }
 }
 
+/// A weighted average of pictures of one size, added one at a time: the
+/// in-between frames of slow motion and the averaged frames of fast
+/// motion. Every value is `Σ wᵢ·vᵢ / Σ wᵢ`, rounded to nearest, so a
+/// single picture comes out unchanged. With transparency, opacity is
+/// averaged the same way and colors are weighted by it too, so a clear
+/// pixel lends no color to the mix; a chroma sample goes by the mean
+/// opacity of its 2×2 luma pixels. Pictures of another size are left out.
+/// [`mix_pair`] gives the same mix of two pictures in one pass.
+#[derive(Default)]
+pub struct Mix {
+    width: u32,
+    height: u32,
+    transparent: bool,
+    /// Σ w·v by plane; with transparency, Σ w·α·v.
+    sums: [Vec<u32>; 3],
+    /// With transparency, Σ w·v by plane, for pixels no picture covers.
+    plain: [Vec<u32>; 3],
+    /// With transparency, Σ w·α at luma and at chroma resolution.
+    cover: [Vec<u32>; 2],
+    /// Opacity of the chroma samples of one row, for the picture being added.
+    row: Vec<u32>,
+    total: u32,
+}
+
+/// Opacity of a picture's pixels in row `y`, `None` where it is opaque.
+fn alpha_row<'a>(picture: &Yuv420<'a>, y: usize) -> Option<&'a [u8]> {
+    picture
+        .alpha
+        .map(|(alpha, stride)| &alpha[y * stride as usize..][..picture.width as usize])
+}
+
+/// The opacity of each chroma sample of chroma row `y`: the mean of its
+/// 2×2 luma pixels, an odd last row or column pairing with itself.
+fn chroma_alpha_row(picture: &Yuv420<'_>, y: usize, out: &mut Vec<u32>) {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    let cw = w.div_ceil(2);
+    out.clear();
+    match (
+        alpha_row(picture, 2 * y),
+        alpha_row(picture, (2 * y + 1).min(h - 1)),
+    ) {
+        (Some(upper), Some(lower)) => out.extend((0..cw).map(|x| {
+            let (left, right) = (2 * x, (2 * x + 1).min(w - 1));
+            let sum =
+                upper[left] as u32 + upper[right] as u32 + lower[left] as u32 + lower[right] as u32;
+            (sum + 2) / 4
+        })),
+        _ => out.resize(cw, 255),
+    }
+}
+
+/// `(sum + by / 2) / by`. Sums stay below 2³² with the half added:
+/// 2¹⁶ · 255 · 255 + 2¹⁵ · 255.
+fn divided(sum: u32, by: u32) -> u8 {
+    ((sum + by / 2) / by) as u8
+}
+
+impl Mix {
+    /// The most the weights of one mix may add up to.
+    pub const MOST: u32 = 1 << 16;
+
+    /// Begins a mix of `width`×`height` pictures, with or without
+    /// transparency.
+    pub fn start(&mut self, width: u32, height: u32, transparent: bool) {
+        (self.width, self.height, self.transparent, self.total) = (width, height, transparent, 0);
+    }
+
+    /// Adds `picture` with `weight`. Weights may add up to [`Mix::MOST`].
+    pub fn add(&mut self, picture: &Yuv420<'_>, weight: u32) {
+        if picture.width != self.width || picture.height != self.height || weight == 0 {
+            return;
+        }
+        assert!(
+            self.total + weight <= Self::MOST,
+            "weights add up to too much"
+        );
+        // The first picture sets the sums rather than adding to them.
+        let first = self.total == 0;
+        self.total += weight;
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let sizes = [(w, h), (cw, ch), (cw, ch)];
+        if first {
+            let used = |transparent: bool, len: usize| if transparent { len } else { 0 };
+            for (p, (pw, ph)) in sizes.into_iter().enumerate() {
+                self.sums[p].resize(pw * ph, 0);
+                self.plain[p].resize(used(self.transparent, pw * ph), 0);
+            }
+            self.cover[0].resize(used(self.transparent, w * h), 0);
+            self.cover[1].resize(used(self.transparent, cw * ch), 0);
+        }
+        // `sum` with `value` added, or the first picture's `value`.
+        let put = |sum: &mut u32, value: u32| *sum = if first { value } else { *sum + value };
+        if !self.transparent {
+            for (p, (pw, ph)) in sizes.into_iter().enumerate() {
+                let stride = picture.strides[p] as usize;
+                for (y, sums) in self.sums[p]
+                    .chunks_exact_mut(pw.max(1))
+                    .take(ph)
+                    .enumerate()
+                {
+                    let row = &picture.planes[p][y * stride..][..pw];
+                    match first {
+                        true => sums
+                            .iter_mut()
+                            .zip(row)
+                            .for_each(|(sum, &v)| *sum = weight * v as u32),
+                        false => sums
+                            .iter_mut()
+                            .zip(row)
+                            .for_each(|(sum, &v)| *sum += weight * v as u32),
+                    }
+                }
+            }
+            return;
+        }
+        for y in 0..h {
+            let at = y * w;
+            let values = &picture.planes[0][y * picture.strides[0] as usize..][..w];
+            let sums = &mut self.sums[0][at..at + w];
+            let plain = &mut self.plain[0][at..at + w];
+            let cover = &mut self.cover[0][at..at + w];
+            let alpha = alpha_row(picture, y);
+            for i in 0..w {
+                let v = values[i] as u32;
+                let a = weight * alpha.map_or(255, |alpha| alpha[i] as u32);
+                put(&mut sums[i], a * v);
+                put(&mut plain[i], weight * v);
+                put(&mut cover[i], a);
+            }
+        }
+        for y in 0..ch {
+            chroma_alpha_row(picture, y, &mut self.row);
+            let at = y * cw;
+            for p in 1..3 {
+                let values = &picture.planes[p][y * picture.strides[p] as usize..][..cw];
+                let sums = &mut self.sums[p][at..at + cw];
+                let plain = &mut self.plain[p][at..at + cw];
+                for i in 0..cw {
+                    let (v, a) = (values[i] as u32, weight * self.row[i]);
+                    put(&mut sums[i], a * v);
+                    put(&mut plain[i], weight * v);
+                }
+            }
+            for (cover, &a) in self.cover[1][at..at + cw].iter_mut().zip(&self.row) {
+                put(cover, weight * a);
+            }
+        }
+    }
+
+    /// The mix of what was added, into `out`; all of it transparent when
+    /// nothing was.
+    pub fn finish(&self, out: &mut crate::look::Picture) {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        (out.width, out.height) = (self.width, self.height);
+        let total = self.total.max(1);
+        for (p, len) in [w * h, cw * ch, cw * ch].into_iter().enumerate() {
+            let plane = &mut out.planes[p];
+            plane.clear();
+            if self.total == 0 {
+                plane.resize(len, if p == 0 { 16 } else { 128 });
+                continue;
+            }
+            match self.transparent {
+                // Weights that add up to a power of two, as the engine's
+                // do, divide by shifting.
+                false if total.is_power_of_two() => {
+                    let (shift, half) = (total.trailing_zeros(), total / 2);
+                    plane.extend(
+                        self.sums[p]
+                            .iter()
+                            .map(|&sum| ((sum + half) >> shift) as u8),
+                    );
+                }
+                false => plane.extend(self.sums[p].iter().map(|&sum| divided(sum, total))),
+                true => {
+                    let cover = &self.cover[p.min(1)];
+                    plane.extend((0..len).map(|i| match cover[i] {
+                        0 => divided(self.plain[p][i], total),
+                        by => divided(self.sums[p][i], by),
+                    }));
+                }
+            }
+        }
+        out.alpha = self.transparent.then(|| {
+            let mut alpha = out.alpha.take().unwrap_or_default();
+            alpha.clear();
+            match self.total {
+                0 => alpha.resize(w * h, 0),
+                _ => alpha.extend(self.cover[0].iter().map(|&cover| divided(cover, total))),
+            }
+            alpha
+        });
+    }
+}
+
+/// The [`Mix`] of `a` with weight `weights.0` and `b` with `weights.1`,
+/// with transparency when either has it, in one pass: what slow motion
+/// shows between two frames. `b` is left out when its size differs.
+pub fn mix_pair(
+    a: &Yuv420<'_>,
+    b: &Yuv420<'_>,
+    weights: (u32, u32),
+    out: &mut crate::look::Picture,
+) {
+    let (wa, wb) = match b.width == a.width && b.height == a.height {
+        true => weights,
+        false => (weights.0, 0),
+    };
+    let total = wa + wb;
+    assert!(
+        0 < total && total <= Mix::MOST,
+        "weights add up to 1 to 2¹⁶"
+    );
+    let (w, h) = (a.width as usize, a.height as usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    (out.width, out.height) = (a.width, a.height);
+    let sizes = [(w, h), (cw, ch), (cw, ch)];
+    let transparent = a.alpha.is_some() || b.alpha.is_some();
+    if !transparent {
+        let (shift, half) = (total.trailing_zeros(), total / 2);
+        let power = total.is_power_of_two();
+        for (p, (pw, ph)) in sizes.into_iter().enumerate() {
+            let plane = &mut out.planes[p];
+            plane.clear();
+            plane.reserve(pw * ph);
+            let (sa, sb) = (a.strides[p] as usize, b.strides[p] as usize);
+            for y in 0..ph {
+                let ra = &a.planes[p][y * sa..][..pw];
+                let rb = &b.planes[p][y * sb..][..pw];
+                let sums = ra
+                    .iter()
+                    .zip(rb)
+                    .map(|(&va, &vb)| wa * va as u32 + wb * vb as u32);
+                match power {
+                    true => plane.extend(sums.map(|sum| ((sum + half) >> shift) as u8)),
+                    false => plane.extend(sums.map(|sum| divided(sum, total))),
+                }
+            }
+        }
+        out.alpha = None;
+        return;
+    }
+    // Colors weighted by opacity, as `Mix` does.
+    let pixel = |va: u8, vb: u8, aa: u32, ab: u32| {
+        let (ca, cb) = (wa * aa, wb * ab);
+        match ca + cb {
+            0 => divided(wa * va as u32 + wb * vb as u32, total),
+            cover => divided(ca * va as u32 + cb * vb as u32, cover),
+        }
+    };
+    let opacity = |alpha: Option<&[u8]>, x: usize| alpha.map_or(255, |alpha| alpha[x] as u32);
+    let plane = &mut out.planes[0];
+    plane.clear();
+    let mut alpha = out.alpha.take().unwrap_or_default();
+    alpha.clear();
+    for y in 0..h {
+        let ra = &a.planes[0][y * a.strides[0] as usize..][..w];
+        let rb = &b.planes[0][y * b.strides[0] as usize..][..w];
+        let (alpha_a, alpha_b) = (alpha_row(a, y), alpha_row(b, y));
+        for x in 0..w {
+            let (aa, ab) = (opacity(alpha_a, x), opacity(alpha_b, x));
+            plane.push(pixel(ra[x], rb[x], aa, ab));
+            alpha.push(divided(wa * aa + wb * ab, total));
+        }
+    }
+    out.alpha = Some(alpha);
+    let (mut rows_a, mut rows_b) = (Vec::new(), Vec::new());
+    for plane in &mut out.planes[1..] {
+        plane.clear();
+    }
+    for y in 0..ch {
+        chroma_alpha_row(a, y, &mut rows_a);
+        chroma_alpha_row(b, y, &mut rows_b);
+        for p in 1..3 {
+            let ra = &a.planes[p][y * a.strides[p] as usize..][..cw];
+            let rb = &b.planes[p][y * b.strides[p] as usize..][..cw];
+            let plane = &mut out.planes[p];
+            for x in 0..cw {
+                plane.push(pixel(ra[x], rb[x], rows_a[x], rows_b[x]));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1812,5 +2098,130 @@ mod tests {
         assert_eq!((canvas.luma(24, 18), canvas.luma(24, 29)), (16, 200));
         let shade = canvas.planes[1][9 * 32 + 12];
         assert_eq!(shade, 128);
+    }
+
+    #[test]
+    fn a_mix_weighs_each_picture_and_keeps_a_lone_one_as_it_is() {
+        let flat = |luma: u8, chroma: u8| {
+            (
+                [vec![luma; 6 * 5], vec![chroma; 3 * 3], vec![128; 3 * 3]],
+                [6u32, 3, 3],
+            )
+        };
+        fn layer<'a>(
+            (planes, strides): &'a ([Vec<u8>; 3], [u32; 3]),
+            alpha: Option<&'a [u8]>,
+        ) -> Yuv420<'a> {
+            Yuv420 {
+                width: 6,
+                height: 5,
+                planes: [&planes[0], &planes[1], &planes[2]],
+                strides: *strides,
+                alpha: alpha.map(|alpha| (alpha, 6)),
+            }
+        }
+        let (a, b) = (flat(40, 100), flat(80, 140));
+        let mut mix = Mix::default();
+        let mut out = crate::look::Picture::default();
+        mix.start(6, 5, false);
+        mix.add(&layer(&a, None), 3072);
+        mix.add(&layer(&b, None), 1024);
+        mix.finish(&mut out);
+        assert_eq!(
+            (out.planes[0][7], out.planes[1][4], out.planes[2][4]),
+            (50, 110, 128)
+        );
+        assert!(out.alpha.is_none());
+        // A picture of another size is left out.
+        mix.add(
+            &Yuv420 {
+                width: 4,
+                ..layer(&b, None)
+            },
+            1024,
+        );
+        mix.finish(&mut out);
+        assert_eq!(out.planes[0][0], 50);
+
+        let noisy: [Vec<u8>; 3] = [
+            (0..30).map(|i| (i * 37 % 256) as u8).collect(),
+            (0..9).map(|i| (i * 53 % 256) as u8).collect(),
+            (0..9).map(|i| (i * 71 % 256) as u8).collect(),
+        ];
+        let alpha: Vec<u8> = (0..30).map(|i| (i * 91 % 256) as u8).collect();
+        for transparent in [false, true] {
+            mix.start(6, 5, transparent);
+            mix.add(
+                &layer(
+                    &(noisy.clone(), [6, 3, 3]),
+                    transparent.then_some(&alpha[..]),
+                ),
+                4096,
+            );
+            mix.finish(&mut out);
+            assert_eq!(out.planes, noisy, "alone, a picture comes out unchanged");
+            assert_eq!(out.alpha.as_deref(), transparent.then_some(&alpha[..]));
+        }
+
+        // A clear pixel lends no color, only its transparency.
+        let clear = vec![0u8; 30];
+        let solid = vec![255u8; 30];
+        mix.start(6, 5, true);
+        mix.add(&layer(&a, Some(&clear)), 2048);
+        mix.add(&layer(&b, Some(&solid)), 2048);
+        mix.finish(&mut out);
+        assert_eq!((out.planes[0][3], out.planes[1][2]), (80, 140));
+        assert_eq!(out.alpha.as_ref().unwrap()[3], 128);
+        // Clear everywhere, colors mix as they are.
+        mix.start(6, 5, true);
+        mix.add(&layer(&a, Some(&clear)), 2048);
+        mix.add(&layer(&b, Some(&clear)), 2048);
+        mix.finish(&mut out);
+        assert_eq!((out.planes[0][3], out.alpha.as_ref().unwrap()[3]), (60, 0));
+    }
+
+    #[test]
+    fn a_pair_mixes_as_a_mix_of_the_two_does() {
+        let (w, h) = (7u32, 5u32);
+        let (cw, ch) = (4usize, 3usize);
+        let plane = |seed: usize, len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|i| ((i * 37 + seed * 101) % 256) as u8)
+                .collect()
+        };
+        let pictures: Vec<[Vec<u8>; 4]> = (0..2)
+            .map(|seed| {
+                [
+                    plane(seed, w as usize * h as usize),
+                    plane(seed + 3, cw * ch),
+                    plane(seed + 5, cw * ch),
+                    plane(seed + 7, w as usize * h as usize),
+                ]
+            })
+            .collect();
+        let layer = |n: usize, alpha: bool| Yuv420 {
+            width: w,
+            height: h,
+            planes: [&pictures[n][0], &pictures[n][1], &pictures[n][2]],
+            strides: [w, cw as u32, cw as u32],
+            alpha: alpha.then(|| (&pictures[n][3][..], w)),
+        };
+        let mut mix = Mix::default();
+        let (mut one, mut other) = (
+            crate::look::Picture::default(),
+            crate::look::Picture::default(),
+        );
+        for (alpha_a, alpha_b) in [(false, false), (true, false), (false, true), (true, true)] {
+            for weights in [(4096, 0), (3000, 1096), (1, 2), (0, 4096), (100, 156)] {
+                let (a, b) = (layer(0, alpha_a), layer(1, alpha_b));
+                mix_pair(&a, &b, weights, &mut one);
+                mix.start(w, h, alpha_a || alpha_b);
+                mix.add(&a, weights.0);
+                mix.add(&b, weights.1);
+                mix.finish(&mut other);
+                assert_eq!(one.planes, other.planes, "{alpha_a} {alpha_b} {weights:?}");
+                assert_eq!(one.alpha, other.alpha, "{alpha_a} {alpha_b} {weights:?}");
+            }
+        }
     }
 }

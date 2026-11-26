@@ -3,8 +3,55 @@
 /** `"#rrggbb"`. */
 export type Color = string;
 
-/** How a value moves from one keyframe to the next. */
-export type Ease = "linear" | "in" | "out" | "in_out" | "hold";
+/** A named easing curve. `in`, `out` and `in_out` are the cubic ones; `back` and `elastic` overshoot. */
+export type Curve =
+  | "linear"
+  | "in"
+  | "out"
+  | "in_out"
+  | "hold"
+  | "in_sine"
+  | "out_sine"
+  | "in_out_sine"
+  | "in_quad"
+  | "out_quad"
+  | "in_out_quad"
+  | "in_cubic"
+  | "out_cubic"
+  | "in_out_cubic"
+  | "in_quart"
+  | "out_quart"
+  | "in_out_quart"
+  | "in_quint"
+  | "out_quint"
+  | "in_out_quint"
+  | "in_expo"
+  | "out_expo"
+  | "in_out_expo"
+  | "in_circ"
+  | "out_circ"
+  | "in_out_circ"
+  | "in_back"
+  | "out_back"
+  | "in_out_back"
+  | "in_elastic"
+  | "out_elastic"
+  | "in_out_elastic"
+  | "in_bounce"
+  | "out_bounce"
+  | "in_out_bounce";
+
+/**
+ * How a value moves from one keyframe to the next: a named curve, a cubic
+ * bezier `[x1, y1, x2, y2]` as in CSS (x1 and x2 from 0 to 1; y outside 0..1
+ * overshoots), a damped spring that lands on the next key at its time
+ * (`bounce` 0 to 0.9, default 0.3), or `count` equal jumps.
+ */
+export type Ease =
+  | Curve
+  | [number, number, number, number]
+  | { kind: "spring"; bounce?: number }
+  | { kind: "steps"; count: number };
 
 export interface Key<T> {
   /** Seconds from the start of the clip. */
@@ -80,12 +127,15 @@ export interface Karaoke {
 }
 
 export interface Shape {
-  /** `line` and `arrow` go through `points`; `path` fills SVG path data. Default `rect`. */
-  kind?: "rect" | "ellipse" | "line" | "arrow" | "path";
-  /** Width and height as fractions of the canvas width and height. For `rect`, `ellipse` and `path` (which keeps its proportions inside it). */
+  /** `line` and `arrow` go through `points`; `path` fills SVG path data; `polygon` and `star` are regular, with `sides` sides or points. Default `rect`. */
+  kind?: "rect" | "ellipse" | "line" | "arrow" | "path" | "polygon" | "star";
+  /** Width and height as fractions of the canvas width and height. For `rect`, `ellipse`, `polygon`, `star` and `path` (the last three keep their proportions inside it). */
   size?: [number, number];
+  /** Default white. Not with `gradient`. */
   color?: Animated<Color>;
-  /** Corner rounding of a rectangle, as a fraction of the canvas height. */
+  /** Fills the shape with a gradient instead of `color`. */
+  gradient?: Gradient;
+  /** Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height. */
   radius?: number;
   /** Width of a border drawn inside the edge, as a fraction of the canvas height. */
   outline?: number;
@@ -100,7 +150,31 @@ export interface Shape {
   /** The part of the path's coordinates that `size` holds: `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted. */
   view?: [number, number, number, number];
   fill_rule?: FillRule;
+  /** Sides of a `polygon` (default 6) or points of a `star` (default 5), 3 to 100. */
+  sides?: number;
+  /** A `star`'s inner corners' distance from its middle as a fraction of its points', above 0 and below 1. Default 0.4. */
+  inner?: number;
 }
+
+/**
+ * A fill that goes from one color to the next across the box of what it
+ * fills: `{stops: ["#ff512f", "#dd2476"]}` runs from top to bottom.
+ */
+export interface Gradient {
+  /** Default `linear`. */
+  kind?: "linear" | "radial";
+  /** Direction of a `linear` gradient in degrees clockwise from up, as in CSS: 180 (default) top to bottom, 90 left to right. Can be animated. */
+  angle?: Animated<number>;
+  /** Center of a `radial` gradient as fractions of the box. Default `[0.5, 0.5]`. */
+  center?: [number, number];
+  /** Where a `radial` gradient reaches its last stop, as a fraction of the box from `center`. The farthest corner when omitted. */
+  radius?: number;
+  /** Two or more, in order. */
+  stops: GradientStop[];
+}
+
+/** `"#rrggbb"`, or a stop with its place (0–1, spread evenly when omitted) and opacity (default 1). */
+export type GradientStop = Color | { at?: number; color: Animated<Color>; opacity?: Animated<number> };
 
 /** Which parts of a path that overlaps itself are filled, as in SVG. */
 export type FillRule = "nonzero" | "evenodd";
@@ -265,6 +339,8 @@ export interface Placement {
   transition?: Transition;
   /** How its picture combines with what is beneath it. Default `normal`. */
   blend?: BlendMode;
+  /** Free text about the clip: intent, a to-do. Changes nothing rendered. */
+  note?: string;
 }
 
 export interface Clip extends Placement {
@@ -286,10 +362,12 @@ export interface Clip extends Placement {
   in?: number;
   /** Seconds. */
   duration: number;
-  /** Source seconds played per timeline second: 2 is twice as fast, 0.5 half speed, 0 a freeze frame of `in`. Default 1; otherwise 0.1 to 10. Keyframes (0.1 to 10) make a speed ramp. */
+  /** Source seconds played per timeline second: 2 is twice as fast, 0.5 half speed, 0 a freeze frame of `in`, -1 backwards (the same stretch, `in` to `in + duration × |speed|`, from its end down to `in`). Default 1; otherwise 0.1 to 10 or -10 to -0.1. Keyframes (all 0.1 to 10, or all -10 to -0.1) make a speed ramp. */
   speed?: Animated<number>;
   /** `keep` (default) stretches the sound and keeps its pitch; `shift` resamples it, so pitch follows speed. */
   pitch?: "keep" | "shift";
+  /** How pictures are made where source and output frames do not line up one to one (slow or fast motion, a source of another frame rate): `nearest` (default) shows the source frame on screen, repeating or skipping frames; `blend` mixes the two frames around each moment, and averages the frames an output frame spans (at most 8) when faster. Assets only; no effect on images and freeze frames. */
+  frames?: "nearest" | "blend";
   /** Part of the picture of the asset or composition to show: `[x, y, width, height]` fractions. */
   crop?: Animated<[number, number, number, number]>;
   fit?: "contain" | "cover" | "stretch";
@@ -299,7 +377,32 @@ export interface Clip extends Placement {
   mute?: boolean;
   /** Sound processing of the clip's own sound: channels, filters, EQ, gate, compressor, pan. */
   audio?: ClipAudio;
+  /** Markers on moments of the clip's source, in seconds of its asset or composition (like `in`): they move with the clip, hide while trimmed away and go with the half that shows them when it is split. */
+  markers?: Marker[];
 }
+
+/**
+ * A named moment (`duration` 0) or stretch, with an optional note. On the
+ * project or a composition, `at` is seconds of that timeline; on a clip,
+ * seconds of the clip's source. `@id` refers to it wherever a time is taken.
+ */
+export interface Marker {
+  /** Unique among all markers of the project, those of compositions and clips included. Letters, digits and `_`. */
+  id: string;
+  at: number;
+  /** Seconds it spans from `at`. Default 0: a moment. */
+  duration?: number;
+  note?: string;
+}
+
+/**
+ * A time in an edit operation: seconds, or a marker reference such as
+ * `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`.
+ */
+export type At = number | string;
+
+/** A stretch in an edit operation: `[start, end]`, or `"@id"` for a marker that spans one (or `"@a:@b"`). */
+export type Span = [At, At] | string;
 
 /** One band of a parametric EQ (RBJ cookbook biquad). */
 export interface EqBand {
@@ -392,6 +495,8 @@ export interface Track {
   duck?: Duck;
   /** Sound processing of the track's summed sound, after each clip's own and before ducking. */
   audio?: TrackAudio;
+  /** Free text about the track. Changes nothing rendered. */
+  note?: string;
   clips: Clip[];
 }
 
@@ -409,7 +514,7 @@ export interface Output {
   /** A number, or an exact fraction such as `"30000/1001"`. */
   fps: number | string;
   sample_rate?: number;
-  background?: Color;
+  background?: Color | Gradient;
   /** Off when omitted, unless `loudness` is set. `{}` uses the defaults. */
   limiter?: Limiter;
   /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */
@@ -426,6 +531,10 @@ export interface Composition {
   params?: Record<string, string>;
   /** Bottom to top. They cannot duck. */
   tracks: Track[];
+  /** Markers of the composition's own timeline, in its seconds. */
+  markers?: Marker[];
+  /** Free text about the composition. Changes nothing rendered. */
+  note?: string;
 }
 
 /** A media file the project uses. */
@@ -443,9 +552,21 @@ export interface Project {
   compositions?: Record<string, Composition>;
   /** Bottom to top: later video tracks draw over earlier ones. */
   tracks: Track[];
+  /** Named moments and stretches of the timeline. They follow cuts and ripple edits. */
+  markers?: Marker[];
+  /** Free text about the project, for whoever works on it next. Changes nothing rendered. */
+  note?: string;
+  /** How `dukcut check` treats the project. Changes nothing rendered. */
+  check?: CheckSettings;
 }
 
-/** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. */
+/** Settings of `dukcut check` for one project. */
+export interface CheckSettings {
+  /** Findings not to report: a code (`"jump_cut"`), or a code and a clip or track id (`"upscaled:logo"`). */
+  ignore?: string[];
+}
+
+/** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. Times are timeline seconds or marker references (`At`). */
 export type Op =
   | { op: "add_asset"; id: string; path: string; transcript?: string }
   /** `{"transcript": null}` removes the transcript. */
@@ -455,20 +576,48 @@ export type Op =
   | { op: "remove_track"; id: string }
   | { op: "add_clip"; track: string; clip: Clip }
   | { op: "remove_clip"; clip: string; ripple?: boolean }
-  | { op: "move_clip"; clip: string; start?: number; track?: string }
+  | { op: "move_clip"; clip: string; start?: At; track?: string }
   | { op: "trim"; clip: string; head?: number; tail?: number; ripple?: boolean }
-  | { op: "split"; clip: string; at: number; new_id?: string }
+  | { op: "split"; clip: string; at: At; new_id?: string }
   | { op: "set"; clip: string; fields: Partial<Clip> }
   | { op: "set_track"; track: string; fields: { [K in keyof Omit<Track, "id" | "clips">]?: Track[K] | null } }
   | { op: "set_output"; fields: { [K in keyof Output]?: Output[K] | null } }
-  | { op: "cut"; start: number; end: number }
+  | { op: "cut"; start: At; end: At }
   /** Several `[start, end]` ranges in times from before the edit; joined where they overlap and cut latest first. */
-  | { op: "cut_ranges"; ranges: [number, number][] }
+  | { op: "cut_ranges"; ranges: Span[] }
   | { op: "add_composition"; id: string; params?: Record<string, string> }
   | { op: "remove_composition"; id: string }
-  | { op: "set_composition"; composition: string; fields: { params?: Record<string, string> | null } }
+  | { op: "set_composition"; composition: string; fields: { params?: Record<string, string> | null; note?: string | null } }
   /** Moves clips into a new composition and leaves one clip (`clip`, default the composition's id) playing it. */
-  | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string };
+  | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string }
+  /** On the project's timeline, a composition's, or a clip (kept in seconds of its source). `at` and `duration` are timeline seconds either way. */
+  | { op: "add_marker"; id: string; at: At; duration?: number; note?: string; clip?: string; composition?: string }
+  | { op: "remove_marker"; id: string }
+  /** Moves, lengthens, renames or re-notes a marker; `note: ""` removes the note. */
+  | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; rename?: string }
+  /** `{"note": null}` removes the project's note. */
+  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null } }
+  /** Marks a clip's beats (bars by default when told apart, else every 4th beat) as markers on that clip: `bar_3`, `beat_12`. Replaces the clip's markers with the same prefix. */
+  | { op: "mark_beats"; clip: string; what?: BeatPick; every?: number; prefix?: string; range?: Span }
+  /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */
+  | { op: "snap"; track?: string; clips?: string[]; of: string; to?: BeatPick; every?: number; within?: number };
+
+/** Which moments of a clip's rhythm an edit or `beats` uses. */
+export type BeatPick = "beats" | "bars" | "accents" | "onsets";
+
+/** The rhythm of a media file, as `dukcut analyze` reports it, in seconds of the file. */
+export interface Rhythm {
+  /** Beats per minute; null when there is no steady pulse. */
+  tempo: number | null;
+  /** 0 to 1: about 0.5 and up for music with a clear pulse, under 0.2 for none. */
+  confidence: number;
+  /** Slowest and fastest local tempo, when it changes by more than a few percent. */
+  tempo_range: [number, number] | null;
+  /** Beats in a bar, when bars could be told apart. */
+  meter: number | null;
+  beats: { time: number; strength: number; bar?: number; position?: number }[];
+  onsets: { time: number; strength: number; accent: boolean }[];
+}
 
 /** What is said in one media file, as `dukcut transcribe` writes it. `dukcut schema --transcript` describes it. */
 export interface Transcript {

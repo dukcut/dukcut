@@ -18,7 +18,18 @@ const RATE: u32 = 48_000;
 /// A 16-bit stereo WAV file, `seconds` long, whose left and right samples
 /// at each second are `left(t)` and `right(t)`.
 fn wav(path: &Path, seconds: f64, left: impl Fn(f64) -> f64, right: impl Fn(f64) -> f64) {
-    let count = (seconds * RATE as f64) as u32;
+    wav_at(path, RATE, seconds, left, right);
+}
+
+/// [`wav`] sampled at `rate` Hz.
+fn wav_at(
+    path: &Path,
+    rate: u32,
+    seconds: f64,
+    left: impl Fn(f64) -> f64,
+    right: impl Fn(f64) -> f64,
+) {
+    let count = (seconds * rate as f64) as u32;
     let data = count * 4;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
@@ -27,14 +38,14 @@ fn wav(path: &Path, seconds: f64, left: impl Fn(f64) -> f64, right: impl Fn(f64)
     bytes.extend_from_slice(&16u32.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&RATE.to_le_bytes());
-    bytes.extend_from_slice(&(RATE * 4).to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&(rate * 4).to_le_bytes());
     bytes.extend_from_slice(&4u16.to_le_bytes());
     bytes.extend_from_slice(&16u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data.to_le_bytes());
     for n in 0..count {
-        let t = n as f64 / RATE as f64;
+        let t = n as f64 / rate as f64;
         for value in [left(t), right(t)] {
             let value = (value * 32767.0).round() as i16;
             bytes.extend_from_slice(&value.to_le_bytes());
@@ -578,4 +589,108 @@ fn settings_that_change_nothing_leave_the_mix_bit_for_bit_as_it_was() {
     std::fs::write(&path, neutral).unwrap();
     let spelled = dukcut_engine::load(&path).unwrap();
     assert_eq!(pull(&spelled, 0, 4096), plain);
+}
+
+/// Ten seconds at 44.1 kHz: a 440 Hz tone at half of full scale on the
+/// left throughout, and on the right a 2 ms burst at 9.5 s.
+fn source_at_44_1(dir: &Path) {
+    let burst = |t: f64| if (9.5..9.502).contains(&t) { 0.5 } else { 0.0 };
+    wav_at(&dir.join("tone.wav"), 44_100, 10.0, sine(440.0, 0.5), burst);
+}
+
+/// The root mean square of the left channel over the last frame (at 30 fps)
+/// of `samples`, and the time of the first sample on the right above 0.25.
+fn last_frame_and_burst(samples: &[f32]) -> (f64, f64) {
+    let frames = samples.len() / 2;
+    let last: Vec<f32> = samples[2 * (frames - RATE as usize / 30)..]
+        .iter()
+        .step_by(2)
+        .copied()
+        .collect();
+    let onset = samples
+        .chunks(2)
+        .position(|pair| pair[1] > 0.25)
+        .expect("the burst is missing");
+    (rms(&last), onset as f64 / RATE as f64)
+}
+
+#[test]
+fn a_source_at_a_lower_sample_rate_plays_to_its_end_and_on_time() {
+    let dir = workspace("sound-upsampled");
+    source_at_44_1(&dir);
+    let timeline = load(
+        &dir,
+        "",
+        "",
+        r#"{"id": "a", "kind": "audio", "clips": [{"id": "c", "asset": "tone", "start": 0, "duration": 10}]}"#,
+    );
+    assert_eq!(timeline.sample_rate, 48_000);
+    let samples = render(&timeline, &dir, "out.wav", None);
+    assert_eq!(samples.len(), 2 * 10 * RATE as usize);
+    let (level, burst) = last_frame_and_burst(&samples);
+    close(level, 0.5 / 2f64.sqrt(), 0.01, "the tone in the last frame");
+    close(burst, 9.5, 0.001, "the burst");
+}
+
+#[test]
+fn a_reversed_source_at_a_lower_sample_rate_starts_with_its_end() {
+    let dir = workspace("sound-upsampled-reverse");
+    source_at_44_1(&dir);
+    let timeline = load(
+        &dir,
+        "",
+        "",
+        r#"{"id": "a", "kind": "audio", "clips": [{"id": "c", "asset": "tone", "start": 0, "duration": 10, "speed": -1}]}"#,
+    );
+    let samples = render(&timeline, &dir, "out.wav", None);
+    assert_eq!(samples.len(), 2 * 10 * RATE as usize);
+    // The first frame plays the end of the source backwards.
+    let first: Vec<f32> = samples[..2 * RATE as usize / 30]
+        .iter()
+        .step_by(2)
+        .copied()
+        .collect();
+    close(
+        rms(&first),
+        0.5 / 2f64.sqrt(),
+        0.01,
+        "the tone in the first frame",
+    );
+    // The burst's end, at 9.502 s in the source, comes first.
+    let (level, burst) = last_frame_and_burst(&samples);
+    close(level, 0.5 / 2f64.sqrt(), 0.01, "the tone in the last frame");
+    close(burst, 10.0 - 9.502, 0.001, "the burst");
+}
+
+#[test]
+fn a_range_of_a_source_at_another_sample_rate_is_exactly_that_stretch_of_the_whole() {
+    let dir = workspace("sound-resampled-range");
+    source_at_44_1(&dir);
+    // At 30 fps every frame starts on a sample at 44.1 kHz as well; at 24 fps
+    // and with `in` many do not.
+    for (fps, clip, range) in [
+        (30, r#""start": 0, "duration": 10"#, 47..100),
+        (24, r#""start": 0, "in": 0.0123, "duration": 9"#, 47..100),
+        (
+            24,
+            r#""start": 0.5, "in": 0.3, "duration": 9, "speed": -1"#,
+            101..180,
+        ),
+    ] {
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": {fps}}},
+                "assets": {{"tone": {{"path": "tone.wav"}}}},
+                "tracks": [{{"id": "a", "kind": "audio", "clips": [{{"id": "c", "asset": "tone", {clip}}}]}}]}}"#
+        );
+        std::fs::write(dir.join("project.json"), json).unwrap();
+        let timeline = dukcut_engine::load(&dir.join("project.json")).unwrap();
+        let full = render(&timeline, &dir, "full.wav", None);
+        let part = render(&timeline, &dir, "part.wav", Some(range.clone()));
+        let from = timeline.fps.frame_time(range.start).sample_index(RATE) as usize;
+        assert_eq!(
+            part.len(),
+            2 * (timeline.fps.frame_time(range.end).sample_index(RATE) as usize - from)
+        );
+        assert!(part == full[from * 2..from * 2 + part.len()], "{clip}");
+    }
 }

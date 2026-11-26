@@ -98,7 +98,14 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
                 else {
                     continue;
                 };
-                for run in copyable_runs(&packets, ended, range.clone(), shown_at_start, fps) {
+                for run in copyable_runs(
+                    &packets,
+                    ended,
+                    range.clone(),
+                    shown_at_start,
+                    fps,
+                    clip.blends_frames(),
+                ) {
                     plan.reorder_delay = plan.reorder_delay.max(run.reorder_delay);
                     plan.segments.push(CopySegment {
                         frames: run.frames,
@@ -172,12 +179,17 @@ struct Run {
 /// `packets` is a scan of the source in decode order (see
 /// [`CopySource::scan`]); `ended` tells whether it reached the end of the
 /// stream. `shown_at_start` is the source time on screen at `frames.start`.
+///
+/// With `exact`, for a clip that blends frames, each copied frame must
+/// start where its output frame asks, within rounding: one slightly off
+/// would be mixed with its neighbour rather than shown as it is.
 fn copyable_runs(
     packets: &[PacketInfo],
     ended: bool,
     frames: Range<i64>,
     shown_at_start: Time,
     fps: FrameRate,
+    exact: bool,
 ) -> Vec<Run> {
     // The source frame on screen at `frames.start` anchors the mapping from
     // source times to output frames.
@@ -189,7 +201,13 @@ fn copyable_runs(
     else {
         return Vec::new();
     };
-    let slack = fps.frame_time(1).0 / 8;
+    // Off by no more than a quarter of the rounding allowed each way, so
+    // the two together stay within it.
+    let slack = match exact {
+        true if (shown_at_start - anchor).0.abs() > TOLERANCE.0 / 4 => return Vec::new(),
+        true => TOLERANCE.0 / 4,
+        false => fps.frame_time(1).0 / 8,
+    };
     let frame_of = |packet: &PacketInfo| {
         let offset = packet.time - anchor;
         let steps = offset.round_to_frame(fps);
@@ -289,7 +307,7 @@ mod tests {
     #[test]
     fn copies_only_whole_groups_inside_the_range() {
         // Output frames 100..110 show source frames 2..12: groups 4..8 and 8..12 fit.
-        let runs = copyable_runs(&simple(), false, 100..110, FPS.frame_time(2), FPS);
+        let runs = copyable_runs(&simple(), false, 100..110, FPS.frame_time(2), FPS, false);
         assert_eq!(
             runs,
             [Run {
@@ -306,7 +324,8 @@ mod tests {
                 false,
                 100..109,
                 FPS.frame_time(2),
-                FPS
+                FPS,
+                false
             )),
             [102..106]
         );
@@ -318,7 +337,8 @@ mod tests {
                 false,
                 0..8,
                 FPS.frame_time(4),
-                FPS
+                FPS,
+                false
             )),
             [0..8]
         );
@@ -328,11 +348,11 @@ mod tests {
     fn the_last_group_counts_only_when_the_stream_ended() {
         let scan = &simple()[..16];
         assert_eq!(
-            frames(&copyable_runs(scan, false, 0..16, Time::ZERO, FPS)),
+            frames(&copyable_runs(scan, false, 0..16, Time::ZERO, FPS, false)),
             [0..12]
         );
         assert_eq!(
-            frames(&copyable_runs(scan, true, 0..16, Time::ZERO, FPS)),
+            frames(&copyable_runs(scan, true, 0..16, Time::ZERO, FPS, false)),
             [0..16]
         );
     }
@@ -351,7 +371,7 @@ mod tests {
             (6, 'B'),
             (8, 'K'),
         ]);
-        let runs = copyable_runs(&scan, false, 0..8, Time::ZERO, FPS);
+        let runs = copyable_runs(&scan, false, 0..8, Time::ZERO, FPS, false);
         assert_eq!(
             runs,
             [Run {
@@ -383,7 +403,7 @@ mod tests {
             (12, 'K'),
         ]);
         assert_eq!(
-            frames(&copyable_runs(&open, false, 0..12, Time::ZERO, FPS)),
+            frames(&copyable_runs(&open, false, 0..12, Time::ZERO, FPS, false)),
             [0..2, 8..12]
         );
 
@@ -399,7 +419,7 @@ mod tests {
             (8, 'K'),
         ]);
         assert_eq!(
-            frames(&copyable_runs(&gap, false, 0..8, Time::ZERO, FPS)),
+            frames(&copyable_runs(&gap, false, 0..8, Time::ZERO, FPS, false)),
             [0..4]
         );
 
@@ -407,7 +427,14 @@ mod tests {
         let mut jitter = simple();
         jitter[5].time = jitter[5].time + Time(FPS.frame_time(1).0 / 3);
         assert_eq!(
-            frames(&copyable_runs(&jitter, false, 0..16, Time::ZERO, FPS)),
+            frames(&copyable_runs(
+                &jitter,
+                false,
+                0..16,
+                Time::ZERO,
+                FPS,
+                false
+            )),
             [0..4, 8..16]
         );
     }
@@ -424,5 +451,69 @@ mod tests {
         assert_eq!(parts(0..10, 8..20), [0..8]);
         assert_eq!(parts(0..10, -5..20), []);
         assert_eq!(parts(0..10, 20..30), [0..10]);
+    }
+
+    #[test]
+    fn frames_that_would_be_blended_are_only_copied_on_the_output_frames_exactly() {
+        // Source frames a tenth of a frame later than the output asks.
+        let late: Vec<PacketInfo> = simple()
+            .into_iter()
+            .map(|packet| PacketInfo {
+                time: packet.time + Time(FPS.frame_time(1).0 / 10),
+                ..packet
+            })
+            .collect();
+        let at = |frame: i64| FPS.frame_time(frame);
+        // Shown as they are, close is close enough...
+        assert_eq!(
+            frames(&copyable_runs(
+                &late,
+                false,
+                0..8,
+                at(4) + Time(FPS.frame_time(1).0 / 10),
+                FPS,
+                false
+            )),
+            [0..8]
+        );
+        assert_eq!(
+            frames(&copyable_runs(
+                &late,
+                false,
+                0..8,
+                at(4) + Time(FPS.frame_time(1).0 / 2),
+                FPS,
+                false
+            )),
+            [0..8]
+        );
+        // ...but blended, a moment between two frames is a mix of both.
+        assert!(
+            copyable_runs(
+                &late,
+                false,
+                0..8,
+                at(4) + Time(FPS.frame_time(1).0 / 2),
+                FPS,
+                true
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            frames(&copyable_runs(
+                &late,
+                false,
+                0..8,
+                at(4) + Time(FPS.frame_time(1).0 / 10),
+                FPS,
+                true
+            )),
+            [0..8],
+            "on the frames exactly"
+        );
+        assert_eq!(
+            frames(&copyable_runs(&simple(), false, 0..8, at(4), FPS, true)),
+            [0..8]
+        );
     }
 }

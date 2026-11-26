@@ -12,7 +12,7 @@ pub mod testing;
 mod video;
 mod writer;
 
-pub use audio::AudioReader;
+pub use audio::{AudioReader, ReverseAudioReader};
 pub use copy::{CopySource, PacketInfo, ParameterSets};
 pub use ffmpeg_next::Packet;
 pub use ffmpeg_next::frame::Video as VideoFrame;
@@ -21,7 +21,7 @@ pub use format::{
 };
 pub use gif::GifWriter;
 pub use probe::probe;
-pub use video::{VideoReader, alpha_plane};
+pub use video::{Around, VideoReader, alpha_plane};
 pub use writer::{AudioWriter, EncodeOptions, Writer, pcm24};
 
 use dukcut_core::Time;

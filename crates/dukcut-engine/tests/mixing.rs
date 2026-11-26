@@ -102,11 +102,15 @@ fn the_limiter_holds_the_ceiling_and_check_stops_reporting_clipping() {
 
     let plain = load(&dir, "", tracks);
     let report = inspect(&plain, &audio_only).unwrap();
-    assert_eq!(report.findings[0].code, "clipping");
+    let clipping = report
+        .findings
+        .iter()
+        .find(|finding| finding.code == "clipping")
+        .expect("clipping is reported");
     assert!(
-        report.findings[0].hint.ends_with("or set output.limiter"),
+        clipping.hint.ends_with("or set output.limiter"),
         "{}",
-        report.findings[0].hint
+        clipping.hint
     );
 
     let limited = load(&dir, r#", "limiter": {"ceiling_db": -1}"#, tracks);

@@ -346,6 +346,14 @@ pub struct Clip {
     /// A soft shadow cast by what the clip draws.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<Shadow>,
+    /// Color correction of what the clip draws: brightness, contrast,
+    /// saturation, white balance and so on. Unchanged when omitted.
+    #[serde(default, skip_serializing_if = "Grade::is_neutral")]
+    pub grade: Grade,
+    /// Filters over what the clip draws: blur, sharpen, vignette. None when
+    /// omitted.
+    #[serde(default, skip_serializing_if = "Effects::is_neutral")]
+    pub effects: Effects,
     /// Seconds over which picture and sound fade in at the start of the clip.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fade_in: f64,
@@ -384,7 +392,172 @@ impl Clip {
         self.opacity.shift(seconds);
         self.rotation.shift(seconds);
         self.gain_db.shift(seconds);
+        self.grade
+            .values_mut()
+            .into_iter()
+            .chain(self.effects.values_mut())
+            .for_each(|(_, value)| value.shift(seconds));
     }
+}
+
+/// Color correction, in the order it applies. Every value can be animated,
+/// and the defaults leave the picture as it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Grade {
+    /// Added to every R'G'B' component, from -1 to 1: `0.1` lightens the
+    /// whole picture by a tenth of the range from black to white.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub brightness: Animated<f64>,
+    /// Spreads every R'G'B' component away from mid gray (above 1) or
+    /// draws it in (below 1), from 0 to 4. `0` is flat gray.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub contrast: Animated<f64>,
+    /// Lightens (above 1) or darkens (below 1) the mid tones and keeps black
+    /// and white, from 0.1 to 10. Applies to brightness only.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub gamma: Animated<f64>,
+    /// How colorful the picture is, from 0 to 4: `0` is black and white,
+    /// `2` twice as vivid. Brightness stays.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub saturation: Animated<f64>,
+    /// Turns every color around the color wheel, in degrees: `120` takes
+    /// red toward green, green toward blue and blue toward red.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub hue: Animated<f64>,
+    /// White balance from -1 (cooler, toward blue) to 1 (warmer, toward
+    /// orange). Black stays black and the shift grows toward white.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub temperature: Animated<f64>,
+    /// White balance from -1 (toward green) to 1 (toward magenta), the
+    /// other axis to `temperature`.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub tint: Animated<f64>,
+}
+
+impl Default for Grade {
+    fn default() -> Self {
+        Grade {
+            brightness: fixed_zero(),
+            contrast: fixed_one(),
+            gamma: fixed_one(),
+            saturation: fixed_one(),
+            hue: fixed_zero(),
+            temperature: fixed_zero(),
+            tint: fixed_zero(),
+        }
+    }
+}
+
+impl Grade {
+    /// Each setting by name, with the value that leaves the picture as it is.
+    pub fn values(&self) -> [(&'static str, &Animated<f64>, f64); 7] {
+        [
+            ("brightness", &self.brightness, 0.0),
+            ("contrast", &self.contrast, 1.0),
+            ("gamma", &self.gamma, 1.0),
+            ("saturation", &self.saturation, 1.0),
+            ("hue", &self.hue, 0.0),
+            ("temperature", &self.temperature, 0.0),
+            ("tint", &self.tint, 0.0),
+        ]
+    }
+
+    fn values_mut(&mut self) -> [(&'static str, &mut Animated<f64>); 7] {
+        [
+            ("brightness", &mut self.brightness),
+            ("contrast", &mut self.contrast),
+            ("gamma", &mut self.gamma),
+            ("saturation", &mut self.saturation),
+            ("hue", &mut self.hue),
+            ("temperature", &mut self.temperature),
+            ("tint", &mut self.tint),
+        ]
+    }
+
+    /// Whether it never changes the picture.
+    pub fn is_neutral(&self) -> bool {
+        all_neutral(&self.values())
+    }
+
+    /// Whether no setting is animated.
+    pub fn is_fixed(&self) -> bool {
+        self.values()
+            .iter()
+            .all(|(_, value, _)| value.fixed().is_some())
+    }
+}
+
+/// Filters over a clip's picture, applied after its color correction in
+/// the order they are listed. Every value can be animated, and the defaults
+/// leave the picture as it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Effects {
+    /// Makes fine detail crisper, from 0 to 4: `0.5` is gentle, `1` strong.
+    /// Works on the picture's own pixels, before it is scaled.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub sharpen: Animated<f64>,
+    /// Darkens the picture toward its corners, from 0 to 1: `1` turns them
+    /// black.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub vignette: Animated<f64>,
+    /// Softens the picture like a lens out of focus, from 0 to 0.5: a
+    /// fraction of the canvas height at scale 1, in the same units as
+    /// `shadow.blur`. A picture without transparency keeps its edges;
+    /// text, shapes and pictures with transparency or rounded corners
+    /// soften their outline too.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub blur: Animated<f64>,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Effects {
+            sharpen: fixed_zero(),
+            vignette: fixed_zero(),
+            blur: fixed_zero(),
+        }
+    }
+}
+
+impl Effects {
+    /// Each effect by name, with the value that leaves the picture as it is.
+    pub fn values(&self) -> [(&'static str, &Animated<f64>, f64); 3] {
+        [
+            ("sharpen", &self.sharpen, 0.0),
+            ("vignette", &self.vignette, 0.0),
+            ("blur", &self.blur, 0.0),
+        ]
+    }
+
+    fn values_mut(&mut self) -> [(&'static str, &mut Animated<f64>); 3] {
+        [
+            ("sharpen", &mut self.sharpen),
+            ("vignette", &mut self.vignette),
+            ("blur", &mut self.blur),
+        ]
+    }
+
+    /// Whether it never changes the picture.
+    pub fn is_neutral(&self) -> bool {
+        all_neutral(&self.values())
+    }
+
+    /// Whether no effect is animated.
+    pub fn is_fixed(&self) -> bool {
+        self.values()
+            .iter()
+            .all(|(_, value, _)| value.fixed().is_some())
+    }
+}
+
+/// Whether every value, keyframes included, is the neutral one: then the
+/// value is neutral at every moment.
+fn all_neutral(values: &[(&'static str, &Animated<f64>, f64)]) -> bool {
+    values
+        .iter()
+        .all(|(_, value, neutral)| value.values().iter().all(|v| v == neutral))
 }
 
 /// How a clip comes in from the one before it. `duration` is in seconds,

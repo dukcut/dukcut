@@ -128,6 +128,11 @@ fn settings(clip: &Clip) -> String {
         if clip.shadow.is_some() {
             out.push_str(" shadow");
         }
+        for (name, value, neutral) in clip.grade.values().into_iter().chain(clip.effects.values()) {
+            if value.values().iter().any(|v| *v != neutral) {
+                write!(out, " {name} {}", shown(value)).unwrap();
+            }
+        }
     }
     if clip.plays_audio() && clip.gain_db != Animated::Fixed(0.0) {
         match clip.gain_db.fixed() {

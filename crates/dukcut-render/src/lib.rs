@@ -2,6 +2,7 @@
 //! GPU ([`Compositor`]) or on the CPU ([`cpu`]).
 
 pub mod cpu;
+pub mod look;
 pub mod shape;
 pub mod text;
 

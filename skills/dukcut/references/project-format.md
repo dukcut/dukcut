@@ -74,6 +74,8 @@ in this order:
 | `opacity` | `0` to `1`, default `1`. Can be animated |
 | `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
 | `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
+| `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance. See [Color and effects](#color-and-effects) |
+| `effects` | Sharpen, vignette, blur. See [Color and effects](#color-and-effects) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
@@ -175,6 +177,46 @@ picture with its rounded corners and transparency. Offset and blur grow
 with `scale`, the shadow fades with the clip, and it turns with the clip
 while still falling in the same direction.
 
+## Color and effects
+
+```json
+"grade": {"contrast": 1.1, "saturation": 1.2, "temperature": 0.15},
+"effects": {"vignette": 0.3, "blur": 0.01}
+```
+
+`grade` corrects the color of whatever the clip draws (footage, images,
+text, shapes), in this order:
+
+| Field | Meaning |
+|---|---|
+| `grade.brightness` | Added to R'G'B', `-1` to `1`, default `0`. `0.1` is a tenth of black to white |
+| `grade.contrast` | Away from mid gray (above `1`) or toward it, `0` to `4`, default `1` |
+| `grade.gamma` | Mid tones lighter (above `1`) or darker, black and white kept, `0.1` to `10`, default `1` |
+| `grade.saturation` | `0` black and white, `1` unchanged (default), `2` twice as vivid; up to `4` |
+| `grade.hue` | Degrees around the color wheel, default `0`: `120` takes red toward green |
+| `grade.temperature` | White balance, `-1` cooler (blue) to `1` warmer (orange), default `0`. `0.2` is a gentle shift; black stays black |
+| `grade.tint` | `-1` toward green to `1` toward magenta, default `0` |
+
+`effects` come after `grade`, in this order:
+
+| Field | Meaning |
+|---|---|
+| `effects.sharpen` | Crisper detail, `0` to `4`: `0.5` gentle, `1` strong |
+| `effects.vignette` | Darker toward the picture's corners, `0` to `1`: `1` turns them black |
+| `effects.blur` | Out of focus, `0` to `0.5`, as a fraction of the canvas height at scale `1` like `shadow.blur`: `0.01` slight, `0.05` heavy |
+
+- Every value can be animated: `"saturation": [{"t": 0, "v": 1}, {"t": 2, "v": 0}]`
+  fades to black and white, `"blur": [{"t": 0, "v": 0.04}, {"t": 0.6, "v": 0}]`
+  brings a title into focus.
+- Footage keeps its edges when blurred (edge pixels repeat), so a full-frame
+  blur does not darken the borders. Text, shapes, images with transparency
+  and pictures with `radius` blur their outline too.
+- `set` replaces the whole `grade` or `effects` object: send every value
+  you want to keep. `null` resets it.
+- A graded or filtered clip is never stream-copied, so it renders slower.
+- No LUTs, curves or masks. To treat part of a picture, put a cropped copy
+  of the clip on a track above it (see `references/recipes.md`).
+
 ## Transitions
 
 ```json
@@ -196,8 +238,9 @@ move), each with `direction` `left` (default, comes in from the right),
   frames never run out.
 - No `fade_in` on a clip with a transition, no `fade_out` on the clip before
   it (`transition_and_fade`).
-- Each clip looks as it would alone (opacity, crop, rotation, shadow); before
-  its start its animation time is negative and the first key's value holds.
+- Each clip looks as it would alone (opacity, crop, grade, effects,
+  rotation, shadow); before its start its animation time is negative and
+  the first key's value holds.
 - The sound crosses over too: linear within one file, equal power between
   files, through silence for `dip`.
 - `remove_clip`, `move_clip`, `trim` without `ripple` and `cut` drop a
@@ -206,8 +249,8 @@ move), each with `direction` `left` (default, comes in from the right),
 
 ## Animation
 
-`scale`, `position`, `opacity`, `rotation` and `gain_db` take either one
-value or a list of keyframes:
+`scale`, `position`, `opacity`, `rotation`, `gain_db` and every value of
+`grade` and `effects` take either one value or a list of keyframes:
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],

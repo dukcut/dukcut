@@ -141,6 +141,8 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
         && clip.radius == 0.0
         && clip.rotation.fixed() == Some(0.0)
         && clip.shadow.is_none()
+        && clip.grade.is_neutral()
+        && clip.effects.is_neutral()
         && opacity >= 1.0
         && rect == whole
 }

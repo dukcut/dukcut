@@ -146,7 +146,15 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
             clip.fade_in,
             clip.fade_out,
         );
-        out.push_str(&format!("[{what} {look:?} {progress}]"));
+        // Only written when they change the picture, so older keys stay valid.
+        let mut filters = String::new();
+        if !clip.grade.is_neutral() {
+            filters.push_str(&format!(" {:?}", clip.grade));
+        }
+        if !clip.effects.is_neutral() {
+            filters.push_str(&format!(" {:?}", clip.effects));
+        }
+        out.push_str(&format!("[{what} {look:?}{filters} {progress}]"));
     }
     Ok(out)
 }
@@ -195,6 +203,8 @@ fn looks_steady(clip: &Clip) -> bool {
         && clip.position.fixed().is_some()
         && clip.opacity.fixed().is_some()
         && clip.rotation.fixed().is_some()
+        && clip.grade.is_fixed()
+        && clip.effects.is_fixed()
 }
 
 /// A file's path, size and modification time: enough to notice it changed.

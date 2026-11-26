@@ -225,6 +225,23 @@ it judges the edges with the words at their largest. If the transcript's
 times were estimated (from an `.srt`), the answer says so: watch a few
 captions before trusting the highlighting.
 
+### A scrim under the captions
+
+Over bright footage, a band that fades from clear to dark keeps white
+captions legible without the hard edge of a box. Put it on a track between
+the footage and the captions, over the lower part of the picture:
+
+```json
+{"id": "scrim", "kind": "video", "clips": [
+  {"id": "scrim", "start": 0, "duration": 60, "position": [0, 0.6],
+   "shape": {"size": [1, 0.4],
+             "gradient": {"stops": [{"color": "#000000", "opacity": 0}, {"color": "#000000", "opacity": 0.75}]}}}]}
+```
+
+The default direction runs from top (`opacity` 0) to bottom (0.75). For
+captions at the top, `"angle": 0` turns it round. A text box
+(`--no-background` left out) is the other way to make captions readable.
+
 A title with one part in another color still uses `highlight`:
 
 ```json
@@ -563,6 +580,28 @@ A full-canvas shape with text over it; no footage needed:
 {"id": "titles", "kind": "video", "clips": [
   {"id": "title", "text": {"content": "Chapter one", "size": 0.1}, "start": 0.3, "duration": 2.2, "fade_in": 0.4, "fade_out": 0.4}]}
 ```
+
+With a gradient behind it instead: on a shape, so it can fade out with the
+card (or, for the whole video, `"output": {..., "background": {"angle":
+135, "stops": ["#1e3c72", "#2a5298", "#b06ab3"]}}`, which shows wherever
+nothing else does), and a star with a soft drop shadow:
+
+```json
+{"id": "cards", "kind": "video", "clips": [
+  {"id": "card", "start": 0, "duration": 2.5, "fade_out": 0.4,
+   "shape": {"size": [1, 1], "gradient": {"angle": 135, "stops": ["#1e3c72", "#2a5298", "#b06ab3"]}}}]},
+{"id": "marks", "kind": "video", "clips": [
+  {"id": "star", "start": 0.2, "duration": 2.3, "position": [0, -0.35], "fade_in": 0.3, "fade_out": 0.4,
+   "shadow": {"opacity": 0.5, "blur": 0.015},
+   "shape": {"kind": "star", "size": [0.15, 0.2], "outline": 0.004, "outline_color": "#ffffff",
+             "gradient": {"kind": "radial", "stops": ["#fff3b0", "#ffb000", "#ff512f"]}}}]},
+{"id": "titles", "kind": "video", "clips": [
+  {"id": "title", "text": {"content": "Chapter one", "size": 0.1}, "start": 0.3, "duration": 2.2, "fade_in": 0.4, "fade_out": 0.4}]}
+```
+
+A gradient whose stop colors or `angle` move (keyframes, like any color)
+makes a slowly shifting backdrop; it is drawn again for every frame, so keep
+it to the shape, not the background, which cannot move.
 
 ## Many videos from one template
 

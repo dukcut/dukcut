@@ -72,9 +72,47 @@ impl Sprite {
         alpha: Vec<u8>,
         fallback: [f32; 3],
     ) -> Sprite {
+        Self::build(width, height, color, alpha, fallback, false)
+    }
+
+    /// Like [`Self::from_colors`], with each value dithered before it is
+    /// rounded (see [`crate::gradient::dither`]), so smooth changes of
+    /// color show no bands.
+    pub(crate) fn from_colors_dithered(
+        width: u32,
+        height: u32,
+        color: &[[f32; 3]],
+        alpha: Vec<u8>,
+        fallback: [f32; 3],
+    ) -> Sprite {
+        Self::build(width, height, color, alpha, fallback, true)
+    }
+
+    fn build(
+        width: u32,
+        height: u32,
+        color: &[[f32; 3]],
+        alpha: Vec<u8>,
+        fallback: [f32; 3],
+        dither: bool,
+    ) -> Sprite {
         let (w, h) = (width as usize, height as usize);
         debug_assert_eq!((color.len(), alpha.len()), (w * h, w * h));
-        let luma = color.iter().map(|yuv| yuv[0].round() as u8).collect();
+        // Chroma takes the pattern transposed, so it does not line up with luma's.
+        let offset = |x: usize, y: usize, chroma: bool| match (dither, chroma) {
+            (false, _) => 0.0,
+            (true, false) => crate::gradient::dither(x as u32, y as u32),
+            (true, true) => crate::gradient::dither(y as u32, x as u32),
+        };
+        let luma = color
+            .iter()
+            .enumerate()
+            .map(|(at, yuv)| {
+                (yuv[0] + offset(at % w, at / w, false))
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            })
+            .collect();
         let chroma = |channel: usize| -> Vec<u8> {
             let mut plane = Vec::with_capacity(w * h / 4);
             for row in (0..h).step_by(2) {
@@ -96,7 +134,8 @@ impl Sprite {
                         }
                         false => fallback[channel],
                     };
-                    plane.push(value.round() as u8);
+                    let value = value + offset(column / 2, row / 2, true);
+                    plane.push(value.round().clamp(0.0, 255.0) as u8);
                 }
             }
             plane

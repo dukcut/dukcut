@@ -3,19 +3,20 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use dukcut_core::caption::{Timing, WordsAt};
 use dukcut_core::path;
 use dukcut_core::project::{
-    Align, Animated, BlendMode, ChromaKey, Direction, Entrance, FillRule, Mask, MaskKind, Shape,
-    ShapeKind, Text, Transition,
+    Align, Animated, BlendMode, ChromaKey, Direction, Entrance, FillRule, Gradient, GradientKind,
+    Mask, MaskKind, Shape, ShapeKind, Text, Transition,
 };
 use dukcut_core::{Clip, Fit, FrameRate, Playing, Source, Timeline};
 use dukcut_media::{AudioReader, ReverseAudioReader, VideoReader};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
-use dukcut_render::{Yuv420, caption, shape, text};
+use dukcut_render::{Yuv420, caption, gradient, shape, text};
 
 use crate::interpolate;
 use crate::sound::{self, Processor};
@@ -24,9 +25,9 @@ use crate::speed::{Pace, Sped};
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
 
-/// What a text or shape sprite was drawn for: its color, and how far the
-/// words of a caption had got.
-type Drawn = ([u8; 3], Option<WordsAt>);
+/// What a text or shape sprite was drawn for: its color, how far the
+/// words of a caption had got, and a shape's gradient.
+type Drawn = ([u8; 3], Option<WordsAt>, Option<gradient::Gradient>);
 
 /// A rounded-corner mask, with the picture width and height and the radius
 /// (as bits) it was made for.
@@ -38,7 +39,7 @@ type Corners = ((u32, u32, u32), Vec<u8>);
 /// decodes each source sequentially.
 pub struct Compositor<'a> {
     timeline: &'a Timeline,
-    background: [u8; 3],
+    background: Background,
     /// Decoders by track, each with the file it reads and the clip it last
     /// read for. One per track, or two on a track with transitions.
     pictures: Vec<Vec<(PathBuf, usize, VideoReader)>>,
@@ -321,7 +322,7 @@ impl<'a> Compositor<'a> {
     pub fn new(timeline: &'a Timeline) -> Self {
         Compositor {
             timeline,
-            background: cpu::rgb_to_yuv709(timeline.background),
+            background: Background::of(timeline),
             pictures: timeline.tracks.iter().map(|_| Vec::new()).collect(),
             groups: HashMap::new(),
             spare: Spare::default(),
@@ -350,7 +351,7 @@ impl<'a> Compositor<'a> {
         };
         self.draw_on(frame, &mut surface, &mut cleared, [0.0; 2])?;
         if !cleared {
-            cpu::clear(canvas, self.background);
+            self.background.fill(canvas);
         }
         Ok(())
     }
@@ -403,7 +404,7 @@ impl<'a> Compositor<'a> {
             // track: each clip is drawn over what is below as it would be on
             // its own, then the two results are combined.
             if !*cleared {
-                cpu::clear(surface.picture, self.background);
+                self.background.fill(surface.picture);
                 *cleared = true;
             }
             let progress = entering.progress(step) as f32;
@@ -595,7 +596,7 @@ impl<'a> Compositor<'a> {
             local,
             scale,
             position,
-            background: self.background,
+            background: self.background.clone(),
         };
 
         match &clip.source {
@@ -656,7 +657,7 @@ impl<'a> Compositor<'a> {
                 let mut group = self.groups.remove(&key).unwrap_or_else(|| {
                     Box::new(Group {
                         compositor: Compositor {
-                            background: self.background,
+                            background: self.background.clone(),
                             decoder_threads: self.decoder_threads,
                             ..Compositor::new(&nested.timeline)
                         },
@@ -705,9 +706,18 @@ impl<'a> Compositor<'a> {
                 .map_or([255; 3], |color| color.0);
                 // How far a caption's words have got.
                 let words = clip.words_at(frame, fps);
-                // Drawn again only while the color moves or the words change.
+                let fill = match &clip.source {
+                    Source::Shape(shape) => shape
+                        .gradient
+                        .as_ref()
+                        .map(|gradient| gradient_at(gradient, local)),
+                    _ => None,
+                };
+                // Drawn again only while the color or the gradient moves,
+                // or the words change.
+                let drawn = (color, words, fill);
                 let fresh = match self.sprites.entry(key) {
-                    Entry::Occupied(slot) => slot.get().0 != (color, words.clone()),
+                    Entry::Occupied(slot) => slot.get().0 != drawn,
                     Entry::Vacant(_) => true,
                 };
                 if fresh {
@@ -721,20 +731,20 @@ impl<'a> Compositor<'a> {
                                         .with_context(|| format!("clip {}", clip.id))?,
                                 ),
                             };
-                            caption.draw(color, &word_looks(text, words.as_ref(), fps))
+                            caption.draw(color, &word_looks(text, drawn.1.as_ref(), fps))
                         }
                         Source::Text { text, font } => {
                             text_sprite(text, color, font.as_deref(), size)
                                 .with_context(|| format!("clip {}", clip.id))?
                         }
-                        Source::Shape(shape) => shape_sprite(shape, color, size),
+                        Source::Shape(shape) => shape_sprite(shape, color, drawn.2.as_ref(), size),
                         _ => unreachable!(),
                     };
-                    self.sprites.insert(key, ((color, words), sprite));
+                    self.sprites.insert(key, (drawn, sprite));
                 }
                 let sprite = &self.sprites[&key].1;
                 if !*cleared {
-                    cpu::clear(surface.picture, self.background);
+                    self.background.fill(surface.picture);
                     *cleared = true;
                 }
                 let mut layer = sprite.layer();
@@ -777,7 +787,7 @@ impl<'a> Compositor<'a> {
             }
             Source::Adjustment => {
                 if !*cleared {
-                    cpu::clear(surface.picture, self.background);
+                    self.background.fill(surface.picture);
                     *cleared = true;
                 }
                 // Its picture is the canvas, at scale 1.
@@ -985,7 +995,7 @@ struct Placing<'c> {
     local: f64,
     scale: f32,
     position: [f32; 2],
-    background: [u8; 3],
+    background: Background,
 }
 
 impl Placing<'_> {
@@ -1085,7 +1095,7 @@ impl Placing<'_> {
             && brush.shadow.is_none()
             && brush.blend == cpu::Blend::Normal;
         if !*cleared && !covers {
-            cpu::clear(surface.picture, self.background);
+            self.background.fill(surface.picture);
         }
         *cleared = true;
         brush.paint(
@@ -1419,13 +1429,111 @@ fn line_box(shape: &Shape, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
     (corner, (side(0), side(1)))
 }
 
-/// Renders a shape clip in `color` for a canvas of the given size.
-fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Sprite {
+/// A shape's gradient as it is `local` seconds into its clip.
+fn gradient_at(gradient: &Gradient, local: f64) -> gradient::Gradient {
+    let kind = match gradient.kind {
+        GradientKind::Linear => gradient::Kind::Linear {
+            angle: gradient.angle.at(local).unwrap_or(180.0) as f32,
+        },
+        GradientKind::Radial => gradient::Kind::Radial {
+            center: gradient.center.map(|v| v as f32),
+            radius: gradient.radius.map(|v| v as f32),
+        },
+    };
+    let stops = gradient
+        .positions()
+        .into_iter()
+        .zip(&gradient.stops)
+        .map(|(at, stop)| gradient::Stop {
+            at: at as f32,
+            color: stop.color_at(local).0,
+            opacity: stop.opacity_at(local) as f32,
+        })
+        .collect();
+    gradient::Gradient { kind, stops }
+}
+
+/// What the canvas shows where no clip covers it: one Y'CbCr color, or a
+/// gradient drawn once for each size of canvas.
+#[derive(Clone)]
+struct Background {
+    color: [u8; 3],
+    gradient: Option<Arc<Painted>>,
+}
+
+/// A background gradient, and its pictures by canvas size.
+struct Painted {
+    gradient: gradient::Gradient,
+    pictures: Mutex<HashMap<(u32, u32), Arc<text::Sprite>>>,
+}
+
+impl Background {
+    fn of(timeline: &Timeline) -> Self {
+        Background {
+            color: cpu::rgb_to_yuv709(timeline.background),
+            gradient: timeline.background_gradient.as_ref().map(|gradient| {
+                Arc::new(Painted {
+                    gradient: gradient_at(gradient, 0.0),
+                    pictures: Mutex::new(HashMap::new()),
+                })
+            }),
+        }
+    }
+
+    /// Fills the whole canvas with the background.
+    fn fill(&self, canvas: &mut Yuv420Mut<'_>) {
+        let Some(painted) = &self.gradient else {
+            cpu::clear(canvas, self.color);
+            return;
+        };
+        let (width, height) = (canvas.width, canvas.height);
+        let picture = painted
+            .pictures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry((width, height))
+            .or_insert_with(|| {
+                let even = |side: u32| side.max(2).div_ceil(2) * 2;
+                Arc::new(gradient::picture(
+                    &painted.gradient,
+                    even(width),
+                    even(height),
+                ))
+            })
+            .clone();
+        let layer = picture.layer();
+        for p in 0..3 {
+            let (w, h) = match p {
+                0 => (width as usize, height as usize),
+                _ => (width.div_ceil(2) as usize, height.div_ceil(2) as usize),
+            };
+            let (from, to) = (layer.strides[p] as usize, canvas.strides[p] as usize);
+            for row in 0..h {
+                canvas.planes[p][row * to..row * to + w]
+                    .copy_from_slice(&layer.planes[p][row * from..row * from + w]);
+            }
+        }
+    }
+}
+
+/// Renders a shape clip in `color`, or `fill` when it has a gradient, for
+/// a canvas of the given size.
+fn shape_sprite(
+    shape: &Shape,
+    color: [u8; 3],
+    fill: Option<&gradient::Gradient>,
+    canvas: (u32, u32),
+) -> text::Sprite {
     let width = (shape.size[0] * canvas.0 as f64) as f32;
     let height = (shape.size[1] * canvas.1 as f64) as f32;
     let radius = (shape.radius * canvas.1 as f64) as f32;
     let border = (shape.outline * canvas.1 as f64) as f32;
     let outline = (shape.outline > 0.0).then_some((shape.outline_color.0, border));
+    let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
+    let painted = |w: u32, h: u32, depths: &[f32]| match fill {
+        Some(fill) => shape::gradient_sprite(w, h, depths, fill, outline),
+        None => shape::sprite(w, h, depths, color, outline),
+    };
     let kind = match shape.kind {
         ShapeKind::Rect => shape::Kind::Rect,
         ShapeKind::Ellipse => shape::Kind::Ellipse,
@@ -1437,11 +1545,10 @@ fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Spri
             }
             let head = shape.kind == ShapeKind::Arrow;
             let depths = shape::stroke_depths(w, h, &points, thickness, head);
-            return shape::sprite(w, h, &depths, color, outline);
+            return painted(w, h, &depths);
         }
         ShapeKind::Path => {
             let (contours, view) = outlines(shape.path.as_deref(), shape.view);
-            let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
             let (w, h) = contained(view, width, height);
             let (w, h) = (even(w), even(h));
             let depths = shape::polygon_depths(
@@ -1451,9 +1558,40 @@ fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Spri
                 shape.fill_rule == FillRule::Evenodd,
                 border + 1.0,
             );
-            return shape::sprite(w, h, &depths, color, outline);
+            return painted(w, h, &depths);
+        }
+        ShapeKind::Polygon | ShapeKind::Star => {
+            let inner = (shape.kind == ShapeKind::Star).then(|| shape.inner_ratio() as f32);
+            let corners = shape::polygon(shape.corners(), inner);
+            let low = |i: usize| corners.iter().map(|c| c[i]).fold(f32::MAX, f32::min);
+            let high = |i: usize| corners.iter().map(|c| c[i]).fold(f32::MIN, f32::max);
+            let view = [low(0), low(1), high(0) - low(0), high(1) - low(1)];
+            // As large as fits, regular, in the middle of a box of even size.
+            let by = (width / view[2]).min(height / view[3]);
+            let (w, h) = (even(view[2] * by), even(view[3] * by));
+            let offset = [
+                (w as f32 - view[2] * by) / 2.0,
+                (h as f32 - view[3] * by) / 2.0,
+            ];
+            let placed: Vec<[f32; 2]> = corners
+                .iter()
+                .map(|c| [0, 1].map(|i| offset[i] + (c[i] - view[i]) * by))
+                .collect();
+            let depths = shape::polygon_depths(
+                w,
+                h,
+                &[shape::rounded(&placed, radius)],
+                false,
+                border + 1.0,
+            );
+            return painted(w, h, &depths);
         }
     };
+    if let Some(fill) = fill {
+        let (w, h) = (even(width), even(height));
+        let depths = shape::box_depths(kind, w, h, [0.0, 0.0, w as f32, h as f32], radius);
+        return shape::gradient_sprite(w, h, &depths, fill, outline);
+    }
     match outline {
         Some(outline) => shape::rasterize_outlined(kind, width, height, radius, color, outline),
         None => shape::rasterize(kind, width, height, radius, color),

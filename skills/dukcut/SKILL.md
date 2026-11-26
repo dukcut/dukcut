@@ -120,7 +120,7 @@ cut first and add music, titles and logos afterwards.
 ## Read these when you need them
 
 - [references/project-format.md](references/project-format.md): every field;
-  text (with styled and timed words for captions), images, shapes (boxes, lines, arrows, SVG paths), masks, fades,
+  text (with styled and timed words for captions), images, shapes (boxes, polygons, stars, lines, arrows, SVG paths, gradients), masks, fades,
   color correction and effects, chroma key, blend modes, adjustment clips,
   keyframe animation, placement, compositions (reusable blocks and groups),
   mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
@@ -167,8 +167,11 @@ project format and of the edit operations.
   style highlights, pops in or builds up the words as they are said.
   Letters are placed left to right without complex shaping, so Arabic,
   Hebrew and other joined or right-to-left scripts do not render correctly.
-- Shapes are rectangles, ellipses, lines, arrows and filled SVG path data
-  (`shape.path`); a whole `.svg` file works as an image asset. A clip's
+- Shapes are rectangles, ellipses, regular polygons, stars, lines, arrows
+  and filled SVG path data (`shape.path`), in one color or a linear or
+  radial `gradient` (stops can fade to clear: a scrim behind captions);
+  `output.background` takes a gradient too. A whole `.svg` file works as an
+  image asset. A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and
   change size over time, but not change kind or path.
 - Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`) and

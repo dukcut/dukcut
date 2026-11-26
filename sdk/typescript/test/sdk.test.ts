@@ -81,6 +81,19 @@ test("adjustment clips, blend modes and chroma keys build and validate", async (
   expect(await dukcut.describe(path)).toContain("c6  0.000-3.000  adjustment");
 });
 
+test("gradients, polygons and stars build and validate", async () => {
+  const build = project({ width: 320, height: 180, fps: 30, background: { angle: 135, stops: ["#1e3c72", "#b06ab3"] } });
+  const v = build.track("v");
+  v.shape({ kind: "star", size: [0.3, 0.5], outline: 0.01, outline_color: "#ffffff", gradient: { kind: "radial", stops: ["#fff3b0", "#ff512f"] } }, { id: "star", duration: 2 });
+  build.track("scrim").shape({ size: [1, 0.4], gradient: { stops: [{ color: "#000000", opacity: 0 }, { color: "#000000", opacity: 0.8 }] } }, { id: "scrim", duration: 2, position: [0, 0.6] });
+  build.track("hex").shape({ kind: "polygon", sides: 6, size: [0.2, 0.3], radius: 0.01, color: "#ffd400" }, { id: "hex", duration: 2 });
+  const path = await build.save(join(dir, "gradients.json"));
+  expect(await dukcut.validate(path)).toMatchObject({ clips: 3, frames: 60 });
+  const described = await dukcut.describe(path);
+  expect(described).toContain("star 0.3x0.5 5 points inner 0.4 radial gradient #fff3b0..#ff512f");
+  expect(described).toContain("hex  0.000-2.000  polygon 0.2x0.3 6 sides #ffd400");
+});
+
 test("clips laid end to end can come in with a transition", async () => {
   const build = project({ width: 320, height: 180, fps: 30 });
   const track = build.track("v");

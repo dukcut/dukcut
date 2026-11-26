@@ -58,10 +58,14 @@ pub(crate) fn split<'a>(
         .chain([timeline.frames])
         .collect();
 
-    let common = format!(
+    let mut common = format!(
         "{FORMAT} {settings} {}x{} {:?} {:?}",
         timeline.width, timeline.height, timeline.fps, timeline.background
     );
+    // Only written when there is one, so older keys stay valid.
+    if let Some(gradient) = &timeline.background_gradient {
+        common.push_str(&format!(" gradient {gradient:?}"));
+    }
     let mut pieces = Vec::new();
     let mut copies = copies.iter().peekable();
     let mut at = frames.start;
@@ -652,6 +656,83 @@ mod tests {
         assert_ne!(
             turning[0], turning[1],
             "a turning clip differs from piece to piece"
+        );
+    }
+
+    #[test]
+    fn shapes_and_backgrounds_without_gradients_keep_their_keys() {
+        // The key as it was made before gradients, polygons and stars:
+        // what the shape and the background write must not change.
+        let shape = "Shape { kind: Rect, size: [0.5, 0.5], color: Fixed(Color([255, 255, 255])), \
+            radius: 0.0, outline: 0.0, outline_color: Color([0, 0, 0]), points: [], width: 0.01, \
+            path: None, view: None, fill_rule: Nonzero }";
+        let look = "(None, Fixed(0.0), Contain, Fixed(1.0), Fixed([0.0, 0.0]), Fixed(1.0), \
+            Fixed(0.0), None, 0, 0)";
+        let fps = dukcut_core::FrameRate::new(30, 1);
+        let expected = hash(&format!(
+            "{FORMAT}  320x180 {fps:?} [0, 0, 0] 60 [{shape} {look} ]"
+        ));
+        assert_eq!(keys(""), [expected.clone(), expected]);
+    }
+
+    #[test]
+    fn gradients_polygons_and_stars_are_part_of_the_key() {
+        let plain = keys("");
+        let mut seen = vec![plain[0].clone()];
+        for shape in [
+            r##", "gradient": {"stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"stops": ["#ff0000", "#00ff00"]}"##,
+            r##", "gradient": {"angle": 90, "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"stops": ["#ff0000", {"at": 0.8, "color": "#0000ff"}]}"##,
+            r##", "gradient": {"stops": ["#ff0000", {"color": "#0000ff", "opacity": 0.5}]}"##,
+            r##", "gradient": {"kind": "radial", "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"kind": "radial", "radius": 0.5, "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"kind": "radial", "center": [0, 0], "stops": ["#ff0000", "#0000ff"]}"##,
+            r#", "kind": "polygon""#,
+            r#", "kind": "polygon", "sides": 5"#,
+            r#", "kind": "star""#,
+            r#", "kind": "star", "inner": 0.5"#,
+            r#", "kind": "star", "radius": 0.01"#,
+        ] {
+            let keys = keys_of(shape, "");
+            assert!(!seen.contains(&keys[0]), "{shape} changes the key");
+            assert_eq!(keys[0], keys[1], "{shape} is steady");
+            seen.push(keys[0].clone());
+        }
+        // A gradient that moves differs from piece to piece.
+        for moving in [
+            r##", "gradient": {"angle": [{"t": 0, "v": 0}, {"t": 4, "v": 90}], "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"stops": [{"color": [{"t": 0, "v": "#000000"}, {"t": 4, "v": "#ffffff"}]}, "#0000ff"]}"##,
+            r##", "gradient": {"stops": ["#ff0000", {"color": "#0000ff", "opacity": [{"t": 0, "v": 0}, {"t": 4, "v": 1}]}]}"##,
+        ] {
+            let keys = keys_of(moving, "");
+            assert_ne!(keys[0], keys[1], "{moving} moves");
+        }
+    }
+
+    #[test]
+    fn a_gradient_background_is_part_of_every_key() {
+        let shape = r#"{"id": "card", "shape": {"size": [0.5, 0.5]}, "start": 0, "duration": 4}"#;
+        let key = |background: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30{background}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [{shape}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            match &split(&timeline, &(0..timeline.frames), &[], "").unwrap()[0] {
+                Piece::Encode { key, .. } => key.clone(),
+                Piece::Copy(_) => unreachable!(),
+            }
+        };
+        let plain = key("");
+        assert_eq!(key(r##", "background": "#000000""##), plain);
+        let gradient = key(r##", "background": {"stops": ["#000000", "#ffffff"]}"##);
+        assert_ne!(gradient, plain);
+        assert_ne!(
+            key(r##", "background": {"stops": ["#000000", "#fffffe"]}"##),
+            gradient
         );
     }
 }

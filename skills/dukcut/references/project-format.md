@@ -12,7 +12,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.width`, `output.height` | Even numbers of pixels |
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
+| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
@@ -291,10 +291,11 @@ closer than 2.5% to an edge.
 
 | Field | Meaning |
 |---|---|
-| `shape.kind` | `rect` (default), `ellipse`, `line`, `arrow` or `path` |
-| `shape.size` | Width and height as fractions of the canvas width and height. Required for `rect`, `ellipse` and `path`; not allowed on a `line` or an `arrow` |
+| `shape.kind` | `rect` (default), `ellipse`, `polygon`, `star`, `line`, `arrow` or `path` |
+| `shape.size` | Width and height as fractions of the canvas width and height. Required for `rect`, `ellipse`, `polygon`, `star` and `path`; not allowed on a `line` or an `arrow` |
 | `shape.color` | `"#rrggbb"`, default white. Can be animated |
-| `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+| `shape.gradient` | A [gradient](#gradients) fill instead of `color`; both is `color_and_gradient` |
+| `shape.radius` | Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height |
 | `shape.outline` | Width of a border, as a fraction of the canvas height |
 | `shape.outline_color` | Color of the border, default black |
 | `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
@@ -302,8 +303,10 @@ closer than 2.5% to an edge.
 | `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
 | `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
 | `shape.fill_rule` | `nonzero` (default) or `evenodd`, as in SVG |
+| `shape.sides` | Sides of a `polygon` (default `6`) or points of a `star` (default `5`), `3` to `100` |
+| `shape.inner` | A `star`'s inner corners' distance from its middle as a fraction of its points', above `0` and below `1`, default `0.4` (smaller is spikier) |
 
-A shape is one solid color, centered on `position`. `[1, 1]` covers the
+A shape is one color or a gradient, centered on `position`. `[1, 1]` covers the
 canvas. For a circle, the two sizes must account for the canvas shape: on a
 16:9 canvas `[0.1, 0.1778]` is round. The border is drawn inside the edge,
 so `size` stays the outer size; it follows `radius` and ellipses.
@@ -325,8 +328,56 @@ command, curves and arcs included), so the `d` of an icon or a logo can be
 pasted in. It keeps its proportions and is as large as fits in `size`. To
 build a drawing from several paths of one SVG, give each its own clip with
 the same `size`, `position` and `view` (the SVG's `viewBox`), so they line
-up. `outline` works on all of them. Only fills are drawn, in one color: for
-strokes, gradients or a whole drawing, use the `.svg` file as an asset.
+up. `outline` works on all of them. Only fills are drawn: for strokes or a
+whole drawing, use the `.svg` file as an asset.
+- A `polygon` is regular with a corner at the top (`"sides": 3` is a
+triangle pointing up, `6` a hexagon); a `star` has `sides` points, one at
+the top. Both keep their proportions and are as large as fits in `size`,
+centered in it, so `[0.2, 0.2]` on a 16:9 canvas is limited by its height.
+`radius` rounds every corner; outline, gradient, mask, shadow, rotation
+work as on any shape. No need to write their SVG path by hand.
+
+```json
+{"id": "badge", "start": 0, "duration": 3, "position": [0.6, 0],
+ "shape": {"kind": "star", "size": [0.25, 0.4], "inner": 0.45, "outline": 0.006,
+           "outline_color": "#ffffff", "gradient": {"stops": ["#ffe066", "#ff8a00"]}}}
+{"id": "hex", "start": 0, "duration": 3, "position": [-0.6, 0],
+ "shape": {"kind": "polygon", "sides": 6, "size": [0.25, 0.4], "radius": 0.01, "color": "#7c3aed"}}
+```
+
+### Gradients
+
+```json
+"gradient": {"stops": ["#ff512f", "#dd2476"]}
+"gradient": {"angle": 90, "stops": ["#ff512f", {"at": 0.3, "color": "#f09819"}, "#dd2476"]}
+"gradient": {"kind": "radial", "center": [0.5, 0.4], "radius": 0.7, "stops": ["#ffffff", "#1e1e2e"]}
+"gradient": {"stops": [{"color": "#000000", "opacity": 0}, {"color": "#000000", "opacity": 0.8}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `linear` (default) or `radial` |
+| `stops` | Two or more, from the start to the end: `"#rrggbb"` or `{"at": 0.3, "color": "#rrggbb", "opacity": 0.5}`. Without `at`, stops are spread evenly between their neighbours (first `0`, last `1`), as in CSS; two at one `at` make a hard edge |
+| `stop.color`, `stop.opacity` | `opacity` `0` (clear) to `1` (default). Both can be animated |
+| `angle` | `linear` only. Degrees as in CSS `linear-gradient`: the way it goes, clockwise from up. `180` (default) top to bottom, `90` left to right, `0` bottom to top, `135` top-left to bottom-right. Can be animated |
+| `center` | `radial` only. `[x, y]` as fractions of the box, default `[0.5, 0.5]` |
+| `radius` | `radial` only. Where the last stop is reached, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner by default. An ellipse in a box that is not square |
+
+- It is laid over the shape's box (for a polygon, star or path, the box it
+  fits in; for a line, the box around its points) and turns and scales with
+  the shape; on `output.background`, over the whole canvas. The `outline`
+  keeps its solid color.
+- Colors mix in R'G'B' as written, like CSS, with opacity premultiplied (a
+  color fading to clear keeps its hue). Drawing is dithered, so slow
+  gradients do not band.
+- Where stops are not opaque the shape is see-through, and its shadow fades
+  with it. The scrim behind captions: a black stop at opacity `0` going to
+  one at `0.8` (see recipes).
+- Issues: `invalid_gradient` (fewer than two stops, `at` outside `0`–`1` or
+  out of order), `color_and_gradient`, `invalid_value` (`angle` on a radial
+  gradient, `center`/`radius` on a linear one). A background gradient
+  cannot be animated (`invalid_animation`); its stops that are not opaque
+  show black.
 
 ## Masks
 
@@ -575,8 +626,9 @@ intro, an end card) or to move, fade or filter several clips together.
 ## Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `audio.pan`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
-`feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
+`gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's
+`gradient.angle` and its stops' `color` and `opacity`, the `size`,
+`position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and `effects`, and the
 `tolerance`, `softness` and `spill` of a `chroma_key` take either one value or a list of keyframes:
 

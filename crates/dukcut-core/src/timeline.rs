@@ -53,6 +53,8 @@ pub struct Timeline {
     pub sample_rate: u32,
     /// R'G'B'.
     pub background: [u8; 3],
+    /// A gradient shown instead of `background`.
+    pub background_gradient: Option<project::Gradient>,
     /// Total length in output frames.
     pub frames: i64,
     pub tracks: Vec<Track>,
@@ -649,7 +651,7 @@ impl Clip {
             && match &self.source {
                 Source::Media(_) | Source::Composition(_) | Source::Adjustment => true,
                 Source::Text { text, .. } => text.color.fixed().is_some(),
-                Source::Shape(shape) => shape.color.fixed().is_some(),
+                Source::Shape(shape) => shape.is_fixed(),
             }
     }
 }
@@ -698,6 +700,15 @@ pub fn resolve(
             )
             .hint("use 48000"),
         );
+    }
+
+    if let project::Background::Gradient(gradient) = &output.background {
+        issues.extend(gradient_issues(
+            gradient,
+            "/output/background",
+            "output background",
+            true,
+        ));
     }
 
     let (order, looping, cycles) = composition_order(project);
@@ -808,7 +819,14 @@ pub fn resolve(
         height: output.height,
         fps: output.fps,
         sample_rate: output.sample_rate,
-        background: output.background.0,
+        background: match &output.background {
+            project::Background::Color(color) => color.0,
+            project::Background::Gradient(_) => [0; 3],
+        },
+        background_gradient: match &output.background {
+            project::Background::Color(_) => None,
+            project::Background::Gradient(gradient) => Some(gradient.clone()),
+        },
         frames,
         tracks,
         limiter: output
@@ -1747,6 +1765,60 @@ fn resolve_tracks<'p>(
                             "",
                         );
                     }
+                    let pointed = matches!(shape.kind, ShapeKind::Polygon | ShapeKind::Star);
+                    match shape.sides {
+                        Some(sides) if pointed && !(3..=100).contains(&sides) => wrong(
+                            "sides",
+                            format!("shape sides is {sides}, must be between 3 and 100"),
+                            "",
+                        ),
+                        Some(_) if !pointed => wrong(
+                            "sides",
+                            "sides apply only to a polygon or a star".into(),
+                            r#"set "kind": "polygon" or "star""#,
+                        ),
+                        _ => {}
+                    }
+                    match shape.inner {
+                        Some(inner)
+                            if shape.kind == ShapeKind::Star && !(inner > 0.0 && inner < 1.0) =>
+                        {
+                            wrong(
+                                "inner",
+                                format!("shape inner is {inner}, must be above 0 and below 1"),
+                                "0.4 is a classic star; smaller is spikier",
+                            )
+                        }
+                        Some(_) if shape.kind != ShapeKind::Star => wrong(
+                            "inner",
+                            "inner applies only to a star".into(),
+                            r#"set "kind": "star""#,
+                        ),
+                        _ => {}
+                    }
+                    if let Some(gradient) = &shape.gradient {
+                        if shape.has_color() {
+                            env.issues.push(
+                                Issue::new(
+                                    "color_and_gradient",
+                                    format!("{path}/shape/gradient"),
+                                    format!(
+                                        "clip {}: a shape has a color or a gradient, not both",
+                                        clip.id
+                                    ),
+                                )
+                                .hint(
+                                    "remove shape.color, or put the color in the gradient's stops",
+                                ),
+                            );
+                        }
+                        env.issues.extend(gradient_issues(
+                            gradient,
+                            &format!("{path}/shape/gradient"),
+                            &format!("clip {}", clip.id),
+                            false,
+                        ));
+                    }
                     if env.issues.len() == before {
                         if end_frame <= start_frame {
                             too_short(&mut env.issues);
@@ -2093,6 +2165,7 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         fps: output.fps,
         sample_rate: output.sample_rate,
         background: [0; 3],
+        background_gradient: None,
         frames: tracks
             .iter()
             .filter_map(|track| track.clips.last())
@@ -2626,6 +2699,150 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
 }
 
 /// Problems with the limiter, loudness and ducking settings.
+/// What is wrong with a gradient found at JSON pointer `path`, said of
+/// `who`. `still` when it cannot be animated (the background).
+fn gradient_issues(gradient: &project::Gradient, path: &str, who: &str, still: bool) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let mut wrong = |code: &'static str, at: String, message: String, hint: &str| {
+        let issue = Issue::new(code, at, format!("{who}: {message}"));
+        issues.push(match hint {
+            "" => issue,
+            hint => issue.hint(hint),
+        });
+    };
+    let animation = |name: &str, problem: Option<&'static str>, moves: bool| match problem {
+        Some(problem) => Some(format!("gradient {name} {problem}")),
+        None if still && moves => Some(format!(
+            "the background's gradient {name} cannot be animated"
+        )),
+        None => None,
+    };
+    if gradient.stops.len() < 2 {
+        wrong(
+            "invalid_gradient",
+            format!("{path}/stops"),
+            format!(
+                "a gradient needs at least two stops, it has {}",
+                gradient.stops.len()
+            ),
+            r##"two colors: "stops": ["#ff512f", "#dd2476"]"##,
+        );
+    }
+    let mut last = 0.0;
+    for (index, stop) in gradient.stops.iter().enumerate() {
+        let at = format!("{path}/stops/{index}");
+        if let Some(position) = stop.at() {
+            if !(0.0..=1.0).contains(&position) {
+                wrong(
+                    "invalid_gradient",
+                    format!("{at}/at"),
+                    format!("stop {index} is at {position}, must be between 0 and 1"),
+                    "0 is the start of the gradient and 1 its end",
+                );
+            } else if position < last {
+                wrong(
+                    "invalid_gradient",
+                    format!("{at}/at"),
+                    format!("stop {index} is at {position}, before the stop ahead of it at {last}"),
+                    "list the stops in order from the start of the gradient to its end",
+                );
+            } else {
+                last = position;
+            }
+        }
+        if let project::GradientStop::At(stop) = stop {
+            let color = animation("color", stop.color.problem(), stop.color.fixed().is_none());
+            if let Some(message) = color {
+                wrong("invalid_animation", format!("{at}/color"), message, "");
+            }
+            let opacity = animation(
+                "opacity",
+                stop.opacity.problem(),
+                stop.opacity.fixed().is_none(),
+            );
+            if let Some(message) = opacity {
+                wrong("invalid_animation", format!("{at}/opacity"), message, "");
+            } else if !stop
+                .opacity
+                .values()
+                .iter()
+                .all(|value| (0.0..=1.0).contains(value))
+            {
+                wrong(
+                    "invalid_value",
+                    format!("{at}/opacity"),
+                    "stop opacity must be between 0 and 1".into(),
+                    "",
+                );
+            }
+        }
+    }
+    let radial = gradient.kind == project::GradientKind::Radial;
+    if let Some(message) = animation(
+        "angle",
+        gradient.angle.problem(),
+        gradient.angle.fixed().is_none(),
+    ) {
+        wrong("invalid_animation", format!("{path}/angle"), message, "");
+    } else if !gradient
+        .angle
+        .values()
+        .iter()
+        .all(|angle| angle.is_finite())
+    {
+        wrong(
+            "invalid_value",
+            format!("{path}/angle"),
+            "gradient angle must be finite".into(),
+            "",
+        );
+    } else if radial && gradient.angle != Animated::Fixed(180.0) {
+        wrong(
+            "invalid_value",
+            format!("{path}/angle"),
+            "angle applies only to a linear gradient".into(),
+            "a radial gradient goes out from its center",
+        );
+    }
+    if !gradient
+        .center
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= 4.0)
+    {
+        wrong(
+            "invalid_value",
+            format!("{path}/center"),
+            "gradient center must be between -4 and 4".into(),
+            "",
+        );
+    } else if !radial && gradient.center != [0.5, 0.5] {
+        wrong(
+            "invalid_value",
+            format!("{path}/center"),
+            "center applies only to a radial gradient".into(),
+            r#"set "kind": "radial""#,
+        );
+    }
+    if let Some(radius) = gradient.radius {
+        if !(radius > 0.0 && radius <= 16.0) {
+            wrong(
+                "invalid_value",
+                format!("{path}/radius"),
+                "gradient radius must be above 0 and at most 16".into(),
+                "",
+            );
+        } else if !radial {
+            wrong(
+                "invalid_value",
+                format!("{path}/radius"),
+                "radius applies only to a radial gradient".into(),
+                r#"set "kind": "radial""#,
+            );
+        }
+    }
+    issues
+}
+
 fn mixing_issues(project: &Project) -> Vec<Issue> {
     let mut issues = Vec::new();
     let range = |path: String, value: f64, (min, max): (f64, f64), what: &str, hint: &str| {
@@ -3327,6 +3544,90 @@ mod tests {
                 at("8/mask/size"),
                 ("invalid_animation", "/tracks/0/clips/8/mask/feather".into()),
                 at("9/mask/path"),
+            ]
+        );
+    }
+
+    #[test]
+    fn gradients_polygons_and_stars_resolve_and_are_validated() {
+        let timeline = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "two", "shape": {"size": [1, 1], "gradient": {"stops": ["#ff512f", "#dd2476"]}}, "start": 0, "duration": 1},
+                    {"id": "round", "shape": {"kind": "ellipse", "size": [0.2, 0.2],
+                     "gradient": {"kind": "radial", "center": [0.3, 0.3], "radius": 0.8,
+                                  "stops": ["#ffffff", {"color": "#000000", "opacity": 0}]}}, "start": 1, "duration": 1},
+                    {"id": "turning", "shape": {"kind": "star", "size": [0.2, 0.2], "sides": 7, "inner": 0.3, "radius": 0.01,
+                     "gradient": {"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 360}], "stops": ["#ff0000", "#00ff00", "#0000ff"]}}, "start": 2, "duration": 1},
+                    {"id": "hex", "shape": {"kind": "polygon", "size": [0.2, 0.2]}, "start": 3, "duration": 1}]}]"##,
+        )
+        .unwrap();
+        let clips = &timeline.tracks[0].clips;
+        assert!(clips[0].is_steady() && clips[1].is_steady() && clips[3].is_steady());
+        assert!(!clips[2].is_steady(), "a turning gradient moves");
+        let Source::Shape(shape) = &clips[2].source else {
+            panic!()
+        };
+        assert_eq!(
+            shape.gradient.as_ref().unwrap().positions(),
+            [0.0, 0.5, 1.0]
+        );
+
+        let found = codes(check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "one", "shape": {"size": [1, 1], "gradient": {"stops": ["#ff0000"]}}, "start": 0, "duration": 1},
+                    {"id": "order", "shape": {"size": [1, 1], "gradient": {"stops": [{"at": 0.6, "color": "#ff0000"}, {"at": 0.4, "color": "#00ff00"}]}}, "start": 1, "duration": 1},
+                    {"id": "outside", "shape": {"size": [1, 1], "gradient": {"stops": ["#ff0000", {"at": 1.5, "color": "#00ff00", "opacity": 2}]}}, "start": 2, "duration": 1},
+                    {"id": "both", "shape": {"size": [1, 1], "color": "#ff0000", "gradient": {"stops": ["#ff0000", "#00ff00"]}}, "start": 3, "duration": 1},
+                    {"id": "mixed", "shape": {"size": [1, 1], "gradient": {"angle": 90, "center": [0, 0], "radius": 1, "stops": ["#ff0000", "#00ff00"]}}, "start": 4, "duration": 1},
+                    {"id": "sides", "shape": {"kind": "polygon", "size": [1, 1], "sides": 2}, "start": 5, "duration": 1},
+                    {"id": "inner", "shape": {"kind": "star", "size": [1, 1], "inner": 1.2, "sides": 101}, "start": 6, "duration": 1},
+                    {"id": "misplaced", "shape": {"size": [1, 1], "sides": 5, "inner": 0.5}, "start": 7, "duration": 1},
+                    {"id": "keys", "shape": {"size": [1, 1], "gradient": {"angle": [], "stops": ["#ff0000", {"color": []}]}}, "start": 8, "duration": 1}]}]"##,
+        ));
+        let at = |code: &'static str, pointer: &str| (code, format!("/tracks/0/clips/{pointer}"));
+        assert_eq!(
+            found,
+            [
+                at("invalid_gradient", "0/shape/gradient/stops"),
+                at("invalid_gradient", "1/shape/gradient/stops/1/at"),
+                at("invalid_gradient", "2/shape/gradient/stops/1/at"),
+                at("invalid_value", "2/shape/gradient/stops/1/opacity"),
+                at("color_and_gradient", "3/shape/gradient"),
+                at("invalid_value", "4/shape/gradient/center"),
+                at("invalid_value", "4/shape/gradient/radius"),
+                at("invalid_value", "5/shape/sides"),
+                at("invalid_value", "6/shape/sides"),
+                at("invalid_value", "6/shape/inner"),
+                at("invalid_value", "7/shape/sides"),
+                at("invalid_value", "7/shape/inner"),
+                at("invalid_animation", "8/shape/gradient/stops/1/color"),
+                at("invalid_animation", "8/shape/gradient/angle"),
+            ]
+        );
+
+        // The background takes a gradient, which cannot move.
+        let background = |gradient: &str| {
+            let json = format!(
+                r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": {gradient}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "c", "shape": {{"size": [0.5, 0.5]}}, "start": 0, "duration": 1}}]}}]}}"##
+            );
+            let project: Project = serde_json::from_str(&json).unwrap();
+            resolve(&project, Path::new("/proj"), &mut |_| unreachable!())
+        };
+        let timeline = background(r##"{"angle": 45, "stops": ["#000000", "#ffffff"]}"##).unwrap();
+        assert!(timeline.background_gradient.is_some());
+        assert_eq!(
+            background(r##""#102030""##).unwrap().background,
+            [0x10, 0x20, 0x30]
+        );
+        assert_eq!(
+            codes(background(
+                r##"{"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 90}], "stops": ["#000000"]}"##
+            )),
+            [
+                ("invalid_gradient", "/output/background/stops".to_string()),
+                ("invalid_animation", "/output/background/angle".to_string()),
             ]
         );
     }

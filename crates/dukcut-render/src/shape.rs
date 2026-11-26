@@ -1,7 +1,9 @@
-//! Draws solid shapes (rectangles, ellipses, lines, arrows and filled
-//! outlines) as picture layers with an alpha mask.
+//! Draws shapes (rectangles, ellipses, polygons, stars, lines, arrows and
+//! filled outlines) as picture layers with an alpha mask, in one color or a
+//! gradient.
 
 use crate::cpu::rgb_to_yuv709;
+use crate::gradient::{self, Gradient};
 use crate::text::Sprite;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,6 +334,136 @@ pub fn sprite(
     Sprite::from_colors(width, height, &colors, alpha, line)
 }
 
+/// Like [`sprite`], filled with `gradient` laid over the whole
+/// `width`×`height` box instead of one color, dithered so it shows no
+/// bands. The border stays in its own color; where the gradient is not
+/// opaque, the shape is as clear as it is.
+pub fn gradient_sprite(
+    width: u32,
+    height: u32,
+    depths: &[f32],
+    gradient: &Gradient,
+    outline: Option<([u8; 3], f32)>,
+) -> Sprite {
+    let paint = gradient.paint(width, height);
+    let opaque = gradient.is_opaque();
+    let line = outline.map(|(color, thick)| (rgb_to_yuv709(color).map(f32::from), thick));
+    let mut alpha = Vec::with_capacity(depths.len());
+    let mut colors = Vec::with_capacity(depths.len());
+    for (at, (depth, (color, opacity))) in depths.iter().zip(paint).enumerate() {
+        let fill = gradient::rgb_to_yuv709(color);
+        let covered = share(*depth);
+        let (color, shown) = match line {
+            None => (fill, opacity),
+            Some((line, thick)) => {
+                // The border is opaque; the fill inside it as the gradient says.
+                let filled = share(depth - thick);
+                let (border, inside) = (1.0 - filled, filled * opacity);
+                let shown = border + inside;
+                let color = match shown > 0.0 {
+                    true => [0, 1, 2].map(|c| (line[c] * border + fill[c] * inside) / shown),
+                    false => line,
+                };
+                (color, shown)
+            }
+        };
+        colors.push(color);
+        alpha.push(match opaque {
+            // Exactly the coverage of a shape in one color.
+            true => (covered * 255.0).round() as u8,
+            false => {
+                let (x, y) = (at as u32 % width, at as u32 / width);
+                (covered * shown * 255.0 + gradient::dither(x, y))
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            }
+        });
+    }
+    let fallback = colors.first().copied().unwrap_or([16.0, 128.0, 128.0]);
+    Sprite::from_colors_dithered(width, height, &colors, alpha, fallback)
+}
+
+/// The corners of a regular polygon with `sides` sides, or of a star with
+/// `sides` points whose inner corners are `inner` times as far from the
+/// middle as its points: around a circle of radius 1 centered on the
+/// origin, clockwise (y points down) from a corner at the top.
+pub fn polygon(sides: u32, inner: Option<f32>) -> Vec<[f32; 2]> {
+    let sides = sides.max(3);
+    let step = std::f32::consts::PI / sides as f32;
+    let corner = |index: u32, radius: f32| {
+        let angle = index as f32 * step - std::f32::consts::FRAC_PI_2;
+        [radius * angle.cos(), radius * angle.sin()]
+    };
+    match inner {
+        None => (0..sides).map(|index| corner(2 * index, 1.0)).collect(),
+        Some(inner) => (0..2 * sides)
+            .map(|index| corner(index, if index % 2 == 0 { 1.0 } else { inner }))
+            .collect(),
+    }
+}
+
+/// The outline of a closed polygon with each corner rounded off by an arc
+/// of `radius` (in the corners' own units), cut into short edges. Where two
+/// corners are too close for the full radius, it is made smaller.
+pub fn rounded(corners: &[[f32; 2]], radius: f32) -> Vec<[f32; 2]> {
+    let count = corners.len();
+    if radius <= 0.0 || count < 3 {
+        return corners.to_vec();
+    }
+    let mut out = Vec::new();
+    for index in 0..count {
+        let here = corners[index];
+        let before = corners[(index + count - 1) % count];
+        let after = corners[(index + 1) % count];
+        let toward = |to: [f32; 2]| {
+            let (dx, dy) = (to[0] - here[0], to[1] - here[1]);
+            let length = dx.hypot(dy);
+            ([dx / length, dy / length], length)
+        };
+        let ((a, along_a), (b, along_b)) = (toward(before), toward(after));
+        // Half the angle between the two edges.
+        let half = (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos() / 2.0;
+        if !(half > 1e-4 && half < std::f32::consts::FRAC_PI_2 - 1e-4) {
+            out.push(here);
+            continue;
+        }
+        // Where the arc meets each edge, no further than half along it.
+        let cut = (radius / half.tan()).min(along_a / 2.0).min(along_b / 2.0);
+        let radius = cut * half.tan();
+        let middle = {
+            let (x, y) = (a[0] + b[0], a[1] + b[1]);
+            let length = x.hypot(y);
+            [x / length, y / length]
+        };
+        let center = [
+            here[0] + middle[0] * radius / half.sin(),
+            here[1] + middle[1] * radius / half.sin(),
+        ];
+        let start = [here[0] + a[0] * cut, here[1] + a[1] * cut];
+        let end = [here[0] + b[0] * cut, here[1] + b[1] * cut];
+        let from = (start[1] - center[1]).atan2(start[0] - center[0]);
+        let to = (end[1] - center[1]).atan2(end[0] - center[0]);
+        // The short way round.
+        let mut sweep = to - from;
+        if sweep > std::f32::consts::PI {
+            sweep -= std::f32::consts::TAU;
+        } else if sweep < -std::f32::consts::PI {
+            sweep += std::f32::consts::TAU;
+        }
+        // Edges about a quarter of a pixel off the true arc at most, when
+        // the units are pixels.
+        let steps = ((sweep.abs() * (radius.max(0.0) * 2.0).sqrt()).ceil() as usize).clamp(2, 256);
+        for step in 0..=steps {
+            let angle = from + sweep * step as f32 / steps as f32;
+            out.push([
+                center[0] + radius * angle.cos(),
+                center[1] + radius * angle.sin(),
+            ]);
+        }
+    }
+    out
+}
+
 /// The opacity of each pixel, from 0 to 255, given how deep inside a shape
 /// it is. The edge is `feather` pixels wide, centered on the shape's own,
 /// and at least the one pixel that makes it smooth. With `invert` the
@@ -533,6 +665,148 @@ mod tests {
         // The curve passes 10 - 10/√2 ≈ 2.9 px in along each axis.
         assert_eq!(luma(4, 4), line[0]);
         assert_eq!(luma(9, 9), fill[0]);
+    }
+
+    #[test]
+    fn polygons_and_stars_have_their_corners_where_they_should() {
+        let near =
+            |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5;
+        // A square standing on a corner, from the top clockwise.
+        let square = polygon(4, None);
+        assert_eq!(square.len(), 4);
+        for (got, want) in square
+            .iter()
+            .zip([[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]])
+        {
+            assert!(near(*got, want), "{got:?} {want:?}");
+        }
+        // A hexagon has corners at the top and the bottom, flat sides left and right.
+        let hexagon = polygon(6, None);
+        let half = 3f32.sqrt() / 2.0;
+        assert!(near(hexagon[1], [half, -0.5]) && near(hexagon[3], [0.0, 1.0]));
+        // A five-pointed star alternates its points and inner corners.
+        let star = polygon(5, Some(0.4));
+        assert_eq!(star.len(), 10);
+        assert!(near(star[0], [0.0, -1.0]));
+        let distance = |p: [f32; 2]| p[0].hypot(p[1]);
+        assert!(
+            star.iter()
+                .step_by(2)
+                .all(|p| (distance(*p) - 1.0).abs() < 1e-5)
+        );
+        assert!(
+            star.iter()
+                .skip(1)
+                .step_by(2)
+                .all(|p| (distance(*p) - 0.4).abs() < 1e-5)
+        );
+        // The inner corner between the first two points is straight below
+        // the middle of them, 36 degrees round.
+        let angle = (36f32 - 90.0).to_radians();
+        assert!(near(star[1], [0.4 * angle.cos(), 0.4 * angle.sin()]));
+    }
+
+    /// The area a polygon of `corners` (in pixels) covers on a 100×100 picture.
+    fn area(corners: &[[f32; 2]]) -> f32 {
+        let depths = polygon_depths(100, 100, &[corners.to_vec()], false, 1.0);
+        coverage(&depths, 0.0, false)
+            .iter()
+            .map(|a| *a as f32 / 255.0)
+            .sum()
+    }
+
+    #[test]
+    fn polygons_and_stars_cover_the_area_they_should() {
+        let place = |corners: Vec<[f32; 2]>| -> Vec<[f32; 2]> {
+            corners
+                .iter()
+                .map(|c| [50.0 + 40.0 * c[0], 50.0 + 40.0 * c[1]])
+                .collect()
+        };
+        // A regular n-gon of circumradius r covers n/2 r² sin(2π/n).
+        for sides in [3, 5, 6, 12] {
+            let n = sides as f32;
+            let expected = n / 2.0 * 1600.0 * (std::f32::consts::TAU / n).sin();
+            let covered = area(&place(polygon(sides, None)));
+            assert!(
+                (covered - expected).abs() < expected * 0.01,
+                "{sides}: {covered} {expected}"
+            );
+        }
+        // A star is 2n triangles of sides R and r around an angle of π/n.
+        let expected = 10.0 / 2.0 * 40.0 * 16.0 * (std::f32::consts::PI / 5.0).sin();
+        let star = place(polygon(5, Some(0.4)));
+        let covered = area(&star);
+        assert!(
+            (covered - expected).abs() < expected * 0.01,
+            "{covered} {expected}"
+        );
+        // Inside, outside, and between two points.
+        let depths = polygon_depths(100, 100, std::slice::from_ref(&star), false, 1.0);
+        let alpha = coverage(&depths, 0.0, false);
+        assert_eq!(alpha[50 * 100 + 50], 255);
+        assert_eq!(alpha[16 * 100 + 50], 255, "near the top point");
+        assert_eq!(
+            alpha[15 * 100 + 30],
+            0,
+            "between the top point and the next"
+        );
+        // Rounding takes a little off every corner and stays inside.
+        let round = rounded(&star, 4.0);
+        assert!(round.len() > star.len());
+        let smaller = area(&round);
+        assert!(smaller < covered && smaller > covered * 0.9, "{smaller}");
+        let square = place(polygon(4, None));
+        let soft = area(&rounded(&square, 10.0));
+        // Each of the 4 right-angle corners loses (1 - π/4) r².
+        let expected = 3200.0 - 4.0 * (1.0 - std::f32::consts::FRAC_PI_4) * 100.0;
+        assert!((soft - expected).abs() < 20.0, "{soft} {expected}");
+    }
+
+    #[test]
+    fn a_gradient_fills_the_shape_and_its_border_keeps_its_color() {
+        use crate::gradient::{Kind as Way, Stop};
+        let stop = |at: f32, color: [u8; 3], opacity: f32| Stop { at, color, opacity };
+        let across = Gradient {
+            kind: Way::Linear { angle: 90.0 },
+            stops: vec![stop(0.0, [255, 0, 0], 1.0), stop(1.0, [0, 0, 255], 1.0)],
+        };
+        let depths = box_depths(Kind::Rect, 80, 40, [0.0, 0.0, 80.0, 40.0], 0.0);
+        let filled = gradient_sprite(80, 40, &depths, &across, Some(([0, 255, 0], 4.0)));
+        let solid = sprite(80, 40, &depths, [0, 0, 0], Some(([0, 255, 0], 4.0)));
+        let layer = filled.layer();
+        let luma = |x: u32, y: u32| layer.planes[0][(y * 80 + x) as usize] as i32;
+        let red = |x: u32, y: u32| layer.planes[2][(y * 40 + x) as usize] as i32;
+        // Opaque like a shape in one color.
+        assert!((0..40).all(|y| (0..80).all(|x| filled.alpha_at(x, y) == solid.alpha_at(x, y))));
+        // Red on the left, blue on the right, the green border around.
+        let (r, b, g) = (
+            rgb_to_yuv709([255, 0, 0]),
+            rgb_to_yuv709([0, 0, 255]),
+            rgb_to_yuv709([0, 255, 0]),
+        );
+        assert!((luma(6, 20) - r[0] as i32).abs() <= 3, "{}", luma(6, 20));
+        assert!((luma(73, 20) - b[0] as i32).abs() <= 3, "{}", luma(73, 20));
+        assert!(red(3, 10) > red(36, 10));
+        assert_eq!(luma(1, 20), g[0] as i32);
+        // Fading to clear, the opacity follows the gradient.
+        let fade = Gradient {
+            kind: Way::Linear { angle: 180.0 },
+            stops: vec![stop(0.0, [0; 3], 0.0), stop(1.0, [0; 3], 1.0)],
+        };
+        let scrim = gradient_sprite(80, 40, &depths, &fade, None);
+        let column = |x: u32| {
+            (0..40)
+                .map(|y| scrim.alpha_at(x, y) as i32)
+                .collect::<Vec<_>>()
+        };
+        let alpha = column(10);
+        assert!(alpha[0] <= 4 && alpha[39] >= 251, "{alpha:?}");
+        assert!((alpha[20] - 131).abs() <= 2, "{alpha:?}");
+        assert!(
+            alpha.windows(2).all(|pair| pair[1] + 1 >= pair[0]),
+            "{alpha:?}"
+        );
     }
 
     #[test]

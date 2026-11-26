@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::ops::Range;
 
-use crate::project::{Animated, Blend, Shape, ShapeKind};
+use crate::project::{Animated, Blend, Gradient, GradientKind, GradientStop, Shape, ShapeKind};
 use crate::timeline::{Clip, Entering, Playing, Source, Timeline, Track};
 use crate::{Time, TrackKind};
 
@@ -37,22 +37,34 @@ fn color(value: &Animated<crate::project::Color>) -> String {
     value.fixed().map_or("animated".into(), String::from)
 }
 
-/// `rect 1x0.2 #000000`, or `arrow 2 points width 0.01 #000000`.
+/// `rect 1x0.2 #000000`, `star 0.2x0.2 5 points linear gradient
+/// #ff512f..#dd2476`, or `arrow 2 points width 0.01 #000000`.
 fn shape_summary(shape: &Shape) -> String {
     let kind = format!("{:?}", shape.kind).to_lowercase();
+    let fill = match &shape.gradient {
+        None => color(&shape.color),
+        Some(gradient) => gradient_summary(gradient),
+    };
     let mut out = match shape.kind {
         ShapeKind::Line | ShapeKind::Arrow => format!(
-            "{kind} {} points width {} {}",
+            "{kind} {} points width {} {fill}",
             shape.points.len(),
             shape.width,
-            color(&shape.color)
         ),
-        _ => format!(
-            "{kind} {}x{} {}",
+        ShapeKind::Polygon => format!(
+            "{kind} {}x{} {} sides {fill}",
             shape.size[0],
             shape.size[1],
-            color(&shape.color)
+            shape.corners()
         ),
+        ShapeKind::Star => format!(
+            "{kind} {}x{} {} points inner {} {fill}",
+            shape.size[0],
+            shape.size[1],
+            shape.corners(),
+            shape.inner_ratio()
+        ),
+        _ => format!("{kind} {}x{} {fill}", shape.size[0], shape.size[1]),
     };
     if shape.outline > 0.0 {
         write!(
@@ -64,6 +76,32 @@ fn shape_summary(shape: &Shape) -> String {
         .unwrap();
     }
     out
+}
+
+/// `linear 90deg gradient #ff512f..#dd2476`, with `animated` for what moves
+/// and the opacity of a stop that is not opaque after it.
+pub fn gradient_summary(gradient: &Gradient) -> String {
+    let stops: Vec<String> = gradient
+        .stops
+        .iter()
+        .map(|stop| match stop {
+            GradientStop::Color(color) => String::from(*color),
+            GradientStop::At(stop) => {
+                let mut out = color(&stop.color);
+                match stop.opacity.fixed() {
+                    Some(1.0) => {}
+                    Some(opacity) => write!(out, "@{opacity}").unwrap(),
+                    None => out.push_str("@animated"),
+                }
+                out
+            }
+        })
+        .collect();
+    let how = match gradient.kind {
+        GradientKind::Linear => format!("linear {}deg", shown(&gradient.angle)),
+        GradientKind::Radial => "radial".into(),
+    };
+    format!("{how} gradient {}", stops.join(".."))
 }
 
 /// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` 2 styled

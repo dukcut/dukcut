@@ -222,9 +222,17 @@ fn changed_fields<T: serde::Serialize>(old: &T, new: &T) -> Vec<(String, String,
 /// as sorted, merged ranges.
 pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
     let total = old.frames.max(new.frames);
-    let format_differs = (old.width, old.height, old.background)
-        != (new.width, new.height, new.background)
-        || !old.fps.is_same_rate(new.fps);
+    let format_differs = (
+        old.width,
+        old.height,
+        old.background,
+        &old.background_gradient,
+    ) != (
+        new.width,
+        new.height,
+        new.background,
+        &new.background_gradient,
+    ) || !old.fps.is_same_rate(new.fps);
     if format_differs {
         return vec![0..total];
     }

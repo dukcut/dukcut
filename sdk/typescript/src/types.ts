@@ -80,12 +80,15 @@ export interface Karaoke {
 }
 
 export interface Shape {
-  /** `line` and `arrow` go through `points`; `path` fills SVG path data. Default `rect`. */
-  kind?: "rect" | "ellipse" | "line" | "arrow" | "path";
-  /** Width and height as fractions of the canvas width and height. For `rect`, `ellipse` and `path` (which keeps its proportions inside it). */
+  /** `line` and `arrow` go through `points`; `path` fills SVG path data; `polygon` and `star` are regular, with `sides` sides or points. Default `rect`. */
+  kind?: "rect" | "ellipse" | "line" | "arrow" | "path" | "polygon" | "star";
+  /** Width and height as fractions of the canvas width and height. For `rect`, `ellipse`, `polygon`, `star` and `path` (the last three keep their proportions inside it). */
   size?: [number, number];
+  /** Default white. Not with `gradient`. */
   color?: Animated<Color>;
-  /** Corner rounding of a rectangle, as a fraction of the canvas height. */
+  /** Fills the shape with a gradient instead of `color`. */
+  gradient?: Gradient;
+  /** Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height. */
   radius?: number;
   /** Width of a border drawn inside the edge, as a fraction of the canvas height. */
   outline?: number;
@@ -100,7 +103,31 @@ export interface Shape {
   /** The part of the path's coordinates that `size` holds: `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted. */
   view?: [number, number, number, number];
   fill_rule?: FillRule;
+  /** Sides of a `polygon` (default 6) or points of a `star` (default 5), 3 to 100. */
+  sides?: number;
+  /** A `star`'s inner corners' distance from its middle as a fraction of its points', above 0 and below 1. Default 0.4. */
+  inner?: number;
 }
+
+/**
+ * A fill that goes from one color to the next across the box of what it
+ * fills: `{stops: ["#ff512f", "#dd2476"]}` runs from top to bottom.
+ */
+export interface Gradient {
+  /** Default `linear`. */
+  kind?: "linear" | "radial";
+  /** Direction of a `linear` gradient in degrees clockwise from up, as in CSS: 180 (default) top to bottom, 90 left to right. Can be animated. */
+  angle?: Animated<number>;
+  /** Center of a `radial` gradient as fractions of the box. Default `[0.5, 0.5]`. */
+  center?: [number, number];
+  /** Where a `radial` gradient reaches its last stop, as a fraction of the box from `center`. The farthest corner when omitted. */
+  radius?: number;
+  /** Two or more, in order. */
+  stops: GradientStop[];
+}
+
+/** `"#rrggbb"`, or a stop with its place (0–1, spread evenly when omitted) and opacity (default 1). */
+export type GradientStop = Color | { at?: number; color: Animated<Color>; opacity?: Animated<number> };
 
 /** Which parts of a path that overlaps itself are filled, as in SVG. */
 export type FillRule = "nonzero" | "evenodd";
@@ -411,7 +438,7 @@ export interface Output {
   /** A number, or an exact fraction such as `"30000/1001"`. */
   fps: number | string;
   sample_rate?: number;
-  background?: Color;
+  background?: Color | Gradient;
   /** Off when omitted, unless `loudness` is set. `{}` uses the defaults. */
   limiter?: Limiter;
   /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */

@@ -295,7 +295,7 @@ to the project file. Unknown fields are rejected.
 |---|---|
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
+| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
 | `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](#sound)) |
 | `output.limiter` | A peak limiter on the mix, off by default (see [Sound](#sound)) |
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
@@ -606,10 +606,11 @@ template can fill a whole `words` list from `{{words}}`).
 
 | Field | Meaning |
 |---|---|
-| `shape.kind` | `rect` (default), `ellipse`, `line`, `arrow` or `path` |
-| `shape.size` | Width and height as fractions of the canvas width and height. For `rect`, `ellipse` and `path` |
+| `shape.kind` | `rect` (default), `ellipse`, `polygon`, `star`, `line`, `arrow` or `path` |
+| `shape.size` | Width and height as fractions of the canvas width and height. For `rect`, `ellipse`, `polygon`, `star` and `path` |
 | `shape.color` | `"#rrggbb"`, default white. Can be animated |
-| `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
+| `shape.gradient` | Fills the shape with a [gradient](#gradients) instead of `color` (not both) |
+| `shape.radius` | Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height |
 | `shape.outline` | Width of a border, as a fraction of the canvas height |
 | `shape.outline_color` | Color of the border, default black |
 | `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
@@ -617,9 +618,11 @@ template can fill a whole `words` list from `{{words}}`).
 | `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
 | `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
 | `shape.fill_rule` | `nonzero` (default) or `evenodd`, as in SVG |
+| `shape.sides` | Sides of a `polygon` (default `6`) or points of a `star` (default `5`), `3` to `100` |
+| `shape.inner` | How far a `star`'s inner corners are from its middle, as a fraction of its points' distance, above `0` and below `1`, default `0.4`: smaller is spikier |
 
-A shape is a solid color: a band behind a caption, a full-canvas card, a
-dot. Like text it is centered on `position` and takes `scale`, `opacity`,
+A shape is one color or a gradient: a band behind a caption, a full-canvas
+card, a dot, a badge. Like text it is centered on `position` and takes `scale`, `opacity`,
 fades and animation. A clip has exactly one of `asset`, `text`, `shape`,
 `composition` and `adjustment`.
 The border is drawn inside the shape's edge, so it does not change the
@@ -641,8 +644,60 @@ command, curves and arcs included), so the `d` of an icon or a logo can be
 pasted in. It keeps its proportions and is as large as fits in `size`. To
 build a drawing from several paths of one SVG, give each its own clip with
 the same `size`, `position` and `view` (the SVG's `viewBox`), so they line
-up. `outline` works on all of them. Only fills are drawn, in one color: for
-strokes, gradients or a whole drawing, use the `.svg` file as an asset.
+up. `outline` works on all of them. Only fills are drawn: for strokes or a
+whole drawing, use the `.svg` file as an asset.
+
+```json
+{"id": "badge", "start": 0, "duration": 3, "position": [0.6, 0],
+ "shape": {"kind": "star", "size": [0.25, 0.4], "sides": 5, "inner": 0.45, "radius": 0.005,
+           "outline": 0.006, "outline_color": "#ffffff", "gradient": {"stops": ["#ffe066", "#ff8a00"]}}}
+```
+
+A `polygon` is regular, with a corner at the top: `"sides": 3` is a
+triangle pointing up, `6` a hexagon with flat sides left and right. A
+`star` has `sides` points, one at the top. Both keep their proportions and
+are as large as fits in `size` (centered in it), so they stay regular on any
+canvas; `radius` rounds every corner, the inner ones of a star included, and
+`outline`, masks, shadows and the rest work as on any shape.
+
+#### Gradients
+
+```json
+"gradient": {"stops": ["#ff512f", "#dd2476"]}
+"gradient": {"angle": 90, "stops": ["#ff512f", {"at": 0.3, "color": "#f09819"}, "#dd2476"]}
+"gradient": {"kind": "radial", "center": [0.5, 0.4], "stops": ["#ffffff", "#1e1e2e"]}
+"gradient": {"stops": [{"color": "#000000", "opacity": 0}, {"color": "#000000", "opacity": 0.8}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `gradient.kind` | `linear` (default) or `radial` |
+| `gradient.stops` | Two or more colors from the start of the gradient to its end: `"#rrggbb"`, or `{"at": 0.3, "color": "#rrggbb", "opacity": 0.5}`. Stops without `at` are spread evenly between their neighbours (the first at `0`, the last at `1`), as in CSS; two at one place make a hard edge |
+| `stop.at` | Where the stop lies, `0` to `1`, in order |
+| `stop.color` | `"#rrggbb"`. Can be animated |
+| `stop.opacity` | `0` (clear) to `1` (default). Can be animated |
+| `gradient.angle` | Direction of a `linear` gradient in degrees, as CSS `linear-gradient` reads it: the way the gradient goes, clockwise from up. `180` (default) runs from the top (first stop) to the bottom (last), `90` from left to right, `0` from bottom to top, `135` from the top-left corner to the bottom-right one. Can be animated |
+| `gradient.center` | Center of a `radial` gradient as fractions of the box, `[0, 0]` its top-left corner, default `[0.5, 0.5]` |
+| `gradient.radius` | How far from `center` a `radial` gradient reaches its last stop, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner when omitted. The circle is stretched with the box: an ellipse in a box that is not square |
+
+A gradient is laid over the box of what it fills: the shape's (the box
+`size` gives, or the one a polygon, a star or a path fits in; the box
+around a line's points), or the whole canvas for `output.background`. As in
+CSS, a linear gradient is as long as it takes for the box's corners to
+reach the first and last stops, and colors are mixed in R'G'B' as written
+(`#rrggbb`, gamma-encoded) with opacity premultiplied, so a color fading to
+clear keeps its hue rather than passing through grey. The gradient turns,
+scales and moves with its shape; the `outline` keeps its own solid color.
+A shape fades where its stops are not opaque, and so does its shadow: over
+footage, a black stop at opacity `0` going to one at `0.8` is the scrim
+that keeps captions legible.
+
+Gradients are dithered (an 8×8 ordered pattern, the same on every render)
+when drawn, so slow ones show no bands in 8-bit video. `color` and
+`gradient` together are `color_and_gradient`; fewer than two stops, stops
+out of order or outside `0`–`1` are `invalid_gradient`. A background
+gradient cannot be animated (use a full-canvas shape for that), and stops
+that are not opaque show black through them.
 
 ### Masks
 
@@ -890,7 +945,8 @@ it is copied from its source.
 ### Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `audio.pan`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
+`gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's `gradient.angle` and the
+`color` and `opacity` of its stops, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and the `tolerance`, `softness`
 and `spill` of a `chroma_key` accept keyframes instead of a single value. `t` is in seconds from
@@ -903,7 +959,9 @@ key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
 "crop": [{"t": 0, "v": [0, 0, 1, 1], "ease": "in_out"}, {"t": 4, "v": [0.25, 0.25, 0.5, 0.5]}]
 ```
 
-Colors move channel by channel between their `"#rrggbb"` values. An animated
+Colors move channel by channel between their `"#rrggbb"` values. A shape
+whose gradient moves is drawn again on every frame, as one whose color
+moves is; a fixed gradient is drawn once. An animated
 `crop` moves in steps of two pixels of the asset, since its edges fall on
 even pixels: for a slow, smooth push-in animate `scale` and `position`
 instead. Keyframes on `speed` make a [speed ramp](#speed).

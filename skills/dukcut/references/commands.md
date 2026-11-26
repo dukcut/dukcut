@@ -78,7 +78,7 @@ Each is written `{"op": "<name>", ...fields}`. Examples:
 `trim` with `head` keeps the rest of the clip where it was on the timeline
 unless `ripple` is set. Edits keep keyframe animations in place on the
 timeline. On a clip with a `speed`, `trim` and `split` times are timeline
-seconds and `in` moves by the source they play. An edit that leaves a gap
+seconds and `in` moves by the source they play, along a speed ramp too. An edit that leaves a gap
 before a clip with a `transition` drops the transition (the answer shows
 `~ c2 transition {...} -> default`); `split` joins its halves with a plain
 cut.

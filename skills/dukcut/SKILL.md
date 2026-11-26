@@ -128,7 +128,7 @@ project format and of the edit operations.
 - No speech transcription: subtitles come from an `.srt` file you are given.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance) and filtered with `effects` (sharpen,
-  vignette, blur); no LUTs, curves or masks. Speed is constant per clip
-  (no ramps).
+  vignette, blur); no LUTs, curves or masks. Slow motion repeats frames;
+  nothing is interpolated.
 - Transitions: dissolve, dip to a color, wipe, slide and push, between
   clips that meet on one track. Nothing fancier (no 3D, no custom masks).

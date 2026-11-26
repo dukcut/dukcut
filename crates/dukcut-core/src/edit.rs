@@ -47,7 +47,8 @@ pub enum Op {
     },
     /// Removes `head` seconds from the clip's beginning and `tail` from its
     /// end (negative values extend it). Both are timeline seconds: on a clip
-    /// with a `speed`, `in` moves by `head × speed`. With `ripple`, the clip
+    /// with a `speed`, `in` moves by `head × speed`, or by what those seconds
+    /// of a speed ramp play. With `ripple`, the clip
     /// keeps its start and everything after it moves to stay adjacent.
     Trim {
         clip: String,
@@ -276,7 +277,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 ))
                 .hint(format!(
                     "use head of at least {:.3}",
-                    -target.source_in / target.speed
+                    target.speed.seconds_for(-target.source_in)
                 )));
             }
             target.source_in = tidy((target.source_in + source_head).max(0.0));
@@ -764,6 +765,26 @@ mod tests {
             layout(&p, "v1"),
             ["a 0 10 4", "b 4 20 1", "b_2 5 21 4", "c 9 40 2"]
         );
+
+        // Along a ramp from 1× to 3× over 2 s, the first second plays 1.5 s
+        // of source, and the ramp stays where it was on the timeline.
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "b", "fields": {"speed": [{"t": 0, "v": 1}, {"t": 2, "v": 3}]}},
+                {"op": "trim", "clip": "b", "head": 1},
+                {"op": "split", "clip": "b", "at": 7}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            layout(&p, "v1"),
+            ["a 0 10 4", "b 5 21.5 2", "b_2 7 27 3", "c 10 40 2"]
+        );
+        assert_eq!(p.clip_mut("b").unwrap().speed.at(0.0), Some(2.0));
+        assert_eq!(p.clip_mut("b_2").unwrap().speed.at(0.0), Some(3.0));
+        let error = edit(&mut p, r#"[{"op": "trim", "clip": "b", "head": -25}]"#).unwrap_err();
+        // The 21.5 s before its in: 1 s back down the ramp, then 20 s at 1×.
+        assert_eq!(error.hint.as_deref(), Some("use head of at least -21.000"));
 
         let mut p = project();
         edit(

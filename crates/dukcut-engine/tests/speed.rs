@@ -290,3 +290,126 @@ fn a_freeze_frame_is_silent_and_check_warns_about_stretched_sound() {
         .collect();
     assert_eq!(stretched, [("stretched_audio", 1.0)]);
 }
+
+#[test]
+fn a_speed_ramp_shows_the_source_its_speeds_add_up_to() {
+    let fps = FrameRate::new(30, 1);
+    let dir = workspace("speed-ramp-frames");
+    make_frames(&dir.join("a.mp4"), fps, 75);
+    // From a quarter of the way into source frame 2, so that no output
+    // frame falls exactly on the edge between two source frames.
+    let start = 2.25 / 30.0;
+    let clips = |clips: &str| {
+        load(
+            &dir,
+            "30",
+            r#""a": {"path": "a.mp4"}"#,
+            &format!(r#"{{"id": "v", "kind": "video", "clips": [{clips}]}}"#),
+        )
+    };
+    // 1× rising to 3× over one second, then 3× for four frames more.
+    let timeline = clips(&format!(
+        r#"{{"id": "ramp", "asset": "a", "start": 0, "in": {start}, "duration": {},
+            "speed": [{{"t": 0, "v": 1}}, {{"t": 1, "v": 3}}]}}"#,
+        34.0 / 30.0
+    ));
+    // After n frames the clip has played n + n²/30 source frames.
+    let expected: Vec<i64> = (0..34)
+        .map(|n| match n {
+            0..30 => 2 + (30 * n + n * n + 7) / 30,
+            _ => 62 + 3 * (n - 30),
+        })
+        .collect();
+    assert_eq!(shown_frames(&timeline, &dir.join("out.mp4")), expected);
+
+    // A ramp is never copied from its source.
+    let options = RenderOptions {
+        encode: options(),
+        ..Default::default()
+    };
+    let report = dukcut_engine::render(&timeline, &dir.join("again.mp4"), &options).unwrap();
+    assert_eq!(report.copied, 0);
+
+    // The clip may not read past the end of its source: 75 frames.
+    let json = r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+            "assets": {"a": {"path": "a.mp4"}}, "tracks": [{"id": "v", "kind": "video", "clips": [
+            {"id": "long", "asset": "a", "start": 0, "duration": 1.5, "speed": [{"t": 0, "v": 1}, {"t": 1, "v": 3}]},
+            {"id": "still", "asset": "a", "start": 2, "duration": 1, "speed": [{"t": 0, "v": 1}, {"t": 1, "v": 0}]}]}]}"#;
+    std::fs::write(dir.join("bad.json"), json).unwrap();
+    let issues = dukcut_engine::load(&dir.join("bad.json")).unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("source_overrun", "/tracks/0/clips/0/duration"),
+            ("invalid_value", "/tracks/0/clips/1/speed")
+        ]
+    );
+    // 2 s of source by 1 s, then 0.5 s at 3× to its end at 2.5 s: 1.167 s.
+    assert_eq!(
+        issues[0].hint.as_deref(),
+        Some("set duration to at most 1.167, or lower the speeds")
+    );
+}
+
+#[test]
+fn sound_follows_a_speed_ramp() {
+    let dir = workspace("speed-ramp-sound");
+    tone(&dir.join("tone.wav"), 10.0, 600.0);
+    let timeline = load(
+        &dir,
+        "30",
+        r#""t": {"path": "tone.wav"}"#,
+        r#"{"id": "m", "kind": "audio", "clips": [
+            {"id": "step", "asset": "t", "start": 0, "in": 0.25, "duration": 2, "pitch": "shift",
+             "speed": [{"t": 0, "v": 1, "ease": "hold"}, {"t": 1, "v": 2}]},
+            {"id": "rise", "asset": "t", "start": 2, "duration": 2, "pitch": "shift",
+             "speed": [{"t": 0, "v": 1}, {"t": 2, "v": 2, "ease": "hold"}, {"t": 3, "v": 1}]},
+            {"id": "keep", "asset": "t", "start": 4, "duration": 2,
+             "speed": [{"t": 0, "v": 0.5, "ease": "in_out"}, {"t": 2, "v": 2}]}]}"#,
+    );
+    let whole = pull(&timeline, 0);
+    assert_eq!(whole.len(), 6 * RATE as usize * 2);
+    let at = |hz, from: f64, to: f64| component(&whole, hz, from, to);
+    // Shifted, the tone is at 600 Hz while the speed is 1 and 1200 Hz at 2.
+    assert!((at(600.0, 0.1, 0.9) - 0.5).abs() < 0.01);
+    assert!((at(1200.0, 1.1, 1.9) - 0.5).abs() < 0.01);
+    assert!(at(600.0, 1.1, 1.9) < 0.01);
+    // Half way up a ramp from 1× to 2× it passes through 900 Hz, and it
+    // starts the ramp at 600 Hz.
+    assert!(at(900.0, 2.98, 3.02) > 0.4, "{}", at(900.0, 2.98, 3.02));
+    assert!(at(600.0, 2.98, 3.02) < 0.05);
+    assert!(at(600.0, 2.0, 2.02) > 0.4, "{}", at(600.0, 2.0, 2.02));
+    // Kept, it stays at 600 Hz through the whole ramp.
+    assert!(
+        (at(600.0, 4.1, 5.9) - 0.5).abs() < 0.05,
+        "{}",
+        at(600.0, 4.1, 5.9)
+    );
+    assert!(
+        quietest(&whole, 0.0, 6.0, 480) > 0.3,
+        "{}",
+        quietest(&whole, 0.0, 6.0, 480)
+    );
+    // A range starting inside a ramp gets the samples of the whole mix.
+    for start in [
+        RATE as i64 + 4321,
+        RATE as i64 * 3 + 5,
+        RATE as i64 * 5 + 99,
+    ] {
+        assert!(
+            pull(&timeline, start) == whole[start as usize * 2..],
+            "from sample {start}"
+        );
+    }
+    // Only the kept pitch is far enough from the source's pace to warn about.
+    let options = CheckOptions {
+        pictures: false,
+        ..Default::default()
+    };
+    let findings = check(&timeline, &options).unwrap();
+    assert!(findings.iter().all(|f| f.code != "stretched_audio"));
+}

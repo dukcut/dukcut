@@ -7,6 +7,9 @@
 //!
 //! - [`Pitch::Shift`] resamples with a windowed sinc, low-passed when sped
 //!   up so nothing folds back: the pitch moves with the speed.
+//!
+//! Along a speed ramp both follow the [`Pace`]: where in the source each
+//! output sample falls.
 //! - [`Pitch::Keep`] stretches in time with WSOLA (waveform-similarity
 //!   overlap-add): 20 ms pieces of the source, taken at the speed's pace
 //!   and nudged by up to 5 ms to where they line up best with what was
@@ -17,7 +20,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use dukcut_core::Time;
-use dukcut_core::project::Pitch;
+use dukcut_core::project::{Animated, Pitch};
 use dukcut_core::time::FLICKS_PER_SECOND;
 use dukcut_media::AudioReader;
 
@@ -25,6 +28,52 @@ use dukcut_media::AudioReader;
 const CROSSINGS: f64 = 12.0;
 /// Kernel values per input sample, interpolated linearly in between.
 const OVERSAMPLE: usize = 256;
+
+/// How a clip moves through its source: fixed, or along a speed ramp.
+pub(crate) struct Pace {
+    speed: Animated<f64>,
+    /// Seconds from the clip's start to the first sample heard; negative
+    /// when a transition brings the clip in early.
+    start: f64,
+    /// Source seconds played from the clip's start to `start`.
+    played: f64,
+    rate: f64,
+}
+
+impl Pace {
+    /// The pace of a clip at `speed` heard from `start` seconds after its
+    /// own start on, at `rate` Hz.
+    pub fn new(speed: &Animated<f64>, start: f64, rate: u32) -> Self {
+        Pace {
+            speed: speed.clone(),
+            start,
+            played: speed.integral(start),
+            rate: rate as f64,
+        }
+    }
+
+    /// Source samples played before output sample `n`.
+    fn position(&self, n: i64) -> f64 {
+        match self.speed.fixed() {
+            Some(speed) => n as f64 * speed,
+            None => {
+                let seconds = self.start + n as f64 / self.rate;
+                (self.speed.integral(seconds) - self.played) * self.rate
+            }
+        }
+    }
+
+    /// The speed at output sample `n`.
+    fn speed(&self, n: i64) -> f64 {
+        self.speed
+            .at(self.start + n as f64 / self.rate)
+            .unwrap_or(1.0)
+    }
+
+    fn fastest(&self) -> f64 {
+        self.speed.values().into_iter().fold(0.0, f64::max)
+    }
+}
 
 /// Source samples around the clip's audio, as interleaved stereo. Index 0
 /// is the sample at the clip's `in`; earlier ones are read too, and after
@@ -80,12 +129,13 @@ impl Input {
 
 enum Process {
     Resample {
-        speed: f64,
         /// Where the clip's `in` falls between source samples, from 0 to 1.
         offset: f64,
-        /// Kernel reach in input samples.
+        /// Furthest the kernel reaches, in input samples: at the top speed.
         half: i64,
-        /// The kernel from 0 to `half`, `OVERSAMPLE` values per sample.
+        /// The kernel for speeds up to 1, from 0 to `CROSSINGS`,
+        /// `OVERSAMPLE` values per sample. Faster, it is read stretched,
+        /// which lowers its cutoff.
         kernel: Vec<f32>,
         /// The next output sample.
         next: i64,
@@ -96,46 +146,45 @@ enum Process {
 /// A clip's sound at its speed, from its first sample on.
 pub(crate) struct Sped {
     input: Input,
+    pace: Pace,
     process: Process,
     /// Output samples made but not handed out, interleaved stereo.
     ready: VecDeque<f32>,
 }
 
 impl Sped {
-    /// The sound of a clip that plays `path` from `source_in` at `speed`,
+    /// The sound of a clip that plays `path` from `source_in` at `pace`,
     /// at `rate` Hz.
-    pub fn open(path: &Path, rate: u32, source_in: Time, speed: f64, pitch: Pitch) -> Result<Self> {
+    pub fn open(path: &Path, rate: u32, source_in: Time, pace: Pace, pitch: Pitch) -> Result<Self> {
         let position = source_in.0 as i128 * rate as i128;
         let first = position.div_euclid(FLICKS_PER_SECOND as i128) as i64;
         let offset =
             position.rem_euclid(FLICKS_PER_SECOND as i128) as f64 / FLICKS_PER_SECOND as f64;
         let process = match pitch {
             Pitch::Shift => {
-                let cutoff = (1.0 / speed).min(1.0);
-                let half = (CROSSINGS / cutoff).ceil() as i64;
-                let kernel = (0..=(half as usize + 1) * OVERSAMPLE)
+                let kernel = (0..=(CROSSINGS as usize + 1) * OVERSAMPLE)
                     .map(|k| {
                         let t = k as f64 / OVERSAMPLE as f64;
-                        if t >= half as f64 {
+                        if t >= CROSSINGS {
                             return 0.0;
                         }
-                        let x = std::f64::consts::PI * cutoff * t;
+                        let x = std::f64::consts::PI * t;
                         let sinc = if x == 0.0 { 1.0 } else { x.sin() / x };
-                        // Blackman window over -half..half.
-                        let w = 2.0 * std::f64::consts::PI * (t / half as f64 + 1.0) / 2.0;
+                        // Blackman window over -CROSSINGS..CROSSINGS.
+                        let w = 2.0 * std::f64::consts::PI * (t / CROSSINGS + 1.0) / 2.0;
                         let window = 0.42 - 0.5 * w.cos() + 0.08 * (2.0 * w).cos();
-                        (cutoff * sinc * window) as f32
+                        (sinc * window) as f32
                     })
                     .collect();
+                let half = (CROSSINGS * pace.fastest().max(1.0)).ceil() as i64;
                 Process::Resample {
-                    speed,
                     offset,
                     half,
                     kernel,
                     next: 0,
                 }
             }
-            Pitch::Keep => Process::Stretch(Box::new(Wsola::new(rate, speed))),
+            Pitch::Keep => Process::Stretch(Box::new(Wsola::new(rate))),
         };
         let margin = match &process {
             Process::Resample { half, .. } => half + 2,
@@ -155,6 +204,7 @@ impl Sped {
                 ended: false,
                 chunk: Vec::new(),
             },
+            pace,
             process,
             ready: VecDeque::new(),
         })
@@ -188,25 +238,28 @@ impl Sped {
 
     /// Adds a block of output to `ready`.
     fn produce(&mut self) -> Result<()> {
+        let pace = &self.pace;
         match &mut self.process {
             Process::Resample {
-                speed,
                 offset,
                 half,
                 kernel,
                 next,
             } => {
                 const BLOCK: i64 = 1024;
-                let last = *offset + (*next + BLOCK - 1) as f64 * *speed;
+                let last = *offset + pace.position(*next + BLOCK - 1);
                 self.input.ensure(last.floor() as i64 + *half + 2)?;
                 for n in *next..*next + BLOCK {
-                    let x = *offset + n as f64 * *speed;
-                    let low = (x - *half as f64).floor() as i64 + 1;
-                    let high = (x + *half as f64).floor() as i64;
+                    let x = *offset + pace.position(n);
+                    // Sped up, the kernel is wider and so cuts off lower.
+                    let cutoff = (1.0 / pace.speed(n)).min(1.0);
+                    let reach = (CROSSINGS / cutoff).min(*half as f64);
+                    let low = (x - reach).floor() as i64 + 1;
+                    let high = (x + reach).floor() as i64;
                     let samples = self.input.from(low);
                     let (mut left, mut right, mut total) = (0.0f32, 0.0f32, 0.0f32);
                     for (i, pair) in (low..=high).zip(samples.as_chunks::<2>().0) {
-                        let at = (x - i as f64).abs() * OVERSAMPLE as f64;
+                        let at = (x - i as f64).abs() * cutoff * OVERSAMPLE as f64;
                         let k = at as usize;
                         let fraction = (at - k as f64) as f32;
                         let weight = kernel[k] + (kernel[k + 1] - kernel[k]) * fraction;
@@ -219,10 +272,10 @@ impl Sped {
                     self.ready.extend([left * scale, right * scale]);
                 }
                 *next += BLOCK;
-                let oldest = (*offset + *next as f64 * *speed).floor() as i64 - *half - 2;
+                let oldest = (*offset + pace.position(*next)).floor() as i64 - *half - 2;
                 self.input.forget_before(oldest);
             }
-            Process::Stretch(wsola) => wsola.produce(&mut self.input, &mut self.ready)?,
+            Process::Stretch(wsola) => wsola.produce(pace, &mut self.input, &mut self.ready)?,
         }
         Ok(())
     }
@@ -230,7 +283,6 @@ impl Sped {
 
 /// Time-stretching that keeps pitch.
 struct Wsola {
-    speed: f64,
     /// Output hop: where each piece starts after the last, in samples.
     hop: usize,
     /// How far a piece may be moved from its nominal place to line up.
@@ -246,11 +298,10 @@ struct Wsola {
 }
 
 impl Wsola {
-    fn new(rate: u32, speed: f64) -> Self {
+    fn new(rate: u32) -> Self {
         let hop = (rate as usize / 100).max(16);
         let length = 2 * hop;
         Wsola {
-            speed,
             hop,
             reach: hop / 2,
             window: (0..length)
@@ -266,7 +317,7 @@ impl Wsola {
     }
 
     /// Places one more piece and hands out the `hop` samples it completes.
-    fn produce(&mut self, input: &mut Input, ready: &mut VecDeque<f32>) -> Result<()> {
+    fn produce(&mut self, pace: &Pace, input: &mut Input, ready: &mut VecDeque<f32>) -> Result<()> {
         let (hop, length) = (self.hop as i64, 2 * self.hop);
         let from = match self.piece {
             // The piece before the clip and the first piece are the source
@@ -274,7 +325,7 @@ impl Wsola {
             -1 => -hop,
             0 => 0,
             piece => {
-                let nominal = (piece as f64 * hop as f64 * self.speed).round() as i64;
+                let nominal = pace.position(piece * hop).round() as i64;
                 let reach = self.reach as i64;
                 input.ensure(nominal.max(self.last + hop) + reach + length as i64 + 1)?;
                 self.best_match(input, nominal - reach, nominal + reach)
@@ -302,7 +353,7 @@ impl Wsola {
         self.sum.copy_within(self.hop * 2.., 0);
         self.sum[self.hop * 2..].fill(0.0);
         self.piece += 1;
-        let next = (self.piece as f64 * hop as f64 * self.speed).round() as i64;
+        let next = pace.position(self.piece * hop).round() as i64;
         input.forget_before(next.min(self.last) - self.reach as i64 - 2);
         Ok(())
     }

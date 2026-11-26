@@ -1,0 +1,492 @@
+//! Checks of what text and shape clips draw.
+
+use super::ClipAt;
+use crate::project::{self, Animated, Shape, ShapeKind, Text};
+use crate::timeline::Issue;
+
+/// Problems with a shape clip's shape.
+pub(in crate::timeline) fn shape_issues(shape: &Shape, at: ClipAt) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let mut wrong = |field: &str, message: &str, hint: Option<&str>| {
+        let issue = at.issue("invalid_value", &format!("shape/{field}"), message);
+        issues.push(match hint {
+            None => issue,
+            Some(hint) => issue.hint(hint),
+        });
+    };
+    let stroked = matches!(shape.kind, ShapeKind::Line | ShapeKind::Arrow);
+    if stroked {
+        let inside = |point: &[f64; 2]| point.iter().all(|v| v.is_finite() && v.abs() <= 2.0);
+        if !(2..=1000).contains(&shape.points.len()) || !shape.points.iter().all(inside) {
+            wrong(
+                "points",
+                "a line or an arrow needs 2 to 1000 points, each coordinate between -2 and 2",
+                Some(r#""points": [[-0.5, 0], [0.5, 0]] crosses the middle half of the canvas"#),
+            );
+        }
+        if !(shape.width > 0.0 && shape.width <= 1.0) {
+            wrong("width", "shape width must be above 0 and at most 1", None);
+        }
+        if shape.size != [0.0, 0.0] {
+            wrong(
+                "size",
+                "a line or an arrow has no size",
+                Some("it goes through its points, and shape.width sets its thickness"),
+            );
+        }
+    } else {
+        if !shape.size.iter().all(|side| *side > 0.0 && *side <= 4.0) {
+            wrong(
+                "size",
+                &format!(
+                    "shape size is {:?}, each side must be above 0 and at most 4",
+                    shape.size
+                ),
+                None,
+            );
+        }
+        if !shape.points.is_empty() {
+            wrong(
+                "points",
+                "points apply only to a line or an arrow",
+                Some(r#"set "kind": "line" or "arrow""#),
+            );
+        }
+    }
+    match (&shape.path, shape.kind == ShapeKind::Path) {
+        (Some(data), true) => {
+            if let Some(problem) = crate::path::problem(data, shape.view) {
+                wrong("path", &format!("the path {problem}"), None);
+            }
+        }
+        (None, true) => wrong(
+            "path",
+            "a path shape needs a path",
+            Some(r#"SVG path data: "path": "M 0 0 L 10 0 L 5 8 Z""#),
+        ),
+        (Some(_), false) => wrong(
+            "path",
+            "a path applies only to a path shape",
+            Some(r#"set "kind": "path""#),
+        ),
+        (None, false) => {}
+    }
+    if !(0.0..=4.0).contains(&shape.radius) {
+        wrong("radius", "shape radius must be between 0 and 4", None);
+    }
+    if !(0.0..=1.0).contains(&shape.outline) {
+        wrong("outline", "shape outline must be between 0 and 1", None);
+    }
+    let pointed = matches!(shape.kind, ShapeKind::Polygon | ShapeKind::Star);
+    match shape.sides {
+        Some(sides) if pointed && !(3..=100).contains(&sides) => wrong(
+            "sides",
+            &format!("shape sides is {sides}, must be between 3 and 100"),
+            None,
+        ),
+        Some(_) if !pointed => wrong(
+            "sides",
+            "sides apply only to a polygon or a star",
+            Some(r#"set "kind": "polygon" or "star""#),
+        ),
+        _ => {}
+    }
+    match shape.inner {
+        Some(inner) if shape.kind == ShapeKind::Star && !(inner > 0.0 && inner < 1.0) => wrong(
+            "inner",
+            &format!("shape inner is {inner}, must be above 0 and below 1"),
+            Some("0.4 is a classic star; smaller is spikier"),
+        ),
+        Some(_) if shape.kind != ShapeKind::Star => wrong(
+            "inner",
+            "inner applies only to a star",
+            Some(r#"set "kind": "star""#),
+        ),
+        _ => {}
+    }
+    if let Some(gradient) = &shape.gradient {
+        if shape.has_color() {
+            issues.push(
+                at.issue(
+                    "color_and_gradient",
+                    "shape/gradient",
+                    "a shape has a color or a gradient, not both",
+                )
+                .hint("remove shape.color, or put the color in the gradient's stops"),
+            );
+        }
+        issues.extend(gradient_issues(
+            gradient,
+            &format!("{}/shape/gradient", at.path),
+            &format!("clip {}", at.id),
+            false,
+        ));
+    }
+    issues
+}
+
+/// Problems with a text clip's text, once its params are filled in.
+pub(in crate::timeline) fn text_issues(
+    text: &Text,
+    clip: &project::Clip,
+    at: ClipAt,
+) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    if text.shown().trim().is_empty() {
+        issues.push(at.issue("invalid_value", "text/content", "text is empty"));
+    }
+    words_issues(text, clip, at.path, &mut issues);
+    for (name, value, limit) in [("size", text.size, 1.0), ("max_width", text.max_width, 4.0)] {
+        if !(value > 0.0 && value <= limit) {
+            issues.push(at.issue(
+                "invalid_value",
+                &format!("text/{name}"),
+                format!("text {name} is {value}, must be above 0 and at most {limit}"),
+            ));
+        }
+    }
+    if let Some(part) = text
+        .highlight
+        .as_ref()
+        .filter(|part| !text.content.contains(part.as_str()))
+    {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "text/highlight",
+                format!("highlight {part:?} is not part of the text"),
+            )
+            .hint("it must match the content exactly, including case and accents"),
+        );
+    }
+    if let Some(height) = text.line_height.filter(|h| !(*h > 0.0 && *h <= 4.0)) {
+        issues.push(at.issue(
+            "invalid_value",
+            "text/line_height",
+            format!("line_height is {height}, must be above 0 and at most 4"),
+        ));
+    }
+    if !(0.0..=0.5).contains(&text.outline) {
+        issues.push(at.issue(
+            "invalid_value",
+            "text/outline",
+            "text outline must be between 0 and 0.5",
+        ));
+    }
+    if !(0.0..=1.0).contains(&text.background_opacity) {
+        issues.push(at.issue(
+            "invalid_value",
+            "text/background_opacity",
+            "background_opacity must be between 0 and 1",
+        ));
+    }
+    issues
+}
+
+/// What is wrong with the `words` and `karaoke` of a text clip.
+fn words_issues(text: &Text, clip: &project::Clip, path: &str, issues: &mut Vec<Issue>) {
+    let id = &clip.id;
+    let at = |index: usize, field: &str| match field {
+        "" => format!("{path}/text/words/{index}"),
+        field => format!("{path}/text/words/{index}/{field}"),
+    };
+    if text.highlight.is_some() && !text.words.is_empty() {
+        issues.push(
+            Issue::new(
+                "highlight_with_words",
+                format!("{path}/text/highlight"),
+                format!("clip {id}: highlight and words cannot be used together"),
+            )
+            .hint(r##"give that word its own color in words instead: {"text": "...", "color": "#ffd400"}"##),
+        );
+    }
+    for (index, word) in text.words.iter().enumerate() {
+        if word.text.trim().is_empty() {
+            issues.push(Issue::new(
+                "invalid_value",
+                at(index, "text"),
+                format!("clip {id}: word {index} has no text"),
+            ));
+        }
+        if !(0.25..=4.0).contains(&word.size) {
+            issues.push(Issue::new(
+                "invalid_value",
+                at(index, "size"),
+                format!(
+                    "clip {id}: word {index} size is {}, must be from 0.25 to 4 (a multiple of the text's size)",
+                    word.size
+                ),
+            ));
+        }
+    }
+    if text.words.iter().all(|word| !word.text.trim().is_empty())
+        && let Err(index) = text.word_ranges()
+    {
+        issues.push(
+            Issue::new(
+                "words_mismatch",
+                at(index, "text"),
+                format!(
+                    "clip {id}: word {index} {:?} is not in the text after the words before it",
+                    text.words[index].text.trim()
+                ),
+            )
+            .hint("words must appear in content in order, matched exactly (case, accents and punctuation); or leave content out to show the words themselves"),
+        );
+    }
+
+    let timed = text.is_timed();
+    if timed {
+        let mut previous: Option<(usize, f64)> = None;
+        for (index, word) in text.words.iter().enumerate() {
+            let (Some(start), Some(end)) = (word.start, word.end) else {
+                issues.push(
+                    Issue::new(
+                        "word_times_missing",
+                        at(index, ""),
+                        format!("clip {id}: word {index} has no start and end, unlike other words of the clip"),
+                    )
+                    .hint("give every word both start and end, or none of them"),
+                );
+                previous = None;
+                continue;
+            };
+            if !(start.is_finite() && end.is_finite()) || end < start {
+                issues.push(Issue::new(
+                    "invalid_value",
+                    at(index, "end"),
+                    format!(
+                        "clip {id}: word {index} must end at or after it starts ({start} to {end})"
+                    ),
+                ));
+                continue;
+            }
+            if let Some((before, before_end)) = previous
+                && start < before_end - 1e-6
+            {
+                issues.push(
+                    Issue::new(
+                        "words_out_of_order",
+                        at(index, "start"),
+                        format!("clip {id}: word {index} starts at {start}, before word {before} ends at {before_end}"),
+                    )
+                    .hint("words are said one after the other, in the order of the text: sort them and end each one at or before the next starts"),
+                );
+            }
+            // A word that ends a little after the clip (as after a trim) is
+            // fine; one that is not in it at all is a mistake.
+            if start >= clip.duration || (end <= 0.0 && start < 0.0) {
+                issues.push(
+                    Issue::new(
+                        "word_outside_clip",
+                        at(index, ""),
+                        format!(
+                            "clip {id}: word {index} is said at {start}-{end}s, outside the clip (0-{}s)",
+                            clip.duration
+                        ),
+                    )
+                    .hint("word times are seconds from the start of the clip; remove the word or lengthen the clip"),
+                );
+            }
+            previous = Some((index, end));
+        }
+    } else if text.words.iter().any(|word| word.end.is_some()) {
+        let index = text
+            .words
+            .iter()
+            .position(|word| word.end.is_some())
+            .unwrap();
+        issues.push(
+            Issue::new(
+                "word_times_missing",
+                at(index, "start"),
+                format!("clip {id}: word {index} has an end but no start"),
+            )
+            .hint("give every word both start and end, or none of them"),
+        );
+    }
+
+    let Some(karaoke) = &text.karaoke else {
+        return;
+    };
+    if !timed {
+        issues.push(
+            Issue::new(
+                "missing_word_times",
+                format!("{path}/text/karaoke"),
+                format!("clip {id}: karaoke needs words with start and end times"),
+            )
+            .hint(r#"list the words with when they are said: "words": [{"text": "Hello", "start": 0, "end": 0.4}, ...], as `dukcut subtitles --words` writes them"#),
+        );
+    }
+    for (name, value, range) in [
+        ("active_scale", karaoke.active_scale, 0.5..=2.0),
+        ("unspoken_opacity", karaoke.unspoken_opacity, 0.0..=1.0),
+        ("entrance_duration", karaoke.entrance_duration, 0.001..=2.0),
+    ] {
+        if !range.contains(&value) {
+            issues.push(Issue::new(
+                "invalid_value",
+                format!("{path}/text/karaoke/{name}"),
+                format!(
+                    "clip {id}: karaoke {name} is {value}, must be from {} to {}",
+                    match name {
+                        "entrance_duration" => 0.0,
+                        _ => *range.start(),
+                    },
+                    range.end()
+                ),
+            ));
+        }
+    }
+}
+
+/// Problems with the limiter, loudness and ducking settings.
+/// What is wrong with a gradient found at JSON pointer `path`, said of
+/// `who`. `still` when it cannot be animated (the background).
+pub(in crate::timeline) fn gradient_issues(
+    gradient: &project::Gradient,
+    path: &str,
+    who: &str,
+    still: bool,
+) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let mut wrong = |code: &'static str, at: String, message: String, hint: &str| {
+        let issue = Issue::new(code, at, format!("{who}: {message}"));
+        issues.push(match hint {
+            "" => issue,
+            hint => issue.hint(hint),
+        });
+    };
+    let animation = |name: &str, problem: Option<&'static str>, moves: bool| match problem {
+        Some(problem) => Some(format!("gradient {name} {problem}")),
+        None if still && moves => Some(format!(
+            "the background's gradient {name} cannot be animated"
+        )),
+        None => None,
+    };
+    if gradient.stops.len() < 2 {
+        wrong(
+            "invalid_gradient",
+            format!("{path}/stops"),
+            format!(
+                "a gradient needs at least two stops, it has {}",
+                gradient.stops.len()
+            ),
+            r##"two colors: "stops": ["#ff512f", "#dd2476"]"##,
+        );
+    }
+    let mut last = 0.0;
+    for (index, stop) in gradient.stops.iter().enumerate() {
+        let at = format!("{path}/stops/{index}");
+        if let Some(position) = stop.at() {
+            if !(0.0..=1.0).contains(&position) {
+                wrong(
+                    "invalid_gradient",
+                    format!("{at}/at"),
+                    format!("stop {index} is at {position}, must be between 0 and 1"),
+                    "0 is the start of the gradient and 1 its end",
+                );
+            } else if position < last {
+                wrong(
+                    "invalid_gradient",
+                    format!("{at}/at"),
+                    format!("stop {index} is at {position}, before the stop ahead of it at {last}"),
+                    "list the stops in order from the start of the gradient to its end",
+                );
+            } else {
+                last = position;
+            }
+        }
+        if let project::GradientStop::At(stop) = stop {
+            let color = animation("color", stop.color.problem(), stop.color.fixed().is_none());
+            if let Some(message) = color {
+                wrong("invalid_animation", format!("{at}/color"), message, "");
+            }
+            let opacity = animation(
+                "opacity",
+                stop.opacity.problem(),
+                stop.opacity.fixed().is_none(),
+            );
+            if let Some(message) = opacity {
+                wrong("invalid_animation", format!("{at}/opacity"), message, "");
+            } else if !stop
+                .opacity
+                .values()
+                .iter()
+                .all(|value| (0.0..=1.0).contains(value))
+            {
+                wrong(
+                    "invalid_value",
+                    format!("{at}/opacity"),
+                    "stop opacity must be between 0 and 1".into(),
+                    "",
+                );
+            }
+        }
+    }
+    let radial = gradient.kind == project::GradientKind::Radial;
+    if let Some(message) = animation(
+        "angle",
+        gradient.angle.problem(),
+        gradient.angle.fixed().is_none(),
+    ) {
+        wrong("invalid_animation", format!("{path}/angle"), message, "");
+    } else if !gradient
+        .angle
+        .values()
+        .iter()
+        .all(|angle| angle.is_finite())
+    {
+        wrong(
+            "invalid_value",
+            format!("{path}/angle"),
+            "gradient angle must be finite".into(),
+            "",
+        );
+    } else if radial && gradient.angle != Animated::Fixed(180.0) {
+        wrong(
+            "invalid_value",
+            format!("{path}/angle"),
+            "angle applies only to a linear gradient".into(),
+            "a radial gradient goes out from its center",
+        );
+    }
+    if !gradient
+        .center
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= 4.0)
+    {
+        wrong(
+            "invalid_value",
+            format!("{path}/center"),
+            "gradient center must be between -4 and 4".into(),
+            "",
+        );
+    } else if !radial && gradient.center != [0.5, 0.5] {
+        wrong(
+            "invalid_value",
+            format!("{path}/center"),
+            "center applies only to a radial gradient".into(),
+            r#"set "kind": "radial""#,
+        );
+    }
+    if let Some(radius) = gradient.radius {
+        if !(radius > 0.0 && radius <= 16.0) {
+            wrong(
+                "invalid_value",
+                format!("{path}/radius"),
+                "gradient radius must be above 0 and at most 16".into(),
+                "",
+            );
+        } else if !radial {
+            wrong(
+                "invalid_value",
+                format!("{path}/radius"),
+                "radius applies only to a radial gradient".into(),
+                r#"set "kind": "radial""#,
+            );
+        }
+    }
+    issues
+}

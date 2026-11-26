@@ -30,6 +30,15 @@ struct Cli {
     command: Command,
 }
 
+/// How `subtitles --words` styles its captions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum CaptionStyle {
+    Karaoke,
+    Pop,
+    Pill,
+    Plain,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Show a media file's duration and stream properties.
@@ -161,6 +170,19 @@ enum Command {
         /// From a transcript: a pause this long, in seconds, starts a new subtitle.
         #[arg(long, default_value_t = 0.8)]
         pause: f64,
+        /// From a transcript: give each subtitle its words with when they
+        /// are said, styled by --style, for captions that follow the voice.
+        #[arg(long)]
+        words: bool,
+        /// With --words: `karaoke` draws the word being said in yellow,
+        /// `pop` shows words one by one as they are said, popping in,
+        /// `pill` puts a box behind the word being said, `plain` keeps the
+        /// times without styling.
+        #[arg(long, value_enum, default_value_t = CaptionStyle::Karaoke, requires = "words")]
+        style: CaptionStyle,
+        /// With --words: color of the word being said, `#rrggbb`.
+        #[arg(long, requires = "words")]
+        active_color: Option<String>,
         /// Report what would change without saving.
         #[arg(long)]
         dry_run: bool,
@@ -634,7 +656,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     return invalid;
                 }
             };
-            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref());
+            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref(), &[]);
         }
         Command::Subtitles {
             project,
@@ -647,6 +669,9 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             max_chars,
             max_words,
             pause,
+            words: with_words,
+            style: caption_style,
+            active_color,
             dry_run,
             preview,
         } => {
@@ -656,19 +681,32 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 pause: *pause,
                 ..CueOptions::default()
             };
-            let cues = match file {
+            // The timed words the cues are made of, when they come from a
+            // transcript: text, start, end and whether the time is a guess.
+            let mut timed: Vec<(String, f64, f64, bool)> = Vec::new();
+            let mut from_words = |said: Vec<(String, f64, f64, bool)>| {
+                let cues =
+                    words::cues_with_words(said.iter().map(|w| (w.0.as_str(), w.1, w.2)), &options);
+                timed = said;
+                cues
+            };
+            let cues: Vec<(srt::Cue, Vec<usize>)> = match file {
                 Some(file) => {
                     let text = std::fs::read_to_string(file)
                         .with_context(|| format!("cannot read {}", file.display()))?;
                     let name = file.file_name().unwrap_or_default().to_string_lossy();
                     let fail = |error: String| anyhow::anyhow!("{}: {error}", file.display());
+                    let plain = |cues: Vec<srt::Cue>| -> Vec<(srt::Cue, Vec<usize>)> {
+                        cues.into_iter().map(|cue| (cue, Vec::new())).collect()
+                    };
                     match transcript::Format::detect(&name, &text) {
-                        Ok(transcript::Format::Vtt) => srt::parse_vtt(&text).map_err(fail)?,
+                        Ok(transcript::Format::Vtt) => plain(srt::parse_vtt(&text).map_err(fail)?),
                         Ok(transcript::Format::Dukcut) => {
                             let made = Transcript::parse(&text).map_err(fail)?;
-                            words::cues(
-                                made.words().map(|w| (w.text.as_str(), w.start, w.end)),
-                                &options,
+                            from_words(
+                                made.words()
+                                    .map(|w| (w.text.clone(), w.start, w.end, w.estimated))
+                                    .collect(),
                             )
                         }
                         Ok(transcript::Format::WhisperCpp | transcript::Format::OpenAi) => {
@@ -679,7 +717,15 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                             )
                         }
                         // Anything else is read as SubRip, as it always was.
-                        Ok(transcript::Format::Srt) | Err(_) => srt::parse(&text).map_err(fail)?,
+                        Ok(transcript::Format::Srt) | Err(_) => {
+                            anyhow::ensure!(
+                                !with_words,
+                                "{} has no word times; --words needs a transcript or the words on the timeline (`dukcut transcribe <media> --import {}` estimates them)",
+                                file.display(),
+                                file.display()
+                            );
+                            plain(srt::parse(&text).map_err(fail)?)
+                        }
                     }
                 }
                 None => {
@@ -691,11 +737,24 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                         !said.is_empty(),
                         "nothing is said on the timeline: no clip that is heard plays an asset with a transcript; see `dukcut words`"
                     );
-                    words::cues(
-                        said.iter().map(|w| (w.text.as_str(), w.start, w.end)),
-                        &options,
+                    from_words(
+                        said.into_iter()
+                            .map(|w| (w.text, w.start, w.end, w.estimated))
+                            .collect(),
                     )
                 }
+            };
+            if *with_words && timed.is_empty() {
+                anyhow::bail!(
+                    "--words needs word times: a transcript, or the words on the timeline (no FILE)"
+                );
+            }
+            let active = match active_color {
+                Some(color) => Some(
+                    dukcut_core::project::Color::try_from(color.clone())
+                        .map_err(|error| anyhow::anyhow!("--active-color: {error}"))?,
+                ),
+                None => None,
             };
             let name = file
                 .as_ref()
@@ -708,10 +767,22 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             if !existing {
                 ops.push(json!({"op": "add_track", "id": track, "kind": "video"}));
             }
-            for (number, cue) in cues.iter().enumerate() {
+            let mut estimated = 0;
+            for (number, (cue, said)) in cues.iter().enumerate() {
                 let mut style = json!({"content": cue.text, "size": size});
                 if !no_background {
                     style["background"] = json!("#000000");
+                }
+                if *with_words {
+                    let duration = round(cue.end - cue.start);
+                    let local = caption_words(&timed, said, cue.start, duration);
+                    estimated += said.iter().filter(|&&index| timed[index].3).count();
+                    // The words are the text: written once.
+                    style.as_object_mut().unwrap().remove("content");
+                    style["words"] = json!(local);
+                    if let Some(karaoke) = karaoke(*caption_style, active) {
+                        style["karaoke"] = karaoke;
+                    }
                 }
                 let clip = json!({
                     "id": format!("{track}_{}", number + 1),
@@ -723,7 +794,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 ops.push(json!({"op": "add_clip", "track": track, "clip": clip}));
             }
             let ops: Vec<Op> = serde_json::from_value(Value::Array(ops))?;
-            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref());
+            let notes: Vec<String> = match estimated {
+                0 => Vec::new(),
+                count => vec![format!(
+                    "{count} of the words have estimated times (from subtitles or segments, not measured): their highlighting is a guess"
+                )],
+            };
+            return apply_ops(cli, project, &ops, *dry_run, preview.as_deref(), &notes);
         }
         Command::Undo { project } | Command::Redo { project } => {
             let (steps, name) = if matches!(cli.command, Command::Undo { .. }) {
@@ -1134,6 +1211,7 @@ fn apply_ops(
     ops: &[Op],
     dry_run: bool,
     preview: Option<&Path>,
+    notes: &[String],
 ) -> Result<ExitCode> {
     let invalid = Ok(ExitCode::from(INVALID));
     let before_text =
@@ -1181,7 +1259,7 @@ fn apply_ops(
     if cli.json {
         println!(
             "{}",
-            json!({"ok": true, "saved": saved, "changes": changes, "preview": pictured.then_some(preview), "summary": summary_json(&timeline)})
+            json!({"ok": true, "saved": saved, "changes": changes, "preview": pictured.then_some(preview), "summary": summary_json(&timeline), "notes": notes})
         );
     } else {
         // A long batch (subtitles, for instance) is summarized past its first lines.
@@ -1192,6 +1270,7 @@ fn apply_ops(
         if changes.is_empty() {
             println!("no change");
         }
+        notes.iter().for_each(|note| println!("note  {note}"));
         if let Some(output) = preview {
             match pictured {
                 true => println!(
@@ -1386,6 +1465,53 @@ fn fill_template(
 
 fn round(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
+}
+
+/// The words `said` of a subtitle that starts at `start` (timeline
+/// seconds) and lasts `duration`, as a text clip's `words`: in seconds
+/// from the clip's start, each ending by the time the next starts.
+fn caption_words(
+    timed: &[(String, f64, f64, bool)],
+    said: &[usize],
+    start: f64,
+    duration: f64,
+) -> Vec<Value> {
+    let mut words: Vec<(String, f64, f64)> = Vec::new();
+    for &index in said {
+        let (text, from, to, _) = &timed[index];
+        let from = round((from - start).max(0.0));
+        let to = round(to - start).max(from);
+        if from >= duration {
+            continue;
+        }
+        if let Some(last) = words.last_mut() {
+            // Overlapping times (as recognizers sometimes give) are cut
+            // where the next word starts.
+            last.2 = last.2.min(from).max(last.1);
+            if from < last.2 {
+                continue;
+            }
+        }
+        words.push((text.trim().to_string(), from, to));
+    }
+    words
+        .into_iter()
+        .map(|(text, start, end)| json!({"text": text, "start": start, "end": end}))
+        .collect()
+}
+
+/// The `karaoke` of a caption in `style`, `None` for plain.
+fn karaoke(style: CaptionStyle, active: Option<dukcut_core::project::Color>) -> Option<Value> {
+    let mut karaoke = match style {
+        CaptionStyle::Plain => return None,
+        CaptionStyle::Karaoke => json!({}),
+        CaptionStyle::Pop => json!({"entrance": "pop", "active_scale": 1.1}),
+        CaptionStyle::Pill => json!({"active_color": "#ffffff", "active_background": "#7c3aed"}),
+    };
+    if let Some(color) = active {
+        karaoke["active_color"] = json!(String::from(color));
+    }
+    Some(karaoke)
 }
 
 /// The output frame on screen at `seconds`, kept inside the timeline.

@@ -233,6 +233,9 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
     let mut edges: Vec<i64> = [old, new]
         .iter()
         .flat_map(|timeline| timeline.edges(false))
+        // A caption changes as its words are said, between edges too.
+        .chain(old.caption_changes())
+        .chain(new.caption_changes())
         .chain([0, old.frames, new.frames])
         .collect();
     edges.sort_unstable();
@@ -307,7 +310,12 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         "{:?} {:?} {} {}",
                         media.path, media.picture, media.still, media.audio
                     ),
-                    Source::Text { text, font } => format!("{text:?} {font:?}"),
+                    // Its words by how far they have got, not by their
+                    // times, so moving one word changes only its frames.
+                    Source::Text { text, font } => match clip.words_at(frame, timeline.fps) {
+                        Some(words) => format!("{:?} {font:?} words {words}", text.without_times()),
+                        None => format!("{:?} {font:?}", text.without_times()),
+                    },
                     Source::Shape(shape) => format!("{shape:?}"),
                     Source::Composition(nested) => format!(
                         "composition {} {} [{}]",

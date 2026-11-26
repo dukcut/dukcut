@@ -17,7 +17,8 @@ export interface Key<T> {
 export type Animated<T> = T | Key<T>[];
 
 export interface Text {
-  content: string;
+  /** The words. Line breaks are kept; long lines wrap. May be left out when `words` is given: they are then shown one after the other. */
+  content?: string;
   /** Letter height as a fraction of the canvas height. Default 0.06. */
   size?: number;
   color?: Animated<Color>;
@@ -37,6 +38,45 @@ export interface Text {
   highlight_color?: Color;
   /** Distance between lines as a multiple of `size`. */
   line_height?: number;
+  /** Parts of the text with a style of their own and, for captions, when each is said. Found in `content` in order. */
+  words?: Word[];
+  /** Styles timed `words` as they are said. `{}` draws the word being said in yellow. */
+  karaoke?: Karaoke;
+}
+
+/** A word of a caption, or any part of a text with a style of its own. */
+export interface Word {
+  /** As it is written in `content`, matched exactly. */
+  text: string;
+  /** Seconds from the start of the clip when it begins to be said. With `end`, on every word or none. */
+  start?: number;
+  /** Seconds from the start of the clip when it has been said. */
+  end?: number;
+  color?: Color;
+  /** Letter height as a multiple of the text's `size`, 0.25 to 4. Default 1. */
+  size?: number;
+  /** Color of a rounded box behind this part. */
+  background?: Color;
+}
+
+/** How a caption's words look as they are said. */
+export interface Karaoke {
+  /** Letters of the word being said. Default `#ffd400`. */
+  active_color?: Color;
+  /** Color of a rounded box behind the word being said. */
+  active_background?: Color;
+  /** Size of the word being said, as a multiple of its own, 0.5 to 2. Default 1. */
+  active_scale?: number;
+  /** Letters of the words already said; the text's color when omitted. */
+  spoken_color?: Color;
+  /** Letters of the words still to come; the text's color when omitted. */
+  unspoken_color?: Color;
+  /** Opacity of the words still to come; 0 builds the line up word by word. Default 1. */
+  unspoken_opacity?: number;
+  /** How each word comes in when it starts to be said; words with one are hidden until then. Default `none`. */
+  entrance?: "none" | "pop" | "fade";
+  /** Seconds the entrance takes. Default 0.15. */
+  entrance_duration?: number;
 }
 
 export interface Shape {

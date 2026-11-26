@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::caption::{Timing, WordsAt};
 use crate::cube::Cube;
 use crate::transcript::Transcript;
 
@@ -96,6 +97,44 @@ impl Timeline {
             }
         }
         edges
+    }
+
+    /// Frames at which a caption's words change how it looks (see
+    /// [`crate::caption`]), those inside the compositions it plays
+    /// included. These are not [`Timeline::edges`]: render pieces run
+    /// across them and describe the words frame by frame instead, so a
+    /// caption does not cut the video into many short pieces.
+    pub fn caption_changes(&self) -> Vec<i64> {
+        let mut frames = Vec::new();
+        for clip in self.tracks.iter().flat_map(|track| &track.clips) {
+            let shown = clip.shown();
+            match &clip.source {
+                Source::Text { text, .. } => {
+                    if let Some(timing) = Timing::of(text, self.fps) {
+                        frames.extend(
+                            timing
+                                .changes()
+                                .into_iter()
+                                .map(|frame| frame + clip.start_frame)
+                                .filter(|frame| shown.contains(frame)),
+                        );
+                    }
+                }
+                Source::Composition(nested) => {
+                    let offset = clip.start_frame - nested.first;
+                    frames.extend(
+                        nested
+                            .timeline
+                            .caption_changes()
+                            .into_iter()
+                            .map(|frame| frame + offset)
+                            .filter(|frame| shown.contains(frame)),
+                    );
+                }
+                _ => {}
+            }
+        }
+        frames
     }
 
     /// Every clip with its track, those inside the compositions on the
@@ -502,8 +541,20 @@ impl Clip {
         self.audio.pan.at(seconds).unwrap_or(0.0).clamp(-1.0, 1.0)
     }
 
+    /// How far the words of a caption have got at `frame`; `None` for any
+    /// other clip, and for text whose look does not follow its words.
+    pub fn words_at(&self, frame: i64, fps: FrameRate) -> Option<WordsAt> {
+        match &self.source {
+            Source::Text { text, .. } => {
+                Timing::of(text, fps).map(|timing| timing.at(frame - self.start_frame))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the clip looks the same on every frame it covers, apart from
-    /// its source moving forward.
+    /// its source moving forward. The words of a caption are not counted:
+    /// see [`Clip::words_at`].
     pub fn is_steady(&self) -> bool {
         self.fade_in == 0
             && self.fade_out == 0
@@ -1499,6 +1550,17 @@ fn resolve_tracks<'p>(
                         )),
                     }
                 }
+                for (index, word) in text.words.iter_mut().enumerate() {
+                    match filled(&word.text, params) {
+                        Ok(with) => word.text = with,
+                        Err(unknown) => env.issues.push(unknown_param(
+                            &format!("{path}/text/words/{index}/text"),
+                            &clip.id,
+                            &unknown,
+                            params,
+                        )),
+                    }
+                }
                 text
             });
             let asset_id = match (&clip.asset, &text, &clip.shape) {
@@ -1620,13 +1682,14 @@ fn resolve_tracks<'p>(
                             .hint("move it to a video track"),
                         );
                     }
-                    if text.content.trim().is_empty() {
+                    if text.shown().trim().is_empty() {
                         env.issues.push(Issue::new(
                             "invalid_value",
                             format!("{path}/text/content"),
                             format!("clip {}: text is empty", clip.id),
                         ));
                     }
+                    words_issues(text, clip, &path, &mut env.issues);
                     for (name, value, limit) in
                         [("size", text.size, 1.0), ("max_width", text.max_width, 4.0)]
                     {
@@ -1693,13 +1756,12 @@ fn resolve_tracks<'p>(
                         if end_frame <= start_frame {
                             too_short(&mut env.issues);
                         } else {
-                            clips.push((
-                                c,
-                                resolved(Source::Text {
-                                    text: text.clone(),
-                                    font,
-                                }),
-                            ));
+                            // Everything after this reads the words as `content`.
+                            let mut text = text.clone();
+                            if text.content.is_empty() {
+                                text.content = text.shown().into_owned();
+                            }
+                            clips.push((c, resolved(Source::Text { text, font })));
                         }
                     }
                     continue;
@@ -1942,6 +2004,164 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         limiter: None,
         loudness: None,
         compositions: BTreeMap::new(),
+    }
+}
+
+/// What is wrong with the `words` and `karaoke` of a text clip.
+fn words_issues(text: &Text, clip: &project::Clip, path: &str, issues: &mut Vec<Issue>) {
+    let id = &clip.id;
+    let at = |index: usize, field: &str| match field {
+        "" => format!("{path}/text/words/{index}"),
+        field => format!("{path}/text/words/{index}/{field}"),
+    };
+    if text.highlight.is_some() && !text.words.is_empty() {
+        issues.push(
+            Issue::new(
+                "highlight_with_words",
+                format!("{path}/text/highlight"),
+                format!("clip {id}: highlight and words cannot be used together"),
+            )
+            .hint(r##"give that word its own color in words instead: {"text": "...", "color": "#ffd400"}"##),
+        );
+    }
+    for (index, word) in text.words.iter().enumerate() {
+        if word.text.trim().is_empty() {
+            issues.push(Issue::new(
+                "invalid_value",
+                at(index, "text"),
+                format!("clip {id}: word {index} has no text"),
+            ));
+        }
+        if !(0.25..=4.0).contains(&word.size) {
+            issues.push(Issue::new(
+                "invalid_value",
+                at(index, "size"),
+                format!(
+                    "clip {id}: word {index} size is {}, must be from 0.25 to 4 (a multiple of the text's size)",
+                    word.size
+                ),
+            ));
+        }
+    }
+    if text.words.iter().all(|word| !word.text.trim().is_empty())
+        && let Err(index) = text.word_ranges()
+    {
+        issues.push(
+            Issue::new(
+                "words_mismatch",
+                at(index, "text"),
+                format!(
+                    "clip {id}: word {index} {:?} is not in the text after the words before it",
+                    text.words[index].text.trim()
+                ),
+            )
+            .hint("words must appear in content in order, matched exactly (case, accents and punctuation); or leave content out to show the words themselves"),
+        );
+    }
+
+    let timed = text.is_timed();
+    if timed {
+        let mut previous: Option<(usize, f64)> = None;
+        for (index, word) in text.words.iter().enumerate() {
+            let (Some(start), Some(end)) = (word.start, word.end) else {
+                issues.push(
+                    Issue::new(
+                        "word_times_missing",
+                        at(index, ""),
+                        format!("clip {id}: word {index} has no start and end, unlike other words of the clip"),
+                    )
+                    .hint("give every word both start and end, or none of them"),
+                );
+                previous = None;
+                continue;
+            };
+            if !(start.is_finite() && end.is_finite()) || end < start {
+                issues.push(Issue::new(
+                    "invalid_value",
+                    at(index, "end"),
+                    format!(
+                        "clip {id}: word {index} must end at or after it starts ({start} to {end})"
+                    ),
+                ));
+                continue;
+            }
+            if let Some((before, before_end)) = previous
+                && start < before_end - 1e-6
+            {
+                issues.push(
+                    Issue::new(
+                        "words_out_of_order",
+                        at(index, "start"),
+                        format!("clip {id}: word {index} starts at {start}, before word {before} ends at {before_end}"),
+                    )
+                    .hint("words are said one after the other, in the order of the text: sort them and end each one at or before the next starts"),
+                );
+            }
+            // A word that ends a little after the clip (as after a trim) is
+            // fine; one that is not in it at all is a mistake.
+            if start >= clip.duration || (end <= 0.0 && start < 0.0) {
+                issues.push(
+                    Issue::new(
+                        "word_outside_clip",
+                        at(index, ""),
+                        format!(
+                            "clip {id}: word {index} is said at {start}-{end}s, outside the clip (0-{}s)",
+                            clip.duration
+                        ),
+                    )
+                    .hint("word times are seconds from the start of the clip; remove the word or lengthen the clip"),
+                );
+            }
+            previous = Some((index, end));
+        }
+    } else if text.words.iter().any(|word| word.end.is_some()) {
+        let index = text
+            .words
+            .iter()
+            .position(|word| word.end.is_some())
+            .unwrap();
+        issues.push(
+            Issue::new(
+                "word_times_missing",
+                at(index, "start"),
+                format!("clip {id}: word {index} has an end but no start"),
+            )
+            .hint("give every word both start and end, or none of them"),
+        );
+    }
+
+    let Some(karaoke) = &text.karaoke else {
+        return;
+    };
+    if !timed {
+        issues.push(
+            Issue::new(
+                "missing_word_times",
+                format!("{path}/text/karaoke"),
+                format!("clip {id}: karaoke needs words with start and end times"),
+            )
+            .hint(r#"list the words with when they are said: "words": [{"text": "Hello", "start": 0, "end": 0.4}, ...], as `dukcut subtitles --words` writes them"#),
+        );
+    }
+    for (name, value, range) in [
+        ("active_scale", karaoke.active_scale, 0.5..=2.0),
+        ("unspoken_opacity", karaoke.unspoken_opacity, 0.0..=1.0),
+        ("entrance_duration", karaoke.entrance_duration, 0.001..=2.0),
+    ] {
+        if !range.contains(&value) {
+            issues.push(Issue::new(
+                "invalid_value",
+                format!("{path}/text/karaoke/{name}"),
+                format!(
+                    "clip {id}: karaoke {name} is {value}, must be from {} to {}",
+                    match name {
+                        "entrance_duration" => 0.0,
+                        _ => *range.start(),
+                    },
+                    range.end()
+                ),
+            ));
+        }
     }
 }
 
@@ -2631,6 +2851,110 @@ mod tests {
             .into_iter()
             .map(|issue| (issue.code, issue.path))
             .collect()
+    }
+
+    #[test]
+    fn caption_words_are_checked_against_the_text_and_the_clip() {
+        let words = |text: &str| {
+            check(&format!(
+                r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "t", "start": 0, "duration": 2, "text": {text}}}]}}]"#
+            ))
+        };
+        // Words alone are the text; with content they are found in it.
+        let timeline = words(
+            r#"{"words": [{"text": "Hello", "start": 0, "end": 0.5}, {"text": "world\n", "start": 0.5, "end": 1.5},
+                          {"text": "again", "start": 1.5, "end": 2.2}], "karaoke": {}}"#,
+        )
+        .unwrap();
+        let Source::Text { text, .. } = &timeline.tracks[0].clips[0].source else {
+            panic!("not text");
+        };
+        assert_eq!(text.content, "Hello world\nagain");
+        assert!(
+            words(
+                r##"{"content": "Hi, you there", "words": [{"text": "you", "color": "#ff0000"}]}"##
+            )
+            .is_ok()
+        );
+
+        let found = |text: &str| codes(words(text));
+        let at = |field: &str| format!("/tracks/0/clips/0/text/{field}");
+        assert_eq!(
+            found(r#"{"content": "one two", "words": [{"text": "two"}, {"text": "one"}]}"#),
+            [("words_mismatch", at("words/1/text"))]
+        );
+        assert_eq!(
+            found(
+                r#"{"words": [{"text": "a", "start": 0, "end": 0.5}, {"text": "b", "start": 0.4, "end": 1}]}"#
+            ),
+            [("words_out_of_order", at("words/1/start"))]
+        );
+        assert_eq!(
+            found(r#"{"words": [{"text": "a", "start": 0, "end": 0.5}, {"text": "b"}]}"#),
+            [("word_times_missing", at("words/1"))]
+        );
+        assert_eq!(
+            found(r#"{"words": [{"text": "a", "start": 0.5, "end": 0.4}]}"#),
+            [("invalid_value", at("words/0/end"))]
+        );
+        assert_eq!(
+            found(
+                r#"{"words": [{"text": "a", "start": 0, "end": 1}, {"text": "b", "start": 2, "end": 3}]}"#
+            ),
+            [("word_outside_clip", at("words/1"))]
+        );
+        assert_eq!(
+            found(
+                r#"{"words": [{"text": "a"}], "karaoke": {"active_scale": 3, "unspoken_opacity": -1}}"#
+            ),
+            [
+                ("missing_word_times", at("karaoke")),
+                ("invalid_value", at("karaoke/active_scale")),
+                ("invalid_value", at("karaoke/unspoken_opacity"))
+            ]
+        );
+        assert_eq!(
+            found(r#"{"content": "a b", "highlight": "a", "words": [{"text": "b", "size": 9}]}"#),
+            [
+                ("highlight_with_words", at("highlight")),
+                ("invalid_value", at("words/0/size"))
+            ]
+        );
+        assert_eq!(
+            found(r#"{"words": []}"#),
+            [("invalid_value", at("content"))]
+        );
+        let bad: Result<crate::project::Text, _> =
+            serde_json::from_str(r#"{"words": [{"text": "a", "color": "red"}]}"#);
+        assert!(bad.unwrap_err().to_string().contains("#rrggbb"));
+    }
+
+    #[test]
+    fn params_fill_the_words_of_a_caption() {
+        let timeline = check_with(
+            r#"{"caption": {"params": {"who": "you"}, "tracks": [{"id": "ct", "kind": "video", "clips": [
+                {"id": "line", "start": 0, "duration": 2, "text": {"content": "hello ${who}",
+                 "words": [{"text": "hello", "start": 0, "end": 0.5}, {"text": "${who}", "start": 0.5, "end": 1}],
+                 "karaoke": {}}}]}]}}"#,
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "c", "composition": "caption", "params": {"who": "Ana"}, "start": 0, "duration": 2}]}]"#,
+        )
+        .unwrap();
+        let Source::Composition(nested) = &timeline.tracks[0].clips[0].source else {
+            panic!("not a composition");
+        };
+        let Source::Text { text, .. } = &nested.timeline.tracks[0].clips[0].source else {
+            panic!("not text");
+        };
+        assert_eq!(
+            (text.content.as_str(), text.words[1].text.as_str()),
+            ("hello Ana", "Ana")
+        );
+        // Its words change what is on screen between the clip's edges.
+        let mut changes = timeline.caption_changes();
+        changes.sort_unstable();
+        assert_eq!(changes, [0, 15, 30]);
     }
 
     /// A lower third: a band and a name over it for 4 s, with a sting.

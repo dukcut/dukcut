@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
+use dukcut_core::caption::{self, Timing};
 use dukcut_core::project::BlendMode;
 use dukcut_core::{Clip, Playing, Source, Timeline, Track};
 
@@ -76,7 +77,7 @@ pub(crate) fn split<'a>(
         let key = hash(&format!(
             "{common} {} {}",
             end - at,
-            on_screen(timeline, at)?
+            on_screen(timeline, at, end)?
         ));
         pieces.push(Piece::Encode {
             frames: at..end,
@@ -87,8 +88,9 @@ pub(crate) fn split<'a>(
     Ok(pieces)
 }
 
-/// Everything that determines the pictures of a piece starting at `frame`.
-fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
+/// Everything that determines the pictures of a piece from `frame` to
+/// `end`, during which the same clips are on screen.
+fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
     let mut out = String::new();
     for (blend, clip) in timeline
         .tracks
@@ -117,14 +119,33 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
                 )
             }
             Source::Text { text, font } => {
-                format!("{text:?} {:?}", font.as_deref().map(identity).transpose()?)
+                let font = font.as_deref().map(identity).transpose()?;
+                match Timing::of(text, timeline.fps) {
+                    // How far its words get on each frame of the piece, not
+                    // when they are said: a piece after the last word looks
+                    // the same wherever the words fall.
+                    Some(timing) => format!(
+                        "{:?} {font:?} words {}",
+                        text.without_times(),
+                        caption::runs(&timing, frame - clip.start_frame, end - clip.start_frame)
+                    ),
+                    // Times with no karaoke change nothing.
+                    None if !text.words.is_empty() => {
+                        format!("{:?} {font:?}", text.without_times())
+                    }
+                    None => format!("{text:?} {font:?}"),
+                }
             }
             Source::Shape(shape) => format!("{shape:?}"),
             // What it shows at this frame, wherever the composition is
             // defined and whatever it is called.
             Source::Composition(nested) => format!(
                 "composition {{{}}}",
-                on_screen(&nested.timeline, frame - clip.start_frame + nested.first)?
+                on_screen(
+                    &nested.timeline,
+                    frame - clip.start_frame + nested.first,
+                    end - clip.start_frame + nested.first
+                )?
             ),
             Source::Adjustment => "adjustment".into(),
         };

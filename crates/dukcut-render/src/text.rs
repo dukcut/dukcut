@@ -167,7 +167,7 @@ fn system_font() -> Result<fontdue::Font> {
         .context("system font could not be read")?
 }
 
-fn load(path: Option<&Path>) -> Result<Arc<fontdue::Font>> {
+pub(crate) fn load(path: Option<&Path>) -> Result<Arc<fontdue::Font>> {
     let mut fonts = fonts().lock().unwrap();
     let key = path.map(Path::to_path_buf);
     if let Some(font) = fonts.get(&key) {
@@ -320,7 +320,7 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
 
 /// Grows the inked area by `radius` pixels in every direction: each pixel
 /// takes the strongest coverage within a disc around it.
-fn dilate(coverage: &[u8], w: usize, h: usize, radius: f32) -> Vec<u8> {
+pub(crate) fn dilate(coverage: &[u8], w: usize, h: usize, radius: f32) -> Vec<u8> {
     let reach = radius.ceil() as isize;
     // A disc is a stack of rows, each as wide as the circle is at its height.
     let widths: Vec<usize> = (-reach..=reach)

@@ -5,22 +5,27 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use dukcut_core::caption::{Timing, WordsAt};
 use dukcut_core::path;
 use dukcut_core::project::{
-    Align, Animated, BlendMode, ChromaKey, Direction, FillRule, Mask, MaskKind, Shape, ShapeKind,
-    Text, Transition,
+    Align, Animated, BlendMode, ChromaKey, Direction, Entrance, FillRule, Mask, MaskKind, Shape,
+    ShapeKind, Text, Transition,
 };
-use dukcut_core::{Clip, Fit, Playing, Source, Timeline};
+use dukcut_core::{Clip, Fit, FrameRate, Playing, Source, Timeline};
 use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
-use dukcut_render::{Yuv420, shape, text};
+use dukcut_render::{Yuv420, caption, shape, text};
 
 use crate::sound::{self, Processor};
 use crate::speed::{Pace, Sped};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
+
+/// What a text or shape sprite was drawn for: its color, and how far the
+/// words of a caption had got.
+type Drawn = ([u8; 3], Option<WordsAt>);
 
 /// A rounded-corner mask, with the picture width and height and the radius
 /// (as bits) it was made for.
@@ -44,7 +49,9 @@ pub struct Compositor<'a> {
     spare_cover: Spare,
     /// Rendered text and shapes, by track, clip and canvas size, each
     /// with the color it was drawn in.
-    sprites: HashMap<Slot, ([u8; 3], text::Sprite)>,
+    sprites: HashMap<Slot, (Drawn, text::Sprite)>,
+    /// Text clips with words, laid out, by track, clip and canvas size.
+    captions: HashMap<Slot, caption::Caption>,
     scratch: Scratch,
     /// Threads each decoder may use; 0 for every core.
     decoder_threads: usize,
@@ -315,6 +322,7 @@ impl<'a> Compositor<'a> {
             spare: Spare::default(),
             spare_cover: Spare::default(),
             sprites: HashMap::new(),
+            captions: HashMap::new(),
             scratch: Scratch::default(),
             decoder_threads: 0,
         }
@@ -670,13 +678,26 @@ impl<'a> Compositor<'a> {
                     _ => unreachable!(),
                 }
                 .map_or([255; 3], |color| color.0);
-                // Drawn again only while the color moves.
+                // How far a caption's words have got.
+                let words = clip.words_at(frame, fps);
+                // Drawn again only while the color moves or the words change.
                 let fresh = match self.sprites.entry(key) {
-                    Entry::Occupied(slot) => slot.get().0 != color,
+                    Entry::Occupied(slot) => slot.get().0 != (color, words.clone()),
                     Entry::Vacant(_) => true,
                 };
                 if fresh {
                     let sprite = match &clip.source {
+                        // Laid out once; then only put together again.
+                        Source::Text { text, font } if !text.words.is_empty() => {
+                            let caption = match self.captions.entry(key) {
+                                Entry::Occupied(slot) => slot.into_mut(),
+                                Entry::Vacant(slot) => slot.insert(
+                                    caption_for(text, font.as_deref(), size)
+                                        .with_context(|| format!("clip {}", clip.id))?,
+                                ),
+                            };
+                            caption.draw(color, &word_looks(text, words.as_ref(), fps))
+                        }
                         Source::Text { text, font } => {
                             text_sprite(text, color, font.as_deref(), size)
                                 .with_context(|| format!("clip {}", clip.id))?
@@ -684,7 +705,7 @@ impl<'a> Compositor<'a> {
                         Source::Shape(shape) => shape_sprite(shape, color, size),
                         _ => unreachable!(),
                     };
-                    self.sprites.insert(key, (color, sprite));
+                    self.sprites.insert(key, ((color, words), sprite));
                 }
                 let sprite = &self.sprites[&key].1;
                 if !*cleared {
@@ -1414,14 +1435,131 @@ fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Spri
     }
 }
 
-/// Renders a text clip with its letters in `color` for a canvas of the given size.
-pub(crate) fn text_sprite(
+/// The picture a text clip shows with its letters in `color` for a canvas
+/// of the given size, its words (if it has any) as they look before the
+/// first is said.
+pub(crate) fn text_picture(
     text: &Text,
     color: [u8; 3],
     font: Option<&Path>,
     canvas: (u32, u32),
+    fps: FrameRate,
 ) -> Result<text::Sprite> {
-    text::rasterize(&text::Style {
+    match text.words.is_empty() {
+        true => text_sprite(text, color, font, canvas),
+        false => {
+            let words = Timing::of(text, fps).map(|timing| timing.at(-1));
+            Ok(
+                caption_for(text, font, canvas)?
+                    .draw(color, &word_looks(text, words.as_ref(), fps)),
+            )
+        }
+    }
+}
+
+/// Lays out a text clip that has `words` for a canvas of the given size:
+/// every word's place is fixed from then on, whatever it looks like.
+pub(crate) fn caption_for(
+    text: &Text,
+    font: Option<&Path>,
+    canvas: (u32, u32),
+) -> Result<caption::Caption> {
+    let ranges = text
+        .word_ranges()
+        .map_err(|index| anyhow::anyhow!("word {index} is not part of the text"))?;
+    let spans: Vec<caption::Span> = text
+        .words
+        .iter()
+        .zip(ranges)
+        .map(|(word, range)| caption::Span {
+            range,
+            color: word.color.map(|color| color.0),
+            size: word.size as f32,
+            background: word.background.map(|color| color.0),
+        })
+        .collect();
+    let karaoke = text.karaoke.as_ref().filter(|_| text.is_timed());
+    let owners = match karaoke {
+        Some(_) => text.word_owners(),
+        None => Vec::new(),
+    };
+    // A popping word grows at most 5% past its size.
+    let room = karaoke.map_or(caption::Room::default(), |karaoke| caption::Room {
+        scale: karaoke.active_scale.max(1.0) as f32
+            * match karaoke.entrance {
+                Entrance::Pop => 1.06,
+                Entrance::None | Entrance::Fade => 1.0,
+            },
+        pills: karaoke.active_background.is_some(),
+    });
+    caption::lay_out(
+        &text_style(text, [255; 3], font, canvas),
+        &spans,
+        &owners,
+        room,
+    )
+}
+
+/// How each word of a caption looks when its words have got to `words`.
+pub(crate) fn word_looks(
+    text: &Text,
+    words: Option<&WordsAt>,
+    fps: FrameRate,
+) -> Vec<caption::Look> {
+    let (Some(karaoke), Some(words)) = (&text.karaoke, words) else {
+        return Vec::new();
+    };
+    let entrance = Timing::of(text, fps).map_or(0, |timing| timing.entrance);
+    (0..text.words.len())
+        .map(|index| {
+            let mut look = caption::Look::default();
+            if words.active == Some(index) {
+                look.color = Some(karaoke.active_color.0);
+                look.over_spans = true;
+                look.scale = karaoke.active_scale as f32;
+                look.pill = karaoke.active_background.map(|color| color.0);
+                look.front = true;
+            } else if index < words.started {
+                look.color = karaoke.spoken_color.map(|color| color.0);
+            } else {
+                look.color = karaoke.unspoken_color.map(|color| color.0);
+                look.opacity = match karaoke.entrance {
+                    Entrance::None => karaoke.unspoken_opacity as f32,
+                    Entrance::Pop | Entrance::Fade => 0.0,
+                };
+            }
+            if let Some(&(_, step)) = words.entering.iter().find(|(word, _)| *word == index) {
+                // Sampled mid-frame, like fades.
+                let progress = ((step as f32 + 0.5) / entrance.max(1) as f32).min(1.0);
+                match karaoke.entrance {
+                    Entrance::Pop => {
+                        look.scale *= 0.5 + 0.5 * back_out(progress);
+                        look.opacity *= (2.0 * progress).min(1.0);
+                    }
+                    Entrance::Fade => look.opacity *= progress,
+                    Entrance::None => {}
+                }
+                look.front = true;
+            }
+            look
+        })
+        .collect()
+}
+
+/// An ease that overshoots its end by about 10% before settling.
+fn back_out(progress: f32) -> f32 {
+    let (c1, c3) = (1.70158, 2.70158);
+    let t = progress - 1.0;
+    1.0 + c3 * t * t * t + c1 * t * t
+}
+
+fn text_style<'a>(
+    text: &'a Text,
+    color: [u8; 3],
+    font: Option<&'a Path>,
+    canvas: (u32, u32),
+) -> text::Style<'a> {
+    text::Style {
         content: &text.content,
         size: (text.size * canvas.1 as f64) as f32,
         color,
@@ -1444,7 +1582,17 @@ pub(crate) fn text_sprite(
             (text.outline * text.size * canvas.1 as f64) as f32,
         )),
         font,
-    })
+    }
+}
+
+/// Renders a text clip with its letters in `color` for a canvas of the given size.
+pub(crate) fn text_sprite(
+    text: &Text,
+    color: [u8; 3],
+    font: Option<&Path>,
+    canvas: (u32, u32),
+) -> Result<text::Sprite> {
+    text::rasterize(&text_style(text, color, font, canvas))
 }
 
 /// Where a text or shape sprite lands: centered on `position`, at its own size times `scale`.

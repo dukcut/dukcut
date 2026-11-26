@@ -364,6 +364,12 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             // Animations stay where they were on the timeline, and a fade
             // does not survive losing the edge it was on.
             target.shift_keys(-head);
+            if !target.keep_words() {
+                return Err(EditError::new(format!(
+                    "trimming clip {clip} leaves none of the words of its text"
+                ))
+                .hint("each word stays with the part that has its middle; use remove_clip to delete it"));
+            }
             if *head > 0.0 {
                 target.fade_in = 0.0;
             }
@@ -404,6 +410,14 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             second.duration = tidy(second.duration - first.duration);
             // Each half keeps the fade on its outer edge and its share of the animation.
             second.shift_keys(-first.duration);
+            // Each half shows the words said in it; a word cut through goes
+            // with the half that has its middle.
+            if !first.keep_words() || !second.keep_words() {
+                return Err(EditError::new(format!(
+                    "splitting clip {clip} at {at:.3} leaves one half without any of the words of its text"
+                ))
+                .hint("each word stays with the half that has its middle; split between words, or trim the clip instead"));
+            }
             // The cut between the halves is a plain one.
             second.transition = None;
             second.fade_in = 0.0;
@@ -694,15 +708,18 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 rest.source_in = tidy(clip.source_in + clip.source_seconds(to - start));
                 rest.duration = tidy(end - to);
                 rest.shift_keys(-(to - start));
+                rest.keep_words();
                 rest.transition = None;
                 rest.fade_in = 0.0;
                 rest.fade_out = rest.fade_out.min(rest.duration);
                 clip.duration = tidy(from - start);
+                clip.keep_words();
                 clip.fade_out = 0.0;
                 clip.fade_in = clip.fade_in.min(clip.duration);
                 split_off.push((index, clip.id.clone(), rest));
             } else if start < from {
                 clip.duration = tidy(from - start);
+                clip.keep_words();
                 clip.fade_out = 0.0;
                 clip.fade_in = clip.fade_in.min(clip.duration);
             } else {
@@ -710,6 +727,7 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 clip.duration = tidy(end - to);
                 clip.start = tidy(from);
                 clip.shift_keys(-(to - start));
+                clip.keep_words();
                 clip.fade_in = 0.0;
                 clip.fade_out = clip.fade_out.min(clip.duration);
             }
@@ -720,6 +738,10 @@ fn cut(project: &mut Project, from: f64, to: f64) {
         let clips = &mut project.tracks[index].clips;
         let after = clips.iter().position(|clip| clip.id == original).unwrap() + 1;
         clips.insert(after, rest);
+    }
+    // A caption whose words were all cut away has nothing left to show.
+    for track in &mut project.tracks {
+        track.clips.retain_mut(|clip| clip.keep_words());
     }
 }
 
@@ -1052,6 +1074,119 @@ mod tests {
         // Two seconds into the original clip is the start of the second half.
         assert_eq!(first.opacity.at(2.0), second.opacity.at(0.0));
         assert_eq!(second.opacity.at(4.0), Some(1.0));
+    }
+
+    /// A caption of four words, a second each, from 1 s.
+    fn caption() -> Project {
+        Project::parse(
+            r#"{"version": 1, "output": {"width": 1920, "height": 1080, "fps": 30},
+                "tracks": [{"id": "subs", "kind": "video", "clips": [
+                    {"id": "t", "start": 1, "duration": 4, "text": {"content": "one two,\nthree four",
+                     "words": [{"text": "one", "start": 0, "end": 1}, {"text": "two", "start": 1, "end": 2},
+                               {"text": "three", "start": 2, "end": 3}, {"text": "four", "start": 3, "end": 4}],
+                     "karaoke": {}}}]}]}"#,
+        )
+        .unwrap()
+    }
+
+    /// `text start-end` of each word of a clip's text, and its content.
+    fn said(project: &mut Project, clip: &str) -> (String, Vec<String>) {
+        let text = project.clip_mut(clip).unwrap().text.clone().unwrap();
+        let words = text
+            .words
+            .iter()
+            .map(|w| format!("{} {}-{}", w.text, w.start.unwrap(), w.end.unwrap()))
+            .collect();
+        (text.content, words)
+    }
+
+    #[test]
+    fn splitting_and_trimming_a_caption_keep_its_words_in_place() {
+        // A cut in the middle of `two` (1–2 s of the clip): it has more of
+        // itself before, so it stays with the first half.
+        let mut p = caption();
+        edit(&mut p, r#"[{"op": "split", "clip": "t", "at": 2.6}]"#).unwrap();
+        assert_eq!(
+            said(&mut p, "t"),
+            ("one two,".into(), vec!["one 0-1".into(), "two 1-2".into()])
+        );
+        assert_eq!(
+            said(&mut p, "t_2"),
+            (
+                "three four".into(),
+                vec!["three 0.4-1.4".into(), "four 1.4-2.4".into()]
+            )
+        );
+        assert!(crate::resolve(&p, std::path::Path::new("."), &mut |_| unreachable!()).is_ok());
+
+        // Trimming the head shifts the words like keyframes and drops the
+        // one no longer said.
+        let mut p = caption();
+        edit(
+            &mut p,
+            r#"[{"op": "trim", "clip": "t", "head": 0.6, "tail": 0.6}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            said(&mut p, "t"),
+            (
+                "two,\nthree".into(),
+                vec!["two 0.4-1.4".into(), "three 1.4-2.4".into()]
+            )
+        );
+        // A word cut through stays when most of it is kept, and may end
+        // after the clip.
+        let mut p = caption();
+        edit(&mut p, r#"[{"op": "trim", "clip": "t", "tail": 0.4}]"#).unwrap();
+        assert_eq!(said(&mut p, "t").1.last().unwrap(), "four 3-4");
+        assert!(crate::resolve(&p, std::path::Path::new("."), &mut |_| unreachable!()).is_ok());
+
+        // Without any of its words a half would show nothing.
+        let mut p = caption();
+        let error = edit(&mut p, r#"[{"op": "split", "clip": "t", "at": 1.3}]"#).unwrap_err();
+        assert!(
+            error.message.contains("without any of the words"),
+            "{}",
+            error.message
+        );
+
+        // Words written without content keep no content.
+        let mut p = caption();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "t", "fields": {"text": {"words": [{"text": "a", "start": 0, "end": 2}, {"text": "b", "start": 2, "end": 4}], "karaoke": {}}}},
+                {"op": "split", "clip": "t", "at": 3}]"#,
+        )
+        .unwrap();
+        assert_eq!(said(&mut p, "t"), (String::new(), vec!["a 0-2".into()]));
+        assert_eq!(said(&mut p, "t_2"), (String::new(), vec!["b 0-2".into()]));
+
+        // A cut removes the captions it leaves without words.
+        let mut p = caption();
+        edit(
+            &mut p,
+            r#"[{"op": "add_clip", "track": "subs", "clip": {"id": "u", "start": 6, "duration": 1,
+                  "text": {"words": [{"text": "gone", "start": 0, "end": 0.4}], "karaoke": {}}}},
+                {"op": "cut", "start": 5.9, "end": 6.5}]"#,
+        )
+        .unwrap();
+        assert!(p.clip_mut("u").is_none());
+        assert_eq!(said(&mut p, "t").1.len(), 4);
+    }
+
+    #[test]
+    fn text_without_words_is_described_as_it_always_was() {
+        // Render cache keys are made of this.
+        let text: crate::project::Text =
+            serde_json::from_str(r#"{"content": "Hi", "highlight": "Hi"}"#).unwrap();
+        assert_eq!(
+            format!("{text:?}"),
+            r#"Text { content: "Hi", size: 0.06, color: Fixed(Color([255, 255, 255])), font: None, align: Center, max_width: 0.9, background: None, background_opacity: 0.6, outline: 0.0, outline_color: Color([0, 0, 0]), highlight: Some("Hi"), highlight_color: Color([255, 212, 0]), line_height: None }"#
+        );
+        assert_eq!(
+            serde_json::to_string(&text).unwrap(),
+            r#"{"content":"Hi","highlight":"Hi"}"#
+        );
     }
 
     #[test]

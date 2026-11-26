@@ -312,26 +312,38 @@ pub fn cues<'a>(
     words: impl IntoIterator<Item = (&'a str, f64, f64)>,
     options: &CueOptions,
 ) -> Vec<Cue> {
-    let mut cues: Vec<(Cue, usize)> = Vec::new();
+    cues_with_words(words, options)
+        .into_iter()
+        .map(|(cue, _)| cue)
+        .collect()
+}
+
+/// [`cues`], each with the words it shows: indices into `words`, empty
+/// words left out.
+pub fn cues_with_words<'a>(
+    words: impl IntoIterator<Item = (&'a str, f64, f64)>,
+    options: &CueOptions,
+) -> Vec<(Cue, Vec<usize>)> {
+    let mut cues: Vec<(Cue, Vec<usize>)> = Vec::new();
     let mut last_end = f64::NEG_INFINITY;
-    for (text, start, end) in words {
+    for (index, (text, start, end)) in words.into_iter().enumerate() {
         let text = text.trim();
         if text.is_empty() {
             continue;
         }
-        let joins = cues.last().is_some_and(|(cue, count)| {
+        let joins = cues.last().is_some_and(|(cue, said)| {
             start - last_end <= options.pause
                 && !ends_sentence(&cue.text)
                 && cue.text.chars().count() + 1 + text.chars().count() <= options.max_chars
-                && options.max_words.is_none_or(|most| *count < most)
+                && options.max_words.is_none_or(|most| said.len() < most)
                 && end - cue.start <= options.max_duration
         });
         match cues.last_mut() {
-            Some((cue, count)) if joins => {
+            Some((cue, said)) if joins => {
                 cue.text.push(' ');
                 cue.text.push_str(text);
                 cue.end = end;
-                *count += 1;
+                said.push(index);
             }
             _ => cues.push((
                 Cue {
@@ -339,7 +351,7 @@ pub fn cues<'a>(
                     end,
                     text: text.to_string(),
                 },
-                1,
+                vec![index],
             )),
         }
         last_end = end;
@@ -347,24 +359,27 @@ pub fn cues<'a>(
     // A cue the next one starts right after (a word said alone just
     // before a cue boundary) is too short to read or even to last a
     // frame: its words join the next cue.
-    let mut cues: Vec<Cue> = cues.into_iter().map(|(cue, _)| cue).collect();
     let mut index = 0;
     while index + 1 < cues.len() {
-        if cues[index + 1].start - cues[index].start < 0.1 {
-            let short = cues.remove(index);
-            cues[index].text = format!("{} {}", short.text, cues[index].text);
-            cues[index].start = short.start;
+        if cues[index + 1].0.start - cues[index].0.start < 0.1 {
+            let (short, said) = cues.remove(index);
+            let (cue, next) = &mut cues[index];
+            cue.text = format!("{} {}", short.text, cue.text);
+            cue.start = short.start;
+            next.splice(0..0, said);
         } else {
             index += 1;
         }
     }
     for index in 0..cues.len() {
-        let next = cues.get(index + 1).map_or(f64::INFINITY, |cue| cue.start);
-        let cue = &mut cues[index];
+        let next = cues
+            .get(index + 1)
+            .map_or(f64::INFINITY, |(cue, _)| cue.start);
+        let cue = &mut cues[index].0;
         cue.end = round(cue.end.max(cue.start + options.min_duration).min(next));
         cue.start = round(cue.start);
     }
-    cues.retain(|cue| cue.end > cue.start);
+    cues.retain(|(cue, _)| cue.end > cue.start);
     cues
 }
 

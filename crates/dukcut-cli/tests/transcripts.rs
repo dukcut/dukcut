@@ -386,6 +386,121 @@ fn subtitles_come_from_the_words_on_the_timeline() {
 }
 
 #[test]
+fn subtitles_with_words_time_each_word_where_the_timeline_says_it() {
+    let dir = linked("subtitles-words");
+    run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "cut_ranges", "ranges": [[2.0, 2.6]]}"#,
+        ],
+    );
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--words",
+            "--style",
+            "pop",
+            "--max-words",
+            "3",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["notes"], json!([]), "measured times");
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap()).unwrap();
+    let clips = project["tracks"][1]["clips"].as_array().unwrap();
+    assert_eq!(
+        clips[0]["text"]["karaoke"],
+        json!({"entrance": "pop", "active_scale": 1.1})
+    );
+    assert!(
+        clips[0]["text"].get("content").is_none(),
+        "the words are the text"
+    );
+    // Every word lands, in clip seconds, where `words` says it is said.
+    let mut placed = Vec::new();
+    for clip in clips {
+        let (start, duration) = (
+            clip["start"].as_f64().unwrap(),
+            clip["duration"].as_f64().unwrap(),
+        );
+        let words = clip["text"]["words"].as_array().unwrap();
+        assert!((1..=3).contains(&words.len()), "{clip}");
+        for word in words {
+            let (from, to) = (
+                word["start"].as_f64().unwrap(),
+                word["end"].as_f64().unwrap(),
+            );
+            assert!(0.0 <= from && from < duration && from <= to, "{clip}");
+            placed.push((
+                word["text"].as_str().unwrap().to_string(),
+                ((start + from) * 1000.0).round() / 1000.0,
+                ((start + to) * 1000.0).round() / 1000.0,
+            ));
+        }
+    }
+    let (_, answer) = run(&dir, &["words", "project.json"]);
+    let expected: Vec<(String, f64, f64)> = said(&answer)
+        .into_iter()
+        .map(|(text, start, end, _)| (text, start, end))
+        .collect();
+    assert_eq!(placed, expected);
+    assert_eq!(
+        placed[2],
+        ("welcome".to_string(), 2.0, 2.5),
+        "after the cut"
+    );
+    // The result renders and checks.
+    let (code, answer) = run(&dir, &["validate", "project.json"]);
+    assert_eq!(code, 0, "{answer}");
+
+    // Words with guessed times still work, and the answer says so.
+    let dir = workspace("subtitles-estimated");
+    write_wav(&dir.join("talk.wav"));
+    std::fs::write(
+        dir.join("talk.srt"),
+        "1\n00:00:01,000 --> 00:00:03,000\nGood morning everyone\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("project.json"), PROJECT).unwrap();
+    let (code, answer) = run(&dir, &["transcribe", "talk.wav", "--import", "talk.srt"]);
+    assert_eq!(code, 0, "{answer}");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "talk.wav.transcript.json",
+            "--words",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert!(
+        answer["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("3 of the words have estimated times")
+    );
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap()).unwrap();
+    assert_eq!(
+        project["tracks"][1]["clips"][0]["text"]["karaoke"],
+        json!({})
+    );
+    // An .srt has no word times to give.
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "talk.srt", "--words"]);
+    assert_eq!(code, 1);
+    assert!(
+        answer["error"].as_str().unwrap().contains("no word times"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn a_bad_transcript_link_is_reported_where_it_is() {
     let dir = linked("transcript-link");
     let (code, answer) = run(

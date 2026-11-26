@@ -202,6 +202,32 @@ test("transcripts give the words on the timeline, to cut by and to subtitle", as
   const subtitles = await dukcut.subtitles(path, undefined, { dryRun: true });
   expect(subtitles.saved).toBe(false);
   expect(subtitles.changes.join("\n")).toContain("Hello world");
+  expect(subtitles.notes).toEqual([]);
+
+  // Captions that follow the voice word by word; these times were guessed.
+  const captions = await dukcut.subtitles(path, undefined, { words: true, style: "pill", activeColor: "#00ff00" });
+  expect(captions.notes[0]).toContain("estimated");
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  const caption = saved.tracks[1].clips[0].text;
+  expect(caption.content).toBeUndefined();
+  expect(caption.words.map((word: { text: string }) => word.text)).toEqual(["Hello", "world"]);
+  expect(caption.karaoke).toEqual({ active_color: "#00ff00", active_background: "#7c3aed" });
+});
+
+test("a caption is text with timed words", async () => {
+  const build = project({ width: 320, height: 180, fps: 30 });
+  build.track("subs").text("", {
+    duration: 2,
+    words: [
+      { text: "Hello", start: 0, end: 0.5 },
+      { text: "world", start: 0.5, end: 1, color: "#ff0000" },
+    ],
+    karaoke: { entrance: "pop", unspoken_opacity: 0 },
+  });
+  const path = await build.save(join(dir, "caption.json"));
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  expect(saved.tracks[0].clips[0].text.content).toBeUndefined();
+  expect((await dukcut.validate(path)).clips).toBe(1);
 });
 
 test("problems come back as issues", async () => {

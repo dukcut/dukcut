@@ -212,6 +212,7 @@ is tone mapped to SDR; there is no HDR output.
 |---|---|
 | `dukcut subtitles PROJECT FILE.srt` | One text clip per subtitle on track `subs`; also `.vtt` or a dukcut transcript (`.json`), placed at their own times |
 | `dukcut subtitles PROJECT` | The same from the words on the timeline (the transcripts the assets name), so it matches the edited video |
+| `dukcut subtitles PROJECT --words --style pop --max-words 3` | Captions that follow the voice word by word: each clip carries its words' times and a `karaoke` style |
 | `dukcut template TEMPLATE --list` | The variables a template takes |
 | `dukcut template TEMPLATE --set name=Ana -o out.json` | One project |
 | `dukcut template TEMPLATE --vars rows.json -o '{{index}}.json'` | One project per row |
@@ -223,4 +224,10 @@ middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
 subtitles break at a pause (`--pause 0.8` seconds), after a sentence, and
 at `--max-chars 42`; `--max-words 2` makes captions of a few words. Another
 tool's JSON must be converted with `transcribe --import` first.
+`--words` (from a transcript or the timeline, not `.srt`/`.vtt`) gives each
+clip its `words` with clip-local times and a `karaoke` by `--style`:
+`karaoke` (default, word being said in yellow), `pop` (words pop in as
+said), `pill` (box behind the word being said), `plain` (times only);
+`--active-color '#rrggbb'` sets the word being said. When some word times
+were estimated, the answer has a note (`notes` in `--json`).
 `dukcut schema --transcript` prints the JSON Schema of transcripts.

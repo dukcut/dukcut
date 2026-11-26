@@ -1,6 +1,7 @@
 //! Compositing. Phase 0: one YUV 4:2:0 layer over a solid background, on the
 //! GPU ([`Compositor`]) or on the CPU ([`cpu`]).
 
+pub mod caption;
 pub mod cpu;
 pub mod look;
 pub mod shape;

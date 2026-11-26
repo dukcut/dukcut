@@ -177,7 +177,7 @@ its `viewBox`).
 
 | Field | Meaning |
 |---|---|
-| `text.content` | The words. `\n` breaks a line; long lines wrap |
+| `text.content` | The words. `\n` breaks a line; long lines wrap. May be left out when `words` is given |
 | `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
 | `text.color` | `"#rrggbb"`, default white. Can be animated |
 | `text.font` | A `.ttf` or `.otf` file relative to the project. A system sans-serif font when omitted |
@@ -189,10 +189,69 @@ its `viewBox`).
 | `text.outline_color` | Color of the contour, default black |
 | `text.highlight` | A part of `content` drawn in `text.highlight_color` (default `#ffd400`). Must match exactly |
 | `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`. Display fonts often need `1` |
+| `text.words` | Parts of the text with their own style, and for captions when each is said (below) |
+| `text.karaoke` | How timed `words` look as they are said (below) |
 
 The whole block of text is centered on `position`, whatever `align` is. Text
 clips go on a `video` track. `dukcut check` reports text that is cut off or
 closer than 2.5% to an edge.
+
+### Words with their own style
+
+```json
+"text": {"content": "This is BIG news", "words": [{"text": "BIG", "color": "#ff3b30", "size": 1.4, "background": "#000000"}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `word.text` | The part as written in `content`; each word is found after the one before it, matched exactly (`words_mismatch` otherwise) |
+| `word.color` | Its letters' color |
+| `word.size` | Letter height as a multiple of the text's `size`, `0.25`–`4` |
+| `word.background` | Color of a rounded box behind just this part |
+| `word.start`, `word.end` | Seconds from the clip's start when it is said: on every word or none |
+
+- Without `content` the text is the words joined by spaces; a word ending
+  in `\n` ends its line. Write `content` when the words are not separated
+  by spaces (Chinese, Japanese) or need other punctuation between them.
+- `highlight` and `words` cannot be combined (`highlight_with_words`).
+- One font per clip. The text is laid out once: a larger word or a box
+  never moves the others.
+
+### Captions word by word (`karaoke`)
+
+```json
+{"id": "cap3", "start": 4.2, "duration": 1.6, "position": [0, 0.55],
+ "text": {"size": 0.06, "outline": 0.12,
+          "words": [{"text": "this", "start": 0, "end": 0.32}, {"text": "changes", "start": 0.32, "end": 0.8},
+                    {"text": "everything", "start": 0.8, "end": 1.6}],
+          "karaoke": {"active_color": "#ffffff", "active_background": "#7c3aed", "active_scale": 1.1}}}
+```
+
+| Field | Meaning |
+|---|---|
+| `karaoke.active_color` | Letters of the word being said (also over a word's own `color`), default `#ffd400` |
+| `karaoke.active_background` | A rounded box (pill) behind the word being said |
+| `karaoke.active_scale` | Size of the word being said, `0.5`–`2`, default `1` |
+| `karaoke.spoken_color` | Words already said; the text's `color` when omitted |
+| `karaoke.unspoken_color` | Words still to come; the text's `color` when omitted |
+| `karaoke.unspoken_opacity` | Words still to come, `0`–`1`, default `1`; `0` builds the line up word by word |
+| `karaoke.entrance` | `none` (default), `pop` or `fade`: how a word comes in when it starts; such words are hidden until then |
+| `karaoke.entrance_duration` | Seconds, default `0.15` |
+
+- `{}` is a ready karaoke: the word being said in yellow. `{"entrance":
+  "pop", "active_scale": 1.1}` pops words in one by one; `{"active_color":
+  "#ffffff", "active_background": "#7c3aed"}` is the pill.
+- A word is being said from `start` to `end`, rounded to frames; in a pause
+  none is. Words do not overlap and come in text order
+  (`words_out_of_order`); one may end after the clip, but not lie wholly
+  outside it (`word_outside_clip`). `karaoke` needs times
+  (`missing_word_times`); times without `karaoke` show nothing.
+- `trim`/`split` shift word times like keyframes; each part keeps the words
+  whose middle it has. A split leaving a half without words is refused; a
+  `cut` removes captions it leaves without words.
+- `dukcut subtitles --words` writes these from a transcript.
+- In a composition, `${name}` works in `word.text`; the times stay the
+  composition's.
 
 ## Shapes
 
@@ -473,8 +532,8 @@ intro, an end card) or to move, fade or filter several clips together.
   `audio` to all its sound. Fading a group does not let its lower clips show through
   its upper ones. Blend modes and adjustment clips inside see only the
   composition's own clips.
-- `params` declares names with default words. `text.content` and
-  `text.highlight` inside show one with `${name}`; each playing clip sets its
+- `params` declares names with default words. `text.content`,
+  `text.highlight` and `word.text` inside show one with `${name}`; each playing clip sets its
   own with `params`. An undeclared `${name}` is an error (`unknown_param`).
 - Clip and track ids are unique across the project and every composition.
 - A composition can play another one and pass a param on
@@ -506,6 +565,7 @@ included, the points of `grade.curves` not) and `effects`, and the
 - An animated `crop` moves in steps of two pixels of the asset; for a slow,
   smooth push-in animate `scale` and `position` instead.
 - Keys on `speed` make a speed ramp (see Speed).
+- Edits shift keyframes, and a caption's word times, to keep them in place.
 
 For a plain fade use `fade_in` / `fade_out` rather than opacity keyframes:
 they also fade the sound and are kept correct by edits.

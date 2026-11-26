@@ -120,7 +120,7 @@ cut first and add music, titles and logos afterwards.
 ## Read these when you need them
 
 - [references/project-format.md](references/project-format.md): every field;
-  text, images, shapes (boxes, lines, arrows, SVG paths), masks, fades,
+  text (with styled and timed words for captions), images, shapes (boxes, lines, arrows, SVG paths), masks, fades,
   color correction and effects, chroma key, blend modes, adjustment clips,
   keyframe animation, placement, compositions (reusable blocks and groups),
   mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
@@ -128,7 +128,7 @@ cut first and add music, titles and logos afterwards.
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): removing silences,
   cutting by what is said, removing filler words, subtitles (also after
-  editing), lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
+  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel,
   color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
@@ -154,6 +154,11 @@ project format and of the edit operations.
   blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
   `soft_light`, `darken`, `lighten`, `add` and `difference`. Slow motion repeats frames; nothing
   is interpolated.
+- Text has one font per clip; `words` give parts of it their own color,
+  size or box, and with times (`dukcut subtitles --words`) a `karaoke`
+  style highlights, pops in or builds up the words as they are said.
+  Letters are placed left to right without complex shaping, so Arabic,
+  Hebrew and other joined or right-to-left scripts do not render correctly.
 - Shapes are rectangles, ellipses, lines, arrows and filled SVG path data
   (`shape.path`); a whole `.svg` file works as an image asset. A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and

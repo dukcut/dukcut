@@ -9,7 +9,7 @@ use dukcut_core::project::{Animated, Pitch, Transition};
 use dukcut_core::{Clip, Source, Timeline, TrackKind};
 use serde::Serialize;
 
-use crate::compose::{Compositor, Mixer, sprite_rect, text_sprite};
+use crate::compose::{Compositor, Mixer, sprite_rect, text_picture};
 use crate::dynamics::LoudnessMeter;
 use crate::mix::Master;
 use crate::stills::Canvas;
@@ -205,8 +205,9 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         let Source::Text { text, font } = &clip.source else {
             continue;
         };
-        // The color does not change where the letters fall.
-        let sprite = text_sprite(text, [255; 3], font.as_deref(), canvas)?;
+        // The color does not change where the letters fall, and a caption
+        // leaves room for its words as large as they get.
+        let sprite = text_picture(text, [255; 3], font.as_deref(), canvas, timeline.fps)?;
         let largest = clip.scale.values().into_iter().fold(0.0, f64::max) as f32;
         let angles = turns(&clip.rotation);
         // How far inside the canvas the text stays, at its worst moment.

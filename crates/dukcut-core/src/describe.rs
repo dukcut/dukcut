@@ -66,6 +66,66 @@ fn shape_summary(shape: &Shape) -> String {
     out
 }
 
+/// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` 2 styled
+/// words` after one with parts in their own style; empty otherwise.
+fn words_summary(text: &crate::project::Text) -> String {
+    let count = text.words.len();
+    if count == 0 {
+        return String::new();
+    }
+    let plural = if count == 1 { "" } else { "s" };
+    if !text.is_timed() {
+        return format!(" {count} styled word{plural}");
+    }
+    let first = text
+        .words
+        .iter()
+        .filter_map(|w| w.start)
+        .fold(f64::INFINITY, f64::min);
+    let last = text
+        .words
+        .iter()
+        .filter_map(|w| w.end)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let style = match &text.karaoke {
+        Some(karaoke) => match karaoke.entrance {
+            crate::project::Entrance::None => " karaoke".to_string(),
+            entrance => format!(" karaoke {}", format!("{entrance:?}").to_lowercase()),
+        },
+        None => String::new(),
+    };
+    format!(" {count} word{plural} {first:.3}-{last:.3}{style}")
+}
+
+/// The karaoke settings that differ from the defaults.
+fn karaoke_summary(karaoke: &crate::project::Karaoke) -> String {
+    let defaults = crate::project::Karaoke::default();
+    let mut parts = vec![format!("active {}", String::from(karaoke.active_color))];
+    if let Some(color) = karaoke.active_background {
+        parts.push(format!("pill {}", String::from(color)));
+    }
+    if karaoke.active_scale != 1.0 {
+        parts.push(format!("scale {}", karaoke.active_scale));
+    }
+    if let Some(color) = karaoke.spoken_color {
+        parts.push(format!("spoken {}", String::from(color)));
+    }
+    if let Some(color) = karaoke.unspoken_color {
+        parts.push(format!("unspoken {}", String::from(color)));
+    }
+    if karaoke.unspoken_opacity != 1.0 {
+        parts.push(format!("unspoken opacity {}", karaoke.unspoken_opacity));
+    }
+    if karaoke.entrance != defaults.entrance {
+        parts.push(format!(
+            "entrance {} {}s",
+            format!("{:?}", karaoke.entrance).to_lowercase(),
+            karaoke.entrance_duration
+        ));
+    }
+    parts.join(", ")
+}
+
 /// What a clip plays: `long 3.700-15.700`, `logo (still)` or `text "Hello"`.
 fn source(timeline: &Timeline, clip: &Clip) -> String {
     match &clip.source {
@@ -91,13 +151,14 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            match line.chars().count() > 40 {
+            let shown = match line.chars().count() > 40 {
                 true => format!(
                     "text {:?}",
                     line.chars().take(37).collect::<String>() + "..."
                 ),
                 false => format!("text {line:?}"),
-            }
+            };
+            format!("{shown}{}", words_summary(text))
         }
         Source::Shape(shape) => shape_summary(shape),
         Source::Composition(nested) => format!(
@@ -607,7 +668,26 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             }
         }
         Source::Text { text, .. } => {
-            writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap()
+            writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap();
+            for word in &text.words {
+                let mut line = match (word.start, word.end) {
+                    (Some(start), Some(end)) => format!("{start:.3}-{end:.3}  {:?}", word.text),
+                    _ => format!("{:?}", word.text),
+                };
+                if let Some(color) = word.color {
+                    line.push_str(&format!(" color {}", String::from(color)));
+                }
+                if word.size != 1.0 {
+                    line.push_str(&format!(" size {}", word.size));
+                }
+                if let Some(color) = word.background {
+                    line.push_str(&format!(" background {}", String::from(color)));
+                }
+                writeln!(out, "word      {line}").unwrap();
+            }
+            if let Some(karaoke) = &text.karaoke {
+                writeln!(out, "karaoke   {}", karaoke_summary(karaoke)).unwrap();
+            }
         }
         Source::Shape(shape) => writeln!(out, "shape     {}", shape_summary(shape)).unwrap(),
         Source::Composition(nested) => {

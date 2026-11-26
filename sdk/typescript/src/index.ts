@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { Clip, Duck, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
+import type { Clip, Color, Duck, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./types.ts";
 
@@ -46,9 +46,11 @@ export class TrackBuilder {
     return this.clip({ asset, ...options });
   }
 
+  /** Text: `content`, or `""` with `words` to show the words themselves (a caption whose `words` carry times). */
   text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
     const { id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, ...style } = options;
-    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, text: { content, ...style } }));
+    const text = content === "" && style.words?.length ? style : { content, ...style };
+    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, text }));
   }
 
   shape(shape: Shape, options: Timing & Placement): this {
@@ -204,6 +206,8 @@ export interface EditResult {
   changes: string[];
   preview: string | null;
   summary: Summary;
+  /** Things worth knowing about the result, such as word times that were guessed. */
+  notes: string[];
 }
 
 /** What a video stream's numbers mean, as dukcut reads them. Names are FFmpeg's. */
@@ -312,6 +316,11 @@ export interface SubtitlesOptions {
   maxChars?: number;
   maxWords?: number;
   pause?: number;
+  /** From a transcript: give each subtitle its words with when they are said, styled by `style` (default `karaoke`). */
+  words?: boolean;
+  style?: "karaoke" | "pop" | "pill" | "plain";
+  /** With `words`: color of the word being said. */
+  activeColor?: Color;
   dryRun?: boolean;
   preview?: string;
 }
@@ -399,6 +408,9 @@ export class Dukcut {
       ...(options.maxChars ? ["--max-chars", options.maxChars] : []),
       ...(options.maxWords ? ["--max-words", options.maxWords] : []),
       ...(options.pause !== undefined ? ["--pause", options.pause] : []),
+      ...(options.words ? ["--words"] : []),
+      ...(options.words && options.style ? ["--style", options.style] : []),
+      ...(options.words && options.activeColor ? ["--active-color", options.activeColor] : []),
       ...(options.dryRun ? ["--dry-run"] : []),
       ...(options.preview ? ["--preview", options.preview] : []),
     ];

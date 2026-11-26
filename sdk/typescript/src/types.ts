@@ -136,13 +136,17 @@ export interface Placement {
 }
 
 export interface Clip extends Placement {
-  /** Id of the asset to play. A clip has exactly one of `asset`, `text` and `shape`. */
+  /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape` and `composition`. */
   asset?: string;
   text?: Text;
   shape?: Shape;
+  /** Id of the composition to play as one unit: this clip's placement, look, fades and gain apply to all of it. */
+  composition?: string;
+  /** Values for the composition's `params`, by name. */
+  params?: Record<string, string>;
   /** Where the clip begins on the timeline, in seconds. */
   start: number;
-  /** Offset into the asset where playback begins, in seconds. */
+  /** Offset into the asset or composition where playback begins, in seconds. */
   in?: number;
   /** Seconds. */
   duration: number;
@@ -150,7 +154,7 @@ export interface Clip extends Placement {
   speed?: Animated<number>;
   /** `keep` (default) stretches the sound and keeps its pitch; `shift` resamples it, so pitch follows speed. */
   pitch?: "keep" | "shift";
-  /** Part of the asset's picture to show: `[x, y, width, height]` fractions. */
+  /** Part of the picture of the asset or composition to show: `[x, y, width, height]` fractions. */
   crop?: Animated<[number, number, number, number]>;
   fit?: "contain" | "cover" | "stretch";
   /** Rounds the picture's corners, as a fraction of the canvas height at scale 1. */
@@ -205,10 +209,23 @@ export interface Output {
   loudness?: number;
 }
 
+/**
+ * A reusable block with a timeline of its own, from 0 to the end of its last
+ * clip: a lower third, an intro, a group. As large as the output and
+ * transparent where its clips draw nothing. Clips play it with `composition`.
+ */
+export interface Composition {
+  /** Words that change from one use to the next, each with its default. Text inside shows one with `${name}`. */
+  params?: Record<string, string>;
+  /** Bottom to top. They cannot duck. */
+  tracks: Track[];
+}
+
 export interface Project {
   version: 1;
   output: Output;
   assets: Record<string, { path: string }>;
+  compositions?: Record<string, Composition>;
   /** Bottom to top: later video tracks draw over earlier ones. */
   tracks: Track[];
 }
@@ -217,7 +234,7 @@ export interface Project {
 export type Op =
   | { op: "add_asset"; id: string; path: string }
   | { op: "remove_asset"; id: string }
-  | { op: "add_track"; id: string; kind: TrackKind; index?: number }
+  | { op: "add_track"; id: string; kind: TrackKind; index?: number; composition?: string }
   | { op: "remove_track"; id: string }
   | { op: "add_clip"; track: string; clip: Clip }
   | { op: "remove_clip"; clip: string; ripple?: boolean }
@@ -227,7 +244,12 @@ export type Op =
   | { op: "set"; clip: string; fields: Partial<Clip> }
   | { op: "set_track"; track: string; fields: { [K in keyof Omit<Track, "id" | "clips">]?: Track[K] | null } }
   | { op: "set_output"; fields: { [K in keyof Output]?: Output[K] | null } }
-  | { op: "cut"; start: number; end: number };
+  | { op: "cut"; start: number; end: number }
+  | { op: "add_composition"; id: string; params?: Record<string, string> }
+  | { op: "remove_composition"; id: string }
+  | { op: "set_composition"; composition: string; fields: { params?: Record<string, string> | null } }
+  /** Moves clips into a new composition and leaves one clip (`clip`, default the composition's id) playing it. */
+  | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string };
 
 /** Something wrong with a project or an edit, and often how to fix it. */
 export interface Issue {

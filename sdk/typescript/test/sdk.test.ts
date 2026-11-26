@@ -48,6 +48,26 @@ test("the builder lays clips end to end", () => {
   expect(build.track("back").end).toBe(4);
 });
 
+test("a composition is built once and played by clips", async () => {
+  const build = project({ width: 320, height: 180, fps: 30 });
+  const badge = build.composition("badge", { label: "?" });
+  badge.track("badge_card").shape({ size: [0.5, 0.5], color: "#ff0000" }, { duration: 2 });
+  badge.track("badge_mark").shape({ kind: "ellipse", size: [0.1, 0.1778] }, { id: "mark", duration: 2 });
+  build.track("back").shape({ size: [1, 1], color: "#202020" }, { duration: 4 });
+  build.track("front").composition("badge", { duration: 2, opacity: 0.5 }).composition("badge", { id: "again", duration: 2, scale: 0.5, params: { label: "!" } });
+  expect(build.project.compositions!.badge!.params).toEqual({ label: "?" });
+  expect(build.project.tracks[1]!.clips.map((clip) => [clip.id, clip.start])).toEqual([["c4", 0], ["again", 2]]);
+  const path = await build.save(join(dir, "compositions.json"));
+  expect(await dukcut.validate(path)).toMatchObject({ clips: 3, frames: 120 });
+  expect(await dukcut.describe(path)).toContain("composition badge  2.000s");
+  // Clips inside it are edited by id like any other, and clips can be grouped.
+  const edited = await dukcut.edit(path, [
+    { op: "set", clip: "mark", fields: { opacity: 0.8 } },
+    { op: "group", clips: ["c4", "again"], composition: "both" },
+  ]);
+  expect(edited.changes).toContain("+ composition both");
+});
+
 test("clips laid end to end can come in with a transition", async () => {
   const build = project({ width: 320, height: 180, fps: 30 });
   const track = build.track("v");

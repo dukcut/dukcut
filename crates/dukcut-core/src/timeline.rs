@@ -1,6 +1,6 @@
 //! Turns a [`Project`] into a validated, frame-aligned [`Timeline`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -54,9 +54,60 @@ pub struct Timeline {
     pub limiter: Option<project::Limiter>,
     /// Integrated loudness to normalize the mix to, in LUFS.
     pub loudness: Option<f64>,
+    /// The project's compositions by id, each as it plays with its own
+    /// params. Empty on the timeline of a composition.
+    pub compositions: BTreeMap<String, Timeline>,
 }
 
 impl Timeline {
+    /// Frames at which what the timeline plays changes: where clips and
+    /// transitions begin and end, those inside the compositions it plays
+    /// included. In no order, and frames may repeat. With `pictures`, only
+    /// clips that show a picture count.
+    pub fn edges(&self, pictures: bool) -> Vec<i64> {
+        let mut edges = Vec::new();
+        for clip in self.tracks.iter().flat_map(|track| &track.clips) {
+            if let Some(entering) = &clip.transition {
+                edges.extend([
+                    clip.start_frame - entering.before,
+                    clip.start_frame + entering.after,
+                ]);
+            }
+            if pictures && !clip.shows_picture() {
+                continue;
+            }
+            edges.extend([clip.start_frame, clip.end_frame]);
+            if let Source::Composition(nested) = &clip.source {
+                let shown = clip.shown();
+                let offset = clip.start_frame - nested.first;
+                edges.extend(
+                    nested
+                        .timeline
+                        .edges(pictures)
+                        .into_iter()
+                        .map(|edge| edge + offset)
+                        .filter(|edge| shown.contains(edge)),
+                );
+            }
+        }
+        edges
+    }
+
+    /// Every clip with its track, those inside the compositions on the
+    /// timeline included, each composition's after the clip that plays it.
+    pub fn all_clips(&self) -> Vec<(&Track, &Clip)> {
+        let mut clips = Vec::new();
+        for track in &self.tracks {
+            for clip in &track.clips {
+                clips.push((track, clip));
+                if let Source::Composition(nested) = &clip.source {
+                    clips.extend(nested.timeline.all_clips());
+                }
+            }
+        }
+        clips
+    }
+
     pub fn duration(&self) -> Time {
         self.fps.frame_time(self.frames)
     }
@@ -216,6 +267,23 @@ pub enum Source {
         font: Option<PathBuf>,
     },
     Shape(Shape),
+    Composition(Nested),
+}
+
+/// A composition as one clip plays it.
+#[derive(Clone, Debug)]
+pub struct Nested {
+    /// Id of the composition.
+    pub id: String,
+    /// Its tracks, with the clip's params filled in. Frame 0 is the start
+    /// of the composition.
+    pub timeline: Box<Timeline>,
+    /// The frame of the composition shown at the clip's first frame.
+    pub first: i64,
+    /// Whether the clip draws it.
+    pub picture: bool,
+    /// Whether the clip contributes its sound.
+    pub audio: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -239,18 +307,35 @@ impl Clip {
     pub fn media(&self) -> Option<&Media> {
         match &self.source {
             Source::Media(media) => Some(media),
-            Source::Text { .. } | Source::Shape(_) => None,
+            Source::Text { .. } | Source::Shape(_) | Source::Composition(_) => None,
+        }
+    }
+
+    /// The composition the clip plays, and the frame of it that output
+    /// frame `frame` shows.
+    pub fn nested(&self, frame: i64) -> Option<(&Nested, i64)> {
+        match &self.source {
+            Source::Composition(nested) => Some((nested, frame - self.start_frame + nested.first)),
+            _ => None,
         }
     }
 
     /// Whether the clip draws something on the canvas.
     pub fn shows_picture(&self) -> bool {
-        self.media().is_none_or(|media| media.picture.is_some())
+        match &self.source {
+            Source::Media(media) => media.picture.is_some(),
+            Source::Composition(nested) => nested.picture,
+            Source::Text { .. } | Source::Shape(_) => true,
+        }
     }
 
     /// Whether the clip contributes sound.
     pub fn plays_audio(&self) -> bool {
-        self.media().is_some_and(|media| media.audio)
+        match &self.source {
+            Source::Media(media) => media.audio,
+            Source::Composition(nested) => nested.audio,
+            Source::Text { .. } | Source::Shape(_) => false,
+        }
     }
 
     /// Seconds from the start of the clip to the start of `frame`.
@@ -289,6 +374,14 @@ impl Clip {
     /// Seconds of the timeline the clip could be extended by at its start
     /// and its end before it runs out of source; `None` when unlimited.
     pub fn spare(&self, fps: FrameRate) -> (Option<f64>, Option<f64>) {
+        if let Source::Composition(nested) = &self.source {
+            let seconds = |frames: i64| fps.frame_time(frames.max(0)).as_secs_f64();
+            let out = nested.first + self.end_frame - self.start_frame;
+            return (
+                Some(seconds(nested.first)),
+                Some(seconds(nested.timeline.frames - out)),
+            );
+        }
         match self.media() {
             Some(media) if !media.still && !self.is_frozen() => {
                 let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
@@ -378,7 +471,7 @@ impl Clip {
         self.radius.fixed().is_some()
             && self.crop.as_ref().is_none_or(|crop| crop.fixed().is_some())
             && match &self.source {
-                Source::Media(_) => true,
+                Source::Media(_) | Source::Composition(_) => true,
                 Source::Text { text, .. } => text.color.fixed().is_some(),
                 Source::Shape(shape) => shape.color.fixed().is_some(),
             }
@@ -431,39 +524,181 @@ pub fn resolve(
         );
     }
 
-    let mut media: BTreeMap<&str, Option<MediaInfo>> = BTreeMap::new();
-    let mut track_ids = HashSet::new();
-    let mut clip_ids = HashSet::new();
-    let mut tracks = Vec::new();
-    let one_frame = output.fps.frame_time(1).as_secs_f64();
+    let (order, looping, cycles) = composition_order(project);
+    issues.extend(cycles);
+    let mut env = Env {
+        project,
+        base,
+        probe,
+        media: BTreeMap::new(),
+        track_ids: HashSet::new(),
+        clip_ids: HashSet::new(),
+        issues,
+        broken: looping,
+        quiet: false,
+    };
+    // Each composition on its own first, with its own params, so that its
+    // problems are reported once and where they are.
+    let mut compositions = BTreeMap::new();
+    for id in order {
+        if env.broken.contains(id) {
+            continue;
+        }
+        let composition = &project.compositions[id];
+        let prefix = format!("/compositions/{}", pointer(id));
+        let before = env.issues.len();
+        let resolved = resolve_tracks(
+            &mut env,
+            &composition.tracks,
+            &prefix,
+            Some(&composition.params),
+        );
+        for (t, track) in composition.tracks.iter().enumerate() {
+            if track.duck.is_some() {
+                env.issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        format!("{prefix}/tracks/{t}/duck"),
+                        format!("track {}: tracks of a composition cannot duck", track.id),
+                    )
+                    .hint("duck the project track that plays the composition instead"),
+                );
+            }
+        }
+        let resolved = nested_timeline(output, resolved);
+        if env.issues.len() == before && resolved.frames == 0 {
+            env.issues.push(
+                Issue::new(
+                    "empty_composition",
+                    format!("{prefix}/tracks"),
+                    format!("composition {id} has no clips"),
+                )
+                .hint("add a track with at least one clip to it, or remove it"),
+            );
+        }
+        match env.issues.len() == before {
+            true => {
+                compositions.insert(id.to_string(), resolved);
+            }
+            false => {
+                env.broken.insert(id);
+            }
+        }
+    }
+    let mut tracks = resolve_tracks(&mut env, &project.tracks, "", None);
+    let mut issues = env.issues;
+    let mixing = mixing_issues(project);
+    if mixing.is_empty() {
+        for (resolved, track) in tracks.iter_mut().zip(&project.tracks) {
+            resolved.duck = track.duck.as_ref().map(|duck| Duck {
+                // A set: a track named twice must not count twice in the level.
+                under: duck
+                    .under
+                    .iter()
+                    .filter_map(|id| project.tracks.iter().position(|t| t.id == *id))
+                    .collect::<std::collections::BTreeSet<usize>>()
+                    .into_iter()
+                    .collect(),
+                amount_db: duck.amount_db,
+                threshold_db: duck.threshold_db,
+                attack: duck.attack,
+                hold: duck.hold,
+                release: duck.release,
+            });
+        }
+    }
+    issues.extend(mixing);
 
-    for (t, track) in project.tracks.iter().enumerate() {
-        let track_path = format!("/tracks/{t}");
-        if track.id.is_empty() || !track_ids.insert(track.id.as_str()) {
-            issues.push(
+    let frames = tracks
+        .iter()
+        .filter_map(|track| track.clips.last())
+        .map(|clip| clip.end_frame)
+        .max()
+        .unwrap_or(0);
+    if issues.is_empty() && frames == 0 {
+        issues.push(
+            Issue::new("empty_timeline", "/tracks", "the project has no clips")
+                .hint("add a track with at least one clip"),
+        );
+    }
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    Ok(Timeline {
+        width: output.width,
+        height: output.height,
+        fps: output.fps,
+        sample_rate: output.sample_rate,
+        background: output.background.0,
+        frames,
+        tracks,
+        limiter: output
+            .limiter
+            .clone()
+            .or_else(|| output.loudness.map(|_| project::Limiter::default())),
+        loudness: output.loudness,
+        compositions,
+    })
+}
+
+/// What resolving needs to know and remember across tracks.
+struct Env<'p, 'f> {
+    project: &'p Project,
+    base: &'p Path,
+    probe: &'f mut dyn FnMut(&Path) -> Result<MediaInfo, String>,
+    /// What probing each asset gave; `None` when it could not be read.
+    media: BTreeMap<&'p str, Option<MediaInfo>>,
+    track_ids: HashSet<&'p str>,
+    clip_ids: HashSet<&'p str>,
+    issues: Vec<Issue>,
+    /// Compositions that have problems of their own, already reported.
+    broken: BTreeSet<&'p str>,
+    /// Set while a composition is resolved again for a clip that plays
+    /// it: its ids were checked the first time.
+    quiet: bool,
+}
+
+/// Resolves `tracks`, those of the project or of one composition, found
+/// at JSON pointer `prefix`. Inside a composition, `params` holds the
+/// values its text shows.
+fn resolve_tracks<'p>(
+    env: &mut Env<'p, '_>,
+    tracks: &'p [project::Track],
+    prefix: &str,
+    params: Option<&BTreeMap<String, String>>,
+) -> Vec<Track> {
+    let project = env.project;
+    let base = env.base;
+    let output = &project.output;
+    let one_frame = output.fps.frame_time(1).as_secs_f64();
+    let mut resolved_tracks = Vec::new();
+    for (t, track) in tracks.iter().enumerate() {
+        let track_path = format!("{prefix}/tracks/{t}");
+        if !env.quiet && (track.id.is_empty() || !env.track_ids.insert(track.id.as_str())) {
+            env.issues.push(
                 Issue::new(
                     "duplicate_id",
                     format!("{track_path}/id"),
                     format!("track id {:?} is empty or already used", track.id),
                 )
-                .hint("give every track a unique id"),
+                .hint("give every track a unique id, those of compositions included"),
             );
         }
 
-        let track_start = issues.len();
+        let track_start = env.issues.len();
         let mut clips: Vec<(usize, Clip)> = Vec::new();
         for (c, clip) in track.clips.iter().enumerate() {
             let path = format!("{track_path}/clips/{c}");
-            let before = issues.len();
+            let before = env.issues.len();
 
-            if clip.id.is_empty() || !clip_ids.insert(clip.id.as_str()) {
-                issues.push(
+            if !env.quiet && (clip.id.is_empty() || !env.clip_ids.insert(clip.id.as_str())) {
+                env.issues.push(
                     Issue::new(
                         "duplicate_id",
                         format!("{path}/id"),
                         format!("clip id {:?} is empty or already used", clip.id),
                     )
-                    .hint("give every clip a unique id across all tracks"),
+                    .hint("give every clip a unique id across all tracks and compositions"),
                 );
             }
             for (name, value, min) in [
@@ -477,7 +712,7 @@ pub fn resolve(
                     } else {
                         "0 or greater"
                     };
-                    issues.push(Issue::new(
+                    env.issues.push(Issue::new(
                         "invalid_time",
                         format!("{path}/{name}"),
                         format!("clip {}: {name} is {value}, must be {bound}", clip.id),
@@ -491,12 +726,12 @@ pub fn resolve(
                 // `grade/hue` reads as `grade hue`.
                 let label = name.replace('/', " ");
                 if let Some(problem) = problem {
-                    issues.push(
+                    env.issues.push(
                         Issue::new("invalid_animation", format!("{path}/{name}"), format!("clip {}: {label} {problem}", clip.id))
                             .hint(r#"use a number, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
                     );
                 } else if !in_range {
-                    issues.push(Issue::new(
+                    env.issues.push(Issue::new(
                         "invalid_value",
                         format!("{path}/{name}"),
                         format!("clip {}: {label} must be {range}", clip.id),
@@ -591,7 +826,7 @@ pub fn resolve(
                         "to end a ramp on a still picture, follow the clip with one at speed 0",
                     ),
                 };
-                issues.push(
+                env.issues.push(
                     Issue::new(
                         "invalid_value",
                         format!("{path}/speed"),
@@ -602,7 +837,7 @@ pub fn resolve(
             }
             for (name, value) in [("fade_in", clip.fade_in), ("fade_out", clip.fade_out)] {
                 if !value.is_finite() || value < 0.0 {
-                    issues.push(Issue::new(
+                    env.issues.push(Issue::new(
                         "invalid_time",
                         format!("{path}/{name}"),
                         format!("clip {}: {name} is {value}, must be 0 or greater", clip.id),
@@ -610,7 +845,7 @@ pub fn resolve(
                 }
             }
             if clip.duration > 0.0 && clip.fade_in + clip.fade_out > clip.duration + 1e-9 {
-                issues.push(
+                env.issues.push(
                     Issue::new(
                         "invalid_time",
                         format!("{path}/fade_out"),
@@ -658,8 +893,8 @@ pub fn resolve(
                 lead_in: 0,
                 lead_out: 0,
             };
-            let too_short = |issues: &mut Vec<Issue>| {
-                issues.push(
+            let too_short = |found: &mut Vec<Issue>| {
+                found.push(
                     Issue::new(
                         "too_short",
                         format!("{path}/duration"),
@@ -682,12 +917,12 @@ pub fn resolve(
                     !inside
                 });
                 if let Some(problem) = crop.problem() {
-                    issues.push(
+                    env.issues.push(
                         Issue::new("invalid_animation", format!("{path}/crop"), format!("clip {}: crop {problem}", clip.id))
                             .hint(r#"use [x, y, width, height], or keyframes like [{"t": 0, "v": [0, 0, 1, 1]}, {"t": 1, "v": [0.25, 0.25, 0.5, 0.5]}]"#),
                     );
                 } else if let Some(crop) = outside {
-                    issues.push(
+                    env.issues.push(
                         Issue::new(
                             "invalid_value",
                             format!("{path}/crop"),
@@ -716,7 +951,7 @@ pub fn resolve(
                     ),
                 ] {
                     if !ok {
-                        issues.push(
+                        env.issues.push(
                             Issue::new(
                                 "invalid_value",
                                 format!("{path}/shadow/{name}"),
@@ -728,13 +963,15 @@ pub fn resolve(
                 }
             }
             if clip.asset.is_none() {
+                // A composition is a picture too, with a pace of its own.
+                let drawn = clip.composition.is_none();
                 for (name, set) in [
-                    ("crop", clip.crop.is_some()),
-                    ("radius", clip.radius != Animated::Fixed(0.0)),
+                    ("crop", drawn && clip.crop.is_some()),
+                    ("radius", drawn && clip.radius != Animated::Fixed(0.0)),
                     ("speed", clip.speed != Animated::Fixed(1.0)),
                 ] {
                     if set {
-                        issues.push(
+                        env.issues.push(
                             Issue::new(
                                 "invalid_value",
                                 format!("{path}/{name}"),
@@ -744,6 +981,9 @@ pub fn resolve(
                                 ),
                             )
                             .hint(match name {
+                                "speed" if !drawn => {
+                                    "a composition plays at its own pace; change the speed of the clips inside it"
+                                }
                                 "speed" => {
                                     "text and shapes have no source to play faster or slower"
                                 }
@@ -754,11 +994,186 @@ pub fn resolve(
                 }
             }
 
-            let asset_id = match (&clip.asset, &clip.text, &clip.shape) {
+            if clip.composition.is_none() && !clip.params.is_empty() {
+                env.issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        format!("{path}/params"),
+                        format!(
+                            "clip {}: params applies only to clips that play a composition",
+                            clip.id
+                        ),
+                    )
+                    .hint("remove params, or set composition to the id of a composition"),
+                );
+            }
+            let invalid_clip = || {
+                Issue::new(
+                    "invalid_clip",
+                    path.clone(),
+                    format!(
+                        "clip {} needs exactly one of asset, text, shape or composition",
+                        clip.id
+                    ),
+                )
+                .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}; composition: "composition": "<composition id>""#)
+            };
+            if let Some(id) = &clip.composition {
+                if clip.asset.is_some() || clip.text.is_some() || clip.shape.is_some() {
+                    env.issues.push(invalid_clip());
+                    continue;
+                }
+                let Some(composition) = project.compositions.get(id) else {
+                    let known: Vec<&str> =
+                        project.compositions.keys().map(String::as_str).collect();
+                    env.issues.push(
+                        Issue::new(
+                            "unknown_composition",
+                            format!("{path}/composition"),
+                            format!("clip {}: no composition named {id:?}", clip.id),
+                        )
+                        .hint(format!("known compositions: {}", listed(&known))),
+                    );
+                    continue;
+                };
+                // The composition's own values, then the clip's over them.
+                let mut values = composition.params.clone();
+                for (name, value) in &clip.params {
+                    let at = format!("{path}/params/{}", pointer(name));
+                    if !composition.params.contains_key(name) {
+                        let known: Vec<&str> =
+                            composition.params.keys().map(String::as_str).collect();
+                        env.issues.push(
+                            Issue::new(
+                                "unknown_param",
+                                at,
+                                format!(
+                                    "clip {}: composition {id} has no param named {name:?}",
+                                    clip.id
+                                ),
+                            )
+                            .hint(format!("its params: {}", listed(&known))),
+                        );
+                        continue;
+                    }
+                    // Inside a composition, a value can pass one of its
+                    // own params on.
+                    match filled(value, params) {
+                        Ok(value) => {
+                            values.insert(name.clone(), value);
+                        }
+                        Err(unknown) => env
+                            .issues
+                            .push(unknown_param(&at, &clip.id, &unknown, params)),
+                    }
+                }
+                // A composition with problems of its own has reported them.
+                if env.issues.len() > before || env.broken.contains(id.as_str()) {
+                    continue;
+                }
+                let outside = std::mem::take(&mut env.issues);
+                let quiet = std::mem::replace(&mut env.quiet, true);
+                let inside = resolve_tracks(env, &composition.tracks, "", Some(&values));
+                env.quiet = quiet;
+                let found = std::mem::replace(&mut env.issues, outside);
+                if let Some(first) = found.first() {
+                    env.issues.push(
+                        Issue::new(
+                            "invalid_value",
+                            format!("{path}/params"),
+                            format!(
+                                "clip {}: composition {id} does not work with these params: {}",
+                                clip.id, first.message
+                            ),
+                        )
+                        .hint("the composition is valid with its own params, so one of these values breaks it"),
+                    );
+                    continue;
+                }
+                let nested = nested_timeline(output, inside);
+                let all = nested.all_clips();
+                let has_picture = all.iter().any(|(_, clip)| clip.shows_picture());
+                let has_sound = all.iter().any(|(_, clip)| clip.plays_audio());
+                let (kind, wanted, present) = match track.kind {
+                    TrackKind::Video => ("a video", "shows no picture", has_picture),
+                    TrackKind::Audio => ("an audio", "has no sound", has_sound),
+                };
+                if !present {
+                    env.issues.push(
+                        Issue::new(
+                            "missing_stream",
+                            format!("{path}/composition"),
+                            format!(
+                                "clip {} is on {kind} track but composition {id} {wanted}",
+                                clip.id
+                            ),
+                        )
+                        .hint("move the clip to another kind of track"),
+                    );
+                    continue;
+                }
+                let first = frames_of(clip.source_in);
+                let seconds = |frames: i64| output.fps.frame_time(frames).as_secs_f64();
+                if first + (end_frame - start_frame) > nested.frames {
+                    let fix = match nested.frames - first {
+                        left if left <= 0 => format!("set in below {:.3}", seconds(nested.frames)),
+                        left => format!("set duration to at most {:.3}", seconds(left)),
+                    };
+                    env.issues.push(
+                        Issue::new(
+                            "source_overrun",
+                            format!("{path}/duration"),
+                            format!(
+                                "clip {} plays composition {id} up to {:.3}s but it lasts {:.3}s",
+                                clip.id,
+                                clip.source_in + clip.duration,
+                                seconds(nested.frames)
+                            ),
+                        )
+                        .hint(fix),
+                    );
+                    continue;
+                }
+                if end_frame <= start_frame {
+                    too_short(&mut env.issues);
+                    continue;
+                }
+                clips.push((
+                    c,
+                    resolved(Source::Composition(Nested {
+                        id: id.clone(),
+                        first,
+                        picture: has_picture && track.kind == TrackKind::Video,
+                        audio: has_sound && !clip.mute,
+                        timeline: Box::new(nested),
+                    })),
+                ));
+                continue;
+            }
+            // Text inside a composition shows the params of whoever plays it.
+            let text = clip.text.clone().map(|mut text| {
+                for (name, words) in [
+                    ("content", Some(&mut text.content)),
+                    ("highlight", text.highlight.as_mut()),
+                ] {
+                    let Some(words) = words else { continue };
+                    match filled(words, params) {
+                        Ok(with) => *words = with,
+                        Err(unknown) => env.issues.push(unknown_param(
+                            &format!("{path}/text/{name}"),
+                            &clip.id,
+                            &unknown,
+                            params,
+                        )),
+                    }
+                }
+                text
+            });
+            let asset_id = match (&clip.asset, &text, &clip.shape) {
                 (Some(asset), None, None) => asset,
                 (None, None, Some(shape)) => {
                     if track.kind != TrackKind::Video {
-                        issues.push(
+                        env.issues.push(
                             Issue::new(
                                 "missing_stream",
                                 format!("{path}/shape"),
@@ -768,7 +1183,7 @@ pub fn resolve(
                         );
                     }
                     if !shape.size.iter().all(|side| *side > 0.0 && *side <= 4.0) {
-                        issues.push(Issue::new(
+                        env.issues.push(Issue::new(
                             "invalid_value",
                             format!("{path}/shape/size"),
                             format!(
@@ -778,22 +1193,22 @@ pub fn resolve(
                         ));
                     }
                     if !(0.0..=4.0).contains(&shape.radius) {
-                        issues.push(Issue::new(
+                        env.issues.push(Issue::new(
                             "invalid_value",
                             format!("{path}/shape/radius"),
                             format!("clip {}: shape radius must be between 0 and 4", clip.id),
                         ));
                     }
                     if !(0.0..=1.0).contains(&shape.outline) {
-                        issues.push(Issue::new(
+                        env.issues.push(Issue::new(
                             "invalid_value",
                             format!("{path}/shape/outline"),
                             format!("clip {}: shape outline must be between 0 and 1", clip.id),
                         ));
                     }
-                    if issues.len() == before {
+                    if env.issues.len() == before {
                         if end_frame <= start_frame {
-                            too_short(&mut issues);
+                            too_short(&mut env.issues);
                         } else {
                             clips.push((c, resolved(Source::Shape(shape.clone()))));
                         }
@@ -802,7 +1217,7 @@ pub fn resolve(
                 }
                 (None, Some(text), None) => {
                     if track.kind != TrackKind::Video {
-                        issues.push(
+                        env.issues.push(
                             Issue::new(
                                 "missing_stream",
                                 format!("{path}/text"),
@@ -812,7 +1227,7 @@ pub fn resolve(
                         );
                     }
                     if text.content.trim().is_empty() {
-                        issues.push(Issue::new(
+                        env.issues.push(Issue::new(
                             "invalid_value",
                             format!("{path}/text/content"),
                             format!("clip {}: text is empty", clip.id),
@@ -822,7 +1237,7 @@ pub fn resolve(
                         [("size", text.size, 1.0), ("max_width", text.max_width, 4.0)]
                     {
                         if !(value > 0.0 && value <= limit) {
-                            issues.push(Issue::new(
+                            env.issues.push(Issue::new(
                                 "invalid_value",
                                 format!("{path}/text/{name}"),
                                 format!("clip {}: text {name} is {value}, must be above 0 and at most {limit}", clip.id),
@@ -834,7 +1249,7 @@ pub fn resolve(
                         .as_ref()
                         .filter(|part| !text.content.contains(part.as_str()))
                     {
-                        issues.push(
+                        env.issues.push(
                             Issue::new(
                                 "invalid_value",
                                 format!("{path}/text/highlight"),
@@ -847,7 +1262,7 @@ pub fn resolve(
                         );
                     }
                     if let Some(height) = text.line_height.filter(|h| !(*h > 0.0 && *h <= 4.0)) {
-                        issues.push(Issue::new(
+                        env.issues.push(Issue::new(
                             "invalid_value",
                             format!("{path}/text/line_height"),
                             format!(
@@ -857,14 +1272,14 @@ pub fn resolve(
                         ));
                     }
                     if !(0.0..=0.5).contains(&text.outline) {
-                        issues.push(Issue::new(
+                        env.issues.push(Issue::new(
                             "invalid_value",
                             format!("{path}/text/outline"),
                             format!("clip {}: text outline must be between 0 and 0.5", clip.id),
                         ));
                     }
                     if !(0.0..=1.0).contains(&text.background_opacity) {
-                        issues.push(Issue::new(
+                        env.issues.push(Issue::new(
                             "invalid_value",
                             format!("{path}/text/background_opacity"),
                             format!(
@@ -875,14 +1290,14 @@ pub fn resolve(
                     }
                     let font = text.font.as_ref().map(|font| base.join(font));
                     if let Some(missing) = font.as_ref().filter(|font| !font.is_file()) {
-                        issues.push(
+                        env.issues.push(
                             Issue::new("font_unreadable", format!("{path}/text/font"), format!("clip {}: no font file at {}", clip.id, missing.display()))
                                 .hint("paths are relative to the project file; omit font to use a system font"),
                         );
                     }
-                    if issues.len() == before {
+                    if env.issues.len() == before {
                         if end_frame <= start_frame {
-                            too_short(&mut issues);
+                            too_short(&mut env.issues);
                         } else {
                             clips.push((
                                 c,
@@ -896,21 +1311,14 @@ pub fn resolve(
                     continue;
                 }
                 _ => {
-                    issues.push(
-                        Issue::new(
-                            "invalid_clip",
-                            path.clone(),
-                            format!("clip {} needs exactly one of asset, text or shape", clip.id),
-                        )
-                        .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}"#),
-                    );
+                    env.issues.push(invalid_clip());
                     continue;
                 }
             };
 
             let Some(asset) = project.assets.get(asset_id) else {
                 let known: Vec<&str> = project.assets.keys().map(String::as_str).collect();
-                issues.push(
+                env.issues.push(
                     Issue::new(
                         "unknown_asset",
                         format!("{path}/asset"),
@@ -928,12 +1336,11 @@ pub fn resolve(
                 continue;
             };
             let asset_path = base.join(&asset.path);
-            let info = media
-                .entry(asset_id.as_str())
-                .or_insert_with(|| match probe(&asset_path) {
+            let info = env.media.entry(asset_id.as_str()).or_insert_with(|| {
+                match (env.probe)(&asset_path) {
                     Ok(info) => Some(info),
                     Err(error) => {
-                        issues.push(
+                        env.issues.push(
                             Issue::new(
                                 "asset_unreadable",
                                 format!("/assets/{asset_id}/path"),
@@ -943,7 +1350,8 @@ pub fn resolve(
                         );
                         None
                     }
-                });
+                }
+            });
             let Some(info) = info else { continue };
 
             let (wanted, present) = match track.kind {
@@ -951,7 +1359,7 @@ pub fn resolve(
                 TrackKind::Audio => ("audio", info.audio.is_some()),
             };
             if !present {
-                issues.push(
+                env.issues.push(
                     Issue::new(
                         "missing_stream",
                         format!("{path}/asset"),
@@ -965,7 +1373,7 @@ pub fn resolve(
                     )),
                 );
             }
-            if issues.len() > before {
+            if env.issues.len() > before {
                 continue;
             }
 
@@ -994,7 +1402,7 @@ pub fn resolve(
                     Some(speed) => format!(" at speed {speed}"),
                     None => " along its speed ramp".to_string(),
                 };
-                issues.push(
+                env.issues.push(
                     Issue::new(
                         "source_overrun",
                         format!("{path}/duration"),
@@ -1008,7 +1416,7 @@ pub fn resolve(
                 continue;
             }
             if end_frame <= start_frame {
-                too_short(&mut issues);
+                too_short(&mut env.issues);
                 continue;
             }
             clips.push((
@@ -1035,7 +1443,7 @@ pub fn resolve(
             let ((_, earlier), (c, later)) = (&pair[0], &pair[1]);
             if later.start_frame < earlier.end_frame {
                 let free_at = output.fps.frame_time(earlier.end_frame).as_secs_f64();
-                issues.push(
+                env.issues.push(
                     Issue::new(
                         "overlap",
                         format!("{track_path}/clips/{c}/start"),
@@ -1051,67 +1459,186 @@ pub fn resolve(
             }
         }
         // Only once every clip of the track resolved and none overlap.
-        if issues.len() == track_start {
-            issues.extend(transition_issues(&track_path, &mut clips, output.fps));
+        if env.issues.len() == track_start {
+            env.issues
+                .extend(transition_issues(&track_path, &mut clips, output.fps));
         }
-        tracks.push(Track {
+        resolved_tracks.push(Track {
             id: track.id.clone(),
             kind: track.kind,
             clips: clips.into_iter().map(|(_, clip)| clip).collect(),
             duck: None,
         });
     }
-    let mixing = mixing_issues(project);
-    if mixing.is_empty() {
-        for (resolved, track) in tracks.iter_mut().zip(&project.tracks) {
-            resolved.duck = track.duck.as_ref().map(|duck| Duck {
-                // A set: a track named twice must not count twice in the level.
-                under: duck
-                    .under
-                    .iter()
-                    .filter_map(|id| project.tracks.iter().position(|t| t.id == *id))
-                    .collect::<std::collections::BTreeSet<usize>>()
-                    .into_iter()
-                    .collect(),
-                amount_db: duck.amount_db,
-                threshold_db: duck.threshold_db,
-                attack: duck.attack,
-                hold: duck.hold,
-                release: duck.release,
-            });
-        }
-    }
-    issues.extend(mixing);
+    resolved_tracks
+}
 
-    let frames = tracks
-        .iter()
-        .filter_map(|track| track.clips.last())
-        .map(|clip| clip.end_frame)
-        .max()
-        .unwrap_or(0);
-    if issues.is_empty() && frames == 0 {
-        issues.push(
-            Issue::new("empty_timeline", "/tracks", "the project has no clips")
-                .hint("add a track with at least one clip"),
-        );
-    }
-    if !issues.is_empty() {
-        return Err(issues);
-    }
-    Ok(Timeline {
+/// The timeline of a composition: the output's format around its tracks.
+fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
+    Timeline {
         width: output.width,
         height: output.height,
         fps: output.fps,
         sample_rate: output.sample_rate,
-        background: output.background.0,
-        frames,
+        background: [0; 3],
+        frames: tracks
+            .iter()
+            .filter_map(|track| track.clips.last())
+            .map(|clip| clip.end_frame)
+            .max()
+            .unwrap_or(0),
         tracks,
-        limiter: output
-            .limiter
-            .clone()
-            .or_else(|| output.loudness.map(|_| project::Limiter::default())),
-        loudness: output.loudness,
-    })
+        limiter: None,
+        loudness: None,
+        compositions: BTreeMap::new(),
+    }
+}
+
+/// `text` with every `${name}` replaced by its value in `params`, or the
+/// first name that has none. Outside a composition nothing is replaced.
+fn filled(text: &str, params: Option<&BTreeMap<String, String>>) -> Result<String, String> {
+    let Some(params) = params else {
+        return Ok(text.to_string());
+    };
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("${") {
+        let Some(length) = rest[open..].find('}') else {
+            break;
+        };
+        let name = &rest[open + 2..open + length];
+        let value = params.get(name).ok_or_else(|| name.to_string())?;
+        out.push_str(&rest[..open]);
+        out.push_str(value);
+        rest = &rest[open + length + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn unknown_param(
+    path: &str,
+    clip: &str,
+    name: &str,
+    params: Option<&BTreeMap<String, String>>,
+) -> Issue {
+    let known: Vec<&str> = params
+        .into_iter()
+        .flat_map(|params| params.keys().map(String::as_str))
+        .collect();
+    Issue::new(
+        "unknown_param",
+        path,
+        format!("clip {clip}: ${{{name}}} names no param of its composition"),
+    )
+    .hint(format!(
+        "declare it in the composition's params; it has: {}",
+        listed(&known)
+    ))
+}
+
+/// `a, b, c`, or `none`.
+fn listed(names: &[&str]) -> String {
+    match names.is_empty() {
+        true => "none".into(),
+        false => names.join(", "),
+    }
+}
+
+/// A name as one step of a JSON pointer.
+fn pointer(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
+}
+
+/// Compositions in an order that has each after the ones it plays, and
+/// those that play themselves, directly or through others, with the
+/// problem that makes.
+fn composition_order(project: &Project) -> (Vec<&str>, BTreeSet<&str>, Vec<Issue>) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Open,
+        Done,
+    }
+    fn visit<'p>(
+        project: &'p Project,
+        id: &'p str,
+        states: &mut BTreeMap<&'p str, State>,
+        order: &mut Vec<&'p str>,
+        looping: &mut BTreeSet<&'p str>,
+        issues: &mut Vec<Issue>,
+    ) {
+        states.insert(id, State::Open);
+        let composition = &project.compositions[id];
+        for (t, track) in composition.tracks.iter().enumerate() {
+            for (c, clip) in track.clips.iter().enumerate() {
+                let Some((played, _)) = clip
+                    .composition
+                    .as_ref()
+                    .and_then(|played| project.compositions.get_key_value(played))
+                else {
+                    continue;
+                };
+                match states.get(played.as_str()) {
+                    None => visit(project, played, states, order, looping, issues),
+                    Some(State::Done) => {}
+                    Some(State::Open) => {
+                        looping.insert(id);
+                        issues.push(
+                            Issue::new(
+                                "composition_cycle",
+                                format!(
+                                    "/compositions/{}/tracks/{t}/clips/{c}/composition",
+                                    pointer(id)
+                                ),
+                                format!(
+                                    "clip {} plays composition {played}, which plays composition {id} in turn",
+                                    clip.id
+                                ),
+                            )
+                            .hint("a composition cannot contain itself; remove this clip or play another composition"),
+                        );
+                    }
+                }
+            }
+        }
+        states.insert(id, State::Done);
+        order.push(id);
+    }
+    let (mut states, mut order, mut looping, mut issues) =
+        (BTreeMap::new(), Vec::new(), BTreeSet::new(), Vec::new());
+    for id in project.compositions.keys() {
+        if !states.contains_key(id.as_str()) {
+            visit(
+                project,
+                id,
+                &mut states,
+                &mut order,
+                &mut looping,
+                &mut issues,
+            );
+        }
+    }
+    // Whatever plays a composition in a loop never ends either.
+    loop {
+        let more: Vec<&str> = order
+            .iter()
+            .copied()
+            .filter(|id| !looping.contains(id))
+            .filter(|id| {
+                project.compositions[*id]
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.clips)
+                    .filter_map(|clip| clip.composition.as_deref())
+                    .any(|played| looping.contains(played))
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        looping.extend(more);
+    }
+    (order, looping, issues)
 }
 
 /// The values a color correction setting or effect may take, and how to
@@ -1451,10 +1978,16 @@ mod tests {
 
     /// `a.mp4` has 10 s of video and audio, `music.mp3` 60 s of audio only.
     fn check(tracks: &str) -> Result<Timeline, Vec<Issue>> {
+        check_with("{}", tracks)
+    }
+
+    /// Like [`check`], with `compositions` too.
+    fn check_with(compositions: &str, tracks: &str) -> Result<Timeline, Vec<Issue>> {
         let json = format!(
             r#"{{"version": 1,
                 "output": {{"width": 1920, "height": 1080, "fps": 30}},
                 "assets": {{"a": {{"path": "a.mp4"}}, "music": {{"path": "music.mp3"}}, "gone": {{"path": "gone.mp4"}}}},
+                "compositions": {compositions},
                 "tracks": {tracks}}}"#
         );
         let project: Project = serde_json::from_str(&json).unwrap();
@@ -1476,6 +2009,147 @@ mod tests {
             .into_iter()
             .map(|issue| (issue.code, issue.path))
             .collect()
+    }
+
+    /// A lower third: a band and a name over it for 4 s, with a sting.
+    const LOWER_THIRD: &str = r##"{"lower": {"params": {"name": "Name", "role": ""}, "tracks": [
+        {"id": "lt_band", "kind": "video", "clips": [
+            {"id": "band", "shape": {"size": [1, 0.2], "color": "#102030"}, "start": 0, "duration": 4}]},
+        {"id": "lt_words", "kind": "video", "clips": [
+            {"id": "name", "text": {"content": "${name}\n${role}", "highlight": "${name}"}, "start": 0.5, "duration": 3.5}]},
+        {"id": "lt_sound", "kind": "audio", "clips": [
+            {"id": "sting", "asset": "music", "start": 0, "duration": 1}]}]}}"##;
+
+    #[test]
+    fn a_clip_plays_a_composition_with_its_own_params() {
+        let timeline = check_with(
+            LOWER_THIRD,
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c1", "asset": "a", "start": 0, "duration": 10}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "ana", "composition": "lower", "params": {"name": "Ana"}, "start": 1, "duration": 4},
+                    {"id": "luis", "composition": "lower", "params": {"name": "Luis", "role": "CTO"},
+                     "start": 6, "in": 1, "duration": 2, "mute": true}]},
+                {"id": "a1", "kind": "audio", "clips": [
+                    {"id": "only_sound", "composition": "lower", "start": 0, "duration": 1}]}]"#,
+        )
+        .unwrap();
+        assert_eq!(timeline.frames, 300);
+        let words = |clip: &Clip| {
+            let Source::Composition(nested) = &clip.source else {
+                panic!("{} plays no composition", clip.id);
+            };
+            let Source::Text { text, .. } = &nested.timeline.tracks[1].clips[0].source else {
+                panic!("not text");
+            };
+            (text.content.clone(), text.highlight.clone().unwrap())
+        };
+        let (ana, luis) = (&timeline.tracks[1].clips[0], &timeline.tracks[1].clips[1]);
+        assert_eq!(words(ana), ("Ana\n".to_string(), "Ana".to_string()));
+        assert_eq!(words(luis), ("Luis\nCTO".to_string(), "Luis".to_string()));
+        assert!(ana.shows_picture() && ana.plays_audio());
+        assert!(luis.shows_picture() && !luis.plays_audio(), "muted");
+        let sound = &timeline.tracks[2].clips[0];
+        assert!(!sound.shows_picture() && sound.plays_audio());
+
+        // Frame 190 is 10 frames into luis, which starts 1 s into the
+        // composition: frame 40 of it.
+        let (nested, inside) = luis.nested(190).unwrap();
+        assert_eq!(
+            (nested.id.as_str(), inside, nested.timeline.frames),
+            ("lower", 40, 120)
+        );
+        // It has a second of the composition before its in and one after
+        // its end to play in a transition.
+        assert_eq!(luis.spare(timeline.fps), (Some(1.0), Some(1.0)));
+        assert_eq!(ana.spare(timeline.fps), (Some(0.0), Some(0.0)));
+
+        // What is on screen changes where the clips inside begin and end,
+        // seen from the timeline: name comes in half a second into ana.
+        let mut edges = timeline.edges(true);
+        edges.sort_unstable();
+        edges.dedup();
+        assert_eq!(edges, [0, 30, 45, 150, 180, 240, 300]);
+        // The composition itself is kept as it plays with its own params.
+        assert_eq!(timeline.compositions["lower"].frames, 120);
+        assert_eq!(timeline.all_clips().len(), 4 + 3 * 3);
+    }
+
+    #[test]
+    fn compositions_are_validated_where_they_are_defined_and_where_they_are_played() {
+        let found = codes(check_with(
+            r#"{"empty": {},
+                "loop": {"tracks": [{"id": "l", "kind": "video", "clips": [
+                    {"id": "again", "composition": "outer", "start": 0, "duration": 1}]}]},
+                "outer": {"tracks": [{"id": "o", "kind": "video", "clips": [
+                    {"id": "inner", "composition": "loop", "start": 0, "duration": 1}]}]},
+                "words": {"params": {"title": "Title"}, "tracks": [{"id": "w", "kind": "video", "duck": {"under": ["v"]}, "clips": [
+                    {"id": "typo", "text": {"content": "${titel}"}, "start": 0, "duration": 2},
+                    {"id": "c1", "text": {"content": "${title}"}, "start": 2, "duration": 2}]}]},
+                "card": {"params": {"title": "Title"}, "tracks": [{"id": "v", "kind": "video", "clips": [
+                    {"id": "line", "text": {"content": "${title}"}, "start": 0, "duration": 2}]}]}}"#,
+            r#"[{"id": "v", "kind": "video", "clips": [
+                    {"id": "c1", "composition": "nope", "start": 0, "duration": 1},
+                    {"id": "c2", "composition": "card", "start": 1, "duration": 3},
+                    {"id": "c3", "composition": "card", "start": 4, "duration": 1, "speed": 2, "params": {"titel": "x"}},
+                    {"id": "c4", "composition": "card", "start": 5, "duration": 1, "params": {"title": " "}},
+                    {"id": "c5", "composition": "card", "asset": "a", "start": 6, "duration": 1},
+                    {"id": "c6", "asset": "a", "start": 7, "duration": 1, "params": {"title": "x"}},
+                    {"id": "c7", "composition": "outer", "start": 8, "duration": 1},
+                    {"id": "c8", "composition": "card", "start": 9, "duration": 1, "crop": [0, 0, 0.5, 1], "radius": 0.1}]},
+                {"id": "a", "kind": "audio", "clips": [
+                    {"id": "c9", "composition": "card", "start": 0, "duration": 1}]}]"#,
+        ));
+        let at = |path: &str| path.to_string();
+        assert_eq!(
+            found,
+            [
+                (
+                    "composition_cycle",
+                    at("/compositions/outer/tracks/0/clips/0/composition")
+                ),
+                ("empty_composition", at("/compositions/empty/tracks")),
+                (
+                    "unknown_param",
+                    at("/compositions/words/tracks/0/clips/0/text/content")
+                ),
+                ("invalid_value", at("/compositions/words/tracks/0/duck")),
+                ("duplicate_id", at("/tracks/0/id")),
+                ("duplicate_id", at("/tracks/0/clips/0/id")),
+                ("unknown_composition", at("/tracks/0/clips/0/composition")),
+                ("source_overrun", at("/tracks/0/clips/1/duration")),
+                ("invalid_value", at("/tracks/0/clips/2/speed")),
+                ("unknown_param", at("/tracks/0/clips/2/params/titel")),
+                ("invalid_value", at("/tracks/0/clips/3/params")),
+                ("invalid_clip", at("/tracks/0/clips/4")),
+                ("invalid_value", at("/tracks/0/clips/5/params")),
+                ("missing_stream", at("/tracks/1/clips/0/composition")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_composition_can_play_another_and_pass_its_params_on() {
+        let timeline = check_with(
+            r#"{"line": {"params": {"words": "?"}, "tracks": [{"id": "l", "kind": "video", "clips": [
+                    {"id": "t", "text": {"content": "<${words}>"}, "start": 0, "duration": 2}]}]},
+                "card": {"params": {"title": "Title"}, "tracks": [{"id": "k", "kind": "video", "clips": [
+                    {"id": "top", "composition": "line", "params": {"words": "${title}!"}, "start": 1, "duration": 2}]}]}}"#,
+            r#"[{"id": "v", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "params": {"title": "Hola"}, "start": 0, "duration": 3}]}]"#,
+        )
+        .unwrap();
+        let clips = timeline.all_clips();
+        let ids: Vec<&str> = clips.iter().map(|(_, clip)| clip.id.as_str()).collect();
+        assert_eq!(ids, ["c", "top", "t"]);
+        let Source::Text { text, .. } = &clips[2].1.source else {
+            panic!("not text");
+        };
+        assert_eq!(text.content, "<Hola!>");
+        let mut edges = timeline.edges(true);
+        edges.sort_unstable();
+        edges.dedup();
+        assert_eq!(edges, [0, 30, 90]);
     }
 
     #[test]

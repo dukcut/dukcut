@@ -55,6 +55,11 @@ export class TrackBuilder {
     return this.clip({ shape, ...options });
   }
 
+  /** Plays a composition as one unit; `params` sets the words it shows. */
+  composition(composition: string, options: Timing & Placement & Pick<Clip, "params" | "in" | "crop" | "fit" | "radius" | "gain_db" | "mute">): this {
+    return this.clip({ composition, ...options });
+  }
+
   /** Leaves `seconds` empty before the next clip added without a `start`. */
   gap(seconds: number): this {
     this.cursor = (this.cursor ?? this.end) + seconds;
@@ -65,6 +70,15 @@ export class TrackBuilder {
 /** Drops keys whose value is `undefined`, which JSON would otherwise carry as noise. */
 function defined<T extends object>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
+}
+
+export class CompositionBuilder {
+  constructor(private readonly trackIn: (id: string, kind: TrackKind) => TrackBuilder) {}
+
+  /** Adds a track above the composition's existing ones, or returns the one with this id. Ids are unique across the project. */
+  track(id: string, kind: TrackKind = "video"): TrackBuilder {
+    return this.trackIn(id, kind);
+  }
 }
 
 export class ProjectBuilder {
@@ -82,14 +96,33 @@ export class ProjectBuilder {
 
   /** Adds a track above the existing ones, or returns the one with this id. `duck` lowers it while other tracks play. */
   track(id: string, kind: TrackKind = "video", options: { duck?: Duck } = {}): TrackBuilder {
-    let track = this.project.tracks.find((existing) => existing.id === id);
+    const builder = this.trackIn(this.project.tracks, id, kind);
+    const track = this.project.tracks.find((existing) => existing.id === id);
+    if (track && options.duck) track.duck = options.duck;
+    return builder;
+  }
+
+  /**
+   * Adds a composition, a reusable block with tracks of its own, or returns
+   * the one with this id. `params` declares the words that each clip playing
+   * it can set, with their defaults; text inside shows one with `${name}`.
+   */
+  composition(id: string, params?: Record<string, string>): CompositionBuilder {
+    const compositions = (this.project.compositions ??= {});
+    const composition = (compositions[id] ??= { tracks: [] });
+    if (params) composition.params = { ...composition.params, ...params };
+    return new CompositionBuilder((track, kind) => this.trackIn(composition.tracks, track, kind));
+  }
+
+  private trackIn(tracks: Track[], id: string, kind: TrackKind): TrackBuilder {
+    let track = tracks.find((existing) => existing.id === id);
     if (!track) {
       track = { id, kind, clips: [] };
-      this.project.tracks.push(track);
+      tracks.push(track);
     }
-    if (options.duck) track.duck = options.duck;
     return new TrackBuilder(track, () => {
-      const taken = new Set(this.project.tracks.flatMap((each) => each.clips.map((clip) => clip.id)));
+      const all = [...this.project.tracks, ...Object.values(this.project.compositions ?? {}).flatMap((each) => each.tracks)];
+      const taken = new Set(all.flatMap((each) => each.clips.map((clip) => clip.id)));
       for (let n = taken.size + 1; ; n++) {
         if (!taken.has(`c${n}`)) return `c${n}`;
       }

@@ -95,6 +95,12 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
             }
         }
         Source::Shape(shape) => shape_summary(shape),
+        Source::Composition(nested) => format!(
+            "composition {} {:.3}-{:.3}",
+            nested.id,
+            seconds(timeline, nested.first),
+            seconds(timeline, nested.first + clip.end_frame - clip.start_frame)
+        ),
     }
 }
 
@@ -254,10 +260,42 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
         )
         .unwrap();
     }
+    tracks(&mut out, timeline, &within, "");
+    if timeline
+        .tracks
+        .iter()
+        .any(|track| track.kind == TrackKind::Video)
+    {
+        for gap in gaps(timeline, within) {
+            writeln!(
+                out,
+                "gap  {:.3}-{:.3}  no picture",
+                seconds(timeline, gap.start),
+                seconds(timeline, gap.end)
+            )
+            .unwrap();
+        }
+    }
+    // Each composition once, in its own time, however many clips play it.
+    for (id, composition) in &timeline.compositions {
+        writeln!(
+            out,
+            "composition {id}  {:.3}s ({} frames)",
+            seconds(composition, composition.frames),
+            composition.frames
+        )
+        .unwrap();
+        tracks(&mut out, composition, &(0..composition.frames), "  ");
+    }
+    out
+}
+
+/// One line per track and per clip that touches `within`.
+fn tracks(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &str) {
     for track in &timeline.tracks {
         writeln!(
             out,
-            "{} {}{}",
+            "{indent}{} {}{}",
             track.id,
             kind(track),
             ducking(timeline, track)
@@ -274,7 +312,7 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
             );
             writeln!(
                 out,
-                "  {}  {start:.3}-{end:.3}  {}{}",
+                "{indent}  {}  {start:.3}-{end:.3}  {}{}",
                 clip.id,
                 source(timeline, clip),
                 settings(clip)
@@ -282,32 +320,25 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
             .unwrap();
         }
     }
-    if timeline
-        .tracks
-        .iter()
-        .any(|track| track.kind == TrackKind::Video)
-    {
-        for gap in gaps(timeline, within) {
-            writeln!(
-                out,
-                "gap  {:.3}-{:.3}  no picture",
-                seconds(timeline, gap.start),
-                seconds(timeline, gap.end)
-            )
-            .unwrap();
-        }
-    }
-    out
 }
 
 /// What plays at one instant.
 pub fn at(timeline: &Timeline, frame: i64) -> String {
-    let fps = timeline.fps;
     let mut out = format!(
         "at {:.3}s (frame {frame} of {})\n",
         seconds(timeline, frame),
         timeline.frames
     );
+    if !playing(&mut out, timeline, frame, "") {
+        out.push_str("nothing plays here\n");
+    }
+    out
+}
+
+/// One line per clip playing at `frame`, and under a clip that plays a
+/// composition, what plays inside it. Whether there was any.
+fn playing(out: &mut String, timeline: &Timeline, frame: i64, indent: &str) -> bool {
+    let fps = timeline.fps;
     let mut any = false;
     for track in &timeline.tracks {
         let Some(now) = track.playing(frame) else {
@@ -322,7 +353,7 @@ pub fn at(timeline: &Timeline, frame: i64) -> String {
         {
             writeln!(
                 out,
-                "{}  {} -> {}  {} {:.0}% ({} of {} frames)",
+                "{indent}{}  {} -> {}  {} {:.0}% ({} of {} frames)",
                 track.id,
                 from.1.id,
                 to.1.id,
@@ -334,11 +365,16 @@ pub fn at(timeline: &Timeline, frame: i64) -> String {
             .unwrap();
         }
         for (_, clip) in now.clips() {
-            let playing = match &clip.source {
+            let shown = match &clip.source {
                 Source::Media(media) if !media.still => format!(
                     "{} @ {:.3}s",
                     media.asset,
                     clip.source_time(frame, fps).as_secs_f64()
+                ),
+                Source::Composition(nested) => format!(
+                    "composition {} @ {:.3}s",
+                    nested.id,
+                    seconds(timeline, frame - clip.start_frame + nested.first)
                 ),
                 _ => source(timeline, clip),
             };
@@ -369,7 +405,7 @@ pub fn at(timeline: &Timeline, frame: i64) -> String {
                 let tint = match &clip.source {
                     Source::Text { text, .. } => Some(&text.color),
                     Source::Shape(shape) => Some(&shape.color),
-                    Source::Media(_) => None,
+                    Source::Media(_) | Source::Composition(_) => None,
                 };
                 if let Some((None, Some(tint))) = tint.map(|tint| (tint.fixed(), tint.at(local))) {
                     write!(now, " color={}", String::from(tint)).unwrap();
@@ -380,29 +416,39 @@ pub fn at(timeline: &Timeline, frame: i64) -> String {
             }
             writeln!(
                 out,
-                "{}  {}  {playing}{}{now}",
+                "{indent}{}  {}  {shown}{}{now}",
                 track.id,
                 clip.id,
                 settings(clip)
             )
             .unwrap();
             any = true;
+            if let Some((nested, inside)) = clip.nested(frame) {
+                playing(out, &nested.timeline, inside, &format!("{indent}  "));
+            }
         }
     }
-    if !any {
-        out.push_str("nothing plays here\n");
-    }
-    out
+    any
 }
 
 /// Everything about one clip, including how far it could be extended.
 pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
-    let (track, clip) = timeline.tracks.iter().find_map(|track| {
-        track
-            .clips
+    fn find<'t>(timeline: &'t Timeline, id: &str) -> Option<(&'t Track, &'t Clip)> {
+        timeline.tracks.iter().find_map(|track| {
+            track
+                .clips
+                .iter()
+                .find(|clip| clip.id == id)
+                .map(|clip| (track, clip))
+        })
+    }
+    // On the project's own tracks, or inside one of its compositions,
+    // where times are the composition's.
+    let ((track, clip), inside) = find(timeline, id).map(|found| (found, None)).or_else(|| {
+        timeline
+            .compositions
             .iter()
-            .find(|clip| clip.id == id)
-            .map(|clip| (track, clip))
+            .find_map(|(name, composition)| Some((find(composition, id)?, Some(name))))
     })?;
     let fps = timeline.fps;
     let length = fps.frame_time(clip.end_frame) - fps.frame_time(clip.start_frame);
@@ -414,7 +460,17 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
         seconds(timeline, clip.end_frame),
     );
     let mut out = String::new();
-    writeln!(out, "{}  on {} ({})", clip.id, track.id, kind(track)).unwrap();
+    match inside {
+        Some(composition) => writeln!(
+            out,
+            "{}  on {} ({}) of composition {composition}",
+            clip.id,
+            track.id,
+            kind(track)
+        ),
+        None => writeln!(out, "{}  on {} ({})", clip.id, track.id, kind(track)),
+    }
+    .unwrap();
     writeln!(
         out,
         "timeline  {start:.3}-{end:.3}  ({:.3}s, frames {}-{})",
@@ -475,6 +531,23 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap()
         }
         Source::Shape(shape) => writeln!(out, "shape     {}", shape_summary(shape)).unwrap(),
+        Source::Composition(nested) => {
+            let (before, after) = clip.spare(fps);
+            writeln!(
+                out,
+                "source    {} of {:.3}s",
+                source(timeline, clip),
+                seconds(timeline, nested.timeline.frames)
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "handles   {:.3}s before, {:.3}s after",
+                before.unwrap_or(0.0),
+                after.unwrap_or(0.0)
+            )
+            .unwrap();
+        }
     }
     match clip.media().and_then(|media| media.picture) {
         Some((width, height)) => {

@@ -399,9 +399,9 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let text = if let Some(at) = at {
                 describe::at(&timeline, frame_at(&timeline, *at))
             } else if let Some(id) = clip {
-                let known: Vec<&str> = timeline
-                    .tracks
-                    .iter()
+                let known: Vec<&str> = std::iter::once(&timeline)
+                    .chain(timeline.compositions.values())
+                    .flat_map(|timeline| &timeline.tracks)
                     .flat_map(|track| &track.clips)
                     .map(|clip| clip.id.as_str())
                     .collect();

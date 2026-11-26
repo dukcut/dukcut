@@ -228,7 +228,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | Operation | Effect |
 |---|---|
 | `add_asset`, `remove_asset` | Register or drop a media file |
-| `add_track`, `remove_track` | Add a track (on top, or at `index`) or remove one with its clips |
+| `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips |
 | `add_clip` | Add a clip to a track; an id is assigned when omitted |
 | `remove_clip` | Remove a clip; `ripple` closes the gap |
 | `move_clip` | Change a clip's `start` and/or `track` |
@@ -237,7 +237,9 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `set` | Set any clip fields; `null` resets one to its default |
 | `set_track` | Set track fields, such as `duck` |
 | `set_output` | Set output fields |
-| `cut` | Delete a time range from every track and close the gap |
+| `cut` | Delete a time range from every track of the project and close the gap |
+| `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
+| `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](#compositions)) |
 
 `dukcut schema` prints the JSON Schema of the project format and
 `dukcut schema --ops` that of the operations. Undo history lives in `.dukcut/`
@@ -281,9 +283,10 @@ to the project file. Unknown fields are rejected.
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](#sound)) |
-| `clip.asset` / `clip.text` / `clip.shape` | What the clip plays: an asset id, text or a shape (see below). Exactly one of the three |
+| `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](#compositions)) |
+| `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` | What the clip plays: an asset id, text, a shape or a composition id (see below). Exactly one of the four |
 | `clip.start` | Where the clip begins on the timeline |
-| `clip.in` | Offset into the asset where playback begins, default `0` |
+| `clip.in` | Offset into the asset or composition where playback begins, default `0` |
 | `clip.duration` | How long the clip plays |
 | `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in` (see [Speed](#speed)). Can be animated for a speed ramp |
 | `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
@@ -402,7 +405,8 @@ turns an `.srt` file into one text clip per subtitle on its own track.
 
 A shape is a solid color: a band behind a caption, a full-canvas card, a
 dot. Like text it is centered on `position` and takes `scale`, `opacity`,
-fades and animation. A clip has exactly one of `asset`, `text` and `shape`.
+fades and animation. A clip has exactly one of `asset`, `text`, `shape` and
+`composition`.
 The border is drawn inside the shape's edge, so it does not change the
 shape's size, and follows rounded corners and ellipses.
 
@@ -545,6 +549,69 @@ edit.
 The old way, two overlapping clips on different tracks with the upper one
 fading in, still works and allows uneven overlaps.
 
+### Compositions
+
+A composition is a block of clips with a timeline of its own: a lower
+third, an intro, a few clips that should move together. It is defined once
+under `compositions` and played by any number of clips with `composition`:
+
+```json
+"compositions": {
+  "lower_third": {
+    "params": {"name": "Name", "role": ""},
+    "tracks": [
+      {"id": "lt_band", "kind": "video", "clips": [
+        {"id": "lt_box", "shape": {"size": [0.5, 0.16], "color": "#101418", "radius": 0.03},
+         "start": 0, "duration": 4, "position": [-0.42, 0.7], "opacity": 0.85}]},
+      {"id": "lt_words", "kind": "video", "clips": [
+        {"id": "lt_name", "text": {"content": "${name}\n${role}", "size": 0.05, "align": "left"},
+         "start": 0.3, "duration": 3.7, "position": [-0.42, 0.7], "fade_in": 0.2}]}
+    ]
+  }
+},
+"tracks": [
+  {"id": "v1", "kind": "video", "clips": [{"id": "talk", "asset": "talk", "start": 0, "duration": 30}]},
+  {"id": "titles", "kind": "video", "clips": [
+    {"id": "ana", "composition": "lower_third", "params": {"name": "Ana Ruiz", "role": "Product lead"},
+     "start": 2, "duration": 4, "fade_out": 0.3,
+     "position": [{"t": 0, "v": [-1.2, 0], "ease": "out"}, {"t": 0.4, "v": [0, 0]}]},
+    {"id": "luis", "composition": "lower_third", "params": {"name": "Luis Vega"}, "start": 14, "duration": 4}
+  ]}
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `compositions.<id>.tracks` | Its tracks, bottom to top, written like the project's. Times start at `0`; it lasts until its last clip ends |
+| `compositions.<id>.params` | Words that change from one use to the next, each with its default. `text.content` and `text.highlight` inside show one with `${name}` |
+| `clip.composition` | Id of the composition the clip plays |
+| `clip.params` | Values for its params; the rest keep their defaults |
+| `clip.in` | Offset into the composition where playback begins, default `0` |
+
+A composition is as large as the output and transparent wherever its clips
+draw nothing. The clip that plays it treats all of it as one picture and one
+sound: `scale`, `position`, `rotation`, `opacity`, `crop`, `radius`, `shadow`,
+`grade`, `effects`, fades and its `transition` apply to the whole, and
+`gain_db` and `mute` to everything it plays. A group at half opacity is half
+of the finished picture: clips inside that cover each other do not show
+through. On an `audio` track the clip only contributes the composition's
+sound.
+
+Rules: clip and track ids are unique across the project and all its
+compositions, so edits reach a clip inside a composition by its id.
+A composition can play other compositions, and pass a param on
+(`"params": {"name": "${name}"}`), but not itself. A clip can play at most as much as the
+composition holds (`in` + `duration`), and a transition needs the composition
+to go on past the clip's edge like any source. `speed` does not apply to a
+clip that plays a composition, and tracks inside one cannot `duck`. `${`
+followed by a name that is not a param is an error.
+
+The `group` edit turns existing clips into a composition
+(`{"op": "group", "clips": ["band", "name"], "composition": "title"}`) and
+leaves one clip playing it in their place, on the topmost of their tracks.
+Templates fill a whole project file before it exists; compositions are part
+of the project, so both can be used together.
+
 ### Sound
 
 The tracks' sound is added together, then shaped in three steps.
@@ -660,6 +727,12 @@ for (const [index, line] of ["First", "Second", "Third"].entries()) {
   video.media("a", { in: index * 5, duration: 2 });        // follows the previous clip
   words.text(line, { start: index * 2 + 0.2, duration: 1.6, position: [0, 0.7], fade_in: 0.2 });
 }
+
+// A block made once and played wherever it is needed.
+const third = build.composition("lower_third", { name: "Name" });
+third.track("lt_band").shape({ size: [0.5, 0.16], color: "#101418" }, { duration: 4, position: [-0.42, 0.7] });
+third.track("lt_words").text("${name}", { duration: 4, position: [-0.42, 0.7], size: 0.05 });
+build.track("titles").composition("lower_third", { start: 1, duration: 4, params: { name: "Ana Ruiz" }, fade_out: 0.3 });
 
 const dukcut = new Dukcut();                                // $DUKCUT_BIN, or dukcut on the PATH
 const path = await build.save("project.json");

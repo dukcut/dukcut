@@ -4,6 +4,14 @@ Every command takes `--json` for a machine-readable answer. Exit code `0` is
 success, `2` means the project or the edit is invalid, `1` is anything else.
 Ranges are written `START:END` in seconds, e.g. `--range 2.5:10`.
 
+Wherever a command takes a time (`--at`) or a range (`--range`), a marker
+can stand in for the seconds: `--at @hook_end` (where it starts),
+`--at @b_roll.end` (where it ends), `--at @hook_end+0.5` or `@b_roll.end-1`
+(offsets in seconds), `--range @intro:@outro` (either side may be a
+number: `--range @intro:12`), and `--range @b_roll` for a marker with a
+`duration`. An unknown or trimmed-away marker fails with
+`invalid_argument` (exit 2) and names the markers there are.
+
 ## Media
 
 | Command | Answer |
@@ -41,6 +49,7 @@ silences.
 | `dukcut describe PROJECT --at 12.5` | What is on screen and audible at that time, track by track; inside a transition, both clips and how far it has gone |
 | `dukcut describe PROJECT --clip c3` | One clip in full: timeline and source range, spare footage before and after, neighbours |
 | `dukcut describe PROJECT --range 10:20` | Only clips touching that range |
+| `dukcut markers PROJECT` | Every marker in time order: `id  TIME  frame N, plays CLIPS  note "…"`; for a clip's marker `on clip ID (source S)`; one not on the timeline says why (trimmed away, or in a composition not played) |
 | `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
 | `dukcut words PROJECT` | What is said on the timeline: one line per phrase, `TIME  CLIP  words`, from the transcripts the assets name |
 | `dukcut words PROJECT --find "um" --find "the pricing"` | Each place a phrase is said, `START-END  CLIP  text`, then how many |
@@ -60,6 +69,18 @@ clips. With `--json`: `words` (each with `text`, `start`, `end`, `clip`,
 `previous_end` and `next_start` (where the words around it end and start:
 cut `[start, next_start]` to take the pause after it too). Without any
 asset naming a transcript it fails with `no_transcript` (exit 2).
+
+`describe` shows the project's note, track and clip notes (` note "…"` at
+the end of their line), and a `markers` block in time order after the
+tracks (with `--range`, those touching it); `--at` adds a `marker` line for
+each marker at that frame, `--clip` the clip's `note` and its `marker`s.
+`markers --json` answers `markers`, each with `id`, `start`, `end` (timeline
+seconds; `null` when not on the timeline), `span`, `frame` (on screen at
+`start`), `frames` (`[first, end)` of a stretch), `note`, `clip` and
+`source` (a clip's marker, in seconds of its source), `composition`, `via`
+(the clips playing the compositions it is seen through), `visible`,
+`hidden` (why not), `past_end` and `playing` (`[{"track", "clip"}]`, top
+track first).
 
 A problem looks like this, and as an object with the same four fields under
 `issues` with `--json`:
@@ -103,6 +124,26 @@ with the state before the edit on the top row and after it below.
 | `remove_composition` | `id` | Removes one no clip plays |
 | `set_composition` | `composition`, `fields` | Sets its `params`, e.g. `{"params": {"name": "Name"}}` |
 | `group` | `clips`, `composition`, `clip`?, `track`? | Moves those clips into a new composition and leaves one clip playing it: id `clip` (default the composition's id), on `track` (default the topmost track they were on). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its clips |
+| `add_marker` | `id`, `at`, `duration`?, `note`?, `clip`?, `composition`? | Marks a moment (or a stretch of `duration` seconds) on the project's timeline, a composition's, or a clip. Times are timeline seconds; a clip's marker must lie within the clip and is kept in seconds of its source |
+| `remove_marker` | `id` | Removes a marker |
+| `set_marker` | `id`, `at`?, `duration`?, `note`?, `rename`? | Moves it, changes its length or note (`""` removes the note), or renames it |
+| `set_project` | `fields` | Sets the project's `note`; `null` removes it |
+
+Times of operations (`cut`'s `start`/`end`, `split`'s `at`, `move_clip`'s
+`start`, `add_marker`/`set_marker`'s `at`) take a marker reference as a
+string, `"@hook_end"`, `"@b_roll.end-0.5"`; a `cut_ranges` range is
+`[start, end]` (either side a reference) or `"@id"` for a marker that spans
+a stretch. References are read on the timeline the time is for, as it is
+before that operation. Notes go on clips with `set` (`{"note": "…"}`), on
+tracks with `set_track`, on compositions with `set_composition`.
+
+Timeline markers move with the edits that move everything after a point:
+`cut` and `cut_ranges` (the project's markers), ripple `trim` and ripple
+`remove_clip` (the markers of that clip's timeline). A marker inside a
+removed range moves to the cut, a stretch across it gets shorter; the
+answer's `notes` say so (`note  marker m was inside the removed …`). A
+clip's markers move with the clip; trimming hides those outside it, `split`
+and a `cut` through a clip give each part the ones it shows.
 
 Each is written `{"op": "<name>", ...fields}`. Examples:
 
@@ -139,10 +180,13 @@ changes made to the file by hand, so `undo` works after those too.
 | `dukcut frame PROJECT --at 12.5 -o f.png` | One frame. `--width 640` scales it down |
 | `dukcut sheet PROJECT -o sheet.png` | 12 frames spread evenly, each labelled with its time and topmost clip |
 | `dukcut sheet PROJECT -o cuts.png --cuts` | The frame before and after every cut |
+| `dukcut sheet PROJECT -o marks.png --markers` | The frame at every marker, labelled `id TIME CLIP` |
 
 `sheet` options: `--count 12`, `--range START:END`, `--columns 4`,
 `--width 480` (of each frame). Use `--range` with `--count` to look closely
-at one stretch, such as an animation.
+at one stretch, such as an animation. `--markers` instead shows the frame at
+every marker on the timeline, labelled with its id (a marker that spans a
+stretch: its first frame and, labelled `id.end`, its last).
 
 ## Checking
 
@@ -173,6 +217,7 @@ deliberate black pause is reported too.
 ```sh
 dukcut render PROJECT -o out.mp4
 dukcut render PROJECT -o part.mp4 --range 2.5:10
+dukcut render PROJECT -o hook.mp4 --range @start:@hook_end
 dukcut render PROJECT -o out.mov --codec prores   # for an editor
 dukcut render PROJECT -o mix.wav                  # only the sound
 dukcut render PROJECT -o clip.gif --width 400 --fps 12

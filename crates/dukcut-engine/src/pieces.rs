@@ -473,6 +473,74 @@ mod tests {
     }
 
     #[test]
+    fn markers_and_notes_change_no_key() {
+        // A clip with markers and a note, on a noted track, in a project
+        // with markers and a note, playing a composition that has them too.
+        let keys_with = |marked: bool| {
+            let (project_extra, clip_extra, track_extra, composition_extra) = match marked {
+                true => (
+                    r#""note": "rough cut", "markers": [{"id": "hook", "at": 1, "note": "hook ends"}, {"id": "span", "at": 2, "duration": 1}],"#,
+                    r#", "note": "shorter?", "markers": [{"id": "laugh", "at": 2.5}]"#,
+                    r#""note": "main","#,
+                    r#""note": "lower third", "markers": [{"id": "pop", "at": 0.5}],"#,
+                ),
+                false => ("", "", "", ""),
+            };
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}}, {project_extra}
+                    "assets": {{"a": {{"path": "a.mp4"}}}},
+                    "compositions": {{"title": {{{composition_extra} "tracks": [{{"id": "t", "kind": "video", "clips": [
+                        {{"id": "band", "shape": {{"size": [1, 0.2]}}, "start": 0, "duration": 2{clip_extra}}}]}}]}}}},
+                    "tracks": [{{"id": "v", {track_extra} "kind": "video", "clips": [
+                        {{"id": "c", "asset": "a", "start": 0, "in": 1, "duration": 4{}}}]}},
+                      {{"id": "top", "kind": "video", "clips": [{{"id": "t1", "composition": "title", "start": 1, "duration": 2}}]}}]}}"#,
+                clip_extra.replace("laugh", "laugh2")
+            );
+            let dir = std::env::temp_dir().join("dukcut-piece-keys");
+            std::fs::create_dir_all(&dir).unwrap();
+            if !dir.join("a.mp4").exists() {
+                std::fs::write(dir.join("a.mp4"), "not decoded").unwrap();
+            }
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline = dukcut_core::resolve(&project, &dir, &mut |_| {
+                Ok(dukcut_core::MediaInfo {
+                    duration: dukcut_core::Time::from_secs_f64(10.0),
+                    still: false,
+                    video: Some(dukcut_core::VideoStreamInfo {
+                        codec: "h264".into(),
+                        width: 320,
+                        height: 180,
+                        fps: dukcut_core::FrameRate::new(30, 1),
+                        pixel_format: "yuv420p".into(),
+                        color: Default::default(),
+                    }),
+                    audio: None,
+                })
+            })
+            .unwrap();
+            assert_eq!(timeline.markers.is_empty(), !marked);
+            let pieces: Vec<(Range<i64>, String)> =
+                split(&timeline, &(0..timeline.frames), &[], "")
+                    .unwrap()
+                    .into_iter()
+                    .map(|piece| match piece {
+                        Piece::Encode { frames, key } => (frames, key),
+                        Piece::Copy(_) => unreachable!(),
+                    })
+                    .collect();
+            // What stream copy and the frames an edit changes would see too.
+            let plan = crate::plan::plan(&timeline, &(0..timeline.frames));
+            (pieces, format!("{:?}", plan), timeline)
+        };
+        let (plain, plain_plan, plain_timeline) = keys_with(false);
+        let (marked, marked_plan, marked_timeline) = keys_with(true);
+        assert!(plain.len() > 1);
+        assert_eq!(plain, marked);
+        assert_eq!(plain_plan, marked_plan);
+        assert!(dukcut_core::diff::changed_frames(&plain_timeline, &marked_timeline).is_empty());
+    }
+
+    #[test]
     fn keys_and_adjustments_are_part_of_the_key() {
         let plain = media_keys("");
         let keyed = media_keys(r#", "chroma_key": {}"#);

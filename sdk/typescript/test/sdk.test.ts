@@ -255,3 +255,29 @@ test("problems come back as issues", async () => {
   const refused = await dukcut.edit(await cards().save(join(dir, "ok.json")), { op: "trim", clip: "nobody", tail: 1 }).catch((caught) => caught);
   expect(refused.issues[0].code).toBe("edit_failed");
 });
+
+test("markers and notes are built, listed and used as times", async () => {
+  const build = cards();
+  build.note("first cut").marker("hook_end", 1.2, { note: "hook ends" }).marker("middle", 0.5, { duration: 1 });
+  build.track("back").note("cards").shape({ size: [1, 1] }, { duration: 1, note: "spare" }).mark("spare_mid", 0.5);
+  build.track("front").text("hi", { duration: 1, note: "say hi" });
+  expect(build.project).toMatchObject({ note: "first cut", markers: [{ id: "hook_end", at: 1.2, note: "hook ends" }, { id: "middle", at: 0.5, duration: 1 }] });
+  expect(build.project.tracks[1]!.clips[1]).toMatchObject({ note: "say hi", text: { content: "hi" } });
+  const path = await build.save(join(dir, "markers.json"));
+  const listed = await dukcut.markers(path);
+  expect(listed.map((marker) => [marker.id, marker.start, marker.frame])).toEqual([
+    ["middle", 0.5, 15],
+    ["hook_end", 1.2, 36],
+    ["spare_mid", 3.5, 105],
+  ]);
+  expect(listed[2]).toMatchObject({ clip: "c5", source: 0.5, visible: true });
+  expect(await dukcut.describe(path, { at: "@hook_end" })).toContain("marker  hook_end  1.200");
+  const frame = await dukcut.frame(path, "@middle.end", join(dir, "middle.png"));
+  expect(frame.frame).toBe(45);
+  const sheet = await dukcut.sheet(path, join(dir, "markers.png"), { markers: true, range: ["@middle", "@hook_end+0.1"] });
+  expect(sheet.cells).toEqual(["middle 0.500s dot", "middle.end 1.467s dot", "hook_end 1.200s dot"]);
+  const cut = await dukcut.edit(path, [{ op: "cut", start: "@middle", end: "@middle.end" }, { op: "set_marker", id: "hook_end", note: "" }]);
+  expect(cut.notes.join("\n")).toContain("marker middle lay inside the removed 0.500-1.500");
+  expect((await dukcut.markers(path)).find((marker) => marker.id === "hook_end")).toMatchObject({ start: 0.5, note: null });
+  await expect(dukcut.frame(path, "@nope", join(dir, "nope.png"))).rejects.toThrow('no marker named "nope"');
+});

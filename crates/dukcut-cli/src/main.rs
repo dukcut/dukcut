@@ -8,7 +8,9 @@ use clap::{Parser, Subcommand};
 use dukcut_core::edit::Op;
 use dukcut_core::transcript::{self, Transcript};
 use dukcut_core::words::{self, CueOptions, Spoken};
-use dukcut_core::{FrameRate, Issue, Project, Time, Timeline, describe, diff, edit, srt, template};
+use dukcut_core::{
+    FrameRate, Issue, Project, Time, Timeline, describe, diff, edit, marker, srt, template,
+};
 use dukcut_engine::check::CheckOptions;
 use dukcut_engine::{
     EncodeOptions, ProresProfile, RenderOptions, VideoCodec, analyze, check, history, stills,
@@ -95,25 +97,32 @@ enum Command {
     /// Check a project without rendering it.
     Validate { project: PathBuf },
     /// Summarize a project's timeline, or one part of it.
+    ///
+    /// Times and ranges take markers too: --at @hook_end, --range
+    /// @intro:@outro, --range @b_roll (a marker that spans a stretch).
     Describe {
         project: PathBuf,
-        /// What plays at this time, in seconds.
-        #[arg(long)]
-        at: Option<f64>,
+        /// What plays at this time: seconds, or a marker (@id, @id.end, @id+0.5).
+        #[arg(long, value_name = "TIME")]
+        at: Option<String>,
         /// Everything about one clip.
         #[arg(long)]
         clip: Option<String>,
-        /// Only clips touching START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
+        /// Only clips and markers touching START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
     },
+    /// List the markers: where each is on the timeline (seconds and
+    /// frames), its note, what plays there, and for a clip's marker the
+    /// clip and whether it is trimmed away.
+    Markers { project: PathBuf },
     /// What is said on the timeline: the words of the assets' transcripts
     /// where the clips play them, in timeline seconds.
     Words {
         project: PathBuf,
-        /// Only words within START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
+        /// Only words within START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
         /// Only the words of one clip (or of the composition it plays).
         #[arg(long)]
         clip: Option<String>,
@@ -205,9 +214,9 @@ enum Command {
     /// Render one frame to a PNG file.
     Frame {
         project: PathBuf,
-        /// Time of the frame, in seconds.
-        #[arg(long)]
-        at: f64,
+        /// Time of the frame: seconds, or a marker (@id, @id.end, @id+0.5).
+        #[arg(long, value_name = "TIME")]
+        at: String,
         #[arg(short, long)]
         output: PathBuf,
         /// Scale the picture down to this width.
@@ -219,15 +228,19 @@ enum Command {
         project: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
-        /// Only frames within START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
+        /// Only frames within START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
         /// How many frames to show, spread evenly.
         #[arg(long, default_value_t = 12)]
         count: usize,
         /// Show the frame before and after every cut instead.
         #[arg(long)]
         cuts: bool,
+        /// Show the frame at every marker instead, labelled with its id (a
+        /// marker that spans a stretch: its first and last frames).
+        #[arg(long, conflicts_with = "cuts")]
+        markers: bool,
         #[arg(long, default_value_t = 4)]
         columns: usize,
         /// Width of each frame in the sheet.
@@ -237,9 +250,9 @@ enum Command {
     /// Look for likely mistakes: gaps, black pictures, clipping, silence.
     Check {
         project: PathBuf,
-        /// Only inspect START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
+        /// Only inspect START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
         /// Skip looking for black pictures, the slowest check.
         #[arg(long)]
         no_pictures: bool,
@@ -255,9 +268,10 @@ enum Command {
         project: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
-        /// Render only START:END, in seconds.
-        #[arg(long, value_parser = parse_range)]
-        range: Option<(f64, f64)>,
+        /// Render only START:END, in seconds or markers (@intro:@outro,
+        /// or @id for a marker that spans a stretch).
+        #[arg(long)]
+        range: Option<String>,
         /// Video codec: h264, hevc, prores, vp9, av1 or gif; by default
         /// h264, or vp9 for .webm and gif for .gif.
         #[arg(long, value_parser = parse_codec)]
@@ -339,13 +353,36 @@ fn parse_fps(text: &str) -> Result<FrameRate, String> {
         .ok_or_else(|| "expected frames per second, e.g. 12 or 25/2".into())
 }
 
-fn parse_range(text: &str) -> Result<(f64, f64), String> {
-    let parsed = text
-        .split_once(':')
-        .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)));
-    parsed
-        .filter(|(start, end)| 0.0 <= *start && start < end)
-        .ok_or_else(|| "expected START:END in seconds, e.g. 2.5:10".into())
+/// The seconds a `--at` stands for: a number, or a marker on the timeline.
+fn time_arg(timeline: &Timeline, flag: &str, text: &str) -> Result<f64, Issue> {
+    marker::seconds(text, &timeline.markers).map_err(|error| argument_issue(flag, text, error))
+}
+
+/// The seconds a `--range` stands for: `START:END`, each a number or a
+/// marker, or `@id` for a marker that spans a stretch.
+fn range_arg(timeline: &Timeline, text: &str) -> Result<(f64, f64), Issue> {
+    marker::range(text, &timeline.markers).map_err(|error| argument_issue("--range", text, error))
+}
+
+fn argument_issue(flag: &str, text: &str, error: marker::RefError) -> Issue {
+    let mut issue = Issue::new(
+        "invalid_argument",
+        "",
+        format!("{flag} {text}: {}", error.message),
+    );
+    issue.hint = error.hint;
+    issue
+}
+
+/// `range` read with [`range_arg`], when there is one.
+fn optional_range(
+    timeline: &Timeline,
+    range: &Option<String>,
+) -> Result<Option<(f64, f64)>, Issue> {
+    range
+        .as_deref()
+        .map(|text| range_arg(timeline, text))
+        .transpose()
 }
 
 /// Exit status when the project or the requested edit is at fault, so callers
@@ -557,6 +594,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
+            let range = match optional_range(&timeline, range) {
+                Ok(range) => range,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
+            };
             let linked = dukcut_engine::read(project)
                 .map(|project| {
                     project
@@ -617,8 +661,20 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
+            let (at, range) = match (
+                at.as_deref()
+                    .map(|at| time_arg(&timeline, "--at", at))
+                    .transpose(),
+                optional_range(&timeline, range),
+            ) {
+                (Ok(at), Ok(range)) => (at, range),
+                (Err(issue), _) | (_, Err(issue)) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
+            };
             let text = if let Some(at) = at {
-                describe::at(&timeline, frame_at(&timeline, *at))
+                describe::at(&timeline, frame_at(&timeline, at))
             } else if let Some(id) = clip {
                 let known: Vec<&str> = std::iter::once(&timeline)
                     .chain(timeline.compositions.values())
@@ -657,6 +713,12 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 }
             };
             return apply_ops(cli, project, &ops, *dry_run, preview.as_deref(), &[]);
+        }
+        Command::Markers { project } => {
+            let Some(timeline) = load(project, cli.json) else {
+                return invalid;
+            };
+            print_markers(cli.json, &timeline);
         }
         Command::Subtitles {
             project,
@@ -875,7 +937,14 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
-            let frame = frame_at(&timeline, *at);
+            let at = match time_arg(&timeline, "--at", at) {
+                Ok(at) => at,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
+            };
+            let frame = frame_at(&timeline, at);
             let image = stills::frame(&timeline, frame, *width)?;
             image.save_png(output)?;
             let seconds = timeline.fps.frame_time(frame).as_secs_f64();
@@ -899,18 +968,35 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             range,
             count,
             cuts,
+            markers,
             columns,
             width,
         } => {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
-            let within = range.map_or(0..timeline.frames, |range| frames(&timeline, range));
-            let cells = match cuts {
-                true => stills::cuts(&timeline, within),
-                false => stills::spread(&timeline, within, *count),
+            let range = match optional_range(&timeline, range) {
+                Ok(range) => range,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
             };
-            anyhow::ensure!(!cells.is_empty(), "there are no cuts in that range");
+            let within = range.map_or(0..timeline.frames, |range| frames(&timeline, range));
+            let cells = match (cuts, markers) {
+                (true, _) => stills::cuts(&timeline, within),
+                (_, true) => stills::marked(&timeline, within),
+                _ => stills::spread(&timeline, within, *count),
+            };
+            anyhow::ensure!(
+                !cells.is_empty(),
+                "there are no {} in that range",
+                if *markers {
+                    "markers on the timeline"
+                } else {
+                    "cuts"
+                }
+            );
             // Pairs of before/after frames read best side by side.
             let columns = if *cuts { columns / 2 * 2 } else { *columns }.max(1);
             let image = stills::sheet(&timeline, &cells, columns, *width)?;
@@ -940,6 +1026,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         } => {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
+            };
+            let range = match optional_range(&timeline, range) {
+                Ok(range) => range,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
             };
             let options = CheckOptions {
                 frames: range.map(|range| frames(&timeline, range)),
@@ -1011,6 +1104,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
             };
+            let range = match optional_range(&timeline, range) {
+                Ok(range) => range,
+                Err(issue) => {
+                    report(&[issue], cli.json);
+                    return invalid;
+                }
+            };
             let cache = project
                 .parent()
                 .unwrap_or(Path::new(""))
@@ -1075,6 +1175,83 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Prints `dukcut markers`: every marker, where it is and what plays there.
+fn print_markers(as_json: bool, timeline: &Timeline) {
+    let end = timeline.duration().as_secs_f64();
+    let frame = |seconds: f64| Time::from_secs_f64(seconds).frame_index(timeline.fps);
+    // What plays at a frame, top track first, as (track, clip).
+    let playing = |at: i64| -> Vec<(String, String)> {
+        timeline
+            .tracks
+            .iter()
+            .rev()
+            .flat_map(|track| {
+                let clips = track.playing(at).map(|now| now.clips()).unwrap_or_default();
+                clips
+                    .into_iter()
+                    .map(|(_, clip)| (track.id.clone(), clip.id.clone()))
+            })
+            .collect()
+    };
+    let mut entries = Vec::new();
+    let mut lines = Vec::new();
+    for placed in &timeline.markers {
+        let times = placed.times();
+        let past_end = times.is_some_and(|(start, _)| start > end + 1e-9);
+        let first = times.map(|(start, _)| frame(start).min(timeline.frames - 1));
+        let span = times
+            .filter(|_| placed.span)
+            .map(|range| frames(timeline, range));
+        let here = first
+            .filter(|_| !past_end)
+            .map(&playing)
+            .unwrap_or_default();
+        entries.push(json!({
+            "id": placed.id,
+            "start": times.map(|(start, _)| start),
+            "end": times.map(|(_, end)| end),
+            "span": placed.span,
+            "frame": first,
+            "frames": span.as_ref().map(|range| [range.start, range.end]),
+            "note": placed.note,
+            "clip": placed.clip,
+            "source": placed.source,
+            "composition": placed.composition,
+            "via": placed.via,
+            "visible": times.is_some() && !past_end,
+            "hidden": placed.hidden,
+            "past_end": past_end,
+            "playing": here.iter().map(|(track, clip)| json!({"track": track, "clip": clip})).collect::<Vec<_>>(),
+        }));
+        let place = match (span, first) {
+            (Some(range), _) => format!("frames {}-{}", range.start, range.end),
+            (None, Some(first)) => format!("frame {first}"),
+            (None, None) => String::new(),
+        };
+        let extra = match (place.is_empty(), past_end, here.is_empty()) {
+            (true, ..) => String::new(),
+            (false, true, _) => format!("  {place}, past the end ({end:.3})"),
+            (false, false, true) => format!("  {place}, nothing plays"),
+            (false, false, false) => format!(
+                "  {place}, plays {}",
+                here.iter()
+                    .map(|(_, clip)| clip.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        let line = describe::marker_line_with(placed, &extra);
+        lines.push(line);
+    }
+    if as_json {
+        println!("{}", json!({"ok": true, "markers": entries}));
+    } else if lines.is_empty() {
+        println!("no markers");
+    } else {
+        lines.iter().for_each(|line| println!("{line}"));
+    }
 }
 
 /// Prints what `dukcut words` found: lines of words, or where each phrase
@@ -1231,8 +1408,9 @@ fn apply_ops(
         }
     };
     let mut after = before.clone();
+    let mut notes = notes.to_vec();
     for (index, op) in ops.iter().enumerate() {
-        if let Err(error) = edit::apply(&mut after, op) {
+        if let Err(error) = edit::apply_noting(&mut after, op, &mut notes) {
             let issue = Issue {
                 hint: error.hint,
                 ..Issue::new("edit_failed", format!("/{index}"), error.message)

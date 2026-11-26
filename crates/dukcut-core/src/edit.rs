@@ -7,9 +7,12 @@ use serde_json::{Map, Value};
 
 use std::collections::BTreeMap;
 
-use crate::project::{Asset, Clip, Composition, Project, Track, TrackKind};
+use crate::marker::{self, At, Span};
+use crate::project::{Asset, Clip, Composition, Marker, Project, Track, TrackKind};
 
-/// One edit. Times are timeline seconds.
+/// One edit. Times are timeline seconds, or a marker reference such as
+/// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
+/// timeline the time is for as it is before the edit.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
@@ -54,11 +57,12 @@ pub enum Op {
         #[serde(default)]
         ripple: bool,
     },
-    /// Moves a clip to a new start time and/or another track.
+    /// Moves a clip to a new start time and/or another track. Its markers
+    /// go with it.
     MoveClip {
         clip: String,
         #[serde(default)]
-        start: Option<f64>,
+        start: Option<At>,
         #[serde(default)]
         track: Option<String>,
     },
@@ -76,10 +80,11 @@ pub enum Op {
         #[serde(default)]
         ripple: bool,
     },
-    /// Splits a clip in two at a timeline time. The second half gets `new_id`.
+    /// Splits a clip in two at a timeline time. The second half gets
+    /// `new_id`, and the markers of the clip from `at` on.
     Split {
         clip: String,
-        at: f64,
+        at: At,
         #[serde(default)]
         new_id: Option<String>,
     },
@@ -91,13 +96,15 @@ pub enum Op {
     /// Sets output fields, e.g. `{"width": 1080, "height": 1920}`.
     SetOutput { fields: Map<String, Value> },
     /// Deletes the time range `start..end` from every track of the project
-    /// and closes the gap.
-    Cut { start: f64, end: f64 },
+    /// and closes the gap. The project's markers after it move earlier;
+    /// one inside it moves to `start`.
+    Cut { start: At, end: At },
     /// Deletes several time ranges, each `[start, end]` in timeline seconds
-    /// as they are before this edit, like one `cut` each. Overlapping
-    /// ranges are joined, and the latest is cut first, so no time needs
-    /// working out again after each cut.
-    CutRanges { ranges: Vec<[f64; 2]> },
+    /// as they are before this edit (or `"@id"`, a marker that spans a
+    /// stretch), like one `cut` each. Overlapping ranges are joined, and
+    /// the latest is cut first, so no time needs working out again after
+    /// each cut.
+    CutRanges { ranges: Vec<Span> },
     /// Adds an empty composition, to fill with `add_track` and `add_clip`.
     AddComposition {
         id: String,
@@ -125,6 +132,42 @@ pub enum Op {
         #[serde(default)]
         track: Option<String>,
     },
+    /// Marks a moment (or with `duration`, a stretch) under `id`, with an
+    /// optional note: on the project's timeline, on a composition's, or on
+    /// a clip, where it is kept in seconds of the clip's source so that it
+    /// follows that moment of the recording. `at` and `duration` are
+    /// timeline seconds either way (the composition's, for a clip in one);
+    /// on a clip they must lie within it.
+    AddMarker {
+        id: String,
+        at: At,
+        #[serde(default)]
+        duration: f64,
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(default)]
+        clip: Option<String>,
+        #[serde(default)]
+        composition: Option<String>,
+    },
+    /// Removes a marker.
+    RemoveMarker { id: String },
+    /// Moves a marker to `at`, changes its `duration`, its `note` (`""`
+    /// removes it) or its id (`rename`). Times are timeline seconds, as
+    /// for `add_marker`.
+    SetMarker {
+        id: String,
+        #[serde(default)]
+        at: Option<At>,
+        #[serde(default)]
+        duration: Option<f64>,
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(default)]
+        rename: Option<String>,
+    },
+    /// Sets project fields: `{"note": "..."}`; `null` removes it.
+    SetProject { fields: Map<String, Value> },
 }
 
 /// Why an edit could not be applied.
@@ -155,10 +198,29 @@ fn tidy(seconds: f64) -> f64 {
 
 const EPSILON: f64 = 1e-9;
 
+impl From<marker::RefError> for EditError {
+    fn from(error: marker::RefError) -> Self {
+        EditError {
+            message: error.message,
+            hint: error.hint,
+        }
+    }
+}
+
 /// Applies one edit. On error the project may be partly changed; apply to a
 /// copy when that matters.
 pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
-    apply_op(project, op)?;
+    apply_noting(project, op, &mut Vec::new())
+}
+
+/// Like [`apply`], adding to `notes` what an edit did that its changes do
+/// not show by themselves, such as a marker it moved to a cut.
+pub fn apply_noting(
+    project: &mut Project,
+    op: &Op,
+    notes: &mut Vec<String>,
+) -> Result<(), EditError> {
+    apply_op(project, op, notes)?;
     // Moving clips around can leave a transition with nothing before it to
     // come in from; it is dropped (the change shows in the edit's reply).
     // Fields set directly are left for validation to judge.
@@ -198,7 +260,15 @@ fn drop_orphan_transitions(project: &mut Project) {
     }
 }
 
-fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
+/// The seconds `at` stands for on the timeline `scope`.
+fn seconds(project: &Project, scope: Option<&str>, at: &At) -> Result<f64, EditError> {
+    match at {
+        At::Seconds(seconds) => Ok(*seconds),
+        At::Marker(_) => Ok(marker::at_seconds(at, &marker::place(project, scope))?),
+    }
+}
+
+fn apply_op(project: &mut Project, op: &Op, notes: &mut Vec<String>) -> Result<(), EditError> {
     match op {
         Op::AddAsset {
             id,
@@ -267,6 +337,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                     kind: *kind,
                     duck: None,
                     audio: Default::default(),
+                    note: None,
                     clips: Vec::new(),
                 },
             );
@@ -318,9 +389,19 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             let (scope, removed) = take_clip(project, clip)?;
             if *ripple {
                 shift_from(project, &scope, removed.end(), -removed.duration);
+                ripple_markers(project, &scope, removed.start, removed.end(), notes);
             }
         }
         Op::MoveClip { clip, start, track } => {
+            // On the timeline it goes to.
+            let scope = match track {
+                Some(track) => track_scope(project, track)?,
+                None => locate(project, clip)?.0,
+            };
+            let start = start
+                .as_ref()
+                .map(|start| seconds(project, scope.as_deref(), start))
+                .transpose()?;
             if let Some(track) = track {
                 track_mut(project, track)?;
                 let (_, moved) = take_clip(project, clip)?;
@@ -328,7 +409,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             }
             let target = clip_mut(project, clip)?;
             if let Some(start) = start {
-                target.start = tidy(*start);
+                target.start = tidy(start);
             }
         }
         Op::Trim {
@@ -339,6 +420,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
         } => {
             let scope = locate(project, clip)?.0;
             let target = clip_mut(project, clip)?;
+            let old_start = target.start;
             let (old_end, duration) = (target.end(), target.duration - head - tail);
             if duration <= EPSILON {
                 return Err(EditError::new(format!(
@@ -395,6 +477,22 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             target.fade_out = target.fade_out.min(target.duration - target.fade_in);
             if *ripple {
                 shift_from(project, &scope, old_end, -(head + tail));
+                // What the clip showed moves as it does: its tail first,
+                // then its head, each like a cut (or an opening).
+                match *tail {
+                    tail if tail > 0.0 => {
+                        ripple_markers(project, &scope, old_end - tail, old_end, notes)
+                    }
+                    tail if tail < 0.0 => open_markers(project, &scope, old_end, -tail),
+                    _ => {}
+                }
+                match *head {
+                    head if head > 0.0 => {
+                        ripple_markers(project, &scope, old_start, old_start + head, notes)
+                    }
+                    head if head < 0.0 => open_markers(project, &scope, old_start, -head),
+                    _ => {}
+                }
             } else {
                 target.start = tidy(target.start + head);
             }
@@ -408,6 +506,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 None => fresh_id(project, &format!("{clip}_")),
             };
             let (scope, track, index) = locate(project, clip)?;
+            let at = &seconds(project, scope.as_deref(), at)?;
             let clips = &mut tracks_mut(project, scope.as_deref())?[track].clips;
             let first = &mut clips[index];
             if *at <= first.start + EPSILON || *at >= first.end() - EPSILON {
@@ -429,6 +528,13 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 first.source_in = tidy(whole.in_after_trim(0.0, whole.duration - first.duration));
             }
             second.duration = tidy(second.duration - first.duration);
+            // Each half keeps the markers of the moments it shows, the
+            // second those from the split on.
+            (first.markers, second.markers) = whole
+                .markers
+                .iter()
+                .cloned()
+                .partition(|m| marker::offset_on(&whole, m) < first.duration - EPSILON);
             // Each half keeps the fade on its outer edge and its share of the animation.
             second.shift_keys(-first.duration);
             // Each half shows the words said in it; a word cut through goes
@@ -461,18 +567,24 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 .map_err(|error| EditError::new(format!("output: {error}")))?;
         }
         Op::Cut { start, end } => {
-            if !(0.0 <= *start && start < end) {
+            let (start, end) = (seconds(project, None, start)?, seconds(project, None, end)?);
+            if !(0.0 <= start && start < end) {
                 return Err(EditError::new(format!(
                     "cut range {start}..{end} is empty or negative"
                 )));
             }
-            cut(project, *start, *end);
+            cut(project, start, end, notes);
         }
         Op::CutRanges { ranges } => {
             if ranges.is_empty() {
                 return Err(EditError::new("cut_ranges needs at least one range")
                     .hint(r#"ranges: [[12.4, 12.9], [30.1, 30.6]]"#));
             }
+            let placed = marker::place(project, None);
+            let ranges = ranges
+                .iter()
+                .map(|span| marker::span_seconds(span, &placed).map(|(a, b)| [a, b]))
+                .collect::<Result<Vec<[f64; 2]>, _>>()?;
             if let Some([start, end]) = ranges.iter().find(|[start, end]| {
                 !(start.is_finite() && end.is_finite() && 0.0 <= *start && start < end)
             }) {
@@ -492,7 +604,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             }
             // From the last: a cut moves only what comes after it.
             for [start, end] in joined.into_iter().rev() {
-                cut(project, start, end);
+                cut(project, start, end, notes);
             }
         }
         Op::AddComposition { id, params } => {
@@ -505,6 +617,8 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 Composition {
                     params: params.clone(),
                     tracks: Vec::new(),
+                    markers: Vec::new(),
+                    note: None,
                 },
             );
         }
@@ -556,8 +670,297 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             clip.as_deref(),
             track.as_deref(),
         )?,
+        Op::AddMarker {
+            id,
+            at,
+            duration,
+            note,
+            clip,
+            composition,
+        } => {
+            fresh_marker_id(project, id)?;
+            if clip.is_some() && composition.is_some() {
+                return Err(EditError::new(
+                    "a marker goes on a clip or on a composition, not both",
+                )
+                .hint(
+                    "a clip inside a composition carries its markers with it; name only the clip",
+                ));
+            }
+            let scope = match (clip, composition) {
+                (Some(clip), _) => locate(project, clip)?.0,
+                (None, Some(composition)) => {
+                    if !project.compositions.contains_key(composition) {
+                        return Err(unknown_composition(project, composition));
+                    }
+                    Some(composition.clone())
+                }
+                (None, None) => None,
+            };
+            let at = seconds(project, scope.as_deref(), at)?;
+            let mut marker = Marker {
+                id: id.clone(),
+                at: tidy(at),
+                duration: tidy(*duration),
+                note: note.clone().filter(|note| !note.is_empty()),
+            };
+            check_marker_times(&marker)?;
+            match clip {
+                Some(clip) => {
+                    let target = clip_mut(project, clip)?;
+                    anchor(target, &mut marker, at, *duration)?;
+                    target.markers.push(marker);
+                }
+                None => markers_mut(project, &scope)?.push(marker),
+            }
+        }
+        Op::RemoveMarker { id } => {
+            let markers = owner_of_marker(project, id)?;
+            markers.retain(|marker| marker.id != *id);
+        }
+        Op::SetMarker {
+            id,
+            at,
+            duration,
+            note,
+            rename,
+        } => set_marker(
+            project,
+            id,
+            at.as_ref(),
+            *duration,
+            note.as_deref(),
+            rename.as_deref(),
+        )?,
+        Op::SetProject { fields } => {
+            for (name, value) in fields {
+                let hint = match name.as_str() {
+                    "note" => None,
+                    "output" => Some("use set_output"),
+                    "assets" => Some("use add_asset, set_asset and remove_asset"),
+                    "tracks" => Some("use the track and clip operations"),
+                    "compositions" => Some("use add_composition and set_composition"),
+                    "markers" => Some("use add_marker, set_marker and remove_marker"),
+                    _ => Some("the project's own field is note"),
+                };
+                if let Some(hint) = hint {
+                    return Err(EditError::new(format!(
+                        "a project's {name} cannot be set this way"
+                    ))
+                    .hint(hint));
+                }
+                project.note = match value {
+                    Value::Null => None,
+                    Value::String(text) if text.is_empty() => None,
+                    Value::String(text) => Some(text.clone()),
+                    other => {
+                        return Err(EditError::new(format!(
+                            "note must be text or null, not {other}"
+                        )));
+                    }
+                };
+            }
+        }
     }
     Ok(())
+}
+
+/// `Ok` when `id` can name a new marker.
+fn fresh_marker_id(project: &Project, id: &str) -> Result<(), EditError> {
+    marker::valid_id(id).map_err(|problem| {
+        EditError::new(format!("marker id {id:?} {problem}"))
+            .hint("use letters, digits and _, e.g. hook_end; @id refers to it")
+    })?;
+    if marker::ids(project).contains(&id) {
+        return Err(EditError::new(format!("marker {id:?} already exists"))
+            .hint("pick another id, or move it with set_marker"));
+    }
+    Ok(())
+}
+
+fn check_marker_times(marker: &Marker) -> Result<(), EditError> {
+    if !marker.at.is_finite() || marker.at < 0.0 {
+        return Err(EditError::new(format!(
+            "marker {} would be at {}, before the start",
+            marker.id, marker.at
+        )));
+    }
+    if !marker.duration.is_finite() || marker.duration < 0.0 {
+        return Err(EditError::new(format!(
+            "marker {}: duration {} is negative",
+            marker.id, marker.duration
+        ))
+        .hint("0 marks a moment; a stretch runs from at to at + duration"));
+    }
+    Ok(())
+}
+
+/// Puts `marker` on `clip` at timeline seconds `at` (of the clip's own
+/// timeline) for `duration`, in seconds of the clip's source.
+fn anchor(clip: &Clip, marker: &mut Marker, at: f64, duration: f64) -> Result<(), EditError> {
+    let local = at - clip.start;
+    let fits = match duration > 0.0 {
+        true => local >= -EPSILON && local + duration <= clip.duration + 1e-6,
+        false => local >= -EPSILON && local < clip.duration - EPSILON,
+    };
+    if !fits {
+        return Err(EditError::new(format!(
+            "marker {} at {at:.3}{} is not inside clip {} ({:.3}-{:.3})",
+            marker.id,
+            match duration > 0.0 {
+                true => format!("-{:.3}", at + duration),
+                false => String::new(),
+            },
+            clip.id,
+            clip.start,
+            clip.end()
+        ))
+        .hint("a clip's marker marks a moment the clip shows; put it on the timeline instead (no clip)"));
+    }
+    let (a, b) = (clip.source_at(local), clip.source_at(local + duration));
+    marker.at = tidy(a.min(b));
+    marker.duration = tidy((b - a).abs());
+    Ok(())
+}
+
+fn set_marker(
+    project: &mut Project,
+    id: &str,
+    at: Option<&At>,
+    duration: Option<f64>,
+    note: Option<&str>,
+    rename: Option<&str>,
+) -> Result<(), EditError> {
+    if let Some(new) = rename.filter(|new| *new != id) {
+        fresh_marker_id(project, new)?;
+    }
+    // Which timeline it is on, and which clip.
+    let (scope, clip) = scopes(project)
+        .into_iter()
+        .find_map(|scope| {
+            let (markers, tracks) = match &scope {
+                None => (&project.markers, &project.tracks),
+                Some(id) => {
+                    let composition = &project.compositions[id];
+                    (&composition.markers, &composition.tracks)
+                }
+            };
+            if markers.iter().any(|marker| marker.id == id) {
+                return Some((scope, None));
+            }
+            let clip = tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .find(|clip| clip.markers.iter().any(|marker| marker.id == id))?;
+            Some((scope, Some(clip.clone())))
+        })
+        .ok_or_else(|| unknown_marker(project, id))?;
+    let at = at
+        .map(|at| seconds(project, scope.as_deref(), at))
+        .transpose()?;
+    let markers = owner_of_marker(project, id)?;
+    let target = markers
+        .iter_mut()
+        .find(|marker| marker.id == id)
+        .expect("found above");
+    if at.is_some() || duration.is_some() {
+        match &clip {
+            None => {
+                target.at = tidy(at.unwrap_or(target.at));
+                target.duration = tidy(duration.unwrap_or(target.duration));
+                check_marker_times(target)?;
+            }
+            Some(clip) => {
+                // Where it is now, in timeline seconds of the clip.
+                let (a, b) = (
+                    clip.seconds_showing(target.at),
+                    clip.seconds_showing(target.end()),
+                );
+                let at = at.unwrap_or(clip.start + a.min(b));
+                let duration = duration.unwrap_or((b - a).abs());
+                let mut moved = target.clone();
+                moved.at = at;
+                moved.duration = duration;
+                check_marker_times(&moved)?;
+                anchor(clip, &mut moved, at, duration)?;
+                *target = moved;
+            }
+        }
+    }
+    if let Some(note) = note {
+        target.note = (!note.is_empty()).then(|| note.to_string());
+    }
+    if let Some(new) = rename {
+        target.id = new.to_string();
+    }
+    Ok(())
+}
+
+/// The list holding the marker `id`: a timeline's or a clip's.
+fn owner_of_marker<'a>(
+    project: &'a mut Project,
+    id: &str,
+) -> Result<&'a mut Vec<Marker>, EditError> {
+    let has = |markers: &Vec<Marker>| markers.iter().any(|marker| marker.id == id);
+    if !marker::ids(project).contains(&id) {
+        return Err(unknown_marker(project, id));
+    }
+    if has(&project.markers) {
+        return Ok(&mut project.markers);
+    }
+    let composition = project
+        .compositions
+        .iter()
+        .find(|(_, composition)| has(&composition.markers))
+        .map(|(name, _)| name.clone());
+    if let Some(name) = composition {
+        return Ok(&mut project.compositions.get_mut(&name).unwrap().markers);
+    }
+    Ok(project
+        .all_tracks_mut()
+        .flat_map(|track| &mut track.clips)
+        .map(|clip| &mut clip.markers)
+        .find(|markers| has(markers))
+        .expect("its id is known"))
+}
+
+fn unknown_marker(project: &Project, id: &str) -> EditError {
+    let known = marker::ids(project);
+    EditError::new(format!("no marker named {id:?}")).hint(format!("markers: {}", list(&known)))
+}
+
+/// The markers of the timeline `scope`.
+fn markers_mut<'a>(
+    project: &'a mut Project,
+    scope: &Scope,
+) -> Result<&'a mut Vec<Marker>, EditError> {
+    match scope {
+        None => Ok(&mut project.markers),
+        Some(id) if project.compositions.contains_key(id) => {
+            Ok(&mut project.compositions.get_mut(id).unwrap().markers)
+        }
+        Some(id) => Err(unknown_composition(project, id)),
+    }
+}
+
+/// Moves the markers of a timeline as taking `from..to` out of it does.
+fn ripple_markers(
+    project: &mut Project,
+    scope: &Scope,
+    from: f64,
+    to: f64,
+    notes: &mut Vec<String>,
+) {
+    if let Ok(markers) = markers_mut(project, scope) {
+        marker::close_gap(markers, from, to, notes);
+    }
+}
+
+/// Moves the markers of a timeline as opening `length` seconds at `at` does.
+fn open_markers(project: &mut Project, scope: &Scope, at: f64, length: f64) {
+    if let Ok(markers) = markers_mut(project, scope) {
+        marker::open_gap(markers, at, length);
+    }
 }
 
 /// Moves `clips` into a new composition and leaves one clip playing it.
@@ -655,6 +1058,7 @@ fn group(
             // Kept for the tracks other than the one the group's clip goes
             // on, whose own processing goes on applying to them.
             audio: lane.audio.clone(),
+            note: None,
             clips: moved,
         });
     }
@@ -686,6 +1090,8 @@ fn group(
         Composition {
             params: BTreeMap::new(),
             tracks: inside,
+            markers: Vec::new(),
+            note: None,
         },
     );
     Ok(())
@@ -709,7 +1115,7 @@ fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(
     serde_json::from_value(Value::Object(json))
 }
 
-fn cut(project: &mut Project, from: f64, to: f64) {
+fn cut(project: &mut Project, from: f64, to: f64, notes: &mut Vec<String>) {
     let removed = to - from;
     let mut split_off = Vec::new();
     for (index, track) in project.tracks.iter_mut().enumerate() {
@@ -723,8 +1129,22 @@ fn cut(project: &mut Project, from: f64, to: f64) {
             } else if start >= to - EPSILON {
                 clip.start = tidy(start - removed);
             } else if start < from && end > to {
-                // The cut falls inside the clip: keep both sides.
+                // The cut falls inside the clip: keep both sides. Markers
+                // after the cut go with the second; those inside it stay,
+                // trimmed away, with the first.
+                let whole = clip.clone();
+                (clip.markers, _) = whole
+                    .markers
+                    .iter()
+                    .cloned()
+                    .partition(|m| marker::offset_on(&whole, m) < to - start - EPSILON);
                 let mut rest = clip.clone();
+                rest.markers = whole
+                    .markers
+                    .iter()
+                    .filter(|m| !clip.markers.contains(m))
+                    .cloned()
+                    .collect();
                 rest.start = tidy(from);
                 rest.source_in = tidy(clip.in_after_trim(to - start, 0.0));
                 if clip.reversed() {
@@ -770,6 +1190,7 @@ fn cut(project: &mut Project, from: f64, to: f64) {
     for track in &mut project.tracks {
         track.clips.retain_mut(|clip| clip.keep_words());
     }
+    marker::close_gap(&mut project.markers, from, to, notes);
 }
 
 /// Moves every clip of one timeline that starts at or after `time` by
@@ -783,6 +1204,14 @@ fn shift_from(project: &mut Project, scope: &Scope, time: f64, delta: f64) {
             clip.start = tidy(clip.start + delta);
         }
     }
+}
+
+/// The timeline the track `id` is on.
+fn track_scope(project: &Project, id: &str) -> Result<Scope, EditError> {
+    scopes(project)
+        .into_iter()
+        .find(|scope| lanes(project, scope).iter().any(|track| track.id == id))
+        .ok_or_else(|| unknown_track(project, id))
 }
 
 /// `prefix2`, `prefix3`, … whichever is not taken yet.
@@ -1858,5 +2287,432 @@ mod tests {
             "{text}"
         );
         assert_eq!(Project::parse(&text).unwrap(), project());
+    }
+
+    /// The project's markers as `id at duration`.
+    fn timeline_markers(project: &Project) -> Vec<String> {
+        project
+            .markers
+            .iter()
+            .map(|m| format!("{} {} {}", m.id, m.at, m.duration))
+            .collect()
+    }
+
+    /// Where marker `id` is on the project's timeline, if it is.
+    fn placed(project: &Project, id: &str) -> Option<(f64, f64)> {
+        marker::place(project, None)
+            .into_iter()
+            .find(|placed| placed.id == id)
+            .unwrap()
+            .times()
+    }
+
+    /// The clip whose marker `id` is.
+    fn holder(project: &Project, id: &str) -> String {
+        project
+            .clips()
+            .find(|(_, clip)| clip.markers.iter().any(|m| m.id == id))
+            .map(|(_, clip)| clip.id.clone())
+            .unwrap_or_default()
+    }
+
+    fn noting(project: &mut Project, ops: &str) -> Result<Vec<String>, EditError> {
+        let ops: Vec<Op> = match ops.trim_start().starts_with('{') {
+            true => vec![serde_json::from_str(ops).unwrap()],
+            false => serde_json::from_str(ops).unwrap(),
+        };
+        let mut notes = Vec::new();
+        for op in &ops {
+            apply_noting(project, op, &mut notes)?;
+        }
+        Ok(notes)
+    }
+
+    const MARKED: &str = r#"[{"op": "add_marker", "id": "early", "at": 1},
+        {"op": "add_marker", "id": "inside", "at": 4.5, "note": "in the cut"},
+        {"op": "add_marker", "id": "late", "at": 11},
+        {"op": "add_marker", "id": "across", "at": 3, "duration": 3},
+        {"op": "add_marker", "id": "tail", "at": 4.8, "duration": 2}]"#;
+
+    #[test]
+    fn cuts_move_later_markers_and_collapse_those_inside() {
+        let mut p = project();
+        noting(&mut p, MARKED).unwrap();
+        let notes = noting(&mut p, r#"[{"op": "cut", "start": 4, "end": 5}]"#).unwrap();
+        assert_eq!(
+            timeline_markers(&p),
+            [
+                "early 1 0",
+                "inside 4 0",
+                "late 10 0",
+                "across 3 2",
+                "tail 4 1.8"
+            ]
+        );
+        assert_eq!(notes.len(), 3, "{notes:#?}");
+        assert!(notes[0].contains("inside was inside the removed 4.000-5.000: it is now at 4.000"));
+
+        // Several ranges, as they were before the edit: 1-2 and 4-5, one
+        // of them given by a marker that spans it.
+        let mut p = project();
+        noting(&mut p, MARKED).unwrap();
+        noting(
+            &mut p,
+            r#"[{"op": "add_marker", "id": "dead_air", "at": 4, "duration": 1},
+                {"op": "cut_ranges", "ranges": [[1, 2], "@dead_air"]}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            timeline_markers(&p),
+            [
+                "early 1 0",
+                "inside 3 0",
+                "late 9 0",
+                "across 2 2",
+                "tail 3 1.8",
+                "dead_air 3 0"
+            ]
+        );
+        assert_eq!(
+            layout(&p, "v1"),
+            ["a 0 10 1", "a_2 1 12 2", "b 3 21 5", "c 8 40 2"]
+        );
+        // The same cut with times from markers and numbers.
+        let mut q = project();
+        noting(
+            &mut q,
+            r#"[{"op": "add_marker", "id": "from", "at": 4}, {"op": "cut", "start": "@from", "end": "@from+1"}]"#,
+        )
+        .unwrap();
+        let mut r = project();
+        noting(&mut r, r#"[{"op": "cut", "start": 4, "end": 5}]"#).unwrap();
+        assert_eq!(layout(&q, "v1"), layout(&r, "v1"));
+    }
+
+    #[test]
+    fn ripple_edits_move_the_markers_of_their_timeline() {
+        // Trimming a's tail by 1 with ripple takes 3-4 out of the timeline.
+        let mut p = project();
+        noting(&mut p, MARKED).unwrap();
+        noting(
+            &mut p,
+            r#"[{"op": "trim", "clip": "a", "tail": 1, "ripple": true}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            timeline_markers(&p),
+            [
+                "early 1 0",
+                "inside 3.5 0",
+                "late 10 0",
+                "across 3 2",
+                "tail 3.8 2"
+            ]
+        );
+        // Its head: 0-1 goes, so everything after moves 1 earlier.
+        let mut p = project();
+        noting(&mut p, MARKED).unwrap();
+        let notes = noting(
+            &mut p,
+            r#"[{"op": "trim", "clip": "a", "head": 1.5, "ripple": true}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            timeline_markers(&p),
+            [
+                "early 0 0",
+                "inside 3 0",
+                "late 9.5 0",
+                "across 1.5 3",
+                "tail 3.3 2"
+            ]
+        );
+        assert_eq!(notes.len(), 1, "{notes:#?}");
+        // Lengthening it opens the timeline instead.
+        let mut p = project();
+        noting(&mut p, MARKED).unwrap();
+        noting(
+            &mut p,
+            r#"[{"op": "trim", "clip": "b", "tail": -1, "ripple": true}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            timeline_markers(&p),
+            [
+                "early 1 0",
+                "inside 4.5 0",
+                "late 12 0",
+                "across 3 3",
+                "tail 4.8 2"
+            ]
+        );
+        // Without ripple nothing on the timeline moves.
+        let mut p = project();
+        noting(&mut p, MARKED).unwrap();
+        let before = timeline_markers(&p);
+        noting(
+            &mut p,
+            r#"[{"op": "trim", "clip": "a", "tail": 1}, {"op": "remove_clip", "clip": "c"}, {"op": "move_clip", "clip": "b", "start": 5}]"#,
+        )
+        .unwrap();
+        assert_eq!(timeline_markers(&p), before);
+        // Removing b (4-10) with ripple takes its stretch out.
+        let mut p = project();
+        noting(&mut p, MARKED).unwrap();
+        noting(
+            &mut p,
+            r#"[{"op": "remove_clip", "clip": "b", "ripple": true}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            timeline_markers(&p),
+            [
+                "early 1 0",
+                "inside 4 0",
+                "late 5 0",
+                "across 3 1",
+                "tail 4 0"
+            ]
+        );
+    }
+
+    #[test]
+    fn clip_markers_stay_on_their_moment_of_the_source() {
+        let mut p = project();
+        // b plays 20-26 of x at 4-10.
+        noting(
+            &mut p,
+            r#"[{"op": "add_marker", "id": "laugh", "clip": "b", "at": 5, "note": "she laughs"},
+                {"op": "add_marker", "id": "line", "clip": "b", "at": 8, "duration": 1}]"#,
+        )
+        .unwrap();
+        let laugh = |p: &Project| {
+            p.clips()
+                .flat_map(|(_, c)| &c.markers)
+                .find(|m| m.id == "laugh")
+                .unwrap()
+                .at
+        };
+        assert_eq!(laugh(&p), 21.0);
+        assert_eq!(placed(&p, "laugh"), Some((5.0, 5.0)));
+        assert_eq!(placed(&p, "line"), Some((8.0, 9.0)));
+
+        // Moving the clip takes them along.
+        let mut moved = p.clone();
+        noting(
+            &mut moved,
+            r#"[{"op": "move_clip", "clip": "b", "start": 20}]"#,
+        )
+        .unwrap();
+        assert_eq!(placed(&moved, "laugh"), Some((21.0, 21.0)));
+
+        // Trimming its head past the moment hides it; lengthening it again
+        // brings it back.
+        let mut trimmed = p.clone();
+        noting(&mut trimmed, r#"[{"op": "trim", "clip": "b", "head": 2}]"#).unwrap();
+        assert_eq!(placed(&trimmed, "laugh"), None);
+        assert_eq!(placed(&trimmed, "line"), Some((8.0, 9.0)));
+        assert_eq!(laugh(&trimmed), 21.0);
+        noting(
+            &mut trimmed,
+            r#"[{"op": "trim", "clip": "b", "head": -1.5}]"#,
+        )
+        .unwrap();
+        assert_eq!(placed(&trimmed, "laugh"), Some((5.0, 5.0)));
+        // A tail trimmed into a stretch shortens it.
+        let mut tail = p.clone();
+        noting(&mut tail, r#"[{"op": "trim", "clip": "b", "tail": 1.5}]"#).unwrap();
+        assert_eq!(placed(&tail, "line"), Some((8.0, 8.5)));
+
+        // Split: each half keeps what it shows, the second from the split on.
+        let mut split = p.clone();
+        noting(&mut split, r#"[{"op": "split", "clip": "b", "at": 5}]"#).unwrap();
+        assert_eq!(
+            (holder(&split, "laugh"), holder(&split, "line")),
+            ("b_2".into(), "b_2".into())
+        );
+        assert_eq!(placed(&split, "laugh"), Some((5.0, 5.0)));
+        let mut split = p.clone();
+        noting(
+            &mut split,
+            r#"[{"op": "split", "clip": "b", "at": "@line"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (holder(&split, "laugh"), holder(&split, "line")),
+            ("b".into(), "b_2".into())
+        );
+
+        // A cut through the clip: what is after it goes with the second
+        // part, what is inside it stays with the first, trimmed away.
+        let mut cut = p.clone();
+        noting(&mut cut, r#"[{"op": "cut", "start": 4.5, "end": 6}]"#).unwrap();
+        assert_eq!(
+            (holder(&cut, "laugh"), placed(&cut, "laugh")),
+            ("b".into(), None)
+        );
+        assert_eq!(
+            (holder(&cut, "line"), placed(&cut, "line")),
+            ("b_2".into(), Some((6.5, 7.5)))
+        );
+
+        // Speed: twice as fast the clip reaches 21 after 0.5 s, at half
+        // speed after 2 s; a marker added on a fast clip is kept in source.
+        for (speed, at) in [(2.0, 4.5), (0.5, 6.0)] {
+            let mut sped = p.clone();
+            noting(
+                &mut sped,
+                &format!(r#"[{{"op": "set", "clip": "b", "fields": {{"speed": {speed}}}}}]"#),
+            )
+            .unwrap();
+            assert_eq!(placed(&sped, "laugh"), Some((at, at)), "speed {speed}");
+        }
+        let mut fast = project();
+        noting(
+            &mut fast,
+            r#"[{"op": "set", "clip": "b", "fields": {"speed": 2}},
+                {"op": "add_marker", "id": "m", "clip": "b", "at": 5, "duration": 1}]"#,
+        )
+        .unwrap();
+        let m = &fast.clip_mut("b").unwrap().markers[0];
+        assert_eq!((m.at, m.duration), (22.0, 2.0));
+
+        // Backwards b shows 26 at its start and 20 at its end: 21 is 1 s
+        // before its end; split in two, the second half has it.
+        let mut back = p.clone();
+        noting(
+            &mut back,
+            r#"[{"op": "set", "clip": "b", "fields": {"speed": -1}}]"#,
+        )
+        .unwrap();
+        assert_eq!(placed(&back, "laugh"), Some((9.0, 9.0)));
+        assert_eq!(placed(&back, "line"), Some((5.0, 6.0)));
+        noting(&mut back, r#"[{"op": "split", "clip": "b", "at": 7}]"#).unwrap();
+        assert_eq!(
+            (holder(&back, "laugh"), holder(&back, "line")),
+            ("b_2".into(), "b".into())
+        );
+        assert_eq!(placed(&back, "laugh"), Some((9.0, 9.0)));
+        let mut back = project();
+        noting(
+            &mut back,
+            r#"[{"op": "set", "clip": "b", "fields": {"speed": -1}},
+                {"op": "add_marker", "id": "m", "clip": "b", "at": 5, "duration": 1}]"#,
+        )
+        .unwrap();
+        let m = &back.clip_mut("b").unwrap().markers[0];
+        assert_eq!((m.at, m.duration), (24.0, 1.0));
+
+        // Grouped into a composition, the clips' markers stay where they
+        // were on the timeline.
+        let mut grouped = p.clone();
+        noting(
+            &mut grouped,
+            r#"[{"op": "group", "clips": ["a", "b"], "composition": "g"}]"#,
+        )
+        .unwrap();
+        assert_eq!(placed(&grouped, "laugh"), Some((5.0, 5.0)));
+        assert_eq!(placed(&grouped, "line"), Some((8.0, 9.0)));
+        let inside = marker::place(&grouped, None)
+            .into_iter()
+            .find(|placed| placed.id == "laugh")
+            .unwrap();
+        assert_eq!(
+            (inside.clip.as_deref(), inside.via.clone()),
+            (Some("b"), vec!["g".to_string()])
+        );
+        // And it can be split inside the composition, at its own times.
+        noting(
+            &mut grouped,
+            r#"[{"op": "split", "clip": "b", "at": "@laugh"}]"#,
+        )
+        .unwrap();
+        assert_eq!(holder(&grouped, "laugh"), "b_2");
+        // Removing the clip removes them.
+        noting(&mut p, r#"[{"op": "remove_clip", "clip": "b"}]"#).unwrap();
+        assert!(marker::ids(&p).is_empty());
+    }
+
+    #[test]
+    fn markers_are_added_changed_and_removed_with_checks() {
+        let mut p = project();
+        noting(
+            &mut p,
+            r#"[{"op": "add_marker", "id": "hook_end", "at": 4.2, "note": "hook ends"},
+                {"op": "add_composition", "id": "title"},
+                {"op": "add_marker", "id": "inner", "composition": "title", "at": 0.5},
+                {"op": "add_marker", "id": "next", "at": "@hook_end+1"}]"#,
+        )
+        .unwrap();
+        assert_eq!(timeline_markers(&p), ["hook_end 4.2 0", "next 5.2 0"]);
+        assert_eq!(p.compositions["title"].markers[0].at, 0.5);
+        let fails = |ops: &str| noting(&mut p.clone(), ops).unwrap_err();
+        let error = fails(r#"{"op": "add_marker", "id": "hook_end", "at": 1}"#);
+        assert_eq!(error.message, r#"marker "hook_end" already exists"#);
+        let error = fails(r#"{"op": "add_marker", "id": "hook end", "at": 1}"#);
+        assert!(error.message.contains("letters, digits and _"), "{error:?}");
+        let error = fails(r#"{"op": "add_marker", "id": "m", "at": 1, "duration": -1}"#);
+        assert!(error.message.contains("negative"), "{error:?}");
+        let error = fails(r#"{"op": "add_marker", "id": "m", "at": 11, "clip": "b"}"#);
+        assert!(
+            error.message.contains("not inside clip b (4.000-10.000)"),
+            "{error:?}"
+        );
+        let error =
+            fails(r#"{"op": "add_marker", "id": "m", "at": 5, "clip": "b", "duration": 6}"#);
+        assert!(error.message.contains("not inside clip b"), "{error:?}");
+        let error = fails(r#"{"op": "add_marker", "id": "m", "at": "@outro"}"#);
+        assert_eq!(
+            (error.message.as_str(), error.hint.as_deref()),
+            (
+                r#"no marker named "outro" on this timeline"#,
+                Some("markers: hook_end, next, inner")
+            )
+        );
+        let error = fails(r#"{"op": "remove_marker", "id": "outro"}"#);
+        assert_eq!(
+            error.hint.as_deref(),
+            Some("markers: hook_end, next, inner")
+        );
+        let error = fails(r#"{"op": "split", "clip": "b", "at": "@nowhere"}"#);
+        assert!(error.message.contains("no marker named"), "{error:?}");
+        let error = fails(r#"{"op": "cut", "start": "hook_end", "end": 6}"#);
+        assert!(error.message.contains("starts with @"), "{error:?}");
+        let error = fails(r#"{"op": "set_project", "fields": {"output": {}}}"#);
+        assert_eq!(error.hint.as_deref(), Some("use set_output"));
+
+        noting(
+            &mut p,
+            r#"[{"op": "set_marker", "id": "hook_end", "at": 4, "duration": 1, "note": "", "rename": "hook"},
+                {"op": "remove_marker", "id": "next"},
+                {"op": "set_project", "fields": {"note": "rough cut"}},
+                {"op": "set", "clip": "a", "fields": {"note": "client wants it shorter"}},
+                {"op": "set_track", "track": "m", "fields": {"note": "TODO: replace music"}},
+                {"op": "set_composition", "composition": "title", "fields": {"note": "lower third"}}]"#,
+        )
+        .unwrap();
+        assert_eq!(timeline_markers(&p), ["hook 4 1"]);
+        assert_eq!(p.markers[0].note, None);
+        assert_eq!(p.note.as_deref(), Some("rough cut"));
+        assert_eq!(
+            p.clip_mut("a").unwrap().note.as_deref(),
+            Some("client wants it shorter")
+        );
+        assert_eq!(p.tracks[1].note.as_deref(), Some("TODO: replace music"));
+        assert_eq!(p.compositions["title"].note.as_deref(), Some("lower third"));
+        noting(&mut p, r#"{"op": "set_project", "fields": {"note": null}}"#).unwrap();
+        assert_eq!(p.note, None);
+
+        // A clip's marker is moved in timeline seconds, within its clip.
+        noting(
+            &mut p,
+            r#"[{"op": "add_marker", "id": "laugh", "clip": "b", "at": 5},
+                {"op": "set_marker", "id": "laugh", "at": 6.5, "note": "later"}]"#,
+        )
+        .unwrap();
+        let laugh = &p.clip_mut("b").unwrap().markers[0];
+        assert_eq!((laugh.at, laugh.note.as_deref()), (22.5, Some("later")));
+        let error = noting(&mut p, r#"{"op": "set_marker", "id": "laugh", "at": 2}"#).unwrap_err();
+        assert!(error.message.contains("not inside clip b"), "{error:?}");
     }
 }

@@ -17,7 +17,9 @@ relative to the project file, and unknown fields are rejected.
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
-| `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips` |
+| `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
+| `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
+| `note` | Free text about the project, for whoever works on it next |
 
 A `video` track's clips show their picture and play their own sound. An
 `audio` track's clips only contribute sound; put music and voice-over there.
@@ -118,6 +120,8 @@ exactly like the full render.
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
 | `audio` | Channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
+| `note` | Free text about the clip. Changes nothing rendered |
+| `markers` | Markers on moments of its source, in seconds of its asset or composition (like `in`). See [Markers and notes](#markers-and-notes) |
 
 Clip edges snap to the nearest output frame. `in + duration × |speed|` cannot
 run past the end of the asset.
@@ -624,6 +628,8 @@ intro, an end card) or to move, fade or filter several clips together.
   (`audio` on them works).
 - `dukcut describe` lists each composition once, after the tracks, in its
   own time; `describe --at` shows what plays inside at that moment.
+- A composition can have `markers` of its own (in its seconds) and a
+  `note`.
 
 ## Animation
 
@@ -675,6 +681,50 @@ included, the points of `grade.curves` not) and `effects`, and the
 
 For a plain fade use `fade_in` / `fade_out` rather than opacity keyframes:
 they also fade the sound and are kept correct by edits.
+
+## Markers and notes
+
+A marker names a moment (or, with `duration`, a stretch) so that edits,
+looks and renders can refer to it as `@id` instead of seconds that change
+with every ripple edit. A note is free text where it applies. Neither
+changes anything rendered: no pixel, no sample, no cached piece.
+
+```json
+"note": "Rough cut; TODO replace the music",
+"markers": [
+  {"id": "hook_end", "at": 4.2, "note": "hook ends"},
+  {"id": "b_roll", "at": 10, "duration": 6, "note": "needs b-roll"}
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique among all markers (project, compositions, clips). Letters, digits and `_` |
+| `at` | Seconds of the timeline it is on; on a clip, seconds of the clip's source. Not snapped: used as that many seconds would be |
+| `duration` | Seconds it spans; `0` (default) is a moment |
+| `note` | Free text |
+
+- Where: `markers` of the project, of a composition (its own seconds), or
+  of a clip. `note` also goes on the project, a track, a clip and a
+  composition.
+- A clip's markers are in seconds of its source, the same seconds as its
+  `in`: they stay on that moment of the recording when the clip is moved,
+  trimmed (a trimmed-away marker is kept, hidden, and comes back when the
+  clip is lengthened), split (each half keeps what it shows; the second
+  half from the split on), sped up, ramped or reversed. Add them with
+  `add_marker` and `clip`, in timeline seconds; dukcut converts.
+- The project's markers follow `cut` and `cut_ranges`: later ones move
+  earlier, one inside the removed range moves to the cut, a stretch across
+  it loses what was inside. Ripple `trim` and ripple `remove_clip` do the
+  same to the markers of their timeline (they move every later clip on all
+  of its tracks). Nothing else moves a timeline marker.
+- A marker may lie past the end; one at exactly the end names it.
+- `@id` (start), `@id.end`, `@id+0.5`, `@id.end-1` are times; `@a:@b` and
+  `@id` (a marker with a duration) are ranges. See `commands.md`.
+- From the project's timeline, a marker inside a composition is where a
+  clip first plays it.
+- Problems: `invalid_marker` (an id with other characters),
+  `duplicate_id`, `invalid_time` (`at` or `duration` below 0).
 
 ## Transcripts
 

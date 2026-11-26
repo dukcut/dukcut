@@ -29,6 +29,44 @@ pub struct Project {
     /// Bottom to top: later video tracks draw over earlier ones.
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// Named moments and stretches of the timeline, with notes: stable names
+    /// to refer to them by (`@id`) and intent to remember. They follow cuts
+    /// and ripple edits; they change nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    /// Free text about the whole project, for whoever works on it next.
+    /// Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A named moment (`duration` 0) or stretch of a timeline, with an
+/// optional note. On a clip, `at` and `duration` are seconds of the clip's
+/// source, like its `in`, so the marker stays on the same moment of the
+/// recording as the clip is moved, trimmed or split.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Marker {
+    /// Unique among all markers of the project, those of its compositions
+    /// and clips included. Letters, digits and `_`: `@id` refers to it.
+    pub id: String,
+    /// Seconds on the timeline it belongs to; on a clip, seconds of the
+    /// clip's asset or composition (the same seconds as its `in`). Kept as
+    /// written, used like the same number of seconds wherever it is used.
+    pub at: f64,
+    /// Seconds from `at` that the marker spans; 0 (the default) marks a
+    /// single moment.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub duration: f64,
+    /// Free text: why it is marked, what to do there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Marker {
+    pub fn end(&self) -> f64 {
+        self.at + self.duration
+    }
 }
 
 /// A block of clips with a timeline of its own, starting at 0 and as long
@@ -46,6 +84,12 @@ pub struct Composition {
     /// Bottom to top, like the project's own tracks. They cannot duck.
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// Markers of the composition's own timeline, in its seconds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    /// Free text about the composition. Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl Project {
@@ -423,6 +467,9 @@ pub struct Track {
     /// ducking. Unchanged when omitted.
     #[serde(default, skip_serializing_if = "is_default")]
     pub audio: TrackAudio,
+    /// Free text about the track. Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     #[serde(default)]
     pub clips: Vec<Clip>,
 }
@@ -1041,6 +1088,15 @@ pub struct Clip {
     /// order, before the track's own `audio`. Unchanged when omitted.
     #[serde(default, skip_serializing_if = "is_default")]
     pub audio: ClipAudio,
+    /// Free text about the clip. Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Markers on moments of the clip's source, in the seconds of its asset
+    /// or composition (like `in`): they move with the clip, are hidden
+    /// while trimmed away and go with the half that shows them when it is
+    /// split.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
 }
 
 impl Clip {
@@ -1061,6 +1117,36 @@ impl Clip {
     /// Whether the clip plays its asset backwards: its speed is negative.
     pub fn reversed(&self) -> bool {
         self.speed.reverses()
+    }
+
+    /// The second of its source (the seconds of `in`) the clip shows
+    /// `seconds` after its start, whichever way it plays; outside the
+    /// clip too. A freeze frame counts as playing at speed 1 here, so
+    /// that each of its moments has a place.
+    pub fn source_at(&self, seconds: f64) -> f64 {
+        if self.speed == Animated::Fixed(0.0) {
+            return self.source_in + seconds;
+        }
+        match self.reversed() {
+            true => {
+                self.source_in + self.source_seconds(self.duration) - self.source_seconds(seconds)
+            }
+            false => self.source_in + self.source_seconds(seconds),
+        }
+    }
+
+    /// Seconds from the clip's start at which it shows `source` seconds of
+    /// its source: the inverse of [`Self::source_at`]. Negative, or past
+    /// its duration, when that moment is trimmed away.
+    pub fn seconds_showing(&self, source: f64) -> f64 {
+        if self.speed == Animated::Fixed(0.0) {
+            return source - self.source_in;
+        }
+        let pace = self.speed.magnitude();
+        match self.reversed() {
+            true => pace.seconds_for(self.source_in + self.source_seconds(self.duration) - source),
+            false => pace.seconds_for(source - self.source_in),
+        }
     }
 
     /// The `in` of what is left of the clip when `head` seconds are taken

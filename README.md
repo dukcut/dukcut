@@ -123,6 +123,7 @@ dukcut words project.json --find "um"       # where it is said on the timeline
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
+dukcut render project.json -o hook.mp4 --range @start:@hook_end   # between two markers
 dukcut render project.json -o out.mp4 --reencode   # never copy source video
 dukcut render project.json -o out.mov --codec prores   # for an editor
 dukcut render project.json -o mix.wav       # the sound alone
@@ -217,14 +218,17 @@ dukcut redo project.json
 # Read only the part that matters
 dukcut describe project.json                # whole timeline, compact
 dukcut describe project.json --at 12.5      # what plays at an instant
+dukcut describe project.json --at @hook_end # ... at a marker
 dukcut describe project.json --clip c3      # one clip, with its spare source
 dukcut describe project.json --range 10:20
+dukcut markers project.json                 # named moments, their notes, what plays there
 dukcut diff old.json new.json --image cmp.png
 
 # Look
 dukcut frame project.json --at 12.5 -o f.png --width 640
 dukcut sheet project.json -o sheet.png --count 12       # frames spread evenly
 dukcut sheet project.json -o cuts.png --cuts            # before/after each cut
+dukcut sheet project.json -o marks.png --markers        # one frame per marker
 
 # Lint: gaps, black pictures, audio clipping, long silences, text off the picture,
 # blend modes and adjustment clips with nothing beneath them;
@@ -258,6 +262,14 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first (see [Transcripts](#transcripts)) |
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
 | `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](#compositions)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
+| `add_marker`, `remove_marker`, `set_marker` | Mark a moment or a stretch under an id, with a `note`, on the project, a `composition` or a `clip`; move, lengthen, rename or re-note one (see [Markers and notes](#markers-and-notes)) |
+| `set_project` | Set the project's `note` |
+
+Every time an operation takes (`cut`'s `start` and `end`, `cut_ranges`,
+`split`'s `at`, `move_clip`'s `start`, `add_marker`/`set_marker`'s `at`) can
+be a marker reference instead of a number, such as `"@hook_end"` (see
+[Markers and notes](#markers-and-notes)). Times inside clips (`start`,
+`duration`, keyframes) stay numbers.
 
 `dukcut schema` prints the JSON Schema of the project format and
 `dukcut schema --ops` that of the operations. Undo history lives in `.dukcut/`
@@ -304,6 +316,8 @@ to the project file. Unknown fields are rejected.
 | `track.audio` | Filters, EQ, noise gate and compressor on the track's summed sound (see [Sound effects](#sound-effects)) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](#transcripts)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](#compositions)) |
+| `markers` | Named moments and stretches of the timeline, with notes, that edits keep in place (see [Markers and notes](#markers-and-notes)). Also on compositions and clips |
+| `note` | Free text on the project, a track, a clip or a composition: intent, a to-do. Changes nothing rendered |
 | `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](#adjustment-clips) that changes what is beneath it. Exactly one of the five |
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
@@ -332,6 +346,113 @@ to the project file. Unknown fields are rejected.
 
 Clip edges snap to the nearest output frame. The output's format is chosen
 when rendering, not in the project (see [Output formats](#output-formats)).
+
+### Markers and notes
+
+Seconds change with every ripple edit, and a project has nowhere else to
+say why something is the way it is. Markers give moments and stretches
+names that stay right as the timeline changes; notes keep intent where it
+applies. Neither changes a pixel, a sample, a cached piece or what is
+stream-copied.
+
+```json
+{
+  "note": "Rough cut for the client; music is a placeholder",
+  "markers": [
+    {"id": "hook_end", "at": 4.2, "note": "hook ends"},
+    {"id": "b_roll", "at": 10, "duration": 6, "note": "needs b-roll"}
+  ],
+  "tracks": [
+    {"id": "v1", "kind": "video", "note": "camera A", "clips": [
+      {"id": "c1", "asset": "interview", "start": 0, "in": 5, "duration": 14,
+       "note": "client wants this shorter",
+       "markers": [{"id": "laugh", "at": 12.5, "note": "she laughs"}]}
+    ]}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique among all markers, those of compositions and clips included. Letters, digits and `_` |
+| `at` | Seconds on the timeline it belongs to; on a clip, seconds of the clip's source (see below). Kept as written, not snapped: wherever it is used, it counts as that many seconds would, so `--at @m` shows the frame on screen at `at` |
+| `duration` | Seconds it spans; `0` (the default) marks a moment |
+| `note` | Free text |
+
+Markers live on the project's timeline (`markers`), on a composition's
+(`compositions.<id>.markers`, in its own seconds) or on a clip
+(`clip.markers`). A marker may lie past the end of the timeline (`dukcut
+markers` says so); one at exactly the end is a fine way to name it.
+
+**A clip's markers are anchored in its source**, in the same seconds as its
+`in`: seconds of the asset, or of the composition it plays. So "the moment
+she laughs" stays on that moment of the recording whatever happens to the
+clip: it moves with the clip, survives trimming its head (which changes
+`in` and where the clip starts), and follows `speed`, speed ramps and
+playing backwards, since dukcut maps source time to the timeline the same
+way it plays the clip. Trimmed out of view it is kept, hidden, and shows
+again when the clip is lengthened. `split` gives each half the markers it
+shows, the second half those from the split point on; a `cut` through a
+clip does the same, the markers inside the cut staying with the first part,
+hidden. Clip-local seconds would move with trims of the head and say the
+wrong moment, which is why they are not used. A freeze frame (`speed` 0)
+counts its markers from `in` at speed 1. `add_marker` and `set_marker` take
+timeline seconds for a clip's marker too, and store their source seconds.
+
+**Timeline markers follow the edits that shift the timeline.** `cut` and
+`cut_ranges` move the project's later markers earlier; a moment inside a
+removed range moves to where the cut is, and a stretch loses what was inside
+it (inside entirely, it becomes a moment at the cut). The edit's `notes` say
+when that happens. Ripple `trim` and ripple `remove_clip` move every later
+clip on all tracks of their timeline, so they move that timeline's markers
+the same way, as if the stretch they take out (or, lengthening, open) had
+been cut. `move_clip`, `split`, `set` and edits without `ripple` move no
+timeline marker. Edits change the markers of the timeline they act on: the
+project's for `cut`, a composition's for a ripple edit inside it. Undo and
+redo restore them like everything else.
+
+**A marker reference stands for a time** wherever one is taken:
+
+| Reference | Means |
+|---|---|
+| `@hook_end` | Where the marker starts |
+| `@b_roll.end` | Where it ends (`.start` is accepted too) |
+| `@hook_end+0.5`, `@b_roll.end-1` | Seconds after or before it |
+| `@intro:@outro`, `@a:12`, `3:@a+1` | A range, each side a number or a reference |
+| `@b_roll` as a range | The stretch a marker spans |
+
+The command line takes them in `--at` (`frame`, `describe`) and `--range`
+(`render`, `describe`, `words`, `sheet`, `check`); edit operations take them
+as strings where a time goes: `{"op": "cut", "start": "@hook_end", "end":
+"@b_roll.end"}`, `{"op": "cut_ranges", "ranges": ["@b_roll", [12, "@outro"]]}`.
+A reference is read on the timeline the time is for (a composition's for
+`split` of a clip inside one) as it is before the edit. From the project's
+timeline, a marker inside a composition is where a clip first shows it. An
+unknown id, or a marker that is trimmed away, is an error naming the
+markers there are.
+
+```bash
+dukcut markers project.json
+# hook_end  4.200  frame 126, plays c1 note "hook ends"
+# laugh  7.500  frame 225, plays c1 on clip c1 (source 12.500) note "she laughs"
+# b_roll  10.000-16.000  frames 300-480, plays c1 note "needs b-roll"
+dukcut sheet project.json -o marks.png --markers   # one picture per marker, labelled with its id
+dukcut edit project.json '{"op": "add_marker", "id": "outro", "at": 58}'
+dukcut edit project.json '{"op": "add_marker", "id": "sigh", "clip": "c1", "at": 9.1}'   # timeline seconds; stored as source 14.1
+dukcut edit project.json '{"op": "set_marker", "id": "hook_end", "at": "@hook_end+0.3", "note": "after the beat"}'
+dukcut edit project.json '{"op": "set", "clip": "c1", "fields": {"note": "client wants this shorter"}}'
+dukcut edit project.json '{"op": "set_project", "fields": {"note": "TODO: replace music"}}'
+```
+
+`dukcut describe` lists the markers in time order under the tracks, notes
+after what they belong to, the markers at an instant under `--at`, and a
+clip's own markers and note under `--clip`. `dukcut markers --json` gives,
+for each marker, `start`/`end` in timeline seconds, `frame` (and `frames`
+for a stretch), `note`, the `clip` and `source` seconds of a clip's marker,
+`visible`, `hidden` (why it is not on the timeline), `past_end` and the
+clips `playing` there. Edits and `diff` report marker changes like clip
+changes: `+ marker hook_end 4.200`, `~ markers a..c (3 markers) moved
+-2.000s`, `~ marker laugh trimmed away from clip c1`.
 
 ### Speed
 
@@ -1491,12 +1612,18 @@ third.track("lt_words").text("${name}", { duration: 4, position: [-0.42, 0.7], s
 build.track("titles").composition("lower_third", { start: 1, duration: 4, params: { name: "Ana Ruiz" }, fade_out: 0.3 });
 // A look over everything below it.
 build.track("look").adjustment({ start: 0, duration: 6, grade: { saturation: 0.8 }, effects: { vignette: 0.2 } });
+// Markers and notes: names for moments, intent for later.
+build.note("draft for review").marker("hook_end", 1.8, { note: "hook ends" });
+video.note("camera A").mark("smile", 11);                  // on the last clip added, in its source seconds
 
 const dukcut = new Dukcut();                                // $DUKCUT_BIN, or dukcut on the PATH
 const path = await build.save("project.json");
 await dukcut.validate(path);                                // throws DukcutError with .issues
 await dukcut.edit(path, { op: "trim", clip: "c1", tail: 0.5, ripple: true });
 await dukcut.render(path, "out.mp4");
+await dukcut.render(path, "hook.mp4", { range: [0, "@hook_end"] });   // seconds or markers
+const marks = await dukcut.markers(path);                   // where each marker is now
+await dukcut.sheet(path, "marks.png", { markers: true });   // one frame per marker
 
 // Transcripts: what is said on the timeline, cutting by it, subtitles.
 await dukcut.transcribe("media/talk.mp4", { import: "talk.srt" });

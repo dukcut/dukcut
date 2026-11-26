@@ -57,6 +57,43 @@ goes too and the next sentence starts cleanly. To find the best quote,
 read `dukcut words` (lines are phrases with their start time) and keep
 the clip with `trim` or `split`.
 
+## Mark the moments, then cut between them
+
+Name a moment as soon as you find it, then work with the name: later cuts
+and ripple edits keep it right, where a remembered number would not.
+
+```sh
+dukcut words project.json --find "pricing" --json          # say it starts at 41.2, the next topic at 68.9
+dukcut edit project.json '[{"op":"add_marker","id":"pricing","at":41.2,"duration":27.7,"note":"cut? client unsure"},
+  {"op":"add_marker","id":"best_quote","clip":"c4","at":80.3,"note":"use as the hook"}]'
+dukcut sheet project.json -o marks.png --markers                 # look at exactly those moments
+dukcut edit project.json '{"op":"cut_ranges","ranges":["@pricing"]}' --preview cut.png
+dukcut markers project.json                                      # where everything is now
+dukcut render project.json -o hook.mp4 --range @best_quote-1:@best_quote+4
+```
+
+`best_quote` is on clip `c4`, in seconds of its recording: trimming,
+moving or splitting `c4` keeps it on the same words. The project's
+markers after a cut move earlier with it; the cut's `notes` say when one
+was inside the removed range (it moves to the cut).
+
+## Leave notes for the next session
+
+Write down intent where it applies, so the next session (or a person)
+knows why things are the way they are and what is left to do:
+
+```sh
+dukcut edit project.json '[{"op":"set_project","fields":{"note":"v2 for the client; music is a placeholder"}},
+  {"op":"set_track","track":"m","fields":{"note":"TODO: licensed track"}},
+  {"op":"set","clip":"c3","fields":{"note":"client wants this shorter"}},
+  {"op":"add_marker","id":"fix_audio","at":"@best_quote+2","note":"plosive here, try a highpass"}]'
+dukcut describe project.json      # notes at the end of their lines, markers after the tracks
+```
+
+Start a session by reading `dukcut describe` and `dukcut markers`; take
+off a note (`{"note": null}`, or `"note": ""` in `set_marker`) once it is
+done.
+
 ## Remove filler words
 
 ```sh

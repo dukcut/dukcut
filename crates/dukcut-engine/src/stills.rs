@@ -4,8 +4,8 @@
 use std::ops::Range;
 
 use anyhow::Result;
-use dukcut_core::Timeline;
 use dukcut_core::diff::changed_frames;
+use dukcut_core::{Time, Timeline};
 use dukcut_render::cpu::Yuv420Mut;
 
 use crate::compose::Compositor;
@@ -129,6 +129,46 @@ pub fn cuts(timeline: &Timeline, frames: Range<i64>) -> Vec<Cell> {
             label: caption(timeline, frame),
         })
         .collect()
+}
+
+/// A frame at every marker on the timeline that starts inside `frames`,
+/// labelled with its id: its first frame, and for a marker that spans a
+/// stretch also its last, labelled `id.end`. Markers that are not on the
+/// timeline, or lie past its end, are left out.
+pub fn marked(timeline: &Timeline, frames: Range<i64>) -> Vec<Cell> {
+    let frame = |seconds: f64| {
+        Time::from_secs_f64(seconds)
+            .frame_index(timeline.fps)
+            .clamp(0, (timeline.frames - 1).max(0))
+    };
+    let mut cells = Vec::new();
+    for placed in &timeline.markers {
+        let Some((start, end)) = placed.times() else {
+            continue;
+        };
+        // Past the end there is nothing to show.
+        if start > timeline.duration().as_secs_f64() + 1e-9 {
+            continue;
+        }
+        let first = frame(start);
+        if !frames.contains(&first) {
+            continue;
+        }
+        cells.push(Cell {
+            frame: first,
+            label: format!("{} {}", placed.id, caption(timeline, first)),
+        });
+        if placed.span {
+            // The last frame inside it.
+            let last = (Time::from_secs_f64(end).round_to_frame(timeline.fps) - 1)
+                .clamp(first, (timeline.frames - 1).max(0));
+            cells.push(Cell {
+                frame: last,
+                label: format!("{}.end {}", placed.id, caption(timeline, last)),
+            });
+        }
+    }
+    cells
 }
 
 const GUTTER: u32 = 4;

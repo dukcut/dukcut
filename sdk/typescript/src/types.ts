@@ -339,6 +339,8 @@ export interface Placement {
   transition?: Transition;
   /** How its picture combines with what is beneath it. Default `normal`. */
   blend?: BlendMode;
+  /** Free text about the clip: intent, a to-do. Changes nothing rendered. */
+  note?: string;
 }
 
 export interface Clip extends Placement {
@@ -375,7 +377,32 @@ export interface Clip extends Placement {
   mute?: boolean;
   /** Sound processing of the clip's own sound: channels, filters, EQ, gate, compressor, pan. */
   audio?: ClipAudio;
+  /** Markers on moments of the clip's source, in seconds of its asset or composition (like `in`): they move with the clip, hide while trimmed away and go with the half that shows them when it is split. */
+  markers?: Marker[];
 }
+
+/**
+ * A named moment (`duration` 0) or stretch, with an optional note. On the
+ * project or a composition, `at` is seconds of that timeline; on a clip,
+ * seconds of the clip's source. `@id` refers to it wherever a time is taken.
+ */
+export interface Marker {
+  /** Unique among all markers of the project, those of compositions and clips included. Letters, digits and `_`. */
+  id: string;
+  at: number;
+  /** Seconds it spans from `at`. Default 0: a moment. */
+  duration?: number;
+  note?: string;
+}
+
+/**
+ * A time in an edit operation: seconds, or a marker reference such as
+ * `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`.
+ */
+export type At = number | string;
+
+/** A stretch in an edit operation: `[start, end]`, or `"@id"` for a marker that spans one (or `"@a:@b"`). */
+export type Span = [At, At] | string;
 
 /** One band of a parametric EQ (RBJ cookbook biquad). */
 export interface EqBand {
@@ -468,6 +495,8 @@ export interface Track {
   duck?: Duck;
   /** Sound processing of the track's summed sound, after each clip's own and before ducking. */
   audio?: TrackAudio;
+  /** Free text about the track. Changes nothing rendered. */
+  note?: string;
   clips: Clip[];
 }
 
@@ -502,6 +531,10 @@ export interface Composition {
   params?: Record<string, string>;
   /** Bottom to top. They cannot duck. */
   tracks: Track[];
+  /** Markers of the composition's own timeline, in its seconds. */
+  markers?: Marker[];
+  /** Free text about the composition. Changes nothing rendered. */
+  note?: string;
 }
 
 /** A media file the project uses. */
@@ -519,9 +552,13 @@ export interface Project {
   compositions?: Record<string, Composition>;
   /** Bottom to top: later video tracks draw over earlier ones. */
   tracks: Track[];
+  /** Named moments and stretches of the timeline. They follow cuts and ripple edits. */
+  markers?: Marker[];
+  /** Free text about the project, for whoever works on it next. Changes nothing rendered. */
+  note?: string;
 }
 
-/** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. */
+/** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. Times are timeline seconds or marker references (`At`). */
 export type Op =
   | { op: "add_asset"; id: string; path: string; transcript?: string }
   /** `{"transcript": null}` removes the transcript. */
@@ -531,20 +568,27 @@ export type Op =
   | { op: "remove_track"; id: string }
   | { op: "add_clip"; track: string; clip: Clip }
   | { op: "remove_clip"; clip: string; ripple?: boolean }
-  | { op: "move_clip"; clip: string; start?: number; track?: string }
+  | { op: "move_clip"; clip: string; start?: At; track?: string }
   | { op: "trim"; clip: string; head?: number; tail?: number; ripple?: boolean }
-  | { op: "split"; clip: string; at: number; new_id?: string }
+  | { op: "split"; clip: string; at: At; new_id?: string }
   | { op: "set"; clip: string; fields: Partial<Clip> }
   | { op: "set_track"; track: string; fields: { [K in keyof Omit<Track, "id" | "clips">]?: Track[K] | null } }
   | { op: "set_output"; fields: { [K in keyof Output]?: Output[K] | null } }
-  | { op: "cut"; start: number; end: number }
+  | { op: "cut"; start: At; end: At }
   /** Several `[start, end]` ranges in times from before the edit; joined where they overlap and cut latest first. */
-  | { op: "cut_ranges"; ranges: [number, number][] }
+  | { op: "cut_ranges"; ranges: Span[] }
   | { op: "add_composition"; id: string; params?: Record<string, string> }
   | { op: "remove_composition"; id: string }
-  | { op: "set_composition"; composition: string; fields: { params?: Record<string, string> | null } }
+  | { op: "set_composition"; composition: string; fields: { params?: Record<string, string> | null; note?: string | null } }
   /** Moves clips into a new composition and leaves one clip (`clip`, default the composition's id) playing it. */
-  | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string };
+  | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string }
+  /** On the project's timeline, a composition's, or a clip (kept in seconds of its source). `at` and `duration` are timeline seconds either way. */
+  | { op: "add_marker"; id: string; at: At; duration?: number; note?: string; clip?: string; composition?: string }
+  | { op: "remove_marker"; id: string }
+  /** Moves, lengthens, renames or re-notes a marker; `note: ""` removes the note. */
+  | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; rename?: string }
+  /** `{"note": null}` removes the project's note. */
+  | { op: "set_project"; fields: { note?: string | null } };
 
 /** What is said in one media file, as `dukcut transcribe` writes it. `dukcut schema --transcript` describes it. */
 export interface Transcript {

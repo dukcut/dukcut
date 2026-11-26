@@ -38,7 +38,7 @@ impl Issue {
         }
     }
 
-    fn hint(mut self, hint: impl Into<String>) -> Self {
+    pub(crate) fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
     }
@@ -65,6 +65,11 @@ pub struct Timeline {
     /// The project's compositions by id, each as it plays with its own
     /// params. Empty on the timeline of a composition.
     pub compositions: BTreeMap<String, Timeline>,
+    /// Where the markers are on this timeline, in time order. They play no
+    /// part in what is rendered.
+    pub markers: Vec<crate::marker::Placed>,
+    /// The project's (or composition's) note. No part in what is rendered.
+    pub note: Option<String>,
 }
 
 impl Timeline {
@@ -172,6 +177,8 @@ pub struct Track {
     pub duck: Option<Duck>,
     /// Filters, EQ, gate and compressor of the track's summed sound.
     pub audio: TrackAudio,
+    /// No part in what is rendered.
+    pub note: Option<String>,
 }
 
 /// A track's ducking, with the tracks that trigger it as indices.
@@ -315,6 +322,8 @@ pub struct Clip {
     /// after `end_frame`, in the next clip's.
     pub lead_in: i64,
     pub lead_out: i64,
+    /// No part in what is rendered.
+    pub note: Option<String>,
 }
 
 /// What a clip plays.
@@ -711,6 +720,7 @@ pub fn resolve(
         ));
     }
 
+    issues.extend(crate::marker::issues(project));
     let (order, looping, cycles) = composition_order(project);
     issues.extend(cycles);
     let transcripts = read_transcripts(project, base, &mut issues);
@@ -755,7 +765,9 @@ pub fn resolve(
                 );
             }
         }
-        let resolved = nested_timeline(output, resolved);
+        let mut resolved = nested_timeline(output, resolved);
+        resolved.markers = crate::marker::place(project, Some(id));
+        resolved.note = composition.note.clone();
         if env.issues.len() == before && resolved.frames == 0 {
             env.issues.push(
                 Issue::new(
@@ -835,6 +847,8 @@ pub fn resolve(
             .or_else(|| output.loudness.map(|_| project::Limiter::default())),
         loudness: output.loudness,
         compositions,
+        markers: crate::marker::place(project, None),
+        note: project.note.clone(),
     })
 }
 
@@ -1237,6 +1251,7 @@ fn resolve_tracks<'p>(
                 }),
                 lead_in: 0,
                 lead_out: 0,
+                note: clip.note.clone(),
             };
             let too_short = |found: &mut Vec<Issue>| {
                 found.push(
@@ -2111,6 +2126,7 @@ fn resolve_tracks<'p>(
             clips: clips.into_iter().map(|(_, clip)| clip).collect(),
             duck: None,
             audio: track.audio.clone(),
+            note: track.note.clone(),
         });
     }
     resolved_tracks
@@ -2189,6 +2205,8 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         limiter: None,
         loudness: None,
         compositions: BTreeMap::new(),
+        markers: Vec::new(),
+        note: None,
     }
 }
 
@@ -2402,7 +2420,7 @@ fn listed(names: &[&str]) -> String {
 }
 
 /// A name as one step of a JSON pointer.
-fn pointer(name: &str) -> String {
+pub(crate) fn pointer(name: &str) -> String {
     name.replace('~', "~0").replace('/', "~1")
 }
 

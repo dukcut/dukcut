@@ -26,6 +26,9 @@ without asking.
   Exit code 1 is any other failure.
 - Add `--json` when you will parse the answer; the plain text is shorter to
   read.
+- Name the moments you work with as markers and refer to them as `@id`
+  instead of raw seconds, which every ripple edit changes. Leave notes for
+  whoever works on the project next, yourself included (see below).
 
 ## Workflow
 
@@ -56,6 +59,43 @@ without asking.
 To find your place in a long project without reading the file, use
 `dukcut describe project.json` (compact, one line per clip), or narrow it
 with `--at 12.5`, `--clip c3` or `--range 10:20`.
+
+## Markers and notes
+
+Seconds go stale: after a ripple trim or a cut, "12.4" points at something
+else. A marker keeps its name and moves with the edits, so mark a moment as
+soon as you find it and use `@id` from then on.
+
+```sh
+# A moment and a stretch of the timeline, with what they are for
+dukcut edit project.json '[{"op":"add_marker","id":"hook_end","at":4.2,"note":"hook ends"},
+  {"op":"add_marker","id":"b_roll","at":10,"duration":6,"note":"needs b-roll"}]'
+# A moment of a clip's recording: it stays on that moment however the clip is trimmed or moved
+dukcut edit project.json '{"op":"add_marker","id":"laugh","clip":"c3","at":12.5,"note":"she laughs"}'
+dukcut markers project.json            # where each one is now, its note, what plays there
+dukcut frame project.json --at @laugh -o laugh.png
+dukcut sheet project.json -o marks.png --markers   # one labelled picture per marker
+dukcut edit project.json '{"op":"cut","start":"@hook_end","end":"@b_roll.end"}'
+dukcut render project.json -o part.mp4 --range @hook_end:@outro
+```
+
+- `@id` is where a marker starts, `@id.end` where it ends, `@id+0.5` and
+  `@id.end-1` offsets; a range is `@a:@b` (either side may be a number) or
+  `@id` for a marker with a `duration`. `--at` and `--range` of every
+  command take them, and so do the times of edit operations (`cut`,
+  `cut_ranges`, `split`, `move_clip`, `add_marker`, `set_marker`).
+- A clip's marker (`"clip": ...`) is given in timeline seconds and kept in
+  seconds of the clip's source. Use it for "the moment she says X": find it
+  with `dukcut words --find`, then mark it on the clip.
+- `cut`, `cut_ranges` and ripple edits move the timeline markers after the
+  cut; a marker inside a removed range moves to the cut, and the edit's
+  `notes` say so. Check `dukcut markers` after a big edit.
+- Write notes where they apply: `{"op":"set","clip":"c3","fields":{"note":"client wants this shorter"}}`,
+  `set_track` for a track, `{"op":"set_project","fields":{"note":"TODO: replace music"}}`
+  for the project, `"note"` on a marker. Notes and markers change nothing
+  rendered. At the start of a session, `dukcut describe` and `dukcut markers`
+  show what was left for you; when you stop with work undone, leave a note
+  saying what and where.
 
 ## A minimal project
 
@@ -124,10 +164,12 @@ cut first and add music, titles and logos afterwards.
   color correction and effects, chroma key, blend modes, adjustment clips,
   keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
+  markers and notes,
   mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
-- [references/recipes.md](references/recipes.md): removing silences,
+- [references/recipes.md](references/recipes.md): marking moments and cutting
+  between them, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel, playing a

@@ -5,6 +5,7 @@ pub mod cube;
 pub mod describe;
 pub mod diff;
 pub mod edit;
+pub mod marker;
 pub mod media;
 pub mod path;
 pub mod project;

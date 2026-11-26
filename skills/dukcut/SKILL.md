@@ -122,13 +122,14 @@ cut first and add music, titles and logos afterwards.
 - [references/project-format.md](references/project-format.md): every field;
   text (with styled and timed words for captions), images, shapes (boxes, polygons, stars, lines, arrows, SVG paths, gradients), masks, fades,
   color correction and effects, chroma key, blend modes, adjustment clips,
-  keyframe animation, placement, compositions (reusable blocks and groups),
+  keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
+  cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
   mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): removing silences,
   cutting by what is said, removing filler words, subtitles (also after
-  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
+  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
   color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.

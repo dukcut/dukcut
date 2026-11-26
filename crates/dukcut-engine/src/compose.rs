@@ -12,6 +12,7 @@ use dukcut_core::project::{
     Align, Animated, BlendMode, ChromaKey, Direction, Entrance, FillRule, Gradient, GradientKind,
     Mask, MaskKind, Shape, ShapeKind, Text, Transition,
 };
+use dukcut_core::timeline::look_range;
 use dukcut_core::{Clip, Fit, FrameRate, Playing, Source, Timeline};
 use dukcut_media::{AudioReader, ReverseAudioReader, VideoReader};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
@@ -565,7 +566,11 @@ impl<'a> Compositor<'a> {
             return Ok(());
         }
         let local = clip.local_seconds(frame, fps);
-        let scale = clip.scale.at(local).unwrap_or(1.0) as f32;
+        // An ease that overshoots can take the scale to 0 and below: nothing shows.
+        let scale = clip.scale.at(local).unwrap_or(1.0).max(0.0) as f32;
+        if scale <= 0.0 {
+            return Ok(());
+        }
         let position = clip
             .position
             .at(local)
@@ -672,7 +677,7 @@ impl<'a> Compositor<'a> {
                     && opacity >= 1.0
                     && brush.shadow.is_none()
                     && clip.crop.is_none()
-                    && clip.radius.at(local).unwrap_or(0.0) <= 0.0
+                    && radius_at(clip, local) <= 0.0
                     && clip.mask.is_none()
                     && look_at(clip, local, 1.0).is_neutral()
                     && clip.chroma_key.is_none()
@@ -832,9 +837,16 @@ fn blend_of(mode: BlendMode) -> cpu::Blend {
     }
 }
 
+/// A clip's corner radius `local` seconds into it, from 0 to 4.
+fn radius_at(clip: &Clip, local: f64) -> f64 {
+    clip.radius.at(local).unwrap_or(0.0).clamp(0.0, 4.0)
+}
+
 /// A clip's chroma key `local` seconds into it.
 fn key_at(key: &ChromaKey, local: f64) -> look::ChromaKey {
-    let at = |value: &Animated<f64>, default: f64| value.at(local).unwrap_or(default) as f32;
+    let at = |value: &Animated<f64>, default: f64| {
+        value.at(local).unwrap_or(default).clamp(0.0, 1.0) as f32
+    };
     look::ChromaKey {
         color: key.color.0,
         tolerance: at(&key.tolerance, 0.15),
@@ -1048,7 +1060,7 @@ impl Placing<'_> {
         // that are set at scale 1 and grow with the picture.
         let unscaled = placement(clip.fit, 1.0, self.position, (width, height), size);
         let density = height as f32 / unscaled.height;
-        let radius = clip.radius.at(local).unwrap_or(0.0);
+        let radius = radius_at(clip, local);
         if radius > 0.0 {
             let radius = radius as f32 * size.1 as f32 * density;
             // Made again only while the crop or the radius moves.
@@ -1113,7 +1125,12 @@ impl Placing<'_> {
 fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
     let grade = &clip.grade;
     let effects = &clip.effects;
+    // Kept within each setting's range, which an overshooting ease can leave.
     let at = |value: &Animated<f64>, neutral: f64| value.at(local).unwrap_or(neutral) as f32;
+    let within = |name: &str, value: &Animated<f64>, neutral: f64| {
+        let (low, high, _) = look_range(name);
+        value.at(local).unwrap_or(neutral).clamp(low, high) as f32
+    };
     let curves = &grade.curves;
     Look {
         tone: Tone {
@@ -1135,17 +1152,17 @@ fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
                 .map_or(0.0, |lut| at(&lut.intensity, 1.0).clamp(0.0, 1.0)),
         },
         grade: Grade {
-            brightness: at(&grade.brightness, 0.0),
-            contrast: at(&grade.contrast, 1.0),
-            gamma: at(&grade.gamma, 1.0),
-            saturation: at(&grade.saturation, 1.0),
+            brightness: within("brightness", &grade.brightness, 0.0),
+            contrast: within("contrast", &grade.contrast, 1.0),
+            gamma: within("gamma", &grade.gamma, 1.0),
+            saturation: within("saturation", &grade.saturation, 1.0),
             hue: at(&grade.hue, 0.0),
-            temperature: at(&grade.temperature, 0.0),
-            tint: at(&grade.tint, 0.0),
+            temperature: within("temperature", &grade.temperature, 0.0),
+            tint: within("tint", &grade.tint, 0.0),
         },
-        sharpen: at(&effects.sharpen, 0.0),
-        vignette: at(&effects.vignette, 0.0),
-        blur: at(&effects.blur, 0.0) * unit,
+        sharpen: within("sharpen", &effects.sharpen, 0.0),
+        vignette: within("vignette", &effects.vignette, 0.0),
+        blur: within("blur", &effects.blur, 0.0) * unit,
     }
 }
 
@@ -1359,16 +1376,25 @@ type MaskAt = (u32, u32, [u32; 6]);
 /// Where `mask` is `local` seconds into its clip, on a `width`×`height` picture.
 fn mask_at(mask: &Mask, local: f64, width: u32, height: u32) -> MaskAt {
     let (w, h) = (width as f32, height as f32);
-    let size = mask.size.at(local).unwrap_or([1.0; 2]);
-    let position = mask.position.at(local).unwrap_or([0.0; 2]);
+    // Kept within the ranges of their keys, which an overshooting ease can leave.
+    let size = mask
+        .size
+        .at(local)
+        .unwrap_or([1.0; 2])
+        .map(|v| if v > 0.0 { v.min(4.0) } else { 1e-9 });
+    let position = mask
+        .position
+        .at(local)
+        .unwrap_or([0.0; 2])
+        .map(|v| v.clamp(-4.0, 4.0));
     let (bw, bh) = (size[0] as f32 * w, size[1] as f32 * h);
     let values = [
         (1.0 + position[0] as f32) * w / 2.0 - bw / 2.0,
         (1.0 + position[1] as f32) * h / 2.0 - bh / 2.0,
         bw,
         bh,
-        mask.radius.at(local).unwrap_or(0.0) as f32 * h,
-        mask.feather.at(local).unwrap_or(0.0) as f32 * h,
+        mask.radius.at(local).unwrap_or(0.0).clamp(0.0, 4.0) as f32 * h,
+        mask.feather.at(local).unwrap_or(0.0).clamp(0.0, 1.0) as f32 * h,
     ];
     (width, height, values.map(f32::to_bits))
 }

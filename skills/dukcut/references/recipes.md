@@ -169,12 +169,46 @@ wobbles once, and soft shadows under both so they lift off the footage:
 {"id": "card", "shape": {"size": [0.8, 0.22], "color": "#ffffff", "radius": 0.02, "outline": 0.006, "outline_color": "#101418"},
  "start": 1, "duration": 4, "position": [0, 0.55], "shadow": {"opacity": 0.4, "offset": [0, 0.012], "blur": 0.03}}
 {"id": "sticker", "asset": "badge", "start": 1.3, "duration": 3.7, "scale": 0.18, "position": [0.32, 0.42],
- "rotation": [{"t": 0, "v": -20, "ease": "out"}, {"t": 0.5, "v": -8}], "shadow": {}}
+ "rotation": [{"t": 0, "v": -20, "ease": "out_back"}, {"t": 0.5, "v": -8}], "shadow": {}}
 ```
 
 They go on two tracks, the sticker above. A caption gets the same lift from
 `"shadow": {"blur": 0.005}` on its text clip. Turns are clockwise in
 degrees; `check` judges turned text by the upright box around it.
+
+## Pop in with a little bounce
+
+A badge, sticker or word that grows from nothing, goes a little past its
+size and settles, fading in as it starts:
+
+```json
+{"id": "badge", "asset": "badge", "start": 2, "duration": 3, "position": [0.6, -0.5], "fade_out": 0.3,
+ "scale": [{"t": 0, "v": 0.01, "ease": {"kind": "spring", "bounce": 0.4}}, {"t": 0.6, "v": 0.2}],
+ "opacity": [{"t": 0, "v": 0}, {"t": 0.15, "v": 1}]}
+```
+
+`bounce` sets how lively it is: `0.2` a single soft overshoot, `0.5` a
+couple of wobbles; the spring always lands on the last key at its time.
+`"ease": "out_back"` gives one clean overshoot of about 10% instead, and
+`"out_elastic"` a springy ring. A scale that an ease takes below 0 shows
+nothing, so start from a small positive value.
+
+## Slide in and settle
+
+A title or card that slides in from off the left edge, runs a little past
+its place and eases back into it:
+
+```json
+{"id": "card", "shape": {"size": [0.6, 0.18], "color": "#101418", "radius": 0.03},
+ "start": 1, "duration": 4, "fade_out": 0.3,
+ "position": [{"t": 0, "v": [-1.6, 0.6], "ease": "out_back"}, {"t": 0.7, "v": [0, 0.6]}]}
+```
+
+For a slide that arrives without overshooting, `out_quart` or `out_expo`
+decelerate hard and stop clean; a CSS curve works too:
+`"ease": [0.22, 1, 0.36, 1]`. `{"kind": "spring", "bounce": 0.3}` settles
+with a softer, longer wobble. `out_bounce` drops it in and bounces it on
+its place, never past it.
 
 ## Webcam card from a stream recording
 

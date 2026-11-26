@@ -3,8 +3,55 @@
 /** `"#rrggbb"`. */
 export type Color = string;
 
-/** How a value moves from one keyframe to the next. */
-export type Ease = "linear" | "in" | "out" | "in_out" | "hold";
+/** A named easing curve. `in`, `out` and `in_out` are the cubic ones; `back` and `elastic` overshoot. */
+export type Curve =
+  | "linear"
+  | "in"
+  | "out"
+  | "in_out"
+  | "hold"
+  | "in_sine"
+  | "out_sine"
+  | "in_out_sine"
+  | "in_quad"
+  | "out_quad"
+  | "in_out_quad"
+  | "in_cubic"
+  | "out_cubic"
+  | "in_out_cubic"
+  | "in_quart"
+  | "out_quart"
+  | "in_out_quart"
+  | "in_quint"
+  | "out_quint"
+  | "in_out_quint"
+  | "in_expo"
+  | "out_expo"
+  | "in_out_expo"
+  | "in_circ"
+  | "out_circ"
+  | "in_out_circ"
+  | "in_back"
+  | "out_back"
+  | "in_out_back"
+  | "in_elastic"
+  | "out_elastic"
+  | "in_out_elastic"
+  | "in_bounce"
+  | "out_bounce"
+  | "in_out_bounce";
+
+/**
+ * How a value moves from one keyframe to the next: a named curve, a cubic
+ * bezier `[x1, y1, x2, y2]` as in CSS (x1 and x2 from 0 to 1; y outside 0..1
+ * overshoots), a damped spring that lands on the next key at its time
+ * (`bounce` 0 to 0.9, default 0.3), or `count` equal jumps.
+ */
+export type Ease =
+  | Curve
+  | [number, number, number, number]
+  | { kind: "spring"; bounce?: number }
+  | { kind: "steps"; count: number };
 
 export interface Key<T> {
   /** Seconds from the start of the clip. */

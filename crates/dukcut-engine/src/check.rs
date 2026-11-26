@@ -211,12 +211,12 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         // The color does not change where the letters fall, and a caption
         // leaves room for its words as large as they get.
         let sprite = text_picture(text, [255; 3], font.as_deref(), canvas, timeline.fps)?;
-        let largest = clip.scale.values().into_iter().fold(0.0, f64::max) as f32;
+        let largest = clip.scale.swept().into_iter().fold(0.0, f64::max) as f32;
         let angles = turns(&clip.rotation);
         // How far inside the canvas the text stays, at its worst moment.
         let inset = clip
             .position
-            .values()
+            .swept()
             .into_iter()
             .flat_map(|position| angles.iter().map(move |angle| (position, *angle)))
             .map(|(position, angle)| {
@@ -411,10 +411,10 @@ fn placed<'t>(
 }
 
 /// Angles in radians that cover every turn `rotation` passes through:
-/// its keys, and steps of at most 5° between them. Eases never overshoot,
-/// so the turn between two keys stays between their values.
+/// its keys (and, where an ease overshoots, the values it passes on the
+/// way), and steps of at most 5° between them.
 fn turns(rotation: &Animated<f64>) -> Vec<f32> {
-    let values = rotation.values();
+    let values = rotation.swept();
     let mut angles: Vec<f64> = values.first().copied().into_iter().collect();
     for pair in values.windows(2) {
         let steps = ((pair[1] - pair[0]).abs() / 5.0).ceil().clamp(1.0, 720.0) as usize;

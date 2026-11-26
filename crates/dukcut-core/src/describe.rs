@@ -4,7 +4,9 @@
 use std::fmt::Write;
 use std::ops::Range;
 
-use crate::project::{Animated, Blend, Gradient, GradientKind, GradientStop, Shape, ShapeKind};
+use crate::project::{
+    Animated, Blend, Ease, Gradient, GradientKind, GradientStop, Shape, ShapeKind,
+};
 use crate::timeline::{Clip, Entering, Playing, Source, Timeline, Track};
 use crate::{Time, TrackKind};
 
@@ -210,6 +212,71 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
         ),
         Source::Adjustment => "adjustment".into(),
     }
+}
+
+/// The keys of an animated property, e.g. `0s 0.5 out_back, 0.8s 1`:
+/// each key's time, value and the ease to the next (none when linear).
+/// `None` for a fixed value.
+fn keys<T: Blend>(value: &Animated<T>, show: impl Fn(&T) -> String) -> Option<String> {
+    let Animated::Keys(keys) = value else {
+        return None;
+    };
+    let shown: Vec<String> = keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| {
+            let mut line = format!("{}s {}", key.t, show(&key.v));
+            if index + 1 < keys.len() && key.ease != Ease::default() {
+                write!(line, " {}", key.ease.name()).unwrap();
+            }
+            line
+        })
+        .collect();
+    Some(shown.join(", "))
+}
+
+fn numbers<T: Blend>(value: &T) -> String {
+    value
+        .components()
+        .iter()
+        .map(f64::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// One `keys` line for each animated property of `clip`.
+fn animations(clip: &Clip) -> Vec<String> {
+    let mut found: Vec<(String, Option<String>)> = vec![
+        ("speed".into(), keys(&clip.speed, numbers)),
+        ("scale".into(), keys(&clip.scale, numbers)),
+        ("position".into(), keys(&clip.position, numbers)),
+        ("opacity".into(), keys(&clip.opacity, numbers)),
+        ("rotation".into(), keys(&clip.rotation, numbers)),
+        ("radius".into(), keys(&clip.radius, numbers)),
+        ("gain_db".into(), keys(&clip.gain_db, numbers)),
+        ("pan".into(), keys(&clip.audio.pan, numbers)),
+    ];
+    if let Some(crop) = &clip.crop {
+        found.push(("crop".into(), keys(crop, numbers)));
+    }
+    let color = match &clip.source {
+        Source::Text { text, .. } => Some(&text.color),
+        Source::Shape(shape) => Some(&shape.color),
+        _ => None,
+    };
+    if let Some(color) = color {
+        found.push(("color".into(), keys(color, |c| String::from(*c))));
+    }
+    for (name, value, _) in clip.grade.values() {
+        found.push((format!("grade {name}"), keys(value, numbers)));
+    }
+    for (name, value, _) in clip.effects.values() {
+        found.push((format!("effects {name}"), keys(value, numbers)));
+    }
+    found
+        .into_iter()
+        .filter_map(|(name, keys)| Some(format!("{name} {}", keys?)))
+        .collect()
 }
 
 /// Settings that differ from the defaults, e.g. ` scale 0.3 opacity 0.9`.
@@ -788,6 +855,9 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             writeln!(out, "picture   {width}x{height}{}", settings(clip)).unwrap()
         }
         None => writeln!(out, "settings {}", settings(clip)).unwrap(),
+    }
+    for line in animations(clip) {
+        writeln!(out, "keys      {line}").unwrap();
     }
     if let Some(entering) = &clip.transition {
         writeln!(

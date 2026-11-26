@@ -367,7 +367,7 @@ impl GradientStop {
     pub fn opacity_at(&self, seconds: f64) -> f64 {
         match self {
             GradientStop::Color(_) => 1.0,
-            GradientStop::At(stop) => stop.opacity.at(seconds).unwrap_or(1.0),
+            GradientStop::At(stop) => stop.opacity.at(seconds).unwrap_or(1.0).clamp(0.0, 1.0),
         }
     }
 
@@ -1741,47 +1741,564 @@ pub struct Key<T> {
     pub ease: Ease,
 }
 
-/// The pace of the change between two keyframes.
+/// The pace of the change between two keyframes: a named curve like
+/// `"out_cubic"`, a cubic bezier `[x1, y1, x2, y2]` as in CSS
+/// `cubic-bezier()`, a spring `{"kind": "spring", "bounce": 0.3}` or steps
+/// `{"kind": "steps", "count": 4}`.
+#[derive(Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Ease {
+    Curve(Curve),
+    /// A cubic bezier from (0, 0) to (1, 1) through the control points
+    /// (x1, y1) and (x2, y2), as CSS `cubic-bezier(x1, y1, x2, y2)`: x is
+    /// the time between the keys, y how far the value has moved. x1 and x2
+    /// are between 0 and 1; y1 and y2 below 0 or above 1 overshoot.
+    Bezier([f64; 4]),
+    Shaped(Shaped),
+}
+
+impl Default for Ease {
+    fn default() -> Self {
+        Ease::Curve(Curve::Linear)
+    }
+}
+
+/// Written as the named curves always were (`Linear`, `InOut`, …) so that
+/// cache keys made from it stay the same.
+impl std::fmt::Debug for Ease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ease::Curve(curve) => curve.fmt(f),
+            Ease::Bezier(points) => write!(f, "Bezier({points:?})"),
+            Ease::Shaped(shaped) => shaped.fmt(f),
+        }
+    }
+}
+
+/// Told apart by the JSON value's type, for the clearest error from each.
+impl<'de> Deserialize<'de> for Ease {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::String(_) => Curve::deserialize(value).map(Ease::Curve),
+            serde_json::Value::Array(_) => <[f64; 4]>::deserialize(value).map(Ease::Bezier),
+            serde_json::Value::Object(_) => Shaped::deserialize(value).map(Ease::Shaped),
+            _ => {
+                return Err(D::Error::custom(
+                    r#"an ease is a name like "out_cubic", a cubic bezier [x1, y1, x2, y2], {"kind": "spring", "bounce": 0.3} or {"kind": "steps", "count": 4}"#,
+                ));
+            }
+        }
+        .map_err(D::Error::custom)
+    }
+}
+
+/// A named easing curve. `in`, `out` and `in_out` are the cubic ones.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Ease {
+pub enum Curve {
     /// Constant speed.
     #[default]
     Linear,
-    /// Starts slowly.
+    /// Starts slowly (the same as `in_cubic`).
     In,
-    /// Ends slowly.
+    /// Ends slowly (the same as `out_cubic`).
     Out,
-    /// Starts and ends slowly.
+    /// Starts and ends slowly (the same as `in_out_cubic`).
     InOut,
     /// Stays at this key's value, then jumps at the next key.
     Hold,
+    InSine,
+    OutSine,
+    InOutSine,
+    InQuad,
+    OutQuad,
+    InOutQuad,
+    InCubic,
+    OutCubic,
+    InOutCubic,
+    InQuart,
+    OutQuart,
+    InOutQuart,
+    InQuint,
+    OutQuint,
+    InOutQuint,
+    InExpo,
+    OutExpo,
+    InOutExpo,
+    InCirc,
+    OutCirc,
+    InOutCirc,
+    /// Pulls back a little before it starts: overshoots below the first key.
+    InBack,
+    /// Goes a little past the next key and comes back to it.
+    OutBack,
+    InOutBack,
+    /// Winds up with growing oscillations: overshoots.
+    InElastic,
+    /// Springs past the next key and oscillates into it: overshoots.
+    OutElastic,
+    InOutElastic,
+    /// Bounces off the first key's value, never past it.
+    InBounce,
+    /// Falls onto the next key's value and bounces on it, never past it.
+    OutBounce,
+    InOutBounce,
+}
+
+/// An ease with parameters, told apart by `kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Shaped {
+    /// A damped spring that arrives at the next key exactly at its time.
+    Spring {
+        /// From 0 (no overshoot: it glides in, critically damped) to 0.9
+        /// (rings many times). 0.3 when left out.
+        #[serde(default = "default_bounce", skip_serializing_if = "is_default_bounce")]
+        bounce: f64,
+    },
+    /// Moves in `count` equal jumps, like CSS `steps(count)`, for
+    /// stop-motion: it holds this key's value for the first 1/count of
+    /// the time, then jumps 1/count of the way, and so on; the last jump
+    /// lands on the next key at its time. `1` is `hold`.
+    Steps { count: u32 },
+}
+
+fn default_bounce() -> f64 {
+    0.3
+}
+
+fn is_default_bounce(value: &f64) -> bool {
+    *value == default_bounce()
+}
+
+/// `ln(1000)`: a spring's motion decays by a factor of 1000 between its two keys.
+const SPRING_SETTLE: f64 = 6.907_755_278_982_137;
+
+/// Constants of the Penner / easings.net formulas.
+const BACK: f64 = 1.70158;
+const BACK_IN_OUT: f64 = BACK * 1.525;
+const ELASTIC: f64 = 2.0 * std::f64::consts::PI / 3.0;
+const ELASTIC_IN_OUT: f64 = 2.0 * std::f64::consts::PI / 4.5;
+
+/// How a family of curves is laid out from its `in` curve.
+#[derive(Clone, Copy)]
+enum Side {
+    In,
+    /// `1 - in(1 - u)`.
+    Out,
+    /// `in(2u) / 2`, then `1 - in(2 - 2u) / 2`.
+    InOut,
+}
+
+impl Curve {
+    fn apply(self, progress: f64) -> f64 {
+        use std::f64::consts::PI;
+        let u = progress.clamp(0.0, 1.0);
+        match self {
+            Curve::Linear => return u,
+            Curve::In | Curve::InCubic => return u * u * u,
+            Curve::Out | Curve::OutCubic => return 1.0 - (1.0 - u).powi(3),
+            Curve::InOut | Curve::InOutCubic if u < 0.5 => return 4.0 * u * u * u,
+            Curve::InOut | Curve::InOutCubic => return 1.0 - (-2.0 * u + 2.0).powi(3) / 2.0,
+            Curve::Hold => return 0.0,
+            _ => {}
+        }
+        // The formulas below are a hair off at their ends.
+        if u <= 0.0 {
+            return 0.0;
+        }
+        if u >= 1.0 {
+            return 1.0;
+        }
+        let half = u < 0.5;
+        match self {
+            Curve::InSine => 1.0 - (u * PI / 2.0).cos(),
+            Curve::OutSine => (u * PI / 2.0).sin(),
+            Curve::InOutSine => -((PI * u).cos() - 1.0) / 2.0,
+            Curve::InQuad => u * u,
+            Curve::OutQuad => 1.0 - (1.0 - u) * (1.0 - u),
+            Curve::InOutQuad if half => 2.0 * u * u,
+            Curve::InOutQuad => 1.0 - (-2.0 * u + 2.0).powi(2) / 2.0,
+            Curve::InQuart => u.powi(4),
+            Curve::OutQuart => 1.0 - (1.0 - u).powi(4),
+            Curve::InOutQuart if half => 8.0 * u.powi(4),
+            Curve::InOutQuart => 1.0 - (-2.0 * u + 2.0).powi(4) / 2.0,
+            Curve::InQuint => u.powi(5),
+            Curve::OutQuint => 1.0 - (1.0 - u).powi(5),
+            Curve::InOutQuint if half => 16.0 * u.powi(5),
+            Curve::InOutQuint => 1.0 - (-2.0 * u + 2.0).powi(5) / 2.0,
+            Curve::InExpo => 2f64.powf(10.0 * u - 10.0),
+            Curve::OutExpo => 1.0 - 2f64.powf(-10.0 * u),
+            Curve::InOutExpo if half => 2f64.powf(20.0 * u - 10.0) / 2.0,
+            Curve::InOutExpo => (2.0 - 2f64.powf(-20.0 * u + 10.0)) / 2.0,
+            Curve::InCirc => 1.0 - (1.0 - u * u).sqrt(),
+            Curve::OutCirc => (1.0 - (u - 1.0).powi(2)).sqrt(),
+            Curve::InOutCirc if half => (1.0 - (1.0 - (2.0 * u).powi(2)).sqrt()) / 2.0,
+            Curve::InOutCirc => ((1.0 - (-2.0 * u + 2.0).powi(2)).sqrt() + 1.0) / 2.0,
+            Curve::InBack => (BACK + 1.0) * u * u * u - BACK * u * u,
+            Curve::OutBack => 1.0 + (BACK + 1.0) * (u - 1.0).powi(3) + BACK * (u - 1.0).powi(2),
+            Curve::InOutBack if half => {
+                (2.0 * u).powi(2) * ((BACK_IN_OUT + 1.0) * 2.0 * u - BACK_IN_OUT) / 2.0
+            }
+            Curve::InOutBack => {
+                ((2.0 * u - 2.0).powi(2) * ((BACK_IN_OUT + 1.0) * (u * 2.0 - 2.0) + BACK_IN_OUT)
+                    + 2.0)
+                    / 2.0
+            }
+            Curve::InElastic => -2f64.powf(10.0 * u - 10.0) * ((u * 10.0 - 10.75) * ELASTIC).sin(),
+            Curve::OutElastic => 2f64.powf(-10.0 * u) * ((u * 10.0 - 0.75) * ELASTIC).sin() + 1.0,
+            Curve::InOutElastic if half => {
+                -(2f64.powf(20.0 * u - 10.0) * ((20.0 * u - 11.125) * ELASTIC_IN_OUT).sin()) / 2.0
+            }
+            Curve::InOutElastic => {
+                2f64.powf(-20.0 * u + 10.0) * ((20.0 * u - 11.125) * ELASTIC_IN_OUT).sin() / 2.0
+                    + 1.0
+            }
+            Curve::InBounce => 1.0 - out_bounce(1.0 - u),
+            Curve::OutBounce => out_bounce(u),
+            Curve::InOutBounce if half => (1.0 - out_bounce(1.0 - 2.0 * u)) / 2.0,
+            Curve::InOutBounce => (1.0 + out_bounce(2.0 * u - 1.0)) / 2.0,
+            Curve::Linear
+            | Curve::In
+            | Curve::Out
+            | Curve::InOut
+            | Curve::Hold
+            | Curve::InCubic
+            | Curve::OutCubic
+            | Curve::InOutCubic => unreachable!(),
+        }
+    }
+
+    fn area(self, progress: f64) -> f64 {
+        let u = progress.clamp(0.0, 1.0);
+        match self {
+            Curve::Linear => return u * u / 2.0,
+            Curve::In | Curve::InCubic => return u.powi(4) / 4.0,
+            Curve::Out | Curve::OutCubic => return u - (1.0 - (1.0 - u).powi(4)) / 4.0,
+            Curve::InOut | Curve::InOutCubic if u < 0.5 => return u.powi(4),
+            Curve::InOut | Curve::InOutCubic => return u - 0.5 + (2.0 - 2.0 * u).powi(4) / 16.0,
+            Curve::Hold => return 0.0,
+            Curve::InElastic | Curve::OutElastic | Curve::InOutElastic => {
+                return integrate(|s| self.apply(s), u);
+            }
+            _ => {}
+        }
+        // The area under each family's `in` curve from 0 to `x`.
+        let (side, of_in): (Side, fn(f64) -> f64) = match self {
+            Curve::InSine => (Side::In, |x| {
+                x - 2.0 / std::f64::consts::PI * (x * std::f64::consts::PI / 2.0).sin()
+            }),
+            Curve::OutSine => (Side::Out, |x| {
+                x - 2.0 / std::f64::consts::PI * (x * std::f64::consts::PI / 2.0).sin()
+            }),
+            Curve::InOutSine => (Side::InOut, |x| {
+                x - 2.0 / std::f64::consts::PI * (x * std::f64::consts::PI / 2.0).sin()
+            }),
+            Curve::InQuad => (Side::In, |x| x.powi(3) / 3.0),
+            Curve::OutQuad => (Side::Out, |x| x.powi(3) / 3.0),
+            Curve::InOutQuad => (Side::InOut, |x| x.powi(3) / 3.0),
+            Curve::InQuart => (Side::In, |x| x.powi(5) / 5.0),
+            Curve::OutQuart => (Side::Out, |x| x.powi(5) / 5.0),
+            Curve::InOutQuart => (Side::InOut, |x| x.powi(5) / 5.0),
+            Curve::InQuint => (Side::In, |x| x.powi(6) / 6.0),
+            Curve::OutQuint => (Side::Out, |x| x.powi(6) / 6.0),
+            Curve::InOutQuint => (Side::InOut, |x| x.powi(6) / 6.0),
+            Curve::InExpo => (Side::In, area_in_expo),
+            Curve::OutExpo => (Side::Out, area_in_expo),
+            Curve::InOutExpo => (Side::InOut, area_in_expo),
+            Curve::InCirc => (Side::In, area_in_circ),
+            Curve::OutCirc => (Side::Out, area_in_circ),
+            Curve::InOutCirc => (Side::InOut, area_in_circ),
+            Curve::InBack => (Side::In, |x| area_in_back(BACK, x)),
+            Curve::OutBack => (Side::Out, |x| area_in_back(BACK, x)),
+            Curve::InOutBack => (Side::InOut, |x| area_in_back(BACK_IN_OUT, x)),
+            Curve::InBounce => (Side::In, area_in_bounce),
+            Curve::OutBounce => (Side::Out, area_in_bounce),
+            Curve::InOutBounce => (Side::InOut, area_in_bounce),
+            _ => unreachable!(),
+        };
+        match side {
+            Side::In => of_in(u),
+            Side::Out => u - (of_in(1.0) - of_in(1.0 - u)),
+            Side::InOut if u < 0.5 => of_in(2.0 * u) / 4.0,
+            Side::InOut => u - 0.5 + of_in(2.0 - 2.0 * u) / 4.0,
+        }
+    }
+
+    fn overshoots(self) -> bool {
+        matches!(
+            self,
+            Curve::InBack
+                | Curve::OutBack
+                | Curve::InOutBack
+                | Curve::InElastic
+                | Curve::OutElastic
+                | Curve::InOutElastic
+        )
+    }
+}
+
+/// easings.net's `easeOutBounce`.
+fn out_bounce(x: f64) -> f64 {
+    const N: f64 = 7.5625;
+    const D: f64 = 2.75;
+    if x < 1.0 / D {
+        N * x * x
+    } else if x < 2.0 / D {
+        N * (x - 1.5 / D).powi(2) + 0.75
+    } else if x < 2.5 / D {
+        N * (x - 2.25 / D).powi(2) + 0.9375
+    } else {
+        N * (x - 2.625 / D).powi(2) + 0.984375
+    }
+}
+
+/// The area under [`out_bounce`] from 0 to `x`, parabola by parabola.
+fn area_out_bounce(x: f64) -> f64 {
+    const N: f64 = 7.5625;
+    const D: f64 = 2.75;
+    // Each piece: where it starts, its vertex and its height there.
+    let pieces = [
+        (0.0, 0.0, 0.0),
+        (1.0 / D, 1.5 / D, 0.75),
+        (2.0 / D, 2.25 / D, 0.9375),
+        (2.5 / D, 2.625 / D, 0.984375),
+    ];
+    let mut area = 0.0;
+    for (i, &(from, vertex, height)) in pieces.iter().enumerate() {
+        let to = pieces.get(i + 1).map_or(1.0, |next| next.0).min(x);
+        if to <= from {
+            break;
+        }
+        area += N / 3.0 * ((to - vertex).powi(3) - (from - vertex).powi(3)) + height * (to - from);
+    }
+    area
+}
+
+fn area_in_bounce(x: f64) -> f64 {
+    x - (area_out_bounce(1.0) - area_out_bounce(1.0 - x))
+}
+
+fn area_in_expo(x: f64) -> f64 {
+    (2f64.powf(10.0 * x - 10.0) - 2f64.powi(-10)) / (10.0 * std::f64::consts::LN_2)
+}
+
+fn area_in_circ(x: f64) -> f64 {
+    x - (x * (1.0 - x * x).max(0.0).sqrt() + x.asin()) / 2.0
+}
+
+fn area_in_back(c: f64, x: f64) -> f64 {
+    (c + 1.0) * x.powi(4) / 4.0 - c * x.powi(3) / 3.0
+}
+
+/// The integral of `f` from 0 to `u` (0 to 1) by five-point Gauss–Legendre
+/// on panels of 1/64 laid from 0, the last one cut short at `u`: a fixed
+/// scheme, so it gives the same sum everywhere, exact to about 1e-12 for
+/// smooth curves; the kink of an `in_out` curve falls on a panel's edge.
+fn integrate(f: impl Fn(f64) -> f64, u: f64) -> f64 {
+    const PANELS: f64 = 64.0;
+    const NODES: [(f64, f64); 5] = [
+        (0.0, 0.568_888_888_888_888_9),
+        (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+        (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    ];
+    let panel = |from: f64, to: f64| {
+        let (middle, half) = ((from + to) / 2.0, (to - from) / 2.0);
+        half * NODES
+            .iter()
+            .map(|&(x, weight)| weight * f(middle + half * x))
+            .sum::<f64>()
+    };
+    let whole = (u * PANELS).floor().clamp(0.0, PANELS) as usize;
+    let mut area: f64 = (0..whole)
+        .map(|k| panel(k as f64 / PANELS, (k + 1) as f64 / PANELS))
+        .sum();
+    let start = whole as f64 / PANELS;
+    if u > start {
+        area += panel(start, u);
+    }
+    area
+}
+
+/// The `t` at which the bezier's x reaches `x`: Newton's method from `x`,
+/// and bisection when that does not settle. Only arithmetic, so it gives
+/// the same answer on every machine.
+fn bezier_t([x1, _, x2, _]: [f64; 4], x: f64) -> f64 {
+    let c = 3.0 * x1;
+    let b = 3.0 * (x2 - x1) - c;
+    let a = 1.0 - c - b;
+    let at = |t: f64| ((a * t + b) * t + c) * t;
+    let mut t = x;
+    for _ in 0..8 {
+        let error = at(t) - x;
+        if error.abs() < 1e-14 {
+            return t;
+        }
+        let slope = (3.0 * a * t + 2.0 * b) * t + c;
+        if slope.abs() < 1e-9 {
+            break;
+        }
+        t -= error / slope;
+        if !(0.0..=1.0).contains(&t) {
+            break;
+        }
+    }
+    // x rises with t, since x1 and x2 are between 0 and 1.
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..80 {
+        let middle = (low + high) / 2.0;
+        if at(middle) < x {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    (low + high) / 2.0
+}
+
+fn bezier_y([_, y1, _, y2]: [f64; 4], t: f64) -> f64 {
+    let c = 3.0 * y1;
+    let b = 3.0 * (y2 - y1) - c;
+    let a = 1.0 - c - b;
+    ((a * t + b) * t + c) * t
+}
+
+fn bezier(points: [f64; 4], u: f64) -> f64 {
+    if u <= 0.0 {
+        return 0.0;
+    }
+    if u >= 1.0 {
+        return 1.0;
+    }
+    bezier_y(points, bezier_t(points, u))
+}
+
+/// The area under a bezier up to `u`: ∫ y dx = ∫ y(t) x'(t) dt up to the
+/// `t` of `u`, a polynomial of degree 5, which three-point Gauss–Legendre
+/// integrates exactly.
+fn bezier_area(points: [f64; 4], u: f64) -> f64 {
+    let [x1, _, x2, _] = points;
+    let end = if u >= 1.0 { 1.0 } else { bezier_t(points, u) };
+    let c = 3.0 * x1;
+    let b = 3.0 * (x2 - x1) - c;
+    let a = 1.0 - c - b;
+    let slope = |t: f64| (3.0 * a * t + 2.0 * b) * t + c;
+    let half = end / 2.0;
+    let node = (0.6f64).sqrt();
+    let f = |t: f64| bezier_y(points, t) * slope(t);
+    half * (5.0 / 9.0 * f(half - half * node)
+        + 8.0 / 9.0 * f(half)
+        + 5.0 / 9.0 * f(half + half * node))
+}
+
+/// A spring released from the first key toward the next with no speed,
+/// critically damped at bounce 0 and less damped above (damping ratio
+/// `1 - bounce`). Its stiffness is set so that its motion has decayed by a
+/// factor of 1000 at the next key; what little is left is spread evenly
+/// over the segment, so it arrives exactly then.
+fn spring(bounce: f64, u: f64) -> f64 {
+    if u <= 0.0 {
+        return 0.0;
+    }
+    if u >= 1.0 {
+        return 1.0;
+    }
+    let free = |u: f64| {
+        let damping = 1.0 - bounce;
+        // damping × natural frequency is the decay rate.
+        let omega = SPRING_SETTLE / damping;
+        if bounce <= 0.0 {
+            1.0 - (1.0 + omega * u) * (-omega * u).exp()
+        } else {
+            let ringing = omega * (1.0 - damping * damping).sqrt();
+            1.0 - (-SPRING_SETTLE * u).exp()
+                * ((ringing * u).cos() + SPRING_SETTLE / ringing * (ringing * u).sin())
+        }
+    };
+    free(u) + u * (1.0 - free(1.0))
 }
 
 impl Ease {
+    /// Maps progress between two keys (0–1) to how far the value has moved:
+    /// 0 at the first key, 1 at the next (0 for `hold`).
+    pub fn apply(self, progress: f64) -> f64 {
+        let u = progress.clamp(0.0, 1.0);
+        match self {
+            Ease::Curve(curve) => curve.apply(progress),
+            Ease::Bezier(points) => bezier(points, u),
+            Ease::Shaped(Shaped::Spring { bounce }) => spring(bounce, u),
+            Ease::Shaped(Shaped::Steps { count }) => {
+                let count = count.max(1) as f64;
+                (u * count).floor() / count
+            }
+        }
+    }
+
     /// The area under the curve from 0 to `progress`.
     fn area(self, progress: f64) -> f64 {
         let u = progress.clamp(0.0, 1.0);
         match self {
-            Ease::Linear => u * u / 2.0,
-            Ease::In => u.powi(4) / 4.0,
-            Ease::Out => u - (1.0 - (1.0 - u).powi(4)) / 4.0,
-            Ease::InOut if u < 0.5 => u.powi(4),
-            Ease::InOut => u - 0.5 + (2.0 - 2.0 * u).powi(4) / 16.0,
-            Ease::Hold => 0.0,
+            Ease::Curve(curve) => curve.area(progress),
+            Ease::Bezier(points) => bezier_area(points, u),
+            Ease::Shaped(Shaped::Spring { bounce }) => integrate(|s| spring(bounce, s), u),
+            Ease::Shaped(Shaped::Steps { count }) => {
+                let count = count.max(1) as f64;
+                let k = (u * count).floor().min(count);
+                k * (k - 1.0) / (2.0 * count * count) + k / count * (u - k / count)
+            }
         }
     }
 
-    /// Maps progress between two keys (0–1) to how far the value has moved.
-    fn apply(self, progress: f64) -> f64 {
-        let u = progress.clamp(0.0, 1.0);
+    /// How it is written in short: `out_back`, `bezier(0.2,0.8,0.2,1)`,
+    /// `spring(0.3)` or `steps(4)`.
+    pub fn name(self) -> String {
         match self {
-            Ease::Linear => u,
-            Ease::In => u * u * u,
-            Ease::Out => 1.0 - (1.0 - u).powi(3),
-            Ease::InOut if u < 0.5 => 4.0 * u * u * u,
-            Ease::InOut => 1.0 - (-2.0 * u + 2.0).powi(3) / 2.0,
-            Ease::Hold => 0.0,
+            Ease::Curve(curve) => match serde_json::to_value(curve) {
+                Ok(serde_json::Value::String(name)) => name,
+                _ => unreachable!("a curve is written as its name"),
+            },
+            Ease::Bezier(points) => format!("bezier({})", points.map(|v| v.to_string()).join(",")),
+            Ease::Shaped(Shaped::Spring { bounce }) => format!("spring({bounce})"),
+            Ease::Shaped(Shaped::Steps { count }) => format!("steps({count})"),
+        }
+    }
+
+    /// Whether the value can go beyond the two keys it moves between.
+    pub fn overshoots(self) -> bool {
+        match self {
+            Ease::Curve(curve) => curve.overshoots(),
+            Ease::Bezier([_, y1, _, y2]) => {
+                !((0.0..=1.0).contains(&y1) && (0.0..=1.0).contains(&y2))
+            }
+            Ease::Shaped(Shaped::Spring { bounce }) => bounce > 0.0,
+            Ease::Shaped(Shaped::Steps { .. }) => false,
+        }
+    }
+
+    /// Why the ease is unusable, if it is.
+    fn problem(self) -> Option<&'static str> {
+        match self {
+            Ease::Curve(_) => None,
+            Ease::Bezier(points) if points.iter().any(|v| !v.is_finite()) => {
+                Some("has a cubic bezier ease with a number that is not finite")
+            }
+            Ease::Bezier([x1, _, x2, _])
+                if !((0.0..=1.0).contains(&x1) && (0.0..=1.0).contains(&x2)) =>
+            {
+                Some("has a cubic bezier ease [x1, y1, x2, y2] whose x1 or x2 is outside 0 to 1")
+            }
+            Ease::Bezier(_) => None,
+            Ease::Shaped(Shaped::Spring { bounce }) if !(0.0..=0.9).contains(&bounce) => {
+                Some("has a spring ease whose bounce is not between 0 and 0.9")
+            }
+            Ease::Shaped(Shaped::Steps { count: 0 }) => {
+                Some("has a steps ease with a count of 0; use 1 or more")
+            }
+            Ease::Shaped(_) => None,
         }
     }
 }
@@ -1826,11 +2343,15 @@ impl Blend for [f64; 4] {
     }
 }
 
-/// Channel by channel, on the `#rrggbb` values as they are written.
+/// Channel by channel, on the `#rrggbb` values as they are written; an
+/// ease that overshoots stops each channel at 0 and 255.
 impl Blend for Color {
     fn blend(self, other: Color, amount: f64) -> Color {
         Color(std::array::from_fn(|i| {
-            (self.0[i] as f64).blend(other.0[i] as f64, amount).round() as u8
+            (self.0[i] as f64)
+                .blend(other.0[i] as f64, amount)
+                .round()
+                .clamp(0.0, 255.0) as u8
         }))
     }
 
@@ -1968,8 +2489,36 @@ impl<T: Blend> Animated<T> {
         } else if keys.windows(2).any(|pair| pair[1].t <= pair[0].t) {
             Some("keyframes must be in increasing time order")
         } else {
-            None
+            keys.iter().find_map(|key| key.ease.problem())
         }
+    }
+
+    /// Whether the value can go beyond its keys somewhere: some key eases
+    /// into the next with an overshooting curve.
+    pub fn overshoots(&self) -> bool {
+        match self {
+            Animated::Fixed(_) => false,
+            Animated::Keys(keys) => keys.windows(2).any(|pair| pair[0].ease.overshoots()),
+        }
+    }
+
+    /// Every value the property is set to and, between keys whose ease
+    /// overshoots, 63 more along the way, closely enough to find how far
+    /// it goes.
+    pub fn swept(&self) -> Vec<T> {
+        let Animated::Keys(keys) = self else {
+            return self.values();
+        };
+        let mut out = Vec::new();
+        for (index, key) in keys.iter().enumerate() {
+            out.push(key.v);
+            if let Some(next) = keys.get(index + 1)
+                && key.ease.overshoots()
+            {
+                out.extend((1..64).map(|n| key.v.blend(next.v, key.ease.apply(n as f64 / 64.0))));
+            }
+        }
+        out
     }
 
     fn shift(&mut self, seconds: f64) {
@@ -2649,6 +3198,524 @@ mod tests {
                 .sum();
             assert!((ramp.integral(3.0) - summed).abs() < 1e-4, "{ease}");
         }
+    }
+
+    fn ease(json: &str) -> Ease {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// Every named curve, as written.
+    const NAMES: [&str; 35] = [
+        "linear",
+        "in",
+        "out",
+        "in_out",
+        "hold",
+        "in_sine",
+        "out_sine",
+        "in_out_sine",
+        "in_quad",
+        "out_quad",
+        "in_out_quad",
+        "in_cubic",
+        "out_cubic",
+        "in_out_cubic",
+        "in_quart",
+        "out_quart",
+        "in_out_quart",
+        "in_quint",
+        "out_quint",
+        "in_out_quint",
+        "in_expo",
+        "out_expo",
+        "in_out_expo",
+        "in_circ",
+        "out_circ",
+        "in_out_circ",
+        "in_back",
+        "out_back",
+        "in_out_back",
+        "in_elastic",
+        "out_elastic",
+        "in_out_elastic",
+        "in_bounce",
+        "out_bounce",
+        "in_out_bounce",
+    ];
+
+    /// The easings.net formulas, written out again independently.
+    fn reference(name: &str, x: f64) -> f64 {
+        use std::f64::consts::PI;
+        let (c1, c4, c5) = (1.70158, 2.0 * PI / 3.0, 2.0 * PI / 4.5);
+        let (c2, c3) = (c1 * 1.525, c1 + 1.0);
+        let out_bounce = |x: f64| {
+            let (n1, d1) = (7.5625, 2.75);
+            if x < 1.0 / d1 {
+                n1 * x * x
+            } else if x < 2.0 / d1 {
+                n1 * (x - 1.5 / d1) * (x - 1.5 / d1) + 0.75
+            } else if x < 2.5 / d1 {
+                n1 * (x - 2.25 / d1) * (x - 2.25 / d1) + 0.9375
+            } else {
+                n1 * (x - 2.625 / d1) * (x - 2.625 / d1) + 0.984375
+            }
+        };
+        let p = f64::powf;
+        match name {
+            "linear" => x,
+            "in_sine" => 1.0 - (x * PI / 2.0).cos(),
+            "out_sine" => (x * PI / 2.0).sin(),
+            "in_out_sine" => -((PI * x).cos() - 1.0) / 2.0,
+            "in_quad" => x * x,
+            "out_quad" => 1.0 - (1.0 - x) * (1.0 - x),
+            "in_out_quad" if x < 0.5 => 2.0 * x * x,
+            "in_out_quad" => 1.0 - p(-2.0 * x + 2.0, 2.0) / 2.0,
+            "in" | "in_cubic" => x * x * x,
+            "out" | "out_cubic" => 1.0 - p(1.0 - x, 3.0),
+            "in_out" | "in_out_cubic" if x < 0.5 => 4.0 * x * x * x,
+            "in_out" | "in_out_cubic" => 1.0 - p(-2.0 * x + 2.0, 3.0) / 2.0,
+            "in_quart" => p(x, 4.0),
+            "out_quart" => 1.0 - p(1.0 - x, 4.0),
+            "in_out_quart" if x < 0.5 => 8.0 * p(x, 4.0),
+            "in_out_quart" => 1.0 - p(-2.0 * x + 2.0, 4.0) / 2.0,
+            "in_quint" => p(x, 5.0),
+            "out_quint" => 1.0 - p(1.0 - x, 5.0),
+            "in_out_quint" if x < 0.5 => 16.0 * p(x, 5.0),
+            "in_out_quint" => 1.0 - p(-2.0 * x + 2.0, 5.0) / 2.0,
+            "in_expo" => p(2.0, 10.0 * x - 10.0),
+            "out_expo" => 1.0 - p(2.0, -10.0 * x),
+            "in_out_expo" if x < 0.5 => p(2.0, 20.0 * x - 10.0) / 2.0,
+            "in_out_expo" => (2.0 - p(2.0, -20.0 * x + 10.0)) / 2.0,
+            "in_circ" => 1.0 - (1.0 - x * x).sqrt(),
+            "out_circ" => (1.0 - (x - 1.0) * (x - 1.0)).sqrt(),
+            "in_out_circ" if x < 0.5 => (1.0 - (1.0 - 4.0 * x * x).sqrt()) / 2.0,
+            "in_out_circ" => ((1.0 - p(-2.0 * x + 2.0, 2.0)).sqrt() + 1.0) / 2.0,
+            "in_back" => c3 * x * x * x - c1 * x * x,
+            "out_back" => 1.0 + c3 * p(x - 1.0, 3.0) + c1 * p(x - 1.0, 2.0),
+            "in_out_back" if x < 0.5 => p(2.0 * x, 2.0) * ((c2 + 1.0) * 2.0 * x - c2) / 2.0,
+            "in_out_back" => {
+                (p(2.0 * x - 2.0, 2.0) * ((c2 + 1.0) * (x * 2.0 - 2.0) + c2) + 2.0) / 2.0
+            }
+            "in_elastic" => -p(2.0, 10.0 * x - 10.0) * ((x * 10.0 - 10.75) * c4).sin(),
+            "out_elastic" => p(2.0, -10.0 * x) * ((x * 10.0 - 0.75) * c4).sin() + 1.0,
+            "in_out_elastic" if x < 0.5 => {
+                -(p(2.0, 20.0 * x - 10.0) * ((20.0 * x - 11.125) * c5).sin()) / 2.0
+            }
+            "in_out_elastic" => {
+                p(2.0, -20.0 * x + 10.0) * ((20.0 * x - 11.125) * c5).sin() / 2.0 + 1.0
+            }
+            "in_bounce" => 1.0 - out_bounce(1.0 - x),
+            "out_bounce" => out_bounce(x),
+            "in_out_bounce" if x < 0.5 => (1.0 - out_bounce(1.0 - 2.0 * x)) / 2.0,
+            "in_out_bounce" => (1.0 + out_bounce(2.0 * x - 1.0)) / 2.0,
+            _ => unreachable!("{name}"),
+        }
+    }
+
+    #[test]
+    fn named_eases_follow_the_easings_net_formulas() {
+        for name in NAMES.into_iter().filter(|name| *name != "hold") {
+            let curve = ease(&format!("{name:?}"));
+            assert_eq!(curve.apply(0.0), 0.0, "{name}");
+            assert_eq!(curve.apply(1.0), 1.0, "{name}");
+            for n in 1..1000 {
+                let x = n as f64 / 1000.0;
+                assert!(
+                    (curve.apply(x) - reference(name, x)).abs() < 1e-12,
+                    "{name} at {x}: {} instead of {}",
+                    curve.apply(x),
+                    reference(name, x)
+                );
+            }
+            // A curve that neither overshoots nor bounces never turns back.
+            if !curve.overshoots() && !name.contains("bounce") {
+                for n in 0..1000 {
+                    let (a, b) = (n as f64 / 1000.0, (n + 1) as f64 / 1000.0);
+                    assert!(curve.apply(b) >= curve.apply(a), "{name} at {a}");
+                }
+            }
+            // Bounces stay between the keys; only back and elastic leave them.
+            let leaves = (0..=1000)
+                .map(|n| curve.apply(n as f64 / 1000.0))
+                .any(|v| !(0.0..=1.0).contains(&v));
+            assert_eq!(leaves, curve.overshoots(), "{name}");
+        }
+        // A few values worked out by hand.
+        for (name, x, value) in [
+            ("in_quad", 0.5, 0.25),
+            ("out_quad", 0.5, 0.75),
+            ("in_out_quad", 0.25, 0.125),
+            ("in_quart", 0.5, 0.0625),
+            ("out_quint", 0.5, 1.0 - 1.0 / 32.0),
+            ("in_expo", 0.5, 1.0 / 32.0),
+            ("out_expo", 0.5, 1.0 - 1.0 / 32.0),
+            ("in_out_sine", 0.5, 0.5),
+            ("out_circ", 0.5, 0.75f64.sqrt()),
+            ("in_back", 0.5, 2.70158 / 8.0 - 1.70158 / 4.0),
+            ("out_bounce", 0.5, 0.765625),
+        ] {
+            assert!(
+                (ease(&format!("{name:?}")).apply(x) - value).abs() < 1e-12,
+                "{name}"
+            );
+        }
+        assert_eq!(ease(r#""hold""#).apply(0.7), 0.0);
+        // Out of their range, progress is held at the ends.
+        assert_eq!(ease(r#""out_back""#).apply(1.5), 1.0);
+        assert_eq!(ease(r#""out_back""#).apply(-0.5), 0.0);
+    }
+
+    #[test]
+    fn the_first_eases_are_the_cubic_ones_and_unchanged() {
+        // Values of `apply` and `area` as they were before more eases came,
+        // to the bit.
+        let pinned: [(&str, f64, u64, u64); 9] = [
+            ("in", 0.1, 0x3f50624dd2f1a9fd, 0x3efa36e2eb1c4330),
+            ("in", 1.0 / 3.0, 0x3fa2f684bda12f68, 0x3f6948b0fcd6e9e0),
+            ("in", 0.7, 0x3fd5f3b645a1cabf, 0x3faebb98c7e2823e),
+            ("out", 1.0 / 3.0, 0x3fe684bda12f684b, 0x3fc0fcd6e9e06523),
+            ("out", 0.7, 0x3fef22d0e5604189, 0x3fdcedfa43fe5c91),
+            ("out", 0.9, 0x3feff7ced916872b, 0x3fe4cd013a92a306),
+            ("in_out", 0.1, 0x3f70624dd2f1a9fd, 0x3f1a36e2eb1c4330),
+            ("in_out", 1.0 / 3.0, 0x3fc2f684bda12f68, 0x3f8948b0fcd6e9e0),
+            ("in_out", 0.7, 0x3fec8b4395810624, 0x3fcaa305532617c0),
+        ];
+        for (name, x, apply, area) in pinned {
+            for name in [name.to_string(), format!("{name}_cubic")] {
+                let curve = ease(&format!("{name:?}"));
+                assert_eq!(curve.apply(x).to_bits(), apply, "{name} at {x}");
+                assert_eq!(curve.area(x).to_bits(), area, "{name} at {x}");
+            }
+        }
+        assert_eq!(ease(r#""linear""#).area(0.1).to_bits(), 0x3f747ae147ae147c);
+        assert_eq!(ease(r#""hold""#).area(0.5), 0.0);
+        let ramp = keys(
+            r#"[{"t": 0, "v": 1, "ease": "in_out"}, {"t": 1, "v": 4, "ease": "hold"}, {"t": 2, "v": 4, "ease": "out"}, {"t": 3, "v": 1, "ease": "in"}, {"t": 4, "v": 2}]"#,
+        );
+        for (seconds, played, back) in [
+            (0.3, 0x3fd4c154c985f06f, 0x3fd3333333333332),
+            (1.7, 0x4015333333333333, 0x3ffb333333333332),
+            (2.5, 0x401ed00000000000, 0x4004000000000000),
+            (3.3, 0x40211aa305532618, 0x400a666666666666),
+            (5.0, 0x4027000000000000, 0x4014000000000000),
+        ] {
+            let total = ramp.integral(seconds);
+            assert_eq!(total.to_bits(), played, "{seconds}");
+            assert_eq!(ramp.seconds_for(total).to_bits(), back, "{seconds}");
+        }
+        // Cache keys are made from this.
+        assert_eq!(
+            format!("{ramp:?}"),
+            "Keys([Key { t: 0.0, v: 1.0, ease: InOut }, Key { t: 1.0, v: 4.0, ease: Hold }, Key { t: 2.0, v: 4.0, ease: Out }, Key { t: 3.0, v: 1.0, ease: In }, Key { t: 4.0, v: 2.0, ease: Linear }])"
+        );
+        // And they are still written as they were.
+        assert_eq!(
+            serde_json::to_string(&ramp).unwrap(),
+            r#"[{"t":0.0,"v":1.0,"ease":"in_out"},{"t":1.0,"v":4.0,"ease":"hold"},{"t":2.0,"v":4.0,"ease":"out"},{"t":3.0,"v":1.0,"ease":"in"},{"t":4.0,"v":2.0}]"#
+        );
+    }
+
+    /// x of a CSS cubic bezier at `t`, and the `t` of `x` by plain bisection.
+    fn css(points: [f64; 4], x: f64) -> f64 {
+        let along = |a: f64, b: f64, t: f64| {
+            3.0 * (1.0 - t) * (1.0 - t) * t * a + 3.0 * (1.0 - t) * t * t * b + t * t * t
+        };
+        let (mut low, mut high) = (0.0f64, 1.0f64);
+        for _ in 0..200 {
+            let middle = (low + high) / 2.0;
+            match along(points[0], points[2], middle) < x {
+                true => low = middle,
+                false => high = middle,
+            }
+        }
+        along(points[1], points[3], (low + high) / 2.0)
+    }
+
+    #[test]
+    fn beziers_match_css() {
+        let ease_css = [0.25, 0.1, 0.25, 1.0];
+        let in_out_css = [0.42, 0.0, 0.58, 1.0];
+        for points in [
+            ease_css,
+            in_out_css,
+            [0.0, 0.0, 1.0, 1.0],
+            [0.68, -0.6, 0.32, 1.6],
+            [0.0, 1.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0, 0.0],
+        ] {
+            let curve = Ease::Bezier(points);
+            assert_eq!(curve.apply(0.0), 0.0);
+            assert_eq!(curve.apply(1.0), 1.0);
+            for n in 1..200 {
+                let x = n as f64 / 200.0;
+                assert!(
+                    (curve.apply(x) - css(points, x)).abs() < 1e-6,
+                    "{points:?} at {x}"
+                );
+            }
+        }
+        // `ease` halfway, as browsers have it; `ease-in-out` is symmetric.
+        assert!((Ease::Bezier(ease_css).apply(0.5) - 0.802_403_4).abs() < 1e-6);
+        let in_out = Ease::Bezier(in_out_css);
+        assert!((in_out.apply(0.5) - 0.5).abs() < 1e-12);
+        for x in [0.1, 0.25, 0.4] {
+            assert!((in_out.apply(x) + in_out.apply(1.0 - x) - 1.0).abs() < 1e-12);
+        }
+        // Control points a third of the way along are a straight line.
+        let straight = Ease::Bezier([1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0]);
+        for x in [0.1, 0.37, 0.8] {
+            assert!((straight.apply(x) - x).abs() < 1e-12);
+        }
+        assert!(!Ease::Bezier(in_out_css).overshoots());
+        assert!(Ease::Bezier([0.68, -0.6, 0.32, 1.6]).overshoots());
+    }
+
+    #[test]
+    fn springs_land_on_the_next_key() {
+        let peak = |bounce: f64| {
+            let spring = ease(&format!(r#"{{"kind": "spring", "bounce": {bounce}}}"#));
+            assert_eq!(spring.apply(0.0), 0.0);
+            assert_eq!(spring.apply(1.0), 1.0);
+            // Arrived to within a hair before the end.
+            assert!((spring.apply(0.999) - 1.0).abs() < 1e-2, "{bounce}");
+            (0..=1000)
+                .map(|n| spring.apply(n as f64 / 1000.0))
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        // Without bounce it glides in and never goes past.
+        let still = ease(r#"{"kind": "spring", "bounce": 0}"#);
+        assert!(!still.overshoots());
+        for n in 0..1000 {
+            let (a, b) = (
+                still.apply(n as f64 / 1000.0),
+                still.apply((n + 1) as f64 / 1000.0),
+            );
+            assert!(b >= a && b <= 1.0, "{n}");
+        }
+        assert_eq!(peak(0.0), 1.0);
+        let peaks = [0.1, 0.3, 0.6, 0.9].map(peak);
+        assert!(peaks[0] > 1.0);
+        assert!(peaks.windows(2).all(|pair| pair[1] > pair[0]), "{peaks:?}");
+        // 0.3 when left out, and then not written.
+        let default = ease(r#"{"kind": "spring"}"#);
+        assert_eq!(default, Ease::Shaped(Shaped::Spring { bounce: 0.3 }));
+        assert_eq!(
+            serde_json::to_string(&default).unwrap(),
+            r#"{"kind":"spring"}"#
+        );
+        assert!(default.overshoots());
+    }
+
+    #[test]
+    fn steps_jump_in_equal_parts() {
+        let steps = ease(r#"{"kind": "steps", "count": 4}"#);
+        let at = [0.0, 0.1, 0.25, 0.3, 0.5, 0.74, 0.75, 0.99, 1.0].map(|x| steps.apply(x));
+        assert_eq!(at, [0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0]);
+        assert!(!steps.overshoots());
+        // One step holds, as `hold` does.
+        let one = ease(r#"{"kind": "steps", "count": 1}"#);
+        assert_eq!(one.apply(0.9), 0.0);
+        assert_eq!(one.area(0.9), 0.0);
+    }
+
+    #[test]
+    fn eases_are_written_and_read_back() {
+        for json in [
+            r#""out_back""#,
+            r#"[0.2,0.8,0.2,1.0]"#,
+            r#"{"kind":"spring","bounce":0.5}"#,
+            r#"{"kind":"spring"}"#,
+            r#"{"kind":"steps","count":6}"#,
+        ] {
+            assert_eq!(serde_json::to_string(&ease(json)).unwrap(), json);
+        }
+        assert_eq!(format!("{:?}", ease(r#""in_out_back""#)), "InOutBack");
+        assert_eq!(
+            format!("{:?}", ease("[0.2, 0.8, 0.2, 1]")),
+            "Bezier([0.2, 0.8, 0.2, 1.0])"
+        );
+        assert_eq!(
+            format!("{:?}", ease(r#"{"kind": "steps", "count": 3}"#)),
+            "Steps { count: 3 }"
+        );
+        assert_eq!(ease(r#""out_back""#).name(), "out_back");
+        assert_eq!(ease("[0.2, 0.8, 0.2, 1]").name(), "bezier(0.2,0.8,0.2,1)");
+        assert_eq!(ease(r#"{"kind": "spring"}"#).name(), "spring(0.3)");
+        let wrong = |json: &str| serde_json::from_str::<Ease>(json).unwrap_err().to_string();
+        assert!(
+            wrong(r#""bouncy""#).contains("out_bounce"),
+            "{}",
+            wrong(r#""bouncy""#)
+        );
+        assert!(wrong("[0.2, 0.8, 0.2]").contains("4"));
+        assert!(wrong(r#"{"kind": "spring", "stiffness": 3}"#).contains("stiffness"));
+        assert!(wrong(r#"{"kind": "steps"}"#).contains("count"));
+        assert!(wrong("3").contains("cubic bezier"));
+        // Keys that are unusable say why.
+        let problem = |ease: &str| {
+            keys(&format!(
+                r#"[{{"t": 0, "v": 0, "ease": {ease}}}, {{"t": 1, "v": 1}}]"#
+            ))
+            .problem()
+        };
+        assert_eq!(problem(r#""out_back""#), None);
+        assert_eq!(problem("[0.1, 2, 0.2, -1]"), None);
+        assert!(problem("[1.2, 0, 0.5, 1]").unwrap().contains("x1 or x2"));
+        assert!(problem("[0.2, 0, -0.1, 1]").unwrap().contains("x1 or x2"));
+        assert!(
+            problem(r#"{"kind": "spring", "bounce": 1}"#)
+                .unwrap()
+                .contains("bounce")
+        );
+        assert!(
+            problem(r#"{"kind": "spring", "bounce": -0.1}"#)
+                .unwrap()
+                .contains("bounce")
+        );
+        assert!(
+            problem(r#"{"kind": "steps", "count": 0}"#)
+                .unwrap()
+                .contains("count")
+        );
+    }
+
+    /// Every kind of ease, as written in a key.
+    fn every_ease() -> Vec<String> {
+        NAMES
+            .iter()
+            .map(|name| format!("{name:?}"))
+            .chain([
+                "[0.25, 0.1, 0.25, 1]".to_string(),
+                "[0.68, -0.6, 0.32, 1.6]".to_string(),
+                "[0, 1, 0, 1]".to_string(),
+                r#"{"kind": "spring", "bounce": 0}"#.to_string(),
+                r#"{"kind": "spring", "bounce": 0.6}"#.to_string(),
+                r#"{"kind": "steps", "count": 5}"#.to_string(),
+            ])
+            .collect()
+    }
+
+    #[test]
+    fn every_ease_adds_up_to_the_area_under_its_curve() {
+        for json in every_ease() {
+            let curve = ease(&json);
+            // A fine midpoint sum, the slow and simple way.
+            let steps = 400_000;
+            let mut summed = 0.0;
+            for n in 0..steps {
+                summed += curve.apply((n as f64 + 0.5) / steps as f64) / steps as f64;
+                let x = (n + 1) as f64 / steps as f64;
+                if (n + 1) % 40_000 == 0 {
+                    assert!(
+                        (curve.area(x) - summed).abs() < 2e-6,
+                        "{json} at {x}: {} instead of {summed}",
+                        curve.area(x)
+                    );
+                }
+            }
+            assert_eq!(curve.area(0.0), 0.0, "{json}");
+        }
+    }
+
+    #[test]
+    fn smooth_curves_are_integrated_to_well_under_a_sample() {
+        // Composite Simpson on 2^16 panels as the reference.
+        let simpson = |curve: Ease, u: f64| {
+            let n = 1 << 16;
+            let h = u / n as f64;
+            let inner: f64 = (1..n)
+                .map(|i| curve.apply(i as f64 * h) * if i % 2 == 1 { 4.0 } else { 2.0 })
+                .sum();
+            // Just inside the ends, where elastic curves jump to their formulas.
+            let end = curve.apply(u * (1.0 - f64::EPSILON));
+            h / 3.0 * (curve.apply(f64::MIN_POSITIVE) + inner + end)
+        };
+        for json in [
+            r#""in_elastic""#,
+            r#""out_elastic""#,
+            r#""in_out_elastic""#,
+            r#"{"kind": "spring", "bounce": 0}"#,
+            r#"{"kind": "spring", "bounce": 0.3}"#,
+            r#"{"kind": "spring", "bounce": 0.9}"#,
+        ] {
+            let curve = ease(json);
+            for u in [0.013, 0.25, 0.5, 0.731, 1.0] {
+                let (area, exact) = (curve.area(u), simpson(curve, u));
+                assert!(
+                    (area - exact).abs() < 1e-10,
+                    "{json} at {u}: {area} instead of {exact}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ramps_with_every_ease_play_back_and_forth_alike() {
+        for json in every_ease() {
+            if ease(&json).overshoots() {
+                continue;
+            }
+            let ramp = keys(&format!(
+                r#"[{{"t": 0.5, "v": 0.5, "ease": {json}}}, {{"t": 2.5, "v": 4}}]"#
+            ));
+            let steps = 300_000;
+            let summed: f64 = (0..steps)
+                .map(|n| {
+                    ramp.at((n as f64 + 0.5) * 3.0 / steps as f64).unwrap() * 3.0 / steps as f64
+                })
+                .sum();
+            assert!((ramp.integral(3.0) - summed).abs() < 1e-4, "{json}");
+            // The source played only grows, and the way back finds the same
+            // moment to well under a sample at 48 kHz.
+            let mut last = f64::NEG_INFINITY;
+            for n in 0..=600 {
+                let seconds = -0.5 + n as f64 * 4.0 / 600.0;
+                let played = ramp.integral(seconds);
+                assert!(played > last, "{json} at {seconds}");
+                last = played;
+                assert!(
+                    (ramp.seconds_for(played) - seconds).abs() < 1e-9,
+                    "{json} at {seconds}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overshooting_eases_are_found_and_swept() {
+        let plain = keys(
+            r#"[{"t": 0, "v": 0, "ease": "out_bounce"}, {"t": 1, "v": 1, "ease": "out_back"}]"#,
+        );
+        // The last key's ease leads nowhere.
+        assert!(!plain.overshoots());
+        assert_eq!(plain.swept(), plain.values());
+        let back = keys(r#"[{"t": 0, "v": 0, "ease": "out_back"}, {"t": 1, "v": 1}]"#);
+        assert!(back.overshoots());
+        let swept = back.swept();
+        assert_eq!(swept.len(), 65);
+        let highest = swept.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(highest > 1.09 && highest < 1.11, "{highest}");
+    }
+
+    #[test]
+    fn overshooting_colors_and_stop_opacities_stay_in_range() {
+        let color: Animated<Color> = serde_json::from_str(
+            r##"[{"t": 0, "v": "#000000", "ease": "out_back"}, {"t": 1, "v": "#ff8000"}]"##,
+        )
+        .unwrap();
+        // Past the end, red stops at 255 while green goes past 128.
+        let [r, g, b] = color.at(0.6).unwrap().0;
+        assert_eq!((r, b), (255, 0));
+        assert!(g > 128, "{g}");
+        let stop: GradientStop = serde_json::from_str(
+            r##"{"color": "#ffffff", "opacity": [{"t": 0, "v": 0, "ease": "out_elastic"}, {"t": 1, "v": 1}]}"##,
+        )
+        .unwrap();
+        let opacities: Vec<f64> = (0..100)
+            .map(|n| stop.opacity_at(n as f64 / 100.0))
+            .collect();
+        assert!(opacities.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!(opacities.contains(&1.0));
     }
 
     #[test]

@@ -1103,6 +1103,94 @@ mod tests {
         assert_eq!(second.opacity.at(4.0), Some(1.0));
     }
 
+    #[test]
+    fn splitting_inside_any_ease_keeps_every_value() {
+        for ease in [
+            r#""out_back""#,
+            r#""in_out_elastic""#,
+            r#""out_bounce""#,
+            "[0.68, -0.6, 0.32, 1.6]",
+            r#"{"kind": "spring", "bounce": 0.5}"#,
+            r#"{"kind": "steps", "count": 4}"#,
+        ] {
+            let mut p = project();
+            edit(
+                &mut p,
+                &format!(
+                    r#"[{{"op": "set", "clip": "b", "fields": {{
+                        "position": [{{"t": 0.5, "v": [0, 0], "ease": {ease}}}, {{"t": 5, "v": [1, -0.5]}}]}}}},
+                        {{"op": "split", "clip": "b", "at": 6.25}},
+                        {{"op": "trim", "clip": "b_2", "head": 0.5}}]"#
+                ),
+            )
+            .unwrap();
+            let whole = project();
+            let mut whole = whole.clips().find(|(_, c)| c.id == "b").unwrap().1.clone();
+            edit_clip(&mut whole, ease);
+            let (first, second) = (
+                p.clip_mut("b").unwrap().clone(),
+                p.clip_mut("b_2").unwrap().clone(),
+            );
+            // The keys stay where they were on the timeline, each half
+            // reading them on its own clock: 2.25 s and 2.75 s in.
+            for n in 0..=60 {
+                let t = n as f64 * 0.1;
+                let original = whole.position.at(t).unwrap();
+                let half = match t < 2.25 {
+                    true => first.position.at(t).unwrap(),
+                    false => second.position.at(t - 2.75).unwrap(),
+                };
+                for i in 0..2 {
+                    assert!((half[i] - original[i]).abs() < 1e-12, "{ease} at {t}");
+                }
+            }
+        }
+
+        // A ramp that does not overshoot plays the same source either way.
+        for ease in [
+            r#""in_out_quint""#,
+            "[0.2, 0.8, 0.2, 1]",
+            r#"{"kind": "spring", "bounce": 0}"#,
+            r#""out_bounce""#,
+        ] {
+            let mut p = project();
+            edit(
+                &mut p,
+                &format!(
+                    r#"[{{"op": "set", "clip": "b", "fields": {{
+                        "speed": [{{"t": 0, "v": 0.5, "ease": {ease}}}, {{"t": 6, "v": 2}}]}}}},
+                        {{"op": "split", "clip": "b", "at": 7}}]"#
+                ),
+            )
+            .unwrap();
+            let (first, second) = (
+                p.clip_mut("b").unwrap().clone(),
+                p.clip_mut("b_2").unwrap().clone(),
+            );
+            let mut whole = first.clone();
+            whole.duration = 6.0;
+            assert!(
+                (second.source_in - (20.0 + whole.source_seconds(3.0))).abs() < 1e-6,
+                "{ease}"
+            );
+            for t in [0.5, 1.5, 2.9] {
+                let along = second.source_in + second.source_seconds(t);
+                assert!(
+                    (along - (20.0 + whole.source_seconds(3.0 + t))).abs() < 1e-6,
+                    "{ease}"
+                );
+            }
+        }
+    }
+
+    /// Gives clip `b` of [`project`] the position animation of the test above.
+    fn edit_clip(clip: &mut Clip, ease: &str) {
+        clip.position = serde_json::from_str(&format!(
+            r#"[{{"t": 0.5, "v": [0, 0], "ease": {ease}}}, {{"t": 5, "v": [1, -0.5]}}]"#
+        ))
+        .unwrap();
+    }
+
     /// A caption of four words, a second each, from 1 s.
     fn caption() -> Project {
         Project::parse(

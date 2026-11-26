@@ -171,7 +171,9 @@ under the curve: 9 s here), which cannot run past the asset's end;
 `describe --clip ID` shows the source range, `describe --at T` the speed at
 one moment. Every key must be between `0.1` and `10`, or every one between
 `-10` and `-0.1` (a ramp backwards): a ramp cannot change direction, so
-slowing to a stop and rewinding is two clips. To end a ramp on a
+slowing to a stop and rewinding is two clips. A ramp's eases must not
+overshoot (no `back`, `elastic`, spring with bounce, or bezier with y
+outside 0..1). To end a ramp on a
 still picture, follow the clip with one at speed `0`. The sound follows the
 ramp with either `pitch`. Edits keep a ramp in place on the timeline.
 
@@ -633,15 +635,38 @@ included, the points of `grade.curves` not) and `effects`, and the
 `tolerance`, `softness` and `spill` of a `chroma_key` take either one value or a list of keyframes:
 
 ```json
-"position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],
+"position": [{"t": 0, "v": [-1.3, 0], "ease": "out_cubic"}, {"t": 0.8, "v": [0, 0]}],
 "opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}]
 ```
 
-- `t` is seconds from the start of the clip, in increasing order.
-- `ease` shapes the move from that key to the next: `linear` (default), `in`
-  (starts slowly), `out` (ends slowly), `in_out`, or `hold` (stays, then
-  jumps).
+- `t` is seconds from the start of the clip, in increasing order. Keys may
+  lie before 0 or after the clip's end.
+- `ease` shapes the move from that key to the next (the last key's ease is
+  unused):
+
+  | `ease` | Move |
+  |---|---|
+  | `linear` | Constant speed (default) |
+  | `in`, `out`, `in_out` | Starts slowly / ends slowly / both; the same as `in_cubic`, `out_cubic`, `in_out_cubic` |
+  | `hold` | Stays, then jumps at the next key |
+  | `in_X`, `out_X`, `in_out_X` with X = `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ` | Gentlest (`sine`) to sharpest (`expo`, `circ`). `out_X` is the usual choice for something arriving, `in_X` for leaving |
+  | `in_back`, `out_back`, `in_out_back` | Goes about 10% past the next key and settles back (or pulls back first). Overshoots |
+  | `in_elastic`, `out_elastic`, `in_out_elastic` | Rings past the next key several times. Overshoots |
+  | `in_bounce`, `out_bounce`, `in_out_bounce` | Bounces on the next key like a dropped ball, never past it |
+  | `[x1, y1, x2, y2]` | CSS `cubic-bezier`: `[0.25, 0.1, 0.25, 1]` is CSS `ease`, `[0.42, 0, 0.58, 1]` `ease-in-out`. x1, x2 in 0..1; y outside 0..1 overshoots |
+  | `{"kind": "spring", "bounce": 0.3}` | Damped spring that lands exactly on the next key at its time. `bounce` 0 (no overshoot) to 0.9; default 0.3 |
+  | `{"kind": "steps", "count": 4}` | Stop-motion: 4 equal jumps, the last landing on the next key |
+
+- Overshoot: a value pushed past its keys is held inside its field's range
+  (opacity, radius, crop, pan, grade except hue, effects, chroma key, LUT
+  intensity, mask values, gradient stop opacity, each color channel; scale
+  at or below 0 shows nothing). `position`, `rotation`, `gain_db`, `hue`
+  and gradient `angle` overshoot freely.
+- `speed` refuses overshooting eases (back, elastic, spring with bounce,
+  bezier with y outside 0..1); `out_bounce`, `{"kind": "spring", "bounce": 0}`,
+  the cubic family and the rest are fine.
 - Before the first key and after the last, the value holds.
+- `dukcut describe project.json --clip ID` lists the keys and eases.
 - Colors move channel by channel: `"color": [{"t": 0, "v": "#ffffff"}, {"t": 0.3, "v": "#ffd400"}]`.
 - An animated `crop` moves in steps of two pixels of the asset; for a slow,
   smooth push-in animate `scale` and `position` instead.

@@ -1074,6 +1074,19 @@ fn resolve_tracks<'p>(
                     )
                     .hint(hint),
                 );
+            } else if clip.speed.overshoots() {
+                // Past its keys a ramp could leave 0.1 to 10, stop or turn round.
+                env.issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        format!("{path}/speed"),
+                        format!(
+                            "clip {}: a speed ramp's eases must stay between its keyframes, and back, elastic, a spring with bounce and a cubic bezier with y1 or y2 outside 0 to 1 overshoot them",
+                            clip.id
+                        ),
+                    )
+                    .hint(r#"use a curve that does not overshoot, such as in_out_cubic, out_expo, out_bounce, {"kind": "spring", "bounce": 0} or a bezier with y1 and y2 between 0 and 1"#),
+                );
             }
             if let Some(key) = &clip.chroma_key {
                 // Gray has no chroma to tell the screen from anything else by.
@@ -2486,7 +2499,9 @@ fn composition_order(project: &Project) -> (Vec<&str>, BTreeSet<&str>, Vec<Issue
 
 /// The values a color correction setting or effect may take, and how to
 /// say so.
-fn look_range(name: &str) -> (f64, f64, &'static str) {
+/// The values a `grade` or `effects` setting may take: lowest, highest,
+/// and how to say it.
+pub fn look_range(name: &str) -> (f64, f64, &'static str) {
     match name {
         "brightness" | "temperature" | "tint" => (-1.0, 1.0, "between -1 and 1"),
         "contrast" | "saturation" | "sharpen" => (0.0, 4.0, "between 0 and 4"),
@@ -4234,6 +4249,87 @@ mod tests {
         assert_eq!(
             found,
             [("invalid_value", "/tracks/0/clips/0/speed".to_string())]
+        );
+    }
+
+    #[test]
+    fn describe_lists_keys_and_their_eases() {
+        let timeline = check(
+            r##"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "card", "shape": {"size": [0.2, 0.2], "color": [{"t": 0, "v": "#ff0000", "ease": "hold"}, {"t": 1, "v": "#00ff00"}]},
+                     "start": 0, "duration": 2,
+                     "position": [{"t": 0, "v": [-1.2, 0], "ease": "out_back"}, {"t": 0.8, "v": [0, 0], "ease": [0.2, 0.8, 0.2, 1]}, {"t": 1.5, "v": [0.1, 0]}],
+                     "scale": [{"t": 0, "v": 0.01, "ease": {"kind": "spring"}}, {"t": 0.6, "v": 1, "ease": {"kind": "steps", "count": 3}}],
+                     "opacity": [{"t": 0, "v": 0}, {"t": 0.3, "v": 1}]}]}]"##,
+        )
+        .unwrap();
+        let text = crate::describe::clip(&timeline, "card").unwrap();
+        let keys: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("keys"))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "keys      scale 0s 0.01 spring(0.3), 0.6s 1",
+                "keys      position 0s -1.2,0 out_back, 0.8s 0,0 bezier(0.2,0.8,0.2,1), 1.5s 0.1,0",
+                "keys      opacity 0s 0, 0.3s 1",
+                "keys      color 0s #ff0000 hold, 1s #00ff00",
+            ],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn speed_ramps_take_only_eases_that_stay_between_their_keys() {
+        let ramp = |ease: &str| {
+            check(&format!(
+                r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "r", "asset": "a", "start": 0, "duration": 2,
+                     "speed": [{{"t": 0, "v": 0.2, "ease": {ease}}}, {{"t": 2, "v": 2}}]}}]}}]"#
+            ))
+        };
+        for fine in [
+            r#""out_bounce""#,
+            r#""in_out_expo""#,
+            "[0.2, 0.8, 0.2, 1]",
+            r#"{"kind": "spring", "bounce": 0}"#,
+            r#"{"kind": "steps", "count": 3}"#,
+        ] {
+            assert!(ramp(fine).is_ok(), "{fine}");
+        }
+        for overshooting in [
+            r#""out_back""#,
+            r#""in_elastic""#,
+            "[0.3, -0.5, 0.7, 1]",
+            r#"{"kind": "spring"}"#,
+        ] {
+            let issues = ramp(overshooting).unwrap_err();
+            assert_eq!(issues.len(), 1, "{overshooting}");
+            assert_eq!(issues[0].code, "invalid_value");
+            assert_eq!(issues[0].path, "/tracks/0/clips/0/speed");
+            assert!(
+                issues[0]
+                    .message
+                    .contains("must stay between its keyframes")
+            );
+            assert!(issues[0].hint.as_deref().unwrap().contains("in_out_cubic"));
+        }
+        // Elsewhere they overshoot freely, and a bad ease says what is wrong.
+        let found = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "s", "asset": "a", "start": 0, "duration": 2,
+                     "opacity": [{"t": 0, "v": 0, "ease": "out_elastic"}, {"t": 1, "v": 1}],
+                     "scale": [{"t": 0, "v": 0.1, "ease": [1.5, 0, 0.5, 1]}, {"t": 1, "v": 1}]}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, "invalid_animation");
+        assert_eq!(found[0].path, "/tracks/0/clips/0/scale");
+        assert!(
+            found[0].message.contains("x1 or x2 is outside 0 to 1"),
+            "{}",
+            found[0].message
         );
     }
 

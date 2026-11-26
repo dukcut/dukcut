@@ -437,6 +437,27 @@ mod tests {
     }
 
     #[test]
+    fn eased_keyframes_keep_the_keys_they_had() {
+        // Recorded before eases other than linear, in, out, in_out and hold
+        // existed: pieces rendered then are still found.
+        let found = keys(
+            r#", "opacity": [{"t": 0, "v": 0, "ease": "in"}, {"t": 1, "v": 1, "ease": "hold"}, {"t": 2, "v": 0.5, "ease": "out"}, {"t": 3, "v": 1}], "position": [{"t": 0, "v": [-1, 0], "ease": "in_out"}, {"t": 4, "v": [0, 0.2]}], "scale": [{"t": 0, "v": 0.5}, {"t": 4, "v": 1, "ease": "linear"}]"#,
+        );
+        assert_eq!(
+            found,
+            [
+                "492f73dbb435aa08da96a281b93eacdb",
+                "24577e5332c3ef27198630e7ba0396c7"
+            ]
+        );
+        // The same move with another ease is another picture.
+        let other = keys(
+            r#", "opacity": [{"t": 0, "v": 0, "ease": "in"}, {"t": 1, "v": 1, "ease": "hold"}, {"t": 2, "v": 0.5, "ease": "out"}, {"t": 3, "v": 1}], "position": [{"t": 0, "v": [-1, 0], "ease": "in_out_back"}, {"t": 4, "v": [0, 0.2]}], "scale": [{"t": 0, "v": 0.5}, {"t": 4, "v": 1, "ease": "linear"}]"#,
+        );
+        assert!(other.iter().all(|key| !found.contains(key)));
+    }
+
+    #[test]
     fn a_transcript_changes_no_key() {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();

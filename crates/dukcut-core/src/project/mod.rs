@@ -1,0 +1,290 @@
+//! The project file: a declarative timeline that agents read and edit.
+//!
+//! Times are decimal seconds. Unknown fields are rejected so that a typo is an
+//! error instead of a silently ignored setting.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::FrameRate;
+
+mod animation;
+mod audio;
+mod check;
+mod clip;
+mod color;
+mod look;
+mod shape;
+mod text;
+mod transition;
+
+pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
+pub use audio::{
+    Chain, Channels, ClipAudio, Compressor, Duck, EqBand, EqKind, Gate, Limiter, TrackAudio,
+};
+pub use check::{CHECK_CODES, CheckSettings, check_ignore_entry};
+pub use clip::{Adjustment, Clip, Fit, Frames, Pitch, Shadow};
+pub use color::{Background, Color, ColorStop, Gradient, GradientKind, GradientStop};
+pub use look::{BlendMode, ChromaKey, Curves, Effects, Grade, Lut, is_identity_curve};
+pub use shape::{FillRule, Mask, MaskKind, Shape, ShapeKind};
+pub use text::{Align, Entrance, Karaoke, Text, Word, joined};
+pub use transition::{Direction, Transition};
+
+pub const VERSION: u32 = 1;
+
+/// A dukcut project: a timeline of clips rendered to one video file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    /// Format version. Always 1.
+    pub version: u32,
+    pub output: Output,
+    /// Media files by id. Paths are relative to the project file.
+    #[serde(default)]
+    pub assets: BTreeMap<String, Asset>,
+    /// Reusable blocks by id: timelines of their own that clips play as
+    /// one unit with `composition`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compositions: BTreeMap<String, Composition>,
+    /// Bottom to top: later video tracks draw over earlier ones.
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    /// Named moments and stretches of the timeline, with notes: stable names
+    /// to refer to them by (`@id`) and intent to remember. They follow cuts
+    /// and ripple edits; they change nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    /// Free text about the whole project, for whoever works on it next.
+    /// Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// How `dukcut check` treats this project: findings that were looked
+    /// at and accepted. Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckSettings>,
+}
+
+/// A named moment (`duration` 0) or stretch of a timeline, with an
+/// optional note. On a clip, `at` and `duration` are seconds of the clip's
+/// source, like its `in`, so the marker stays on the same moment of the
+/// recording as the clip is moved, trimmed or split.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Marker {
+    /// Unique among all markers of the project, those of its compositions
+    /// and clips included. Letters, digits and `_`: `@id` refers to it.
+    pub id: String,
+    /// Seconds on the timeline it belongs to; on a clip, seconds of the
+    /// clip's asset or composition (the same seconds as its `in`). Kept as
+    /// written, used like the same number of seconds wherever it is used.
+    pub at: f64,
+    /// Seconds from `at` that the marker spans; 0 (the default) marks a
+    /// single moment.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub duration: f64,
+    /// Free text: why it is marked, what to do there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Marker {
+    pub fn end(&self) -> f64 {
+        self.at + self.duration
+    }
+}
+
+/// A block of clips with a timeline of its own, starting at 0 and as long
+/// as its last clip: a lower third, an intro, a group of clips to move
+/// together. It has the size of the output and is transparent wherever
+/// its clips draw nothing. A clip plays it with `composition`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Composition {
+    /// Words that change from one use to the next, by name, each with the
+    /// value it has when a clip does not set it. Text inside the
+    /// composition shows a parameter with `${name}`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    /// Bottom to top, like the project's own tracks. They cannot duck.
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    /// Markers of the composition's own timeline, in its seconds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    /// Free text about the composition. Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Project {
+    pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    /// The canonical text of the project file.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("projects always serialize") + "\n"
+    }
+
+    /// The project's own tracks, then those of every composition.
+    pub fn all_tracks(&self) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().chain(
+            self.compositions
+                .values()
+                .flat_map(|composition| &composition.tracks),
+        )
+    }
+
+    /// Like [`Self::all_tracks`], in the same order.
+    pub fn all_tracks_mut(&mut self) -> impl Iterator<Item = &mut Track> {
+        self.tracks.iter_mut().chain(
+            self.compositions
+                .values_mut()
+                .flat_map(|composition| &mut composition.tracks),
+        )
+    }
+
+    /// Every clip, those inside compositions included.
+    pub fn clips(&self) -> impl Iterator<Item = (&Track, &Clip)> {
+        self.all_tracks()
+            .flat_map(|track| track.clips.iter().map(move |clip| (track, clip)))
+    }
+
+    pub fn clip_mut(&mut self, id: &str) -> Option<&mut Clip> {
+        self.all_tracks_mut()
+            .flat_map(|track| &mut track.clips)
+            .find(|clip| clip.id == id)
+    }
+}
+
+/// The rendered video's format.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Output {
+    /// Even number of pixels.
+    pub width: u32,
+    /// Even number of pixels.
+    pub height: u32,
+    /// A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`).
+    pub fps: FrameRate,
+    /// Audio sample rate in Hz.
+    #[serde(
+        default = "default_sample_rate",
+        skip_serializing_if = "is_default_sample_rate"
+    )]
+    pub sample_rate: u32,
+    /// `"#rrggbb"` or a gradient, shown wherever no clip covers the canvas.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub background: Background,
+    /// A look-ahead peak limiter on the final mix, so the sound never goes
+    /// above its ceiling. Off when omitted, unless `loudness` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<Limiter>,
+    /// Integrated loudness to bring the whole mix to, in LUFS (ITU-R
+    /// BS.1770): `-14` suits most online video, `-23` is EBU R128 broadcast.
+    /// One gain applies to the whole programme, and the limiter follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<f64>,
+}
+
+fn default_sample_rate() -> u32 {
+    48_000
+}
+
+fn is_default_sample_rate(rate: &u32) -> bool {
+    *rate == default_sample_rate()
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// A media file the project uses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Asset {
+    /// Relative to the project file.
+    pub path: String,
+    /// A transcript of what is said in it (a file `dukcut transcribe`
+    /// writes), relative to the project file. Read by `dukcut words` and
+    /// `dukcut subtitles`; it changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+}
+
+/// A lane of clips that never overlap each other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Track {
+    /// Unique among tracks.
+    pub id: String,
+    pub kind: TrackKind,
+    /// Lowers this track's sound while other tracks have sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<Duck>,
+    /// Sound processing of the track's summed sound: filters, EQ, a noise
+    /// gate and a compressor, after each clip's own `audio` and before
+    /// ducking. Unchanged when omitted.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub audio: TrackAudio,
+    /// Free text about the track. Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackKind {
+    /// Clips show their picture and play their own audio (unless muted).
+    Video,
+    /// Clips only contribute sound.
+    Audio,
+}
+
+fn fixed_one() -> Animated<f64> {
+    Animated::Fixed(1.0)
+}
+
+fn fixed_zero() -> Animated<f64> {
+    Animated::Fixed(0.0)
+}
+
+fn fixed_origin() -> Animated<[f64; 2]> {
+    Animated::Fixed([0.0, 0.0])
+}
+
+fn is_fixed_one(value: &Animated<f64>) -> bool {
+    *value == fixed_one()
+}
+
+fn is_fixed_zero(value: &Animated<f64>) -> bool {
+    *value == fixed_zero()
+}
+
+fn is_fixed_origin(value: &Animated<[f64; 2]>) -> bool {
+    *value == fixed_origin()
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+fn black() -> Color {
+    Color([0, 0, 0])
+}
+
+fn is_black(color: &Color) -> bool {
+    *color == black()
+}
+
+fn white() -> Animated<Color> {
+    Animated::Fixed(Color([255, 255, 255]))
+}
+
+fn is_white(color: &Animated<Color>) -> bool {
+    *color == white()
+}

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::project::{
-    self, Animated, Blend, Effects, Grade, Pitch, Project, Shadow, Shape, Text, Transition,
+    self, Animated, Blend, Effects, Grade, Mask, MaskKind, Pitch, Project, Shadow, Shape,
+    ShapeKind, Text, Transition,
 };
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
@@ -187,6 +188,8 @@ pub struct Clip {
     pub opacity: Animated<f64>,
     /// Degrees clockwise about the picture's center.
     pub rotation: Animated<f64>,
+    /// The shape the picture is cut to.
+    pub mask: Option<Mask>,
     pub shadow: Option<Shadow>,
     pub grade: Grade,
     pub effects: Effects,
@@ -639,6 +642,7 @@ pub fn resolve(
                 position: clip.position.clone(),
                 opacity: clip.opacity.clone(),
                 rotation: clip.rotation.clone(),
+                mask: clip.mask.clone(),
                 shadow: clip.shadow.clone(),
                 grade: clip.grade.clone(),
                 effects: clip.effects.clone(),
@@ -727,6 +731,65 @@ pub fn resolve(
                     }
                 }
             }
+            if let Some(mask) = &clip.mask {
+                let mut wrong = |field: &str, message: String, hint: &str| {
+                    let issue = Issue::new(
+                        "invalid_value",
+                        format!("{path}/mask/{field}"),
+                        format!("clip {}: {message}", clip.id),
+                    );
+                    issues.push(match hint {
+                        "" => issue,
+                        hint => issue.hint(hint),
+                    });
+                };
+                if !mask.size.iter().all(|side| *side > 0.0 && *side <= 4.0) {
+                    wrong(
+                        "size",
+                        format!(
+                            "mask size is {:?}, each side must be above 0 and at most 4",
+                            mask.size
+                        ),
+                        "",
+                    );
+                }
+                if !mask
+                    .position
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= 4.0)
+                {
+                    wrong(
+                        "position",
+                        "mask position must be between -4 and 4".into(),
+                        "",
+                    );
+                }
+                if !(0.0..=4.0).contains(&mask.radius) {
+                    wrong("radius", "mask radius must be between 0 and 4".into(), "");
+                }
+                if !(0.0..=1.0).contains(&mask.feather) {
+                    wrong("feather", "mask feather must be between 0 and 1".into(), "");
+                }
+                match (&mask.path, mask.kind == MaskKind::Path) {
+                    (Some(data), true) => {
+                        if let Some(problem) = crate::path::problem(data, mask.view) {
+                            wrong("path", format!("the mask's path {problem}"), "");
+                        }
+                    }
+                    (None, true) => wrong(
+                        "path",
+                        "a path mask needs a path".into(),
+                        r#"SVG path data: "path": "M 0 0 L 10 0 L 5 8 Z""#,
+                    ),
+                    (Some(_), false) => wrong(
+                        "path",
+                        "a path applies only to a path mask".into(),
+                        r#"set "kind": "path""#,
+                    ),
+                    (None, false) => {}
+                }
+            }
+
             if clip.asset.is_none() {
                 for (name, set) in [
                     ("crop", clip.crop.is_some()),
@@ -767,29 +830,91 @@ pub fn resolve(
                             .hint("move it to a video track"),
                         );
                     }
-                    if !shape.size.iter().all(|side| *side > 0.0 && *side <= 4.0) {
-                        issues.push(Issue::new(
+                    let mut wrong = |field: &str, message: String, hint: &str| {
+                        let issue = Issue::new(
                             "invalid_value",
-                            format!("{path}/shape/size"),
-                            format!(
-                                "clip {}: shape size is {:?}, each side must be above 0 and at most 4",
-                                clip.id, shape.size
-                            ),
-                        ));
+                            format!("{path}/shape/{field}"),
+                            format!("clip {}: {message}", clip.id),
+                        );
+                        issues.push(match hint {
+                            "" => issue,
+                            hint => issue.hint(hint),
+                        });
+                    };
+                    let stroked = matches!(shape.kind, ShapeKind::Line | ShapeKind::Arrow);
+                    if stroked {
+                        let inside = |point: &[f64; 2]| {
+                            point.iter().all(|v| v.is_finite() && v.abs() <= 2.0)
+                        };
+                        if !(2..=1000).contains(&shape.points.len())
+                            || !shape.points.iter().all(inside)
+                        {
+                            wrong(
+                                "points",
+                                "a line or an arrow needs 2 to 1000 points, each coordinate between -2 and 2".into(),
+                                r#""points": [[-0.5, 0], [0.5, 0]] crosses the middle half of the canvas"#,
+                            );
+                        }
+                        if !(shape.width > 0.0 && shape.width <= 1.0) {
+                            wrong(
+                                "width",
+                                "shape width must be above 0 and at most 1".into(),
+                                "",
+                            );
+                        }
+                        if shape.size != [0.0, 0.0] {
+                            wrong(
+                                "size",
+                                "a line or an arrow has no size".into(),
+                                "it goes through its points, and shape.width sets its thickness",
+                            );
+                        }
+                    } else {
+                        if !shape.size.iter().all(|side| *side > 0.0 && *side <= 4.0) {
+                            wrong(
+                                "size",
+                                format!(
+                                    "shape size is {:?}, each side must be above 0 and at most 4",
+                                    shape.size
+                                ),
+                                "",
+                            );
+                        }
+                        if !shape.points.is_empty() {
+                            wrong(
+                                "points",
+                                "points apply only to a line or an arrow".into(),
+                                r#"set "kind": "line" or "arrow""#,
+                            );
+                        }
+                    }
+                    match (&shape.path, shape.kind == ShapeKind::Path) {
+                        (Some(data), true) => {
+                            if let Some(problem) = crate::path::problem(data, shape.view) {
+                                wrong("path", format!("the path {problem}"), "");
+                            }
+                        }
+                        (None, true) => wrong(
+                            "path",
+                            "a path shape needs a path".into(),
+                            r#"SVG path data: "path": "M 0 0 L 10 0 L 5 8 Z""#,
+                        ),
+                        (Some(_), false) => wrong(
+                            "path",
+                            "a path applies only to a path shape".into(),
+                            r#"set "kind": "path""#,
+                        ),
+                        (None, false) => {}
                     }
                     if !(0.0..=4.0).contains(&shape.radius) {
-                        issues.push(Issue::new(
-                            "invalid_value",
-                            format!("{path}/shape/radius"),
-                            format!("clip {}: shape radius must be between 0 and 4", clip.id),
-                        ));
+                        wrong("radius", "shape radius must be between 0 and 4".into(), "");
                     }
                     if !(0.0..=1.0).contains(&shape.outline) {
-                        issues.push(Issue::new(
-                            "invalid_value",
-                            format!("{path}/shape/outline"),
-                            format!("clip {}: shape outline must be between 0 and 1", clip.id),
-                        ));
+                        wrong(
+                            "outline",
+                            "shape outline must be between 0 and 1".into(),
+                            "",
+                        );
                     }
                     if issues.len() == before {
                         if end_frame <= start_frame {
@@ -1539,6 +1664,58 @@ mod tests {
                 ("invalid_value", "/tracks/0/clips/5/opacity".to_string()),
                 ("asset_unreadable", "/assets/gone/path".to_string()),
                 ("overlap", "/tracks/0/clips/1/start".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn lines_paths_and_masks_resolve_and_are_validated() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "line", "shape": {"kind": "line", "points": [[-0.5, 0], [0.5, 0]]}, "start": 0, "duration": 1},
+                    {"id": "arrow", "shape": {"kind": "arrow", "points": [[0, 0], [0.5, 0.5], [1, 0]], "width": 0.02, "outline": 0.002}, "start": 1, "duration": 1},
+                    {"id": "path", "shape": {"kind": "path", "size": [0.2, 0.2], "path": "M0 0h10v10z", "view": [0, 0, 24, 24], "fill_rule": "evenodd"}, "start": 2, "duration": 1},
+                    {"id": "cut", "asset": "a", "start": 3, "duration": 1, "mask": {"kind": "ellipse", "size": [0.5, 1], "feather": 0.1}},
+                    {"id": "hole", "shape": {"size": [1, 1]}, "start": 4, "duration": 1, "mask": {"kind": "path", "path": "M0 0h10v10z", "invert": true}}]}]"#,
+        )
+        .unwrap();
+        let clips = &timeline.tracks[0].clips;
+        assert!(clips.iter().all(Clip::shows_picture));
+        assert!(clips[3].mask.is_some() && clips[4].mask.as_ref().unwrap().invert);
+
+        let found = codes(check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "dot", "shape": {"kind": "line", "points": [[0, 0]]}, "start": 0, "duration": 1},
+                    {"id": "far", "shape": {"kind": "arrow", "points": [[0, 0], [3, 0]], "width": 0, "size": [1, 1]}, "start": 1, "duration": 1},
+                    {"id": "box", "shape": {"size": [1, 1], "points": [[0, 0], [1, 1]], "path": "M0 0h1v1z"}, "start": 2, "duration": 1},
+                    {"id": "none", "shape": {"kind": "path", "size": [1, 1]}, "start": 3, "duration": 1},
+                    {"id": "bad", "shape": {"kind": "path", "size": [1, 1], "path": "M0 0 L 5"}, "start": 4, "duration": 1},
+                    {"id": "unsized", "shape": {"kind": "path", "path": "M0 0h1v1z"}, "start": 5, "duration": 1},
+                    {"id": "masks", "asset": "a", "start": 6, "duration": 1,
+                     "mask": {"size": [0, 1], "position": [9, 0], "radius": -1, "feather": 2, "path": "M0 0h1v1z"}},
+                    {"id": "empty", "asset": "a", "start": 7, "duration": 1, "mask": {"kind": "path"}},
+                    {"id": "flat", "asset": "a", "start": 8, "duration": 1, "mask": {"kind": "path", "path": "M0 0h5"}}]}]"#,
+        ));
+        let at = |pointer: &str| ("invalid_value", format!("/tracks/0/clips/{pointer}"));
+        assert_eq!(
+            found,
+            [
+                at("0/shape/points"),
+                at("1/shape/points"),
+                at("1/shape/width"),
+                at("1/shape/size"),
+                at("2/shape/points"),
+                at("2/shape/path"),
+                at("3/shape/path"),
+                at("4/shape/path"),
+                at("5/shape/size"),
+                at("6/mask/size"),
+                at("6/mask/position"),
+                at("6/mask/radius"),
+                at("6/mask/feather"),
+                at("6/mask/path"),
+                at("7/mask/path"),
+                at("8/mask/path"),
             ]
         );
     }

@@ -109,8 +109,8 @@ from every track, so cut first and add music, titles and logos afterwards.
 ## Read these when you need them
 
 - [references/project-format.md](references/project-format.md): every field;
-  text, images, shapes, fades, color correction and effects, keyframe
-  animation, placement.
+  text, images, shapes (boxes, lines, arrows, SVG paths), masks, fades,
+  color correction and effects, keyframe animation, placement.
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): removing silences,
@@ -128,7 +128,10 @@ project format and of the edit operations.
 - No speech transcription: subtitles come from an `.srt` file you are given.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance) and filtered with `effects` (sharpen,
-  vignette, blur); no LUTs, curves or masks. Slow motion repeats frames;
-  nothing is interpolated.
+  vignette, blur); no LUTs or curves. Slow motion repeats frames; nothing
+  is interpolated.
+- Shapes are rectangles, ellipses, lines, arrows and filled SVG path data
+  (`shape.path`); an `.svg` file is not an asset. A clip's `mask` cuts it
+  to a rectangle, an ellipse or a path, and cannot be animated.
 - Transitions: dissolve, dip to a color, wipe, slide and push, between
   clips that meet on one track. Nothing fancier (no 3D, no custom masks).

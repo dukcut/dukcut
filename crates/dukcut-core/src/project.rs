@@ -298,7 +298,7 @@ pub struct Clip {
     /// Text to draw. A clip has exactly one of `asset`, `text` and `shape`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
-    /// A solid shape to draw. A clip has exactly one of `asset`, `text` and `shape`.
+    /// A shape to draw. A clip has exactly one of `asset`, `text` and `shape`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
     /// Where the clip begins on the timeline, in seconds.
@@ -346,6 +346,11 @@ pub struct Clip {
     /// Turns the picture about its own center, in degrees clockwise. Can be animated.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub rotation: Animated<f64>,
+    /// Shows only the part of what the clip draws that lies inside a
+    /// shape. It applies before `grade` and `effects`, and the shadow
+    /// follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Mask>,
     /// A soft shadow cast by what the clip draws.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<Shadow>,
@@ -1076,14 +1081,17 @@ fn is_white(color: &Animated<Color>) -> bool {
     *color == white()
 }
 
-/// A solid rectangle or ellipse, centered on the clip's `position`.
+/// A solid shape: a rectangle, an ellipse, a line, an arrow or an SVG path.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shape {
     #[serde(default, skip_serializing_if = "is_default")]
     pub kind: ShapeKind,
     /// Width and height as fractions of the canvas width and height:
-    /// `[1, 0.2]` is a band across the whole picture.
+    /// `[1, 0.2]` is a band across the whole picture. Required for `rect`,
+    /// `ellipse` and `path`, which are centered on the clip's `position`;
+    /// a `path` keeps its proportions and is as large as fits.
+    #[serde(default, skip_serializing_if = "is_default")]
     pub size: [f64; 2],
     /// Can be animated.
     #[serde(default = "white", skip_serializing_if = "is_white")]
@@ -1097,6 +1105,38 @@ pub struct Shape {
     pub outline: f64,
     #[serde(default = "black", skip_serializing_if = "is_black")]
     pub outline_color: Color,
+    /// The points a `line` or an `arrow` goes through, two or more, in the
+    /// coordinates of `position`: `[-1, -1]` is the top-left corner of the
+    /// canvas and `[1, 1]` the bottom-right one. The clip's `position`
+    /// moves them all. An arrow points at the last one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f64; 2]>,
+    /// Thickness of a `line` or an `arrow`, as a fraction of the canvas
+    /// height.
+    #[serde(
+        default = "default_line_width",
+        skip_serializing_if = "is_default_line_width"
+    )]
+    pub width: f64,
+    /// What a `path` draws: SVG path data, the `d` of a `<path>`, filled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The part of the path's own coordinates that `size` holds, as
+    /// `[x, y, width, height]`, like the `viewBox` of an SVG. The box
+    /// around the path when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<[f64; 4]>,
+    /// Which parts of a `path` that overlaps itself are filled.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub fill_rule: FillRule,
+}
+
+fn default_line_width() -> f64 {
+    0.01
+}
+
+fn is_default_line_width(width: &f64) -> bool {
+    *width == default_line_width()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1105,6 +1145,76 @@ pub enum ShapeKind {
     #[default]
     Rect,
     Ellipse,
+    /// A stroke through `points`, with round ends and corners.
+    Line,
+    /// A line with a head at its last point.
+    Arrow,
+    /// The filled outline of `path`.
+    Path,
+}
+
+/// Which parts of a path that overlaps itself are inside it, as in SVG.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FillRule {
+    /// An outline drawn the other way round inside another cuts a hole.
+    #[default]
+    Nonzero,
+    /// Every outline inside another cuts a hole.
+    Evenodd,
+}
+
+/// Shows only the part of a clip's picture that lies inside a shape.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mask {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub kind: MaskKind,
+    /// Width and height as fractions of the picture's: `[1, 1]`, the
+    /// default, reaches its four sides. A `path` keeps its proportions and
+    /// is as large as fits.
+    #[serde(default = "whole", skip_serializing_if = "is_whole")]
+    pub size: [f64; 2],
+    /// Center offset from the picture's center: `[1, 1]` is its
+    /// bottom-right corner.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub position: [f64; 2],
+    /// Corner rounding of a `rect`, as a fraction of the picture's height.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radius: f64,
+    /// Width of a soft edge, as a fraction of the picture's height. The
+    /// edge is sharp when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub feather: f64,
+    /// The outline of a `path`: SVG path data, the `d` of a `<path>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The part of the path's own coordinates that `size` holds, as
+    /// `[x, y, width, height]`. The box around the path when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub fill_rule: FillRule,
+    /// Shows what lies outside the shape instead: the shape cuts a hole.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub invert: bool,
+}
+
+fn whole() -> [f64; 2] {
+    [1.0, 1.0]
+}
+
+fn is_whole(size: &[f64; 2]) -> bool {
+    *size == whole()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MaskKind {
+    #[default]
+    Rect,
+    Ellipse,
+    Path,
 }
 
 /// How lines of text line up with each other.

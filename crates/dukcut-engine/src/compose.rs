@@ -5,7 +5,10 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use dukcut_core::project::{Align, Animated, Direction, Shape, ShapeKind, Text, Transition};
+use dukcut_core::path;
+use dukcut_core::project::{
+    Align, Animated, Direction, FillRule, Mask, MaskKind, Shape, ShapeKind, Text, Transition,
+};
 use dukcut_core::{Clip, Fit, Playing, Source, Timeline};
 use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
@@ -42,6 +45,11 @@ pub struct Compositor<'a> {
     corners: HashMap<Slot, Corners>,
     /// A picture's own transparency combined with its rounded corners.
     combined: Vec<u8>,
+    /// Masks of clips, by track, clip and canvas size, each with the size
+    /// of the picture it was made for.
+    masks: HashMap<Slot, ((u32, u32), Vec<u8>)>,
+    /// A picture's transparency and corners combined with its mask.
+    masked: Vec<u8>,
     /// A clip's picture with its color correction and effects applied.
     looked: Picture,
     /// Threads each decoder may use; 0 for every core.
@@ -58,6 +66,8 @@ impl<'a> Compositor<'a> {
             sprites: HashMap::new(),
             corners: HashMap::new(),
             combined: Vec::new(),
+            masks: HashMap::new(),
+            masked: Vec::new(),
             looked: Picture::default(),
             decoder_threads: 0,
         }
@@ -351,23 +361,26 @@ impl<'a> Compositor<'a> {
                             shape::mask(shape::Kind::Rect, width, height, radius),
                         );
                     }
-                    let corners = &entry.1;
-                    layer.alpha = Some(match layer.alpha {
-                        None => (corners.as_slice(), width),
-                        Some((own, stride)) => {
-                            self.combined.clear();
-                            for row in 0..height as usize {
-                                let own = &own[row * stride as usize..][..width as usize];
-                                let corner = &corners[row * width as usize..][..width as usize];
-                                self.combined.extend(
-                                    own.iter()
-                                        .zip(corner)
-                                        .map(|(&a, &b)| ((a as u32 * b as u32 + 127) / 255) as u8),
-                                );
-                            }
-                            (self.combined.as_slice(), width)
-                        }
-                    });
+                    layer.alpha = Some(cut(
+                        layer.alpha,
+                        &entry.1,
+                        (width, height),
+                        &mut self.combined,
+                    ));
+                }
+                if let Some(mask) = &clip.mask {
+                    // Made again only while the crop moves.
+                    let key = (track_index, clip_index, size.0, size.1);
+                    let entry = self.masks.entry(key).or_default();
+                    if entry.0 != (width, height) {
+                        *entry = ((width, height), mask_plane(mask, width, height));
+                    }
+                    layer.alpha = Some(cut(
+                        layer.alpha,
+                        &entry.1,
+                        (width, height),
+                        &mut self.masked,
+                    ));
                 }
                 let look = look_at(clip, local, size.1 as f32 * density);
                 if !look.is_neutral() {
@@ -418,6 +431,22 @@ impl<'a> Compositor<'a> {
                 }
                 let mut layer = sprite.layer();
                 let mut rect = sprite_rect(sprite, scale, position, size);
+                if let Source::Shape(shape) = &clip.source
+                    && is_stroke(shape)
+                {
+                    // A line is where its points are; `position` moves it from there.
+                    let (corner, drawn) = line_box(shape, size);
+                    rect.x += corner[0] + (drawn.0 as f32 - size.0 as f32) / 2.0;
+                    rect.y += corner[1] + (drawn.1 as f32 - size.1 as f32) / 2.0;
+                }
+                if let Some(mask) = &clip.mask {
+                    let drawn = (sprite.width, sprite.height);
+                    let entry = self.masks.entry(key).or_default();
+                    if entry.0 != drawn {
+                        *entry = (drawn, mask_plane(mask, drawn.0, drawn.1));
+                    }
+                    layer.alpha = Some(cut(layer.alpha, &entry.1, drawn, &mut self.masked));
+                }
                 // Sprites are drawn at the canvas's own scale.
                 let look = look_at(clip, local, size.1 as f32);
                 if !look.is_neutral() {
@@ -602,28 +631,160 @@ pub(crate) fn crop_rect(crop: Option<[f64; 4]>, width: u32, height: u32) -> (u32
     (x0, y0, x1.min(width) - x0, y1.min(height) - y0)
 }
 
+/// The opacity `own` of a picture of the given size, if it has any,
+/// multiplied by `mask`, which has one value per pixel. `scratch` holds
+/// the result.
+fn cut<'a>(
+    own: Option<(&'a [u8], u32)>,
+    mask: &'a [u8],
+    (width, height): (u32, u32),
+    scratch: &'a mut Vec<u8>,
+) -> (&'a [u8], u32) {
+    let Some((own, stride)) = own else {
+        return (mask, width);
+    };
+    scratch.clear();
+    for row in 0..height as usize {
+        let own = &own[row * stride as usize..][..width as usize];
+        let mask = &mask[row * width as usize..][..width as usize];
+        scratch.extend(
+            own.iter()
+                .zip(mask)
+                .map(|(&a, &b)| ((a as u32 * b as u32 + 127) / 255) as u8),
+        );
+    }
+    (scratch.as_slice(), width)
+}
+
+/// The outlines of SVG path data and the box of its coordinates,
+/// `[x, y, width, height]`, that is shown: `view`, or the box around them.
+fn outlines(data: Option<&str>, view: Option<[f64; 4]>) -> (Vec<path::Contour>, [f64; 4]) {
+    // Resolving the project made sure it parses.
+    let contours = path::parse(data.unwrap_or("")).unwrap_or_default();
+    let view = view.unwrap_or_else(|| path::bounds(&contours));
+    (contours, view)
+}
+
+/// The largest size with the proportions of `view` that fits in `width`×`height`.
+fn contained(view: [f64; 4], width: f32, height: f32) -> (f32, f32) {
+    let by = (width as f64 / view[2]).min(height as f64 / view[3]);
+    ((view[2] * by) as f32, (view[3] * by) as f32)
+}
+
+/// Outlines moved from the `view` box of their own coordinates onto the
+/// box `onto`, `[x, y, width, height]` in pixels.
+fn mapped(contours: &[path::Contour], view: [f64; 4], onto: [f32; 4]) -> Vec<Vec<[f32; 2]>> {
+    let place = |point: &[f64; 2]| {
+        [0, 1].map(|i| {
+            (onto[i] as f64 + (point[i] - view[i]) / view[i + 2] * onto[i + 2] as f64) as f32
+        })
+    };
+    contours
+        .iter()
+        .map(|contour| contour.iter().map(place).collect())
+        .collect()
+}
+
+/// How opaque `mask` leaves each pixel of a `width`×`height` picture, row by row.
+fn mask_plane(mask: &Mask, width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as f32, height as f32);
+    let boxed = (mask.size[0] as f32 * w, mask.size[1] as f32 * h);
+    let center = [
+        (1.0 + mask.position[0] as f32) * w / 2.0,
+        (1.0 + mask.position[1] as f32) * h / 2.0,
+    ];
+    let around = |(bw, bh): (f32, f32)| [center[0] - bw / 2.0, center[1] - bh / 2.0, bw, bh];
+    let feather = mask.feather as f32 * h;
+    let radius = mask.radius as f32 * h;
+    let depths = match mask.kind {
+        MaskKind::Rect => {
+            shape::box_depths(shape::Kind::Rect, width, height, around(boxed), radius)
+        }
+        MaskKind::Ellipse => {
+            shape::box_depths(shape::Kind::Ellipse, width, height, around(boxed), 0.0)
+        }
+        MaskKind::Path => {
+            let (contours, view) = outlines(mask.path.as_deref(), mask.view);
+            let onto = around(contained(view, boxed.0, boxed.1));
+            shape::polygon_depths(
+                width,
+                height,
+                &mapped(&contours, view, onto),
+                mask.fill_rule == FillRule::Evenodd,
+                feather / 2.0 + 1.0,
+            )
+        }
+    };
+    shape::coverage(&depths, feather, mask.invert)
+}
+
+/// Whether a shape is a stroke through its points rather than a filled box.
+fn is_stroke(shape: &Shape) -> bool {
+    matches!(shape.kind, ShapeKind::Line | ShapeKind::Arrow)
+}
+
+/// The points of a line or an arrow in canvas pixels, and its thickness.
+fn line_points(shape: &Shape, canvas: (u32, u32)) -> (Vec<[f32; 2]>, f32) {
+    let points = shape.points.iter().map(|point| {
+        [
+            ((1.0 + point[0]) * canvas.0 as f64 / 2.0) as f32,
+            ((1.0 + point[1]) * canvas.1 as f64 / 2.0) as f32,
+        ]
+    });
+    (points.collect(), (shape.width * canvas.1 as f64) as f32)
+}
+
+/// The part of the canvas that the sprite of a line or an arrow covers at
+/// scale 1 with no `position`: its top-left corner, on a whole pixel, and
+/// its width and height, both even.
+fn line_box(shape: &Shape, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
+    let (points, thickness) = line_points(shape, canvas);
+    let margin = shape::margin(thickness, shape.kind == ShapeKind::Arrow) + 1.0;
+    let low = |i: usize| points.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
+    let high = |i: usize| points.iter().map(|p| p[i]).fold(f32::MIN, f32::max);
+    let corner = [0, 1].map(|i| (low(i) - margin).floor());
+    let side = |i: usize| ((high(i) + margin - corner[i]).ceil().max(2.0) as u32).div_ceil(2) * 2;
+    (corner, (side(0), side(1)))
+}
+
 /// Renders a shape clip in `color` for a canvas of the given size.
 fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Sprite {
-    let kind = match shape.kind {
-        ShapeKind::Rect => shape::Kind::Rect,
-        ShapeKind::Ellipse => shape::Kind::Ellipse,
-    };
     let width = (shape.size[0] * canvas.0 as f64) as f32;
     let height = (shape.size[1] * canvas.1 as f64) as f32;
     let radius = (shape.radius * canvas.1 as f64) as f32;
-    match shape.outline > 0.0 {
-        true => shape::rasterize_outlined(
-            kind,
-            width,
-            height,
-            radius,
-            color,
-            (
-                shape.outline_color.0,
-                (shape.outline * canvas.1 as f64) as f32,
-            ),
-        ),
-        false => shape::rasterize(kind, width, height, radius, color),
+    let border = (shape.outline * canvas.1 as f64) as f32;
+    let outline = (shape.outline > 0.0).then_some((shape.outline_color.0, border));
+    let kind = match shape.kind {
+        ShapeKind::Rect => shape::Kind::Rect,
+        ShapeKind::Ellipse => shape::Kind::Ellipse,
+        ShapeKind::Line | ShapeKind::Arrow => {
+            let (corner, (w, h)) = line_box(shape, canvas);
+            let (mut points, thickness) = line_points(shape, canvas);
+            for point in &mut points {
+                *point = [point[0] - corner[0], point[1] - corner[1]];
+            }
+            let head = shape.kind == ShapeKind::Arrow;
+            let depths = shape::stroke_depths(w, h, &points, thickness, head);
+            return shape::sprite(w, h, &depths, color, outline);
+        }
+        ShapeKind::Path => {
+            let (contours, view) = outlines(shape.path.as_deref(), shape.view);
+            let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
+            let (w, h) = contained(view, width, height);
+            let (w, h) = (even(w), even(h));
+            let depths = shape::polygon_depths(
+                w,
+                h,
+                &mapped(&contours, view, [0.0, 0.0, w as f32, h as f32]),
+                shape.fill_rule == FillRule::Evenodd,
+                border + 1.0,
+            );
+            return shape::sprite(w, h, &depths, color, outline);
+        }
+    };
+    match outline {
+        Some(outline) => shape::rasterize_outlined(kind, width, height, radius, color, outline),
+        None => shape::rasterize(kind, width, height, radius, color),
     }
 }
 

@@ -37,18 +37,23 @@ fn color(value: &Animated<crate::project::Color>) -> String {
     value.fixed().map_or("animated".into(), String::from)
 }
 
-/// `rect 1x0.2 #000000`.
+/// `rect 1x0.2 #000000`, or `arrow 2 points width 0.01 #000000`.
 fn shape_summary(shape: &Shape) -> String {
-    let kind = match shape.kind {
-        ShapeKind::Rect => "rect",
-        ShapeKind::Ellipse => "ellipse",
+    let kind = format!("{:?}", shape.kind).to_lowercase();
+    let mut out = match shape.kind {
+        ShapeKind::Line | ShapeKind::Arrow => format!(
+            "{kind} {} points width {} {}",
+            shape.points.len(),
+            shape.width,
+            color(&shape.color)
+        ),
+        _ => format!(
+            "{kind} {}x{} {}",
+            shape.size[0],
+            shape.size[1],
+            color(&shape.color)
+        ),
     };
-    let mut out = format!(
-        "{kind} {}x{} {}",
-        shape.size[0],
-        shape.size[1],
-        color(&shape.color)
-    );
     if shape.outline > 0.0 {
         write!(
             out,
@@ -128,6 +133,11 @@ fn settings(clip: &Clip) -> String {
         }
         if clip.rotation != Animated::Fixed(0.0) {
             write!(out, " rotation {}", shown(&clip.rotation)).unwrap();
+        }
+        if let Some(mask) = &clip.mask {
+            let kind = format!("{:?}", mask.kind).to_lowercase();
+            let cut = if mask.invert { " inverted" } else { "" };
+            write!(out, " mask {kind}{cut}").unwrap();
         }
         if clip.shadow.is_some() {
             out.push_str(" shadow");

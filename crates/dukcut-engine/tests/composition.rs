@@ -380,6 +380,136 @@ fn shapes_are_drawn_where_they_are_placed() {
 }
 
 #[test]
+fn lines_arrows_and_paths_are_drawn_where_they_are_placed() {
+    let dir = workspace("lines");
+    // On a 320×180 canvas: a line 18 px thick across the middle half, the
+    // same line moved down a quarter of the canvas, an arrow pointing down
+    // on the right, and a triangle that keeps its proportions in its box.
+    let timeline = project(
+        &dir,
+        "",
+        r##"{"id": "v", "kind": "video", "clips": [
+               {"id": "line", "shape": {"kind": "line", "points": [[-0.5, 0], [0.5, 0]], "width": 0.1}, "start": 0, "duration": 1},
+               {"id": "moved", "shape": {"kind": "line", "points": [[-0.5, 0], [0.5, 0]], "width": 0.1}, "start": 1, "duration": 1,
+                "position": [0, 0.5]},
+               {"id": "arrow", "shape": {"kind": "arrow", "points": [[0.5, -0.5], [0.5, 0.5]], "width": 0.05,
+                "outline": 0.012, "outline_color": "#ffffff", "color": "#000000"}, "start": 2, "duration": 1},
+               {"id": "corner", "shape": {"kind": "path", "size": [0.5, 0.5], "path": "M0 0 L10 0 L0 10 Z"}, "start": 3, "duration": 1},
+               {"id": "ring", "shape": {"kind": "path", "size": [1, 0.5], "fill_rule": "evenodd",
+                "path": "M0 12a12 12 0 1 0 24 0a12 12 0 1 0 -24 0z M6 12a6 6 0 1 0 12 0a6 6 0 1 0 -12 0z"},
+                "start": 4, "duration": 1, "position": [0.5, 0]}]}"##,
+    );
+    let red = |frame: i64, x: u32, y: u32| {
+        stills::frame(&timeline, frame, None).unwrap().pixel(x, y)[0] as i32
+    };
+    let (lit, dark) = (|v: i32| v > 247, |v: i32| v < 8);
+    // The line: rows 81 to 99, from x 80 to 240 plus a round end on each side.
+    assert!(lit(red(0, 160, 90)) && lit(red(0, 160, 83)) && lit(red(0, 160, 97)));
+    assert!(dark(red(0, 160, 78)) && dark(red(0, 160, 101)));
+    assert!(lit(red(0, 74, 90)) && dark(red(0, 68, 90)));
+    assert!(lit(red(0, 245, 90)) && dark(red(0, 251, 90)));
+    assert!(dark(red(0, 72, 82)), "the ends are round");
+    // `position` moves it from where its points are.
+    assert!(dark(red(30, 160, 90)) && lit(red(30, 160, 135)));
+    // The arrow: a 9 px line down x = 240 with a white border about 2 px
+    // wide, and a head 27 px long and 27 px across that ends at y = 135.
+    assert!(dark(red(60, 240, 80)) && lit(red(60, 236, 80)) && lit(red(60, 243, 80)));
+    assert!(dark(red(60, 232, 80)) && dark(red(60, 248, 80)));
+    assert!(dark(red(60, 240, 115)), "{}", red(60, 240, 115));
+    assert!(lit(red(60, 231, 109)) && lit(red(60, 249, 109)));
+    assert!(dark(red(60, 240, 138)) && dark(red(60, 252, 125)));
+    // The triangle is 90 px on each side, in the middle of the canvas.
+    assert!(lit(red(90, 120, 50)) && lit(red(90, 195, 48)) && lit(red(90, 118, 125)));
+    assert!(dark(red(90, 200, 130)) && dark(red(90, 110, 90)) && dark(red(90, 170, 100)));
+    // The ring: a disc 90 px across centered on (240, 90) with a hole half as wide.
+    assert!(lit(red(120, 240, 55)) && lit(red(120, 205, 90)) && lit(red(120, 275, 90)));
+    assert!(dark(red(120, 240, 90)) && dark(red(120, 225, 90)) && dark(red(120, 190, 90)));
+}
+
+#[test]
+fn a_mask_cuts_a_clip_to_a_shape() {
+    let dir = workspace("masks");
+    make_clip(&dir.join("a.mp4"), 30, 30, &options(), |_| 235, |_| 0.0);
+    let mask = |mask: &str, start: u32| {
+        format!(
+            r#"{{"id": "m{start}", "asset": "a", "start": {start}, "duration": 1, "in": 0, "mask": {mask}}}"#
+        )
+    };
+    let clips = [
+        // An ellipse half as wide and tall as the picture, in its middle.
+        mask(r#"{"kind": "ellipse", "size": [0.5, 0.5]}"#, 0),
+        // The same, cutting a hole.
+        mask(
+            r#"{"kind": "ellipse", "size": [0.5, 0.5], "invert": true}"#,
+            1,
+        ),
+        // The left half, with a 36 px soft edge down the middle.
+        mask(
+            r#"{"size": [0.5, 2], "position": [-0.5, 0], "feather": 0.2}"#,
+            2,
+        ),
+        // A triangle in the top-left half of a square in the middle.
+        mask(
+            r#"{"kind": "path", "path": "M0 0h10L0 10z", "size": [1, 0.5]}"#,
+            3,
+        ),
+    ];
+    let timeline = project(
+        &dir,
+        r#""a": {"path": "a.mp4"}"#,
+        &format!(
+            r##"{{"id": "v", "kind": "video", "clips": [{},
+                {{"id": "scaled", "asset": "a", "start": 4, "duration": 1, "scale": 0.5, "position": [0.5, 0.5],
+                  "mask": {{"kind": "ellipse"}}}},
+                {{"id": "shape", "shape": {{"size": [0.5, 1], "color": "#ffffff"}}, "start": 5, "duration": 1,
+                  "mask": {{"size": [1, 0.5], "position": [0, -0.5]}}}}]}}"##,
+            clips.join(",")
+        ),
+    );
+    let red = |frame: i64, x: u32, y: u32| {
+        stills::frame(&timeline, frame, None).unwrap().pixel(x, y)[0] as i32
+    };
+    let (lit, dark) = (|v: i32| v > 247, |v: i32| v < 8);
+    // The ellipse is 160×90 about (160, 90).
+    assert!(lit(red(0, 160, 90)) && lit(red(0, 85, 90)) && lit(red(0, 160, 50)));
+    assert!(dark(red(0, 75, 90)) && dark(red(0, 160, 40)) && dark(red(0, 90, 55)));
+    assert!(dark(red(30, 160, 90)) && dark(red(30, 85, 90)));
+    assert!(lit(red(30, 75, 90)) && lit(red(30, 10, 10)));
+    // The soft edge goes from opaque to clear over 36 px about x = 160.
+    assert!(lit(red(60, 135, 90)) && dark(red(60, 185, 90)));
+    let (before, middle, after) = (red(60, 150, 90), red(60, 160, 90), red(60, 170, 90));
+    assert!((middle - 128).abs() < 12, "{middle}");
+    assert!(
+        before > middle + 40 && middle > after + 40,
+        "{before} {after}"
+    );
+    assert!(lit(red(60, 135, 5)), "it is soft only where the edge is");
+    // The triangle spans x 115 to 205 and y 45 to 135.
+    assert!(lit(red(90, 120, 50)) && dark(red(90, 200, 130)) && dark(red(90, 100, 50)));
+    // A mask follows its clip: here a 160×90 picture about (240, 135).
+    assert!(lit(red(120, 240, 135)) && lit(red(120, 165, 135)) && dark(red(120, 165, 95)));
+    assert!(dark(red(120, 80, 45)));
+    // A shape is masked in its own box: the top half of a 160×180 bar.
+    assert!(lit(red(150, 160, 45)) && dark(red(150, 160, 135)) && dark(red(150, 40, 45)));
+
+    // A masked clip is drawn, never copied from its source.
+    let output = dir.join("out.mp4");
+    let stats = dukcut_engine::render(
+        &timeline,
+        &output,
+        &RenderOptions {
+            encode: options(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stats.copied, 0);
+    let mut reader = VideoReader::open(&output).unwrap();
+    assert!(luma(&mut reader, 15, 160, 90) > 225);
+    assert!(luma(&mut reader, 15, 40, 90) < 24);
+}
+
+#[test]
 fn crop_shows_part_of_a_picture_and_radius_rounds_its_corners() {
     let dir = workspace("crop");
     // A 64×64 opaque picture: white left half, black right half.

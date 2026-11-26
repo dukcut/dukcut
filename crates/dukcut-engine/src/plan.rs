@@ -140,6 +140,7 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
         && clip.crop.is_none()
         && clip.radius.fixed() == Some(0.0)
         && clip.rotation.fixed() == Some(0.0)
+        && clip.mask.is_none()
         && clip.shadow.is_none()
         && clip.grade.is_neutral()
         && clip.effects.is_neutral()

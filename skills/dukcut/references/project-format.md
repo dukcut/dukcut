@@ -68,6 +68,7 @@ in this order:
 | `pitch` | How the sound follows `speed`: `keep` (default) keeps its pitch, `shift` lets it rise and fall like a tape |
 | `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets only. Can be animated |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
+| `mask` | Shows only the part of the clip inside a shape (see [Masks](#masks)) |
 | `radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`. Assets only; a large value makes a square picture a circle. Can be animated |
 | `scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `position` | Center offset from the canvas center. Can be animated |
@@ -159,17 +160,69 @@ closer than 2.5% to an edge.
 
 | Field | Meaning |
 |---|---|
-| `shape.kind` | `rect` (default) or `ellipse` |
-| `shape.size` | Width and height as fractions of the canvas width and height. Required |
+| `shape.kind` | `rect` (default), `ellipse`, `line`, `arrow` or `path` |
+| `shape.size` | Width and height as fractions of the canvas width and height. Required for `rect`, `ellipse` and `path`; not allowed on a `line` or an `arrow` |
 | `shape.color` | `"#rrggbb"`, default white. Can be animated |
 | `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
 | `shape.outline` | Width of a border, as a fraction of the canvas height |
 | `shape.outline_color` | Color of the border, default black |
+| `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
+| `shape.width` | Thickness of a `line` or an `arrow`, as a fraction of the canvas height, default `0.01` |
+| `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
+| `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
+| `shape.fill_rule` | `nonzero` (default) or `evenodd`, as in SVG |
 
 A shape is one solid color, centered on `position`. `[1, 1]` covers the
 canvas. For a circle, the two sizes must account for the canvas shape: on a
 16:9 canvas `[0.1, 0.1778]` is round. The border is drawn inside the edge,
 so `size` stays the outer size; it follows `radius` and ellipses.
+
+```json
+{"id": "pointer", "start": 2, "duration": 3,
+ "shape": {"kind": "arrow", "points": [[-0.5, 0.4], [0.2, -0.1]], "width": 0.012, "color": "#ffd400"}}
+{"id": "star", "start": 2, "duration": 3, "position": [0.7, -0.6],
+ "shape": {"kind": "path", "size": [0.2, 0.2], "color": "#ffd400",
+           "path": "M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"}}
+```
+
+- A `line` is a stroke through its `points`, with round ends and corners; an
+`arrow` is a line with a head at its last point. They are placed by their
+points rather than by `size`: `position` moves them from there, and `scale`
+and `rotation` work about their middle.
+- A `path` fills SVG path data (every
+command, curves and arcs included), so the `d` of an icon or a logo can be
+pasted in. It keeps its proportions and is as large as fits in `size`. To
+build a drawing from several paths of one SVG, give each its own clip with
+the same `size`, `position` and `view` (the SVG's `viewBox`), so they line
+up. `outline` works on all of them. Only fills are drawn: no strokes along a
+path, no gradients, and no SVG files as assets.
+
+## Masks
+
+```json
+{"id": "face", "asset": "interview", "start": 0, "duration": 8,
+ "mask": {"kind": "ellipse", "size": [0.5, 0.9], "feather": 0.05}}
+```
+
+| Field | Meaning |
+|---|---|
+| `mask.kind` | `rect` (default), `ellipse` or `path` |
+| `mask.size` | Width and height as fractions of the clip's picture, default `[1, 1]` |
+| `mask.position` | Center offset from the picture's center: `[1, 1]` is its bottom-right corner |
+| `mask.radius` | Corner rounding of a `rect`, as a fraction of the picture's height |
+| `mask.feather` | Width of a soft edge, as a fraction of the picture's height. Sharp when `0` |
+| `mask.path`, `mask.view`, `mask.fill_rule` | The outline of a `path` mask, as for a shape. It keeps its proportions inside `size` |
+| `mask.invert` | `true` shows what is outside the shape instead |
+
+- Any clip can have one. Only the part of what it draws inside the shape
+  shows. Sizes are fractions of the clip's picture after `crop`, not of the
+  canvas, so the mask moves, scales and turns with the clip.
+- An `ellipse` of size `[1, 1]` is as wide and tall as the picture: for a
+  circle on a 16:9 picture use `[0.5625, 1]`, or `crop` to a square first.
+- `shadow` follows the mask; `grade` and `effects` apply to what is left.
+- A mask cannot be animated, and a masked clip is never stream-copied.
+- To dim or blur everything but one area, put a copy of the clip above
+  with a mask, or the treated copy above with `"invert": true`.
 
 ## Shadows
 
@@ -227,8 +280,8 @@ text, shapes), in this order:
 - `set` replaces the whole `grade` or `effects` object: send every value
   you want to keep. `null` resets it.
 - A graded or filtered clip is never stream-copied, so it renders slower.
-- No LUTs, curves or masks. To treat part of a picture, put a cropped copy
-  of the clip on a track above it (see `references/recipes.md`).
+- No LUTs or curves. To treat part of a picture, put a copy of the clip on
+  a track above it, cropped or with a `mask` (see `references/recipes.md`).
 
 ## Transitions
 

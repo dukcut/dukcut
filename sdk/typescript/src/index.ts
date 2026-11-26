@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { Clip, Duck, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackKind } from "./types.ts";
+import type { Clip, Duck, Issue, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./types.ts";
 
@@ -42,7 +42,7 @@ export class TrackBuilder {
   }
 
   /** Plays part of an asset. */
-  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "chroma_key">): this {
+  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "audio" | "chroma_key">): this {
     return this.clip({ asset, ...options });
   }
 
@@ -56,7 +56,7 @@ export class TrackBuilder {
   }
 
   /** Plays a composition as one unit; `params` sets the words it shows. */
-  composition(composition: string, options: Timing & Placement & Pick<Clip, "params" | "in" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "chroma_key">): this {
+  composition(composition: string, options: Timing & Placement & Pick<Clip, "params" | "in" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "audio" | "chroma_key">): this {
     return this.clip({ composition, ...options });
   }
 
@@ -78,11 +78,11 @@ function defined<T extends object>(value: T): T {
 }
 
 export class CompositionBuilder {
-  constructor(private readonly trackIn: (id: string, kind: TrackKind) => TrackBuilder) {}
+  constructor(private readonly trackIn: (id: string, kind: TrackKind, audio?: TrackAudio) => TrackBuilder) {}
 
-  /** Adds a track above the composition's existing ones, or returns the one with this id. Ids are unique across the project. */
-  track(id: string, kind: TrackKind = "video"): TrackBuilder {
-    return this.trackIn(id, kind);
+  /** Adds a track above the composition's existing ones, or returns the one with this id. Ids are unique across the project. `audio` processes its summed sound. */
+  track(id: string, kind: TrackKind = "video", options: { audio?: TrackAudio } = {}): TrackBuilder {
+    return this.trackIn(id, kind, options.audio);
   }
 }
 
@@ -99,9 +99,13 @@ export class ProjectBuilder {
     return this;
   }
 
-  /** Adds a track above the existing ones, or returns the one with this id. `duck` lowers it while other tracks play. */
-  track(id: string, kind: TrackKind = "video", options: { duck?: Duck } = {}): TrackBuilder {
-    const builder = this.trackIn(this.project.tracks, id, kind);
+  /**
+   * Adds a track above the existing ones, or returns the one with this id.
+   * `duck` lowers it while other tracks play; `audio` processes its summed
+   * sound (filters, EQ, gate, compressor).
+   */
+  track(id: string, kind: TrackKind = "video", options: { duck?: Duck; audio?: TrackAudio } = {}): TrackBuilder {
+    const builder = this.trackIn(this.project.tracks, id, kind, options.audio);
     const track = this.project.tracks.find((existing) => existing.id === id);
     if (track && options.duck) track.duck = options.duck;
     return builder;
@@ -116,15 +120,16 @@ export class ProjectBuilder {
     const compositions = (this.project.compositions ??= {});
     const composition = (compositions[id] ??= { tracks: [] });
     if (params) composition.params = { ...composition.params, ...params };
-    return new CompositionBuilder((track, kind) => this.trackIn(composition.tracks, track, kind));
+    return new CompositionBuilder((track, kind, audio) => this.trackIn(composition.tracks, track, kind, audio));
   }
 
-  private trackIn(tracks: Track[], id: string, kind: TrackKind): TrackBuilder {
+  private trackIn(tracks: Track[], id: string, kind: TrackKind, audio?: TrackAudio): TrackBuilder {
     let track = tracks.find((existing) => existing.id === id);
     if (!track) {
       track = { id, kind, clips: [] };
       tracks.push(track);
     }
+    if (audio) track.audio = audio;
     return new TrackBuilder(track, () => {
       const all = [...this.project.tracks, ...Object.values(this.project.compositions ?? {}).flatMap((each) => each.tracks)];
       const taken = new Set(all.flatMap((each) => each.clips.map((clip) => clip.id)));

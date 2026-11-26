@@ -43,8 +43,9 @@ without asking.
    clipped audio, long silences, text running off the picture and blend
    modes or adjustment clips with nothing beneath them, and
    prints the loudness of the sound. For finished sound set
-   `output.loudness` (e.g. `-14`) and `duck` the music under the voice
-   (see `references/recipes.md`).
+   `output.loudness` (e.g. `-14`) and `duck` the music under the voice;
+   clean up a voice with `audio` (highpass, gate, compressor) on its clip
+   or track (see `references/recipes.md`).
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed.
 
@@ -114,11 +115,13 @@ from every track, so cut first and add music, titles and logos afterwards.
 - [references/project-format.md](references/project-format.md): every field;
   text, images, shapes (boxes, lines, arrows, SVG paths), masks, fades,
   color correction and effects, chroma key, blend modes, adjustment clips,
-  keyframe animation, placement, compositions (reusable blocks and groups).
+  keyframe animation, placement, compositions (reusable blocks and groups),
+  mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): removing silences,
   subtitles, lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
+  cleaning up a voice recording, a microphone on one channel,
   color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
@@ -141,5 +144,9 @@ project format and of the edit operations.
   (`shape.path`); a whole `.svg` file works as an image asset. A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and
   change size over time, but not change kind or path.
+- Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`) and
+  `audio.pan`; per clip or track `highpass`, `lowpass`, `eq` bands, a
+  noise `gate` and a `compressor`. The gate only quiets pauses; there is no
+  spectral noise reduction, reverb or de-essing.
 - Transitions: dissolve, dip to a color, wipe, slide and push, between
   clips that meet on one track. Nothing fancier (no 3D, no custom masks).

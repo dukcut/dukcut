@@ -227,6 +227,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                     id: id.clone(),
                     kind: *kind,
                     duck: None,
+                    audio: Default::default(),
                     clips: Vec::new(),
                 },
             );
@@ -518,6 +519,8 @@ fn group(
     // One track of the composition for each track the clips were on, in
     // the same order, so they keep covering each other as they did.
     let mut inside: Vec<Track> = Vec::new();
+    // The track each of them came from.
+    let mut lanes_of: Vec<String> = Vec::new();
     let mut home = None;
     for lane in tracks_mut(project, scope.as_deref())? {
         let (moved, kept): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut lane.clips)
@@ -543,10 +546,14 @@ fn group(
             .find(|name| !taken.contains(name))
             .unwrap();
         taken.push(name.clone());
+        lanes_of.push(lane.id.clone());
         inside.push(Track {
             id: name,
             kind: lane.kind,
             duck: None,
+            // Kept for the tracks other than the one the group's clip goes
+            // on, whose own processing goes on applying to them.
+            audio: lane.audio.clone(),
             clips: moved,
         });
     }
@@ -567,6 +574,11 @@ fn group(
     .expect("a clip that plays a composition");
     let home = track.map(str::to_string).or(home.map(|(id, _)| id));
     let home = home.expect("the clips were on some track");
+    for (inner, lane) in inside.iter_mut().zip(&lanes_of) {
+        if *lane == home {
+            inner.audio = Default::default();
+        }
+    }
     track_mut(project, &home)?.clips.push(playing);
     project.compositions.insert(
         composition.to_string(),
@@ -1302,6 +1314,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.compositions.keys().collect::<Vec<_>>(), ["fresh"]);
+    }
+
+    #[test]
+    fn edits_reach_sound_processing_and_keep_pan_keys_in_place() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "song", "fields": {"audio": {"channels": "mono", "highpass": 90,
+                    "pan": [{"t": 0, "v": -1}, {"t": 12, "v": 1}]}}},
+                {"op": "set_track", "track": "m", "fields": {"audio": {"compressor": {"ratio": 4}}}},
+                {"op": "split", "clip": "song", "at": 6},
+                {"op": "trim", "clip": "song_2", "head": 3}]"#,
+        )
+        .unwrap();
+        let first = p.clip_mut("song").unwrap().clone();
+        let second = p.clip_mut("song_2").unwrap().clone();
+        assert_eq!(first.audio.pan.at(6.0), Some(0.0));
+        // Nine seconds into the original clip, three into what is left of the second half.
+        assert_eq!(second.audio.pan.at(0.0), Some(0.5));
+        assert_eq!(second.audio.highpass, Some(90.0));
+        assert_eq!(p.tracks[1].audio.compressor.as_ref().unwrap().ratio, 4.0);
+        assert!(p.to_json().contains(r#""audio": {"#));
+        // Grouped, clips keep their own processing; the track the group's
+        // clip lands on keeps its own, and other tracks lend theirs.
+        edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "v1", "fields": {"audio": {"lowpass": 8000}}},
+                {"op": "group", "clips": ["c", "song_2"], "composition": "end"}]"#,
+        )
+        .unwrap();
+        let end = &p.compositions["end"];
+        let lowpass: Vec<Option<f64>> = end.tracks.iter().map(|t| t.audio.lowpass).collect();
+        let compressor: Vec<bool> = end
+            .tracks
+            .iter()
+            .map(|t| t.audio.compressor.is_some())
+            .collect();
+        assert_eq!(layout(&p, "v1").last().unwrap(), "end 9 0 3");
+        assert_eq!(
+            lowpass,
+            [None, None],
+            "the group plays on v1, under its lowpass"
+        );
+        assert_eq!(compressor, [false, true], "song_2 keeps m's compressor");
+        assert_eq!(
+            p.clip_mut("song_2").unwrap().audio.channels,
+            crate::project::Channels::Mono
+        );
+        edit(
+            &mut p,
+            r#"[{"op": "set_track", "track": "m", "fields": {"audio": null}}]"#,
+        )
+        .unwrap();
+        assert_eq!(p.tracks[1].audio, Default::default());
     }
 
     #[test]

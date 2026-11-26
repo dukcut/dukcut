@@ -56,6 +56,37 @@ in this order:
 
 `dukcut check` reports the loudness and peak of the mix as it will be rendered.
 
+### Sound effects (`audio`)
+
+A clip's `audio` processes its own sound (a composition clip's: the whole
+composition's sound); a track's `audio` processes the sum of its clips,
+before ducking. Tracks inside compositions can have one too. Every part is
+off when omitted.
+
+```json
+"audio": {"channels": "left", "highpass": 80, "eq": [{"kind": "peak", "freq": 3000, "gain_db": 2}],
+          "gate": {"threshold_db": -45}, "compressor": {}, "pan": -0.2}
+```
+
+Order, per clip: source at its `speed` → `channels` → `highpass` → `lowpass`
+→ `eq` → `gate` → `compressor` → `gain_db`, fades, transition crossfade →
+`pan`. Per track: sum of its clips → `highpass` → `lowpass` → `eq` → `gate`
+→ `compressor` → `duck`. Then the mix → `output.loudness` → limiter.
+
+| Field | Meaning |
+|---|---|
+| `channels` | Clips only. `stereo` (default), `left` / `right` (that channel on both sides), `mono` (their average), `swap` |
+| `pan` | Clips only. `-1` (left only) to `1` (right only), default `0`: the far side is lowered, 3 dB at ±0.5, silent at ±1. Can be animated |
+| `highpass` / `lowpass` | Cutoff in Hz, 12 dB/octave, −3 dB at the cutoff. Below half of `output.sample_rate` |
+| `eq` | Bands `{"kind": "peak" \| "low_shelf" \| "high_shelf", "freq", "gain_db" (−24..24), "q" (0.05..20, default 0.707)}` |
+| `gate` | `threshold_db` (−50), `range_db` (−40, how much it lowers when closed), `attack` (0.002), `hold` (0.1), `release` (0.15). Quiets pauses; does not remove noise under speech |
+| `compressor` | `threshold_db` (−20), `ratio` (3, 1..20), `attack` (0.01), `release` (0.15), `makeup_db` (0), `knee_db` (6). Stereo-linked. `{}` suits speech |
+
+Ignored on clips without sound (text, shapes, adjustment clips, freeze
+frames, muted clips), like `gain_db`. With any filter, gate or compressor,
+`render --range` mixes from the start of the timeline so the range sounds
+exactly like the full render.
+
 ## Clip
 
 | Field | Meaning |
@@ -85,6 +116,7 @@ in this order:
 | `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
+| `audio` | Channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
 
 Clip edges snap to the nearest output frame. `in + duration × speed` cannot
 run past the end of the asset.
@@ -437,8 +469,8 @@ intro, an end card) or to move, fade or filter several clips together.
   nothing, so positions inside mean what they mean in the project.
 - The playing clip's `scale`, `position`, `rotation`, `opacity`, `crop`,
   `radius`, `shadow`, `grade`, `effects`, `chroma_key`, `blend`, fades and
-  `transition` apply to the whole as one picture; `gain_db` and `mute` to
-  all its sound. Fading a group does not let its lower clips show through
+  `transition` apply to the whole as one picture; `gain_db`, `mute` and
+  `audio` to all its sound. Fading a group does not let its lower clips show through
   its upper ones. Blend modes and adjustment clips inside see only the
   composition's own clips.
 - `params` declares names with default words. `text.content` and
@@ -447,14 +479,15 @@ intro, an end card) or to move, fade or filter several clips together.
 - Clip and track ids are unique across the project and every composition.
 - A composition can play another one and pass a param on
   (`"params": {"name": "${name}"}`), never itself (`composition_cycle`).
-- Not available: `speed` on the playing clip, and `duck` on tracks inside.
+- Not available: `speed` on the playing clip, and `duck` on tracks inside
+  (`audio` on them works).
 - `dukcut describe` lists each composition once, after the tracks, in its
   own time; `describe --at` shows what plays inside at that moment.
 
 ## Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
+`gain_db`, `audio.pan`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and `effects`, and the
 `tolerance`, `softness` and `spill` of a `chroma_key` take either one value or a list of keyframes:

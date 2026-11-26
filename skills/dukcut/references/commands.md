@@ -62,7 +62,7 @@ with the state before the edit on the top row and after it below.
 | `trim` | `clip`, `head`?, `tail`?, `ripple`? | Removes that many seconds from the start/end; negative extends. `ripple` keeps what follows adjacent |
 | `split` | `clip`, `at`, `new_id`? | Splits in two at a timeline time; the second half gets `new_id` |
 | `set` | `clip`, `fields` | Sets any clip fields except `id`; `null` resets one to its default |
-| `set_track` | `track`, `fields` | Sets track fields except `id` and `clips`, e.g. `{"duck": {"under": ["voice"]}}`; `null` resets one |
+| `set_track` | `track`, `fields` | Sets track fields except `id` and `clips`, e.g. `{"duck": {"under": ["voice"]}}` or `{"audio": {"compressor": {}}}`; `null` resets one |
 | `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` or `{"loudness": -14}`; `null` resets one |
 | `cut` | `start`, `end` | Deletes that time range from every track of the project and closes the gap |
 | `add_composition` | `id`, `params`? | Adds an empty composition; fill it with `add_track` (`composition`) and `add_clip` |

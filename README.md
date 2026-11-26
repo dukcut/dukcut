@@ -143,8 +143,8 @@ animation, with ordered dithering. `--width` (default 480, or the project's
 width if smaller) and `--fps` (default 15) keep it small; each GIF picture
 shows the frame on screen at its time.
 
-An audio file holds exactly the mix a video render would: ducking, loudness
-and limiter included, and `--range` works the same. Nothing is drawn or
+An audio file holds exactly the mix a video render would: clip and track
+`audio` processing, ducking, loudness and limiter included, and `--range` works the same. Nothing is drawn or
 decoded for pictures.
 
 HEVC, VP9, AV1, MP3, Opus and Vorbis need encoders that depend on how FFmpeg
@@ -236,7 +236,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
 | `split` | Split a clip in two at a timeline time |
 | `set` | Set any clip fields; `null` resets one to its default |
-| `set_track` | Set track fields, such as `duck` |
+| `set_track` | Set track fields, such as `duck` or `audio` |
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track of the project and close the gap |
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
@@ -284,6 +284,7 @@ to the project file. Unknown fields are rejected.
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](#sound)) |
+| `track.audio` | Filters, EQ, noise gate and compressor on the track's summed sound (see [Sound effects](#sound-effects)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](#compositions)) |
 | `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](#adjustment-clips) that changes what is beneath it. Exactly one of the five |
 | `clip.start` | Where the clip begins on the timeline |
@@ -308,6 +309,7 @@ to the project file. Unknown fields are rejected.
 | `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](#transitions)) |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `clip.mute` | Silence the clip's own audio |
+| `clip.audio` | Which channels of the source play, filters, EQ, noise gate, compressor and pan of the clip's sound (see [Sound effects](#sound-effects)). `audio.pan` can be animated |
 
 Clip edges snap to the nearest output frame. The output's format is chosen
 when rendering, not in the project (see [Output formats](#output-formats)).
@@ -691,7 +693,7 @@ it is copied from its source.
 ### Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
+`gain_db`, `audio.pan`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and the `tolerance`, `softness`
 and `spill` of a `chroma_key` accept keyframes instead of a single value. `t` is in seconds from
@@ -809,7 +811,7 @@ A composition is as large as the output and transparent wherever its clips
 draw nothing. The clip that plays it treats all of it as one picture and one
 sound: `scale`, `position`, `rotation`, `opacity`, `crop`, `radius`, `shadow`,
 `grade`, `effects`, fades and its `transition` apply to the whole, and
-`gain_db` and `mute` to everything it plays. A group at half opacity is half
+`gain_db`, `mute` and `audio` to everything it plays. A group at half opacity is half
 of the finished picture: clips inside that cover each other do not show
 through. Clips inside with a `blend` mode and adjustment clips inside see
 only the composition's own clips, never what is under it. On an `audio`
@@ -821,7 +823,8 @@ A composition can play other compositions, and pass a param on
 (`"params": {"name": "${name}"}`), but not itself. A clip can play at most as much as the
 composition holds (`in` + `duration`), and a transition needs the composition
 to go on past the clip's edge like any source. `speed` does not apply to a
-clip that plays a composition, and tracks inside one cannot `duck`. `${`
+clip that plays a composition, and tracks inside one cannot `duck` (they can
+have `audio`). `${`
 followed by a name that is not a param is an error.
 
 The `group` edit turns existing clips into a composition
@@ -877,11 +880,72 @@ did before; `"limiter": {}` turns it on with the defaults.
 be rendered, and reports `clipping` only where the output would still clip.
 `dukcut analyze` reports the loudness of a media file.
 
-With ducking or the limiter, `render --range` mixes the sound from the start
-of the timeline so that the range sounds exactly as it does in a full render;
+With ducking, the limiter, or any filter, EQ, gate or compressor in `audio`
+(of a clip or a track, those inside compositions included), `render --range`
+mixes the sound from the start of the timeline so that the range sounds
+exactly as it does in a full render;
 the loudness gain is always that of the whole timeline. Mixing sound is fast
 next to encoding video, but a range near the end of a long timeline waits
 for the mix to get there.
+
+### Sound effects
+
+Clips and tracks each take an `audio` object. A clip's processes its own
+sound (for a clip that plays a composition, the composition's whole sound;
+clips inside can have their own); a track's processes the sum of its clips.
+Every part is off when omitted, so a project without `audio` sounds exactly
+as it did before.
+
+```json
+{"id": "voice", "kind": "audio",
+ "audio": {"compressor": {"threshold_db": -24, "ratio": 2}},
+ "clips": [{"id": "talk", "asset": "interview", "start": 0, "duration": 30,
+            "audio": {"channels": "left", "highpass": 80,
+                      "eq": [{"kind": "peak", "freq": 3000, "gain_db": 2, "q": 1}],
+                      "gate": {"threshold_db": -45}, "compressor": {},
+                      "pan": -0.2}}]}
+```
+
+The order is fixed. For each clip: its source at its `speed` and `pitch` →
+`channels` → `highpass` → `lowpass` → `eq` bands in order → `gate` →
+`compressor` → `gain_db`, fades and the transition's crossfade → `pan`. Then,
+on each track, the clips' sum → the track's `highpass` → `lowpass` → `eq` →
+`gate` → `compressor` → ducking; then the tracks are added, brought to
+`output.loudness` and limited. In a transition each clip goes through its
+own chain before the two are crossfaded. A clip's chain starts from silence
+where it is first heard; a track's at the start of the timeline (inside a
+composition, where the clip that plays it starts).
+
+| Field | Meaning |
+|---|---|
+| `audio.channels` | Clips only. `stereo` (default) as recorded; `left` or `right` plays that channel on both sides (a microphone recorded on one channel); `mono` the average of both; `swap` exchanges them |
+| `audio.pan` | Clips only. Balance from `-1` (left only) to `1` (right only), default `0`. The side panned toward stays as it is; the other is lowered along a quarter sine, 3 dB down at ±0.5 and silent at ±1. A stereo source loses the far channel at ±1; use `channels` first to keep both. Can be animated |
+| `audio.highpass` | Cuts below this frequency in Hz (rumble, handling noise): a 12 dB/octave Butterworth, −3 dB at the cutoff |
+| `audio.lowpass` | Cuts above this frequency in Hz (hiss), likewise |
+| `audio.eq` | A list of bands, each `{"kind", "freq", "gain_db", "q"}`: `kind` is `peak` (default), `low_shelf` or `high_shelf`; `gain_db` −24 to 24; `q` 0.05 to 20, default 0.707 |
+| `audio.gate` | A noise gate, see below |
+| `audio.compressor` | A compressor, see below |
+
+Frequencies must be above 0 and below half of `output.sample_rate`; filters
+are standard biquads (RBJ Audio EQ Cookbook) computed at that rate.
+
+**Gate.** While the peak level stays below `threshold_db` (default `-50`)
+for longer than `hold` seconds (default `0.1`), the sound is lowered by
+`range_db` (default `-40`; `-100` is silence) over `release` seconds
+(default `0.15`); it opens again over `attack` seconds (default `0.002`) as
+soon as the level rises above. Both channels get the same gain. It is a
+gate, not a denoiser: it quiets the noise in pauses between words, and
+leaves the noise under the words as it was.
+
+**Compressor.** Lowers the sound by how far its peak level is above
+`threshold_db` (default `-20`): each dB above comes out as `1 / ratio` dB
+(default `3`), with a soft knee `knee_db` wide (default `6`; `0` is hard).
+It reacts over `attack` (default `0.01`) and recovers over `release`
+(default `0.15`) seconds, then adds `makeup_db` (default `0`; `output.loudness`
+usually does that job). Stereo-linked, so the image does not move. `{}` suits
+speech.
+
+`dukcut check` and `output.loudness` measure the processed mix.
 
 ## Generating projects
 

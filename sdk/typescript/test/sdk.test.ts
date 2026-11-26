@@ -158,6 +158,20 @@ test("tracks duck and the output sets a loudness target", async () => {
   expect(error.issues[0]).toMatchObject({ code: "duck_under_itself", path: "/tracks/2/duck/under/0" });
 });
 
+test("clips and tracks process their sound", async () => {
+  const build = cards();
+  build.track("voice", "audio", { audio: { highpass: 80, compressor: {} } });
+  const voice = build.project.tracks[2]!;
+  expect(voice).toEqual({ id: "voice", kind: "audio", clips: [], audio: { highpass: 80, compressor: {} } });
+  const path = await build.save(join(dir, "sound.json"));
+  expect(await dukcut.describe(path)).toContain("voice audio highpass 80Hz compressor -20dB 3:1");
+  const edit = await dukcut.edit(path, { op: "set_track", track: "voice", fields: { audio: { gate: { threshold_db: -45 } } } });
+  expect(edit.changes).toEqual(['~ track voice audio {"compressor":{},"highpass":80.0} -> {"gate":{"threshold_db":-45.0}}']);
+  const error = await dukcut.edit(path, { op: "set_track", track: "voice", fields: { audio: { lowpass: 40000 } } }).catch((e) => e);
+  expect(error).toBeInstanceOf(DukcutError);
+  expect(error.issues[0]).toMatchObject({ code: "invalid_value", path: "/tracks/2/audio/lowpass" });
+});
+
 test("problems come back as issues", async () => {
   const build = cards();
   build.track("back").clip({ asset: "missing", start: 0.5, duration: 1 });

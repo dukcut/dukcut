@@ -281,6 +281,9 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         &clip.mask,
                         &clip.chroma_key,
                         clip.blend,
+                        // The sound: the clip's own processing and its track's.
+                        &clip.audio,
+                        &track.audio,
                     ),
                 );
                 // Where the clip begins in its source is covered by `source_time`.

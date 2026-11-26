@@ -9,8 +9,8 @@ use serde::Serialize;
 use crate::cube::Cube;
 
 use crate::project::{
-    self, Animated, Blend, BlendMode, ChromaKey, Effects, Grade, Mask, MaskKind, Pitch, Project,
-    Shadow, Shape, ShapeKind, Text, Transition,
+    self, Animated, Blend, BlendMode, ChromaKey, ClipAudio, Effects, Grade, Mask, MaskKind, Pitch,
+    Project, Shadow, Shape, ShapeKind, Text, TrackAudio, Transition,
 };
 use crate::{Fit, FrameRate, MediaInfo, Time, TrackKind};
 
@@ -128,6 +128,8 @@ pub struct Track {
     /// Sorted by start, never overlapping.
     pub clips: Vec<Clip>,
     pub duck: Option<Duck>,
+    /// Filters, EQ, gate and compressor of the track's summed sound.
+    pub audio: TrackAudio,
 }
 
 /// A track's ducking, with the tracks that trigger it as indices.
@@ -257,6 +259,8 @@ pub struct Clip {
     pub fade_in: i64,
     pub fade_out: i64,
     pub gain_db: Animated<f64>,
+    /// Channels, filters, EQ, gate, compressor and pan of its sound.
+    pub audio: ClipAudio,
     /// Source seconds played per timeline second; 0 holds one frame.
     /// Keyframes make a speed ramp.
     pub speed: Animated<f64>,
@@ -486,6 +490,12 @@ impl Clip {
         10f64.powf(self.gain_db.at(seconds).unwrap_or(0.0) / 20.0) * self.fade(position)
     }
 
+    /// Stereo balance at `position` frames from the clip's start, from -1 to 1.
+    pub fn pan_at(&self, position: f64, fps: FrameRate) -> f64 {
+        let seconds = position * fps.den as f64 / fps.num as f64;
+        self.audio.pan.at(seconds).unwrap_or(0.0).clamp(-1.0, 1.0)
+    }
+
     /// Whether the clip looks the same on every frame it covers, apart from
     /// its source moving forward.
     pub fn is_steady(&self) -> bool {
@@ -496,6 +506,7 @@ impl Clip {
             && self.opacity.fixed().is_some()
             && self.rotation.fixed().is_some()
             && self.gain_db.fixed().is_some()
+            && self.audio.pan.fixed().is_some()
             && self.speed.fixed().is_some()
             && self.looks_fixed()
             && self.grade.is_fixed()
@@ -727,6 +738,14 @@ fn resolve_tracks<'p>(
             );
         }
 
+        if !env.quiet {
+            env.issues.extend(audio_issues(
+                track.audio.chain(),
+                &format!("{track_path}/audio"),
+                &format!("track {}", track.id),
+                output.sample_rate,
+            ));
+        }
         let track_start = env.issues.len();
         let mut clips: Vec<(usize, Clip)> = Vec::new();
         for (c, clip) in track.clips.iter().enumerate() {
@@ -802,6 +821,12 @@ fn resolve_tracks<'p>(
                 clip.gain_db.problem(),
                 all(clip.gain_db.values(), |_| true),
                 "finite",
+            );
+            animated(
+                "audio/pan",
+                clip.audio.pan.problem(),
+                all(clip.audio.pan.values(), |v| (-1.0..=1.0).contains(&v)),
+                "between -1 (left) and 1 (right)",
             );
             animated(
                 "rotation",
@@ -973,6 +998,12 @@ fn resolve_tracks<'p>(
                     );
                 }
             }
+            env.issues.extend(audio_issues(
+                clip.audio.chain(),
+                &format!("{path}/audio"),
+                &format!("clip {}", clip.id),
+                output.sample_rate,
+            ));
             for (name, value) in [("fade_in", clip.fade_in), ("fade_out", clip.fade_out)] {
                 if !value.is_finite() || value < 0.0 {
                     env.issues.push(Issue::new(
@@ -1022,6 +1053,7 @@ fn resolve_tracks<'p>(
                 fade_in: frames_of(clip.fade_in),
                 fade_out: frames_of(clip.fade_out),
                 gain_db: clip.gain_db.clone(),
+                audio: clip.audio.clone(),
                 speed: clip.speed.clone(),
                 pitch: clip.pitch,
                 transition: clip.transition.as_ref().map(|style| {
@@ -1820,6 +1852,7 @@ fn resolve_tracks<'p>(
             kind: track.kind,
             clips: clips.into_iter().map(|(_, clip)| clip).collect(),
             duck: None,
+            audio: track.audio.clone(),
         });
     }
     resolved_tracks
@@ -2321,6 +2354,155 @@ fn mixing_issues(project: &Project) -> Vec<Issue> {
                 "seconds",
             ));
         }
+    }
+    issues
+}
+
+/// Problems with the filters, EQ, gate and compressor of a clip or a track,
+/// whose `audio` is at JSON pointer `path`. `who` names it, e.g. `clip a`.
+fn audio_issues(chain: project::Chain, path: &str, who: &str, rate: u32) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let nyquist = rate as f64 / 2.0;
+    let mut range = |at: String, value: f64, (min, max): (f64, f64), what: String, hint: &str| {
+        if !(value.is_finite() && min <= value && value <= max) {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    at,
+                    format!("{who}: {what} is {value}, must be between {min} and {max}"),
+                )
+                .hint(hint),
+            );
+        }
+    };
+    // Below Nyquist, with a little room: a filter there does nothing useful.
+    let top = (nyquist * 0.98).floor();
+    let hz = format!(
+        "Hz, above 0 and below half the sample rate ({nyquist} Hz); 80 for rumble, 8000 for hiss"
+    );
+    for (name, cutoff) in [("highpass", chain.highpass), ("lowpass", chain.lowpass)] {
+        if let Some(cutoff) = cutoff {
+            range(
+                format!("{path}/{name}"),
+                cutoff,
+                (1.0, top),
+                format!("audio {name}"),
+                &hz,
+            );
+        }
+    }
+    for (n, band) in chain.eq.iter().enumerate() {
+        let at = |name: &str| format!("{path}/eq/{n}/{name}");
+        range(
+            at("freq"),
+            band.freq,
+            (1.0, top),
+            format!("audio eq {n} freq"),
+            &hz,
+        );
+        range(
+            at("gain_db"),
+            band.gain_db,
+            (-24.0, 24.0),
+            format!("audio eq {n} gain_db"),
+            "dB: positive boosts, negative cuts; a few dB is usually enough",
+        );
+        range(
+            at("q"),
+            band.q,
+            (0.05, 20.0),
+            format!("audio eq {n} q"),
+            "0.7 is broad, 1 about an octave and a third, 5 narrow",
+        );
+    }
+    if let Some(gate) = chain.gate {
+        let at = |name: &str| format!("{path}/gate/{name}");
+        range(
+            at("threshold_db"),
+            gate.threshold_db,
+            (-100.0, 0.0),
+            "audio gate threshold_db".into(),
+            "dBFS, between the noise floor and the quietest sound to keep; -50 is a start",
+        );
+        range(
+            at("range_db"),
+            gate.range_db,
+            (-100.0, 0.0),
+            "audio gate range_db".into(),
+            "how much the gate lowers the sound, negative: -40, or -100 for silence",
+        );
+        for (name, value, max) in [
+            ("attack", gate.attack, 1.0),
+            ("hold", gate.hold, 5.0),
+            ("release", gate.release, 5.0),
+        ] {
+            range(
+                at(name),
+                value,
+                (0.0, max),
+                format!("audio gate {name}"),
+                "seconds",
+            );
+        }
+    }
+    if let Some(compressor) = chain.compressor {
+        let at = |name: &str| format!("{path}/compressor/{name}");
+        range(
+            at("threshold_db"),
+            compressor.threshold_db,
+            (-60.0, 0.0),
+            "audio compressor threshold_db".into(),
+            "dBFS; -20 suits speech",
+        );
+        range(
+            at("ratio"),
+            compressor.ratio,
+            (1.0, 20.0),
+            "audio compressor ratio".into(),
+            "1 changes nothing, 3 suits speech, 10 and above is close to a limiter",
+        );
+        range(
+            at("attack"),
+            compressor.attack,
+            (0.0, 1.0),
+            "audio compressor attack".into(),
+            "seconds; 0.01 suits speech",
+        );
+        range(
+            at("release"),
+            compressor.release,
+            (0.001, 5.0),
+            "audio compressor release".into(),
+            "seconds; 0.15 suits speech",
+        );
+        range(
+            at("makeup_db"),
+            compressor.makeup_db,
+            (0.0, 30.0),
+            "audio compressor makeup_db".into(),
+            "dB added after compressing; or leave it at 0 and set output.loudness",
+        );
+        range(
+            at("knee_db"),
+            compressor.knee_db,
+            (0.0, 24.0),
+            "audio compressor knee_db".into(),
+            "dB; 0 is a hard knee, 6 a gentle one",
+        );
+    }
+    if let (Some(high), Some(low)) = (chain.highpass, chain.lowpass)
+        && high.is_finite()
+        && low.is_finite()
+        && high >= low
+    {
+        issues.push(
+            Issue::new(
+                "invalid_value",
+                format!("{path}/lowpass"),
+                format!("{who}: audio lowpass {low} Hz is not above highpass {high} Hz, so nothing would be heard"),
+            )
+            .hint("keep the band between them: highpass below lowpass, e.g. 80 and 12000"),
+        );
     }
     issues
 }
@@ -3278,6 +3460,95 @@ mod tests {
             issues[5].hint.as_deref(),
             Some("ducking lowers the sound: use -6")
         );
+    }
+
+    #[test]
+    fn sound_processing_resolves_and_is_validated() {
+        let timeline = check_output(
+            r#", "sample_rate": 44100"#,
+            r#"[{"id": "m", "kind": "audio", "audio": {"highpass": 80, "compressor": {}},
+                 "clips": [{"id": "song", "asset": "music", "start": 0, "duration": 5,
+                            "audio": {"channels": "left", "gate": {}, "eq": [{"freq": 3000, "gain_db": 2}],
+                                      "pan": [{"t": 0, "v": -1}, {"t": 5, "v": 1}]}}]}]"#,
+        )
+        .unwrap();
+        let (track, clip) = (&timeline.tracks[0], &timeline.tracks[0].clips[0]);
+        assert_eq!(track.audio.highpass, Some(80.0));
+        assert_eq!(track.audio.compressor, Some(project::Compressor::default()));
+        assert_eq!(clip.audio.channels, project::Channels::Left);
+        assert_eq!(clip.audio.gate, Some(project::Gate::default()));
+        assert_eq!(clip.audio.eq[0].kind, project::EqKind::Peak);
+        assert_eq!(clip.pan_at(75.0, timeline.fps), 0.0);
+        assert!(!clip.is_steady(), "an animated pan");
+        let text = crate::describe::overview(&timeline, None);
+        assert!(
+            text.contains("m audio highpass 80Hz compressor -20dB 3:1\n")
+                && text.contains("channels left eq 1 band gate -50dB pan animated"),
+            "{text}"
+        );
+
+        let issues = check_output(
+            r#", "sample_rate": 44100"#,
+            r#"[{"id": "m", "kind": "audio", "audio": {"highpass": 5000, "lowpass": 4000, "gate": {"range_db": 10}},
+                 "clips": [{"id": "song", "asset": "music", "start": 0, "duration": 5,
+                            "audio": {"pan": 2, "lowpass": 30000,
+                                      "eq": [{"kind": "high_shelf", "freq": 0, "gain_db": 40, "q": 0}],
+                                      "gate": {"hold": -1},
+                                      "compressor": {"ratio": 0.5, "threshold_db": 3, "release": 0, "knee_db": 30, "makeup_db": -1}}}]}]"#,
+        )
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("invalid_value", "/tracks/0/audio/gate/range_db"),
+                ("invalid_value", "/tracks/0/audio/lowpass"),
+                ("invalid_value", "/tracks/0/clips/0/audio/pan"),
+                ("invalid_value", "/tracks/0/clips/0/audio/lowpass"),
+                ("invalid_value", "/tracks/0/clips/0/audio/eq/0/freq"),
+                ("invalid_value", "/tracks/0/clips/0/audio/eq/0/gain_db"),
+                ("invalid_value", "/tracks/0/clips/0/audio/eq/0/q"),
+                ("invalid_value", "/tracks/0/clips/0/audio/gate/hold"),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/0/audio/compressor/threshold_db"
+                ),
+                ("invalid_value", "/tracks/0/clips/0/audio/compressor/ratio"),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/0/audio/compressor/release"
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/0/audio/compressor/makeup_db"
+                ),
+                (
+                    "invalid_value",
+                    "/tracks/0/clips/0/audio/compressor/knee_db"
+                ),
+            ]
+        );
+        let lowpass = &issues[3];
+        assert!(
+            lowpass.message.contains("must be between 1 and 21609")
+                && lowpass
+                    .hint
+                    .as_deref()
+                    .is_some_and(|h| h.contains("22050 Hz")),
+            "{lowpass:?}"
+        );
+        assert!(
+            issues[1].message.contains("not above highpass"),
+            "{:?}",
+            issues[1]
+        );
+        // Unknown fields are typos, not settings.
+        let json = r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+            "tracks": [{"id": "m", "kind": "audio", "audio": {"pan": 1}, "clips": []}]}"#;
+        assert!(Project::parse(json).is_err(), "pan is for clips");
     }
 
     #[test]

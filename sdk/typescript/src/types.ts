@@ -257,6 +257,75 @@ export interface Clip extends Placement {
   radius?: Animated<number>;
   gain_db?: Animated<number>;
   mute?: boolean;
+  /** Sound processing of the clip's own sound: channels, filters, EQ, gate, compressor, pan. */
+  audio?: ClipAudio;
+}
+
+/** One band of a parametric EQ (RBJ cookbook biquad). */
+export interface EqBand {
+  /** `peak` (default) boosts or cuts around `freq`; `low_shelf` everything below it; `high_shelf` everything above. */
+  kind?: "peak" | "low_shelf" | "high_shelf";
+  /** Hz: the center of a peak, the corner of a shelf. Below half the sample rate. */
+  freq: number;
+  /** Boost (positive) or cut (negative), -24 to 24. */
+  gain_db: number;
+  /** Width of a peak, steepness of a shelf, 0.05 to 20. Default 0.707. */
+  q?: number;
+}
+
+/** A noise gate: while the sound stays below `threshold_db` it is lowered by `range_db`. It does not remove noise under the sound it lets through. */
+export interface Gate {
+  /** Peak level in dBFS below which it closes, -100 to 0. Default -50. */
+  threshold_db?: number;
+  /** How much it lowers the sound when closed, -100 to 0. Default -40. */
+  range_db?: number;
+  /** Seconds to open. Default 0.002. */
+  attack?: number;
+  /** Seconds it stays open after the sound falls below the threshold. Default 0.1. */
+  hold?: number;
+  /** Seconds to close after the hold. Default 0.15. */
+  release?: number;
+}
+
+/** A stereo-linked compressor on the peak level. `{}` suits speech. */
+export interface Compressor {
+  /** dBFS above which it lowers the sound, -60 to 0. Default -20. */
+  threshold_db?: number;
+  /** dB in above the threshold per dB out, 1 to 20. Default 3. */
+  ratio?: number;
+  /** Seconds to lower the sound. Default 0.01. */
+  attack?: number;
+  /** Seconds to come back up. Default 0.15. */
+  release?: number;
+  /** Gain added afterwards, 0 to 30 dB. Default 0. */
+  makeup_db?: number;
+  /** Width of the soft knee in dB, 0 (hard) to 24. Default 6. */
+  knee_db?: number;
+}
+
+/** Sound processing of a track's summed sound, in this order. Each part is off when omitted. */
+export interface TrackAudio {
+  /** Cuts below this many Hz, 12 dB per octave. */
+  highpass?: number;
+  /** Cuts above this many Hz, 12 dB per octave. */
+  lowpass?: number;
+  eq?: EqBand[];
+  gate?: Gate;
+  compressor?: Compressor;
+}
+
+/** Which channels of its source a clip plays: as recorded, one of them on both sides, their average, or swapped. */
+export type Channels = "stereo" | "left" | "right" | "mono" | "swap";
+
+/**
+ * Sound processing of a clip: `channels`, then the filters, EQ, gate and
+ * compressor, then the clip's gain, fades and transition, then `pan`.
+ */
+export interface ClipAudio extends TrackAudio {
+  /** Default `stereo`. */
+  channels?: Channels;
+  /** Balance from -1 (left only) to 1 (right only); the side panned away from is lowered. Default 0. */
+  pan?: Animated<number>;
 }
 
 export type TrackKind = "video" | "audio";
@@ -281,6 +350,8 @@ export interface Track {
   id: string;
   kind: TrackKind;
   duck?: Duck;
+  /** Sound processing of the track's summed sound, after each clip's own and before ducking. */
+  audio?: TrackAudio;
   clips: Clip[];
 }
 

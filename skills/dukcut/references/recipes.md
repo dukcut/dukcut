@@ -212,6 +212,40 @@ The whole mix gets one gain to reach `-14` LUFS and peaks are held at
 `-1` dBFS, so there is no need to lower clips by hand when `check` reports
 `clipping`. Without a target, `{"limiter": {}}` alone only stops clipping.
 
+## Clean up a voice recording
+
+Cut rumble, quiet the room between sentences, even out the level, then
+bring the whole mix to a loudness target:
+
+```sh
+dukcut edit project.json '[{"op":"set","clip":"talk","fields":{"audio":{"highpass":80,"gate":{"threshold_db":-45,"range_db":-20},"compressor":{}}}},
+  {"op":"set_output","fields":{"loudness":-14}}]'
+dukcut check project.json --no-pictures
+```
+
+Set the gate's `threshold_db` between the noise floor and the quietest
+words: `dukcut analyze` on the source lists its silences, and the level in
+them is roughly the floor. Too high and it clips soft word endings; raise
+`hold` if it closes between words. `range_db` of `-20` sounds more natural
+than silence. The gate does nothing to noise under the words. For several
+clips of one speaker, put the same `audio` on their track instead
+(`set_track`), so one compressor works on all of them. A touch of presence:
+`"eq": [{"kind": "peak", "freq": 3000, "gain_db": 2}]`; hiss: `"lowpass": 12000`.
+
+## Microphone on one channel
+
+A lavalier recorded only on the left channel plays on one side. Play that
+channel on both:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"talk","fields":{"audio":{"channels":"left"}}}'
+```
+
+`right` does the same for the other side, `mono` averages two microphones,
+`swap` fixes swapped cables. To place a sound to one side, `"pan": -0.5`
+(left) to `0.5` (right); it can be animated to follow something across the
+picture.
+
 ## Vertical video from horizontal footage
 
 ```sh

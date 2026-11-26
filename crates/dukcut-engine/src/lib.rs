@@ -10,6 +10,7 @@ pub mod mix;
 mod pieces;
 mod plan;
 mod render;
+mod sound;
 mod speed;
 pub mod stills;
 

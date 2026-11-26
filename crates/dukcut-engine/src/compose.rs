@@ -16,6 +16,7 @@ use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, shape, text};
 
+use crate::sound::{self, Processor};
 use crate::speed::{Pace, Sped};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
@@ -1551,8 +1552,11 @@ enum Sound<'a> {
 /// track on its own. [`crate::mix::Master`] combines them into the mix.
 pub struct Mixer<'a> {
     timeline: &'a Timeline,
-    /// The clips being read on each track, by index: two during a transition.
-    sounds: Vec<Vec<(usize, Sound<'a>)>>,
+    /// The clips being read on each track, by index: two during a
+    /// transition. Each with its own filters, gate and compressor.
+    sounds: Vec<Vec<(usize, Sound<'a>, Option<Processor>)>>,
+    /// Each track's own filters, gate and compressor, on its summed sound.
+    processors: Vec<Option<Processor>>,
     /// Each track's sound during the last frame mixed.
     buses: Vec<Vec<f32>>,
     scratch: Vec<f32>,
@@ -1563,9 +1567,27 @@ impl<'a> Mixer<'a> {
         Mixer {
             timeline,
             sounds: timeline.tracks.iter().map(|_| Vec::new()).collect(),
+            processors: timeline
+                .tracks
+                .iter()
+                .map(|track| Processor::new(track.audio.chain(), timeline.sample_rate))
+                .collect(),
             buses: timeline.tracks.iter().map(|_| Vec::new()).collect(),
             scratch: Vec::new(),
         }
+    }
+
+    /// Whether the timeline's sound has filters, gates or compressors,
+    /// whose state carries from one frame to the next: then what a stretch
+    /// sounds like depends on what came before it, as with ducking.
+    pub fn remembers(timeline: &Timeline) -> bool {
+        timeline.tracks.iter().any(|track| {
+            !track.audio.chain().is_empty()
+                || track.clips.iter().filter(|clip| clip.plays_audio()).any(|clip| {
+                    !clip.audio.chain().is_empty()
+                        || matches!(&clip.source, Source::Composition(nested) if Mixer::remembers(&nested.timeline))
+                })
+        })
     }
 
     /// Whether any clip of the timeline contributes sound.
@@ -1599,12 +1621,13 @@ impl<'a> Mixer<'a> {
         let time = fps.frame_time(frame);
         self.scratch.clear();
         self.scratch.resize(samples * 2, 0.0);
-        for ((track, voices), bus) in self
+        for (((track, voices), bus), processor) in self
             .timeline
             .tracks
             .iter()
             .zip(&mut self.sounds)
             .zip(&mut self.buses)
+            .zip(&mut self.processors)
         {
             bus.clear();
             bus.resize(samples * 2, 0.0);
@@ -1631,9 +1654,9 @@ impl<'a> Mixer<'a> {
                 .into_iter()
                 .filter(|((_, clip), _)| clip.plays_audio())
                 .collect();
-            voices.retain(|(open, _)| heard.iter().any(|((index, _), _)| index == open));
+            voices.retain(|(open, ..)| heard.iter().any(|((index, _), _)| index == open));
             for ((index, clip), weight) in heard {
-                let voice = match voices.iter().position(|(open, _)| *open == index) {
+                let voice = match voices.iter().position(|(open, ..)| *open == index) {
                     Some(at) => at,
                     None => {
                         let sound = match (&clip.source, clip.is_sped()) {
@@ -1665,12 +1688,15 @@ impl<'a> Mixer<'a> {
                                 Sound::Sped(Box::new(sped))
                             }
                         };
-                        voices.push((index, sound));
+                        // Each clip's chain starts from silence where it is first heard.
+                        let processor = Processor::new(clip.audio.chain(), rate);
+                        voices.push((index, sound, processor));
                         voices.len() - 1
                     }
                 };
                 self.scratch.fill(0.0);
-                let read = match &mut voices[voice].1 {
+                let (_, sound, own) = &mut voices[voice];
+                let read = match sound {
                     Sound::Plain(reader) => reader.read(&mut self.scratch),
                     Sound::Sped(sped) => sped.read(&mut self.scratch).map(|()| samples),
                     Sound::Nested(mixer) => {
@@ -1686,6 +1712,11 @@ impl<'a> Mixer<'a> {
                     }
                 }
                 .with_context(|| format!("clip {}", clip.id))?;
+                let heard = &mut self.scratch[..read * 2];
+                sound::select(clip.audio.channels, heard);
+                if let Some(own) = own {
+                    own.process(heard);
+                }
                 // Gain is ramped across the frame so fades and animated volume
                 // change smoothly rather than in steps.
                 let position = (frame - clip.start_frame) as f64;
@@ -1694,17 +1725,34 @@ impl<'a> Mixer<'a> {
                     clip.gain_at(position + 1.0, fps) as f32 * weight[1],
                 );
                 let step = (to - from) / samples.max(1) as f32;
-                for (n, (out, heard)) in bus
+                let pairs = bus
                     .as_chunks_mut::<2>()
                     .0
                     .iter_mut()
-                    .zip(self.scratch[..read * 2].as_chunks::<2>().0)
-                    .enumerate()
-                {
-                    let gain = from + step * n as f32;
-                    out[0] += heard[0] * gain;
-                    out[1] += heard[1] * gain;
+                    .zip(heard.as_chunks::<2>().0)
+                    .enumerate();
+                if clip.audio.pan == Animated::Fixed(0.0) {
+                    for (n, (out, heard)) in pairs {
+                        let gain = from + step * n as f32;
+                        out[0] += heard[0] * gain;
+                        out[1] += heard[1] * gain;
+                    }
+                    continue;
                 }
+                // Pan last, ramped across the frame like the gain.
+                let (start, end) = (
+                    sound::pan_gains(clip.pan_at(position, fps)),
+                    sound::pan_gains(clip.pan_at(position + 1.0, fps)),
+                );
+                let steps = [0, 1].map(|c| (end[c] - start[c]) / samples.max(1) as f32);
+                for (n, (out, heard)) in pairs {
+                    let gain = from + step * n as f32;
+                    out[0] += heard[0] * gain * (start[0] + steps[0] * n as f32);
+                    out[1] += heard[1] * gain * (start[1] + steps[1] * n as f32);
+                }
+            }
+            if let Some(processor) = processor {
+                processor.process(bus);
             }
         }
         Ok(())

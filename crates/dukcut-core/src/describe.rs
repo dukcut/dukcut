@@ -189,6 +189,16 @@ fn settings(clip: &Clip) -> String {
             None => out.push_str(" gain animated"),
         }
     }
+    if clip.plays_audio() {
+        let audio = &clip.audio;
+        if audio.channels != crate::project::Channels::Stereo {
+            write!(out, " channels {}", audio.channels.name()).unwrap();
+        }
+        out.push_str(&sound(audio.chain()));
+        if audio.pan != Animated::Fixed(0.0) {
+            write!(out, " pan {}", shown(&audio.pan)).unwrap();
+        }
+    }
     if clip.fade_in > 0 || clip.fade_out > 0 {
         write!(out, " fade {}/{} frames", clip.fade_in, clip.fade_out).unwrap();
     }
@@ -231,6 +241,35 @@ fn mix(timeline: &Timeline) -> Option<String> {
         parts.push(format!(" limiter {}dB", limiter.ceiling_db));
     }
     (!parts.is_empty()).then(|| parts.join(","))
+}
+
+/// The sound processing of a clip or track, e.g. ` highpass 80Hz eq 2
+/// bands gate -50dB compressor -20dB 3:1`.
+fn sound(chain: crate::project::Chain) -> String {
+    let mut out = String::new();
+    if let Some(cutoff) = chain.highpass {
+        write!(out, " highpass {cutoff}Hz").unwrap();
+    }
+    if let Some(cutoff) = chain.lowpass {
+        write!(out, " lowpass {cutoff}Hz").unwrap();
+    }
+    match chain.eq.len() {
+        0 => {}
+        1 => out.push_str(" eq 1 band"),
+        n => write!(out, " eq {n} bands").unwrap(),
+    }
+    if let Some(gate) = chain.gate {
+        write!(out, " gate {}dB", gate.threshold_db).unwrap();
+    }
+    if let Some(compressor) = chain.compressor {
+        write!(
+            out,
+            " compressor {}dB {}:1",
+            compressor.threshold_db, compressor.ratio
+        )
+        .unwrap();
+    }
+    out
 }
 
 /// ` duck under voice -12dB`, when the track ducks.
@@ -334,9 +373,10 @@ fn tracks(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &s
     for track in &timeline.tracks {
         writeln!(
             out,
-            "{indent}{} {}{}",
+            "{indent}{} {}{}{}",
             track.id,
             kind(track),
+            sound(track.audio.chain()),
             ducking(timeline, track)
         )
         .unwrap();

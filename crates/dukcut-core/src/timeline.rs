@@ -70,6 +70,11 @@ pub struct Timeline {
     pub markers: Vec<crate::marker::Placed>,
     /// The project's (or composition's) note. No part in what is rendered.
     pub note: Option<String>,
+    /// The project's `check.ignore`. No part in what is rendered.
+    pub check_ignore: Vec<String>,
+    /// Ids of the project's assets that no clip plays, in id order. Empty
+    /// on the timeline of a composition.
+    pub unused_assets: Vec<String>,
 }
 
 impl Timeline {
@@ -721,6 +726,26 @@ pub fn resolve(
     }
 
     issues.extend(crate::marker::issues(project));
+    for (index, entry) in project
+        .check
+        .iter()
+        .flat_map(|check| check.ignore.iter())
+        .enumerate()
+    {
+        if let Err(problem) = project::check_ignore_entry(entry) {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("/check/ignore/{index}"),
+                    format!("check.ignore entry {entry:?}: {problem}"),
+                )
+                .hint(format!(
+                    "use a code, or a code and a clip or track id as in \"upscaled:logo\"; the codes are {}",
+                    project::CHECK_CODES.join(", ")
+                )),
+            );
+        }
+    }
     let (order, looping, cycles) = composition_order(project);
     issues.extend(cycles);
     let transcripts = read_transcripts(project, base, &mut issues);
@@ -788,6 +813,12 @@ pub fn resolve(
         }
     }
     let mut tracks = resolve_tracks(&mut env, &project.tracks, "", None);
+    let unused_assets: Vec<String> = project
+        .assets
+        .keys()
+        .filter(|id| !env.media.contains_key(id.as_str()))
+        .cloned()
+        .collect();
     let mut issues = env.issues;
     let mixing = mixing_issues(project);
     if mixing.is_empty() {
@@ -849,6 +880,11 @@ pub fn resolve(
         compositions,
         markers: crate::marker::place(project, None),
         note: project.note.clone(),
+        check_ignore: project
+            .check
+            .as_ref()
+            .map_or_else(Vec::new, |check| check.ignore.clone()),
+        unused_assets,
     })
 }
 
@@ -2207,6 +2243,8 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         compositions: BTreeMap::new(),
         markers: Vec::new(),
         note: None,
+        check_ignore: Vec::new(),
+        unused_assets: Vec::new(),
     }
 }
 

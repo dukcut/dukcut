@@ -162,7 +162,7 @@ with the state before the edit on the top row and after it below.
 | `add_marker` | `id`, `at`, `duration`?, `note`?, `clip`?, `composition`? | Marks a moment (or a stretch of `duration` seconds) on the project's timeline, a composition's, or a clip. Times are timeline seconds; a clip's marker must lie within the clip and is kept in seconds of its source |
 | `remove_marker` | `id` | Removes a marker |
 | `set_marker` | `id`, `at`?, `duration`?, `note`?, `rename`? | Moves it, changes its length or note (`""` removes the note), or renames it |
-| `set_project` | `fields` | Sets the project's `note`; `null` removes it |
+| `set_project` | `fields` | Sets the project's `note` or `check` (`{"ignore": ["jump_cut"]}`); `null` removes one |
 | `mark_beats` | `clip`, `what`?, `every`?, `prefix`?, `range`? | Marks the music clip's `bars` (default, when told apart; else every 4th of the `beats`), `beats`, `accents` or `onsets` as markers on it, in its source seconds: `bar_N`, `beat_N`, `accent_N`, `onset_N` (numbered in the file; `prefix` changes the name). Replaces that clip's markers with the same prefix |
 | `snap` | `track` or `clips`, `of`, `to`?, `every`?, `within`? | Moves each cut of `track` (or at the edges of the `clips`) to the frame nearest the closest of clip `of`'s `beats` (or `bars`, `accents`, `onsets`) within `within` seconds (0.25): a rolling edit, the clip before the cut changes at its tail and the one after at its head. Cuts that cannot move stay; the notes say why |
 
@@ -236,27 +236,58 @@ stretch: its first frame and, labelled `id.end`, its last).
 
 ## Checking
 
-`dukcut check PROJECT` prints one finding per line, or `ok  nothing found`:
+`dukcut check PROJECT` prints one finding per line, earliest first, with
+the measured numbers and a fix (often the exact edit op), or
+`ok  nothing found`. `warn` lines are probably mistakes; `note` lines
+(level `info`) are often intended: read them, act only if it was not
+meant. The exit status is `0` either way for a valid project. More than
+three of one code on one track show as the first two and a `… and N more`
+line; `--all` lists them all.
 
-| Code | Meaning |
-|---|---|
-| `gap` | A stretch where no clip shows a picture |
-| `black` | The picture is black |
-| `clipping` | The mixed sound exceeds full scale; lower a `gain_db` or set `output.limiter` |
-| `silence` | A long stretch without sound |
-| `text_clipped` | Text extends past the edge of the picture |
-| `stretched_audio` | A clip keeps its pitch at a speed below 0.5 or above 2 (either way: `-4` counts as 4), which sounds choppy; set `pitch` to `shift` or `mute` it |
-| `text_near_edge` | Text sits closer to the edge than 2.5% |
-| `nothing_beneath` | A clip with a `blend` mode, or an adjustment clip, has nothing but the background beneath it; move it above the clips it should work on |
+| Code | Level | Meaning | Threshold | Usual fix |
+|---|---|---|---|---|
+| `gap` | warning | No clip shows a picture | any frame | Extend a clip or `cut` the range |
+| `black` | warning | The picture is black (dips and pictures fading in/out excluded) | luma ≤ 22, sampled once a second | Check `in`, or trim |
+| `short_clip` | warning | Footage seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen |
+| `upscaled` | warning | Media drawn larger than its source (crop, fit, largest scale, compositions); not SVGs or blurred clips | under 0.66 source px per output px | Larger source or less `scale` |
+| `jump_cut` | info | Adjacent clips of one recording, framed alike, no transition, a little left out | 1.5 frames–0.3 s | Intended? else short dissolve or punch-in |
+| `repeated_frames` | warning | The next clip replays what the previous one of the same recording just played | 1.5 frames–0.5 s, under half the clip | `trim` `head` with `ripple` (given) |
+| `nothing_beneath` | warning | A `blend` mode or adjustment clip over nothing but the background | | Move it above the clips it should work on |
+| `text_clipped` | warning | Text extends past the edge of the picture | | Move it in or make it smaller |
+| `text_near_edge` | warning | Text closer to an edge than screens reliably show | under 2.5% | Move it in |
+| `unsafe_area` | warning | Text in the title-safe margin, or on a vertical video under the top/bottom app controls | 5% each side; vertical (h ≥ 1.7 w): 7% top, 15% bottom | The `position` given |
+| `text_too_small` | warning | Letters too small for a phone, at the scale held most of the clip | `size` × `scale` < 0.022 | Raise `text.size` |
+| `text_too_brief` | warning | Not on screen long enough to read (captions with word times exempt) | < 0.3 s + 1 s per 25 characters | Lengthen it (`trim` given) or say less |
+| `low_contrast_text` | warning | Letters too close in brightness to the picture around them, on most frames looked at; a contrasting `outline` ≥ 0.05 counts as readable | WCAG < 3:1 | `outline`, `background` box or another color |
+| `clipping` | warning | The mix exceeds full scale | > 0 dBFS after the limiter | Lower `gain_db` or set `output.limiter` |
+| `silence` | warning | A long stretch without sound | < −60 dBFS for 1 s | Add sound or cut it |
+| `stretched_audio` | warning | Pitch kept at a speed below 0.5 or above 2 (`-4` counts as 4) | | `pitch: shift` or `mute` |
+| `loudness` | warning | No `output.loudness` and the mix is far from usual levels (whole timeline only) | < −24 or > −10 LUFS | `set_output` `loudness: -14` |
+| `abrupt_audio` | warning | Sound starts/stops at a hard cut without fade: a click (not where the video starts or ends; jump cuts in one recording only when the jump is large) | ≥ −30 dBFS at the edge and a 20 dB step or a sample jump | `fade_in`/`fade_out` 0.03, or a 2-frame dissolve between pictures |
+| `audio_cut_mid_word` | warning | A hard cut inside a transcript word | > 0.03 s inside | The `trim` given (to the nearer word edge) |
+| `music_over_voice` | warning | While words are said, another track not ducked under the speech is nearly as loud | < 10 dB below the voice, over ≥ 1 s | `duck` (op given) or lower it |
+| `mono_side` | warning | A clip's source has sound on one channel only | other side ≥ 40 dB lower | `audio.channels` `left`/`right` (op given) |
+| `offbeat_cut` | info | With `mark_beats` markers, a cut just missing a beat on a track otherwise cut on them | 0.04–0.25 s off | `snap` |
+| `unused_asset`, `unused_composition` | info | Nothing plays it (whole timeline only) | | `remove_asset`, `remove_composition` |
+| `marker_past_end`, `hidden_marker` | info | A marker after the end, or trimmed out of view (whole timeline only) | | `set_marker`, or keep/remove it |
 
 It also prints the loudness (LUFS) and peak of the mix as it will be
 rendered, after ducking, normalization and limiter: `audio  -14.0 LUFS, peak
--1.0 dBFS`. With `--range`, of that range only. With `--json` that is `"audio": {"loudness", "peak_db",
-"before_normalization"}`.
+-1.0 dBFS`. With `--range`, of that range only. With `--json`:
+`{"ok": true, "findings": [...], "audio": {"loudness", "peak_db",
+"before_normalization"}, "ignored": N}`, each finding with `code`, `start`,
+`end`, `message`, `hint`, `level` (`warning` or `info`), and `clip`
+(`outer/inner` inside a composition) and `track` when it is about one.
 
-Options: `--range START:END`, `--no-pictures` (skips the slowest check),
-`--no-audio`. A finding is something to look at, not always a mistake: a
-deliberate black pause is reported too.
+Options: `--range START:END`, `--no-pictures` (skips `black` and
+`low_contrast_text`, the slowest part), `--no-audio` (skips the sound
+rules), `--only CODE,CODE`, `--skip CODE,CODE`, `--all`.
+
+A finding you looked at and accept goes in the project, so later checks
+stop repeating it: `{"op":"set_project","fields":{"check":{"ignore":["jump_cut","upscaled:logo"]}}}`.
+An entry is a code (all of them) or `code:id` with a clip or track id
+(a composition clip covers the clips inside it). Ignored findings are
+counted (`(2 ignored by check.ignore)`). It changes nothing rendered.
 
 ## Rendering
 

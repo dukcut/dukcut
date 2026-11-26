@@ -20,6 +20,7 @@ relative to the project file, and unknown fields are rejected.
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
 | `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
 | `note` | Free text about the project, for whoever works on it next |
+| `check` | `{"ignore": ["jump_cut", "upscaled:logo"]}`: findings of `dukcut check` that were accepted, by code or `code:clip-or-track-id`. Changes nothing rendered |
 
 A `video` track's clips show their picture and play their own sound. An
 `audio` track's clips only contribute sound; put music and voice-over there.

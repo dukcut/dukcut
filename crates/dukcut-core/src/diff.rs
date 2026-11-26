@@ -19,6 +19,17 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
             shown_note(&new.note)
         ));
     }
+    if old.check != new.check {
+        let ignored = |project: &Project| match &project.check {
+            Some(check) if !check.ignore.is_empty() => check.ignore.join(", "),
+            _ => "nothing".into(),
+        };
+        lines.push(format!(
+            "~ project check ignores {} -> {}",
+            ignored(old),
+            ignored(new)
+        ));
+    }
     for (name, before, after) in changed_fields(&old.output, &new.output) {
         lines.push(format!("~ output {name} {before} -> {after}"));
     }

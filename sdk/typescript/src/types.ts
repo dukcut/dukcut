@@ -556,6 +556,14 @@ export interface Project {
   markers?: Marker[];
   /** Free text about the project, for whoever works on it next. Changes nothing rendered. */
   note?: string;
+  /** How `dukcut check` treats the project. Changes nothing rendered. */
+  check?: CheckSettings;
+}
+
+/** Settings of `dukcut check` for one project. */
+export interface CheckSettings {
+  /** Findings not to report: a code (`"jump_cut"`), or a code and a clip or track id (`"upscaled:logo"`). */
+  ignore?: string[];
 }
 
 /** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. Times are timeline seconds or marker references (`At`). */
@@ -588,7 +596,7 @@ export type Op =
   /** Moves, lengthens, renames or re-notes a marker; `note: ""` removes the note. */
   | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; rename?: string }
   /** `{"note": null}` removes the project's note. */
-  | { op: "set_project"; fields: { note?: string | null } }
+  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null } }
   /** Marks a clip's beats (bars by default when told apart, else every 4th beat) as markers on that clip: `bar_3`, `beat_12`. Replaces the clip's markers with the same prefix. */
   | { op: "mark_beats"; clip: string; what?: BeatPick; every?: number; prefix?: string; range?: Span }
   /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */

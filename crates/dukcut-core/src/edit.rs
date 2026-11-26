@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use crate::Issue;
 use crate::beats::{self, Pick, Rhythm};
 use crate::marker::{self, At, Span};
-use crate::project::{Asset, Clip, Composition, Marker, Project, Track, TrackKind};
+use crate::project::{Asset, CheckSettings, Clip, Composition, Marker, Project, Track, TrackKind};
 
 /// One edit. Times are timeline seconds, or a marker reference such as
 /// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
@@ -168,7 +168,8 @@ pub enum Op {
         #[serde(default)]
         rename: Option<String>,
     },
-    /// Sets project fields: `{"note": "..."}`; `null` removes it.
+    /// Sets project fields: `{"note": "..."}`, `{"check": {"ignore":
+    /// ["jump_cut"]}}`; `null` removes one.
     SetProject { fields: Map<String, Value> },
     /// Marks the beats (or bars, accents, onsets) of a clip's sound as
     /// markers on that clip, kept in seconds of its source so they move
@@ -805,19 +806,34 @@ fn apply_op(
         Op::SetProject { fields } => {
             for (name, value) in fields {
                 let hint = match name.as_str() {
-                    "note" => None,
+                    "note" | "check" => None,
                     "output" => Some("use set_output"),
                     "assets" => Some("use add_asset, set_asset and remove_asset"),
                     "tracks" => Some("use the track and clip operations"),
                     "compositions" => Some("use add_composition and set_composition"),
                     "markers" => Some("use add_marker, set_marker and remove_marker"),
-                    _ => Some("the project's own field is note"),
+                    _ => Some("the project's own fields are note and check"),
                 };
                 if let Some(hint) = hint {
                     return Err(EditError::new(format!(
                         "a project's {name} cannot be set this way"
                     ))
                     .hint(hint));
+                }
+                if name == "check" {
+                    project.check = match value {
+                        Value::Null => None,
+                        value => Some(
+                            serde_json::from_value::<CheckSettings>(value.clone()).map_err(
+                                |error| {
+                                    EditError::new(format!("check: {error}")).hint(
+                                        r#"{"check": {"ignore": ["jump_cut", "upscaled:logo"]}}"#,
+                                    )
+                                },
+                            )?,
+                        ),
+                    };
+                    continue;
                 }
                 project.note = match value {
                     Value::Null => None,

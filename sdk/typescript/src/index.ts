@@ -474,6 +474,24 @@ export interface Finding {
   end: number;
   message: string;
   hint: string;
+  /** `warning`: probably a mistake. `info`: often intended, worth knowing. */
+  level: "warning" | "info";
+  /** The clip it is about: its id, or `outer/inner` inside a composition. */
+  clip?: string;
+  /** The track of that clip, or the track it is about. */
+  track?: string;
+}
+
+export interface CheckOptions {
+  range?: TimeRange;
+  /** Only these codes. */
+  only?: string[];
+  /** Not these codes. */
+  skip?: string[];
+  /** Skip looking at pictures (`black`, `low_contrast_text`), the slowest part. */
+  noPictures?: boolean;
+  /** Skip mixing the sound. */
+  noAudio?: boolean;
 }
 
 type Answer = Record<string, any>;
@@ -621,9 +639,16 @@ export class Dukcut {
     return this.run(["sheet", project, "-o", output, ...flags]);
   }
 
-  /** Looks for likely mistakes: gaps, black pictures, clipping, text off the edge. */
-  async check(project: string): Promise<Finding[]> {
-    return (await this.run(["check", project])).findings;
+  /** Looks for likely mistakes: gaps, black pictures, flashes, soft footage, text that is small, brief, faint or near the edge, clipping, clicks, cuts inside words, music over speech. Findings the project's `check.ignore` names are left out. */
+  async check(project: string, options: CheckOptions = {}): Promise<Finding[]> {
+    const flags = [
+      ...rangeFlag(options.range),
+      ...(options.only?.length ? ["--only", options.only.join(",")] : []),
+      ...(options.skip?.length ? ["--skip", options.skip.join(",")] : []),
+      ...(options.noPictures ? ["--no-pictures"] : []),
+      ...(options.noAudio ? ["--no-audio"] : []),
+    ];
+    return (await this.run(["check", project, ...flags])).findings;
   }
 
   render(project: string, output: string, options: RenderOptions = {}): Promise<RenderResult> {

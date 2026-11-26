@@ -47,10 +47,19 @@ without asking.
 4. **Look.** `dukcut sheet project.json -o cuts.png --cuts` shows the frame
    before and after every cut. `dukcut frame project.json --at 12.5 -o f.png`
    shows one moment.
-5. **Lint.** `dukcut check project.json` reports gaps, black pictures,
-   clipped audio, long silences, text running off the picture and blend
-   modes or adjustment clips with nothing beneath them, and
-   prints the loudness of the sound. For finished sound set
+5. **Lint.** Run `dukcut check project.json` after every round of edits:
+   it is how you find what you cannot see or hear. It reports gaps, black
+   pictures, flashes, soft (upscaled) footage, text that is cut off, too
+   small, too brief, hard to read or under app controls, clipping, silence,
+   clicks at cuts, cuts inside words, music too loud under speech, one-sided
+   microphones, and prints the loudness of the sound. Each `warn` line comes
+   with numbers and a fix, often the exact op: apply it, or look with
+   `frame`. `note` lines (level `info`: jump cuts, near-beat cuts, unused
+   assets, lost markers) are often intended; act only if they were not.
+   When you or the user accept a finding, add it to the project's
+   `check.ignore` (`{"op":"set_project","fields":{"check":{"ignore":["jump_cut:c4"]}}}`)
+   so it is not reported again; `--only`/`--skip` pick rules for one run
+   (see `references/commands.md`). For finished sound set
    `output.loudness` (e.g. `-14`) and `duck` the music under the voice;
    clean up a voice with `audio` (highpass, gate, compressor) on its clip
    or track (see `references/recipes.md`).

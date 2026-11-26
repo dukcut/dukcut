@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -297,18 +298,30 @@ enum Command {
         #[arg(long, default_value_t = 480)]
         width: u32,
     },
-    /// Look for likely mistakes: gaps, black pictures, clipping, silence.
+    /// Look for likely mistakes: gaps, black pictures, flashes, soft
+    /// footage, text that is too small, brief, faint or near the edge,
+    /// clipping, silence, clicks, cuts inside words, music over speech.
     Check {
         project: PathBuf,
         /// Only inspect START:END, in seconds or markers.
         #[arg(long)]
         range: Option<String>,
-        /// Skip looking for black pictures, the slowest check.
+        /// Skip looking at pictures (black, low_contrast_text), the slowest check.
         #[arg(long)]
         no_pictures: bool,
-        /// Skip looking for clipping and silence.
+        /// Skip mixing the sound (clipping, silence and the other sound rules).
         #[arg(long)]
         no_audio: bool,
+        /// Only these codes, comma-separated.
+        #[arg(long, value_delimiter = ',', value_parser = parse_check_code)]
+        only: Option<Vec<String>>,
+        /// Not these codes, comma-separated.
+        #[arg(long, value_delimiter = ',', value_parser = parse_check_code)]
+        skip: Vec<String>,
+        /// List every finding; by default many of one kind on one track are
+        /// summed up after the first two.
+        #[arg(long)]
+        all: bool,
     },
     /// Render a project to a video, GIF or audio file.
     ///
@@ -387,6 +400,58 @@ enum Command {
         #[arg(long)]
         transcript: bool,
     },
+}
+
+fn parse_check_code(code: &str) -> Result<String, String> {
+    match dukcut_core::project::CHECK_CODES.contains(&code) {
+        true => Ok(code.to_string()),
+        false => Err(format!(
+            "not a check code; the codes are {}",
+            dukcut_core::project::CHECK_CODES.join(", ")
+        )),
+    }
+}
+
+/// Prints findings one by one, earliest first. Of more than three of one
+/// code on one track (or on none), only the first two are listed and the
+/// rest summed up, unless `all`.
+fn print_findings(findings: &[check::Finding], all: bool) {
+    let group = |finding: &check::Finding| (finding.code, finding.track.clone());
+    let mut sizes: HashMap<(&str, Option<String>), Vec<&check::Finding>> = HashMap::new();
+    for finding in findings {
+        sizes.entry(group(finding)).or_default().push(finding);
+    }
+    let mut printed: HashMap<(&str, Option<String>), usize> = HashMap::new();
+    for finding in findings {
+        let key = group(finding);
+        let members = &sizes[&key];
+        let count = printed.entry(key.clone()).or_default();
+        *count += 1;
+        let level = match finding.level {
+            check::Level::Warning => "warn",
+            check::Level::Info => "note",
+        };
+        if all || members.len() <= 3 || *count <= 2 {
+            println!(
+                "{level}  {}  {:.3}-{:.3}  {}",
+                finding.code, finding.start, finding.end, finding.message
+            );
+            println!("      fix: {}", finding.hint);
+        } else if *count == 3 {
+            let rest = &members[2..];
+            let on = match &key.1 {
+                Some(track) => format!(" on track {track}"),
+                None => String::new(),
+            };
+            println!(
+                "{level}  {}  {:.3}-{:.3}  … and {} more{on} (--all or --json lists them)",
+                finding.code,
+                rest[0].start,
+                rest[rest.len() - 1].end,
+                rest.len()
+            );
+        }
+    }
 }
 
 fn parse_codec(text: &str) -> Result<VideoCodec, String> {
@@ -1091,6 +1156,9 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             range,
             no_pictures,
             no_audio,
+            only,
+            skip,
+            all,
         } => {
             let Some(timeline) = load(project, cli.json) else {
                 return invalid;
@@ -1106,8 +1174,14 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 frames: range.map(|range| frames(&timeline, range)),
                 pictures: !no_pictures,
                 audio: !no_audio,
+                only: only.clone(),
+                skip: skip.clone(),
             };
-            let check::Report { findings, audio } = check::inspect(&timeline, &options)?;
+            let check::Report {
+                findings,
+                audio,
+                ignored,
+            } = check::inspect(&timeline, &options)?;
             if cli.json {
                 let audio = audio.map(|audio| {
                     let tenth = |value: f64| (value * 10.0).round() / 10.0;
@@ -1116,16 +1190,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 });
                 println!(
                     "{}",
-                    json!({"ok": true, "findings": findings, "audio": audio})
+                    json!({"ok": true, "findings": findings, "audio": audio, "ignored": ignored})
                 );
             } else {
-                for finding in &findings {
-                    println!(
-                        "warn  {}  {:.3}-{:.3}  {}",
-                        finding.code, finding.start, finding.end, finding.message
-                    );
-                    println!("      fix: {}", finding.hint);
-                }
+                print_findings(&findings, *all);
                 if let Some(audio) = audio {
                     let loudness = match audio.integrated {
                         Some(lufs) => format!("{lufs:.1} LUFS"),
@@ -1137,8 +1205,14 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     };
                     println!("audio  {loudness}, peak {:.1} dBFS{before}", audio.peak_db);
                 }
+                let ignored = match ignored {
+                    0 => String::new(),
+                    n => format!(" ({n} ignored by check.ignore)"),
+                };
                 if findings.is_empty() {
-                    println!("ok  nothing found");
+                    println!("ok  nothing found{ignored}");
+                } else if !ignored.is_empty() {
+                    println!("ok {ignored}");
                 }
             }
         }

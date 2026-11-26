@@ -14,6 +14,8 @@ path = "src/main.rs"
 [features]
 # Link FFmpeg statically (see scripts/build-ffmpeg.sh), for release binaries.
 static-ffmpeg = ["dukcut-media/static-ffmpeg"]
+# Speech recognition with whisper.cpp for `dukcut transcribe` (see README).
+whisper = ["dukcut-engine/whisper"]
 
 [dependencies]
 anyhow.workspace = true

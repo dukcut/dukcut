@@ -8,20 +8,79 @@ dukcut analyze talk.mp4 --no-scenes --json
 ```
 
 With the whole file as one clip starting at 0, timeline times equal source
-times. Cut each silence, last one first so earlier times stay valid, and
-leave a little air (0.15 s here) on each side:
+times. Cut every silence in one `cut_ranges`, in times from before the
+edit, leaving a little air (0.15 s here) on each side:
 
 ```sh
-dukcut edit project.json '[{"op":"cut","start":20.15,"end":23.35},{"op":"cut","start":4.25,"end":6.15}]'
+dukcut edit project.json '{"op":"cut_ranges","ranges":[[4.25,6.15],[20.15,23.35]]}'
 dukcut sheet project.json -o cuts.png --cuts
 ```
+
+(An array of `cut` operations works too, ordered from the last range to
+the first: each `cut` moves everything after it.)
 
 `cut` removes the range from every track, music and overlays included. Do
 the cutting first and add music, titles and logos afterwards.
 
+## Know what is said
+
+```sh
+dukcut transcribe media/talk.mp4                 # writes media/talk.mp4.transcript.json
+dukcut transcribe media/talk.mp4 --import talk.srt   # or from a transcript you were given
+dukcut edit project.json '{"op":"set_asset","id":"talk","fields":{"transcript":"media/talk.mp4.transcript.json"}}'
+dukcut words project.json
+#     0.500  c1  Hello everyone, um welcome to the show.
+#     4.100  c2  Today we talk about pricing.
+```
+
+Speech recognition needs a build with the `whisper` feature and a model
+(`--model ggml-base.en.bin` or `DUKCUT_WHISPER_MODEL`); if `transcribe`
+says it was built without it, ask for a transcript or subtitles and use
+`--import` (whisper.cpp or OpenAI Whisper JSON, `.srt`, `.vtt`). Words
+from subtitles have estimated times. Every time `words` prints is a
+timeline time, after the cuts, speeds and compositions already made.
+
+## Cut by what is said
+
+To remove "the part where she talks about pricing", find where it starts
+and ends, then look before cutting:
+
+```sh
+dukcut words project.json --find "pricing" --json    # every mention, with timeline times and clips
+dukcut words project.json --range 40:75              # read around it to find the sentence edges
+dukcut edit project.json '{"op":"cut","start":41.2,"end":68.9}' --preview cut.png
+```
+
+Cut from the start of the first word to the start of the word after the
+last one (its `next_start` in `--find --json`), so the pause that follows
+goes too and the next sentence starts cleanly. To find the best quote,
+read `dukcut words` (lines are phrases with their start time) and keep
+the clip with `trim` or `split`.
+
+## Remove filler words
+
+```sh
+dukcut words project.json --find um --find uh --find "you know" --json
+```
+
+Each match has `start`, `end` and `next_start`. Cut each from its `start`
+to `next_start` (or to `end` + 0.05 when the next word follows straight
+on), all in one `cut_ranges` with the times as `words` gave them:
+
+```sh
+dukcut edit project.json '{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5],[41.2,41.6]]}'
+dukcut words project.json --find um          # "not found"
+dukcut sheet project.json -o cuts.png --cuts
+```
+
+Check `probability`: a low one may be a misheard word, not a filler. Many
+short cuts make the picture jump; over a talking head, put a cutaway or a
+slow zoom over them, or keep the fillers that sit between sentences.
+
 ## Subtitles
 
 ```sh
+dukcut subtitles project.json --preview subs.png        # from the words on the timeline
 dukcut subtitles project.json subs.srt --preview subs.png
 ```
 
@@ -30,7 +89,20 @@ behind it. Move them with `--y`, resize with `--size`, shift their timing
 with `--offset`. Run `dukcut check` afterwards: a long line at a large size
 can reach the edge.
 
-dukcut does not transcribe speech. Without an `.srt` file, say so.
+Without a file, the subtitles come from the transcripts the assets name,
+where the clips play them, so they match the video after any cut: make
+them after editing, not before (an `.srt` of the source no longer matches
+a cut timeline). They break at pauses (`--pause 0.8`), after sentences and
+at `--max-chars 42`. If they were added before the last cuts, remove the
+`subs` track and run it again:
+
+```sh
+dukcut edit project.json '{"op":"remove_track","id":"subs"}'
+dukcut subtitles project.json
+```
+
+Without a transcript or an `.srt` file, and without speech recognition in
+this build, say so.
 
 ## Lower third
 
@@ -121,8 +193,10 @@ The gameplay below it is the same asset with `"crop"` on the game area and
 
 ## Captions, TikTok style
 
-One or two words at a time, white with a thick black contour, the key words
-in yellow:
+`dukcut subtitles project.json --max-words 2 --no-background --size 0.07`
+makes the cues, a couple of words each, from the words on the timeline;
+then style them with `set` or by hand. One or two words at a time, white
+with a thick black contour, the key words in yellow:
 
 ```json
 {"id": "w12", "start": 8.53, "duration": 0.26, "position": [0, -0.36],

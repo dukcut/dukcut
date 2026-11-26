@@ -11,6 +11,20 @@ Ranges are written `START:END` in seconds, e.g. `--range 2.5:10`.
 | `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG) |
 | `dukcut analyze FILE` | Its `loudness` in LUFS, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
+| `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
+| `dukcut transcribe FILE --import T` | The same from another tool's transcript: whisper.cpp JSON (`-oj`/`-ojf`), OpenAI Whisper JSON (`verbose_json`, or `whisper --word_timestamps True --output_format json`), `.srt`, `.vtt` |
+
+`transcribe` answers `transcript  PATH  N segments, N words to END, language L`,
+then `origin` (what made it), `estimated  N of the words have times
+guessed…` when the source had no word times (subtitles, segment-only JSON),
+and its first segments. `--json`: `output`, `language`, `origin`,
+`segments`, `words`, `estimated_words`, `end`. Options: `-o PATH`,
+`--language es` (detected by default), `--model ggml-base.en.bin` (default
+`$DUKCUT_WHISPER_MODEL`), `--threads N`, `--translate` (English instead).
+Without the `whisper` feature it fails (exit 1) saying so; `--import` always
+works. Models are not downloaded for you: `curl -LO
+https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin`.
+
 `analyze` options: `--silence-db -35` (level below which sound is silence),
 `--min-silence 0.5` (shortest silence reported), `--scene-threshold 0.3`
 (lower finds more shot changes), `--no-silence`, `--no-scenes`,
@@ -28,6 +42,23 @@ silences.
 | `dukcut describe PROJECT --clip c3` | One clip in full: timeline and source range, spare footage before and after, neighbours |
 | `dukcut describe PROJECT --range 10:20` | Only clips touching that range |
 | `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
+| `dukcut words PROJECT` | What is said on the timeline: one line per phrase, `TIME  CLIP  words`, from the transcripts the assets name |
+| `dukcut words PROJECT --find "um" --find "the pricing"` | Each place a phrase is said, `START-END  CLIP  text`, then how many |
+
+`words` options: `--range START:END`, `--clip ID` (also the clips inside a
+composition it plays), `--find PHRASE` (repeatable; case and punctuation
+do not matter; matches across cuts). Words are those of each clip's own
+source range (through `in`, `speed` and ramps), at timeline times; a word
+an edit cut through goes to the clip holding its middle and is marked
+`partial`. Muted clips, freeze frames and muted compositions say nothing
+and are listed as `unheard`. Lines inside a composition name `outer/inner`
+clips. With `--json`: `words` (each with `text`, `start`, `end`, `clip`,
+`track`, `asset`, `source_start`, `source_end`, and when they apply `via`,
+`probability`, `estimated`, `partial`), `lines` and `unheard`; with `--find`,
+`matches` with `phrase`, `start`, `end`, `clips`, `text`, `words`,
+`previous_end` and `next_start` (where the words around it end and start:
+cut `[start, next_start]` to take the pause after it too). Without any
+asset naming a transcript it fails with `no_transcript` (exit 2).
 
 A problem looks like this, and as an object with the same four fields under
 `issues` with `--json`:
@@ -52,7 +83,8 @@ with the state before the edit on the top row and after it below.
 
 | Operation | Fields | Effect |
 |---|---|---|
-| `add_asset` | `id`, `path` | Registers a media file |
+| `add_asset` | `id`, `path`, `transcript`? | Registers a media file, with the transcript of what is said in it |
+| `set_asset` | `id`, `fields` | Sets `path` or `transcript`, e.g. `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
 | `remove_asset` | `id` | Drops one no clip uses |
 | `add_track` | `id`, `kind`, `index`?, `composition`? | Adds a track on top, or at `index` (0 is the bottom); to that composition when named |
 | `remove_track` | `id` | Removes a track and its clips |
@@ -65,6 +97,7 @@ with the state before the edit on the top row and after it below.
 | `set_track` | `track`, `fields` | Sets track fields except `id` and `clips`, e.g. `{"duck": {"under": ["voice"]}}` or `{"audio": {"compressor": {}}}`; `null` resets one |
 | `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` or `{"loudness": -14}`; `null` resets one |
 | `cut` | `start`, `end` | Deletes that time range from every track of the project and closes the gap |
+| `cut_ranges` | `ranges` | Deletes several `[start, end]` ranges, all in times from before the edit: overlapping ones are joined and the latest is cut first. Use it to drop many words at once |
 | `add_composition` | `id`, `params`? | Adds an empty composition; fill it with `add_track` (`composition`) and `add_clip` |
 | `remove_composition` | `id` | Removes one no clip plays |
 | `set_composition` | `composition`, `fields` | Sets its `params`, e.g. `{"params": {"name": "Name"}}` |
@@ -177,7 +210,8 @@ is tone mapped to SDR; there is no HDR output.
 
 | Command | Result |
 |---|---|
-| `dukcut subtitles PROJECT FILE.srt` | One text clip per subtitle on track `subs` |
+| `dukcut subtitles PROJECT FILE.srt` | One text clip per subtitle on track `subs`; also `.vtt` or a dukcut transcript (`.json`), placed at their own times |
+| `dukcut subtitles PROJECT` | The same from the words on the timeline (the transcripts the assets name), so it matches the edited video |
 | `dukcut template TEMPLATE --list` | The variables a template takes |
 | `dukcut template TEMPLATE --set name=Ana -o out.json` | One project |
 | `dukcut template TEMPLATE --vars rows.json -o '{{index}}.json'` | One project per row |
@@ -185,4 +219,8 @@ is tone mapped to SDR; there is no HDR output.
 
 `subtitles` options: `--track subs`, `--size 0.05`, `--y 0.8` (0 is the
 middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
-`--dry-run`, `--preview out.png`.
+`--dry-run`, `--preview out.png`. From a transcript or the timeline,
+subtitles break at a pause (`--pause 0.8` seconds), after a sentence, and
+at `--max-chars 42`; `--max-words 2` makes captions of a few words. Another
+tool's JSON must be converted with `transcribe --import` first.
+`dukcut schema --transcript` prints the JSON Schema of transcripts.

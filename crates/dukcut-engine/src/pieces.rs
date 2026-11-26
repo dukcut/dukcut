@@ -359,6 +359,10 @@ mod tests {
 
     /// The cache keys of a 4 s timeline playing 10 s of video with `fields`.
     fn media_keys(fields: &str) -> Vec<String> {
+        media_keys_of(r#"{"path": "a.mp4"}"#, fields)
+    }
+
+    fn media_keys_of(asset: &str, fields: &str) -> Vec<String> {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
         // Written once: its modification time is part of every key.
@@ -367,7 +371,7 @@ mod tests {
         }
         let json = format!(
             r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
-                "assets": {{"a": {{"path": "a.mp4"}}}},
+                "assets": {{"a": {asset}}},
                 "tracks": [{{"id": "v", "kind": "video", "clips": [
                     {{"id": "c", "asset": "a", "start": 0, "in": 1, "duration": 4{fields}}}]}}]}}"#
         );
@@ -396,6 +400,21 @@ mod tests {
                 Piece::Copy(_) => unreachable!(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_transcript_changes_no_key() {
+        let dir = std::env::temp_dir().join("dukcut-piece-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("a.json"),
+            r#"{"version": 1, "segments": [{"start": 1, "end": 2, "text": "Hi", "words": [{"text": "Hi", "start": 1, "end": 2}]}]}"#,
+        )
+        .unwrap();
+        let plain = media_keys("");
+        let linked = media_keys_of(r#"{"path": "a.mp4", "transcript": "a.json"}"#, "");
+        assert!(!plain.is_empty());
+        assert_eq!(plain, linked);
     }
 
     #[test]

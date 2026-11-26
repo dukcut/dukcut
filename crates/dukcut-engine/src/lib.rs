@@ -13,6 +13,7 @@ mod render;
 mod sound;
 mod speed;
 pub mod stills;
+pub mod transcribe;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};

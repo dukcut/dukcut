@@ -15,7 +15,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.background` | `"#rrggbb"` shown where no clip covers the canvas, default black |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
-| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}` |
+| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips` |
 
@@ -509,3 +509,29 @@ included, the points of `grade.curves` not) and `effects`, and the
 
 For a plain fade use `fade_in` / `fade_out` rather than opacity keyframes:
 they also fade the sound and are kept correct by edits.
+
+## Transcripts
+
+A transcript is a JSON file of what is said in one media file, in that
+file's own seconds. `dukcut transcribe` writes it; an asset names it with
+`transcript`. `dukcut schema --transcript` prints its JSON Schema.
+
+```json
+{"version": 1, "language": "en", "origin": "whisper.cpp ggml-base.en.bin",
+ "segments": [{"start": 0.0, "end": 7.96, "text": "And so my fellow Americans",
+   "words": [{"text": "And", "start": 0.33, "end": 0.76, "probability": 0.667},
+             {"text": "so", "start": 0.76, "end": 1.06, "probability": 0.972}]}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Always `1` |
+| `language`, `origin` | The language as the recognizer names it, and what made the file; both optional |
+| `segments` | Stretches of speech in order, each with `start`, `end`, `text` and `words` |
+| `word.text` | The word with the punctuation after it (`Americans,`) |
+| `word.start`, `word.end` | Seconds in the media file |
+| `word.probability` | How sure the recognizer was, 0 to 1, when known |
+| `word.estimated` | `true` when the times were guessed from the segment's (subtitles have no word times) |
+
+A transcript that cannot be read is `transcript_unreadable`, one that is
+not valid `invalid_transcript`, both at `/assets/<id>/transcript`.

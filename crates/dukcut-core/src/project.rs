@@ -216,6 +216,11 @@ impl JsonSchema for Color {
 pub struct Asset {
     /// Relative to the project file.
     pub path: String,
+    /// A transcript of what is said in it (a file `dukcut transcribe`
+    /// writes), relative to the project file. Read by `dukcut words` and
+    /// `dukcut subtitles`; it changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
 }
 
 /// A lane of clips that never overlap each other.

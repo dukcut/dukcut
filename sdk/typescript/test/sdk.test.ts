@@ -3,7 +3,7 @@
 // @ts-ignore: provided by bun, which runs these tests.
 import { beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -170,6 +170,38 @@ test("clips and tracks process their sound", async () => {
   const error = await dukcut.edit(path, { op: "set_track", track: "voice", fields: { audio: { lowpass: 40000 } } }).catch((e) => e);
   expect(error).toBeInstanceOf(DukcutError);
   expect(error.issues[0]).toMatchObject({ code: "invalid_value", path: "/tracks/2/audio/lowpass" });
+});
+
+test("transcripts give the words on the timeline, to cut by and to subtitle", async () => {
+  // A silent sound file to hang a transcript on (3 s, 16 kHz mono), and subtitles of it.
+  const wav = Buffer.alloc(44 + 96_000);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + 96_000, 4);
+  wav.write("WAVEfmt ", 8);
+  [16, 0x10001, 16_000, 32_000, 0x100002].forEach((value, i) => wav.writeUInt32LE(value, 16 + 4 * i));
+  wav.write("data", 36);
+  wav.writeUInt32LE(96_000, 40);
+  await writeFile(join(dir, "talk.wav"), wav);
+  await writeFile(join(dir, "talk.srt"), "1\n00:00:00,500 --> 00:00:01,500\nHello um world\n");
+  const made = await dukcut.transcribe(join(dir, "talk.wav"), { import: join(dir, "talk.srt") });
+  expect(made).toMatchObject({ output: join(dir, "talk.wav.transcript.json"), words: 3, estimated_words: 3 });
+
+  const build = project({ width: 320, height: 180, fps: 30 }).asset("talk", "talk.wav", { transcript: "talk.wav.transcript.json" });
+  build.track("voice", "audio").media("talk", { id: "v1", duration: 3 });
+  const path = await build.save(join(dir, "talk.json"));
+  const said = await dukcut.words(path);
+  expect(said.words.map((word) => word.text)).toEqual(["Hello", "um", "world"]);
+  expect(said.words.every((word) => word.estimated && word.clip === "v1")).toBe(true);
+  expect(said.lines).toEqual([{ start: 0.5, end: 1.5, clip: "v1", text: "Hello um world" }]);
+
+  const [um] = await dukcut.find(path, "UM");
+  expect(um).toMatchObject({ clips: ["v1"], text: "um", previous_end: 0.9 });
+  await dukcut.edit(path, { op: "cut_ranges", ranges: [[um!.start, um!.end]] });
+  expect((await dukcut.words(path)).words.map((word) => word.text)).toEqual(["Hello", "world"]);
+
+  const subtitles = await dukcut.subtitles(path, undefined, { dryRun: true });
+  expect(subtitles.saved).toBe(false);
+  expect(subtitles.changes.join("\n")).toContain("Hello world");
 });
 
 test("problems come back as issues", async () => {

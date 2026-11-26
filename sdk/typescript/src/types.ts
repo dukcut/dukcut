@@ -388,10 +388,18 @@ export interface Composition {
   tracks: Track[];
 }
 
+/** A media file the project uses. */
+export interface Asset {
+  /** Relative to the project file. */
+  path: string;
+  /** A transcript of what is said in it (`dukcut transcribe` writes one), relative to the project file. Changes nothing rendered. */
+  transcript?: string;
+}
+
 export interface Project {
   version: 1;
   output: Output;
-  assets: Record<string, { path: string }>;
+  assets: Record<string, Asset>;
   compositions?: Record<string, Composition>;
   /** Bottom to top: later video tracks draw over earlier ones. */
   tracks: Track[];
@@ -399,7 +407,9 @@ export interface Project {
 
 /** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. */
 export type Op =
-  | { op: "add_asset"; id: string; path: string }
+  | { op: "add_asset"; id: string; path: string; transcript?: string }
+  /** `{"transcript": null}` removes the transcript. */
+  | { op: "set_asset"; id: string; fields: { path?: string; transcript?: string | null } }
   | { op: "remove_asset"; id: string }
   | { op: "add_track"; id: string; kind: TrackKind; index?: number; composition?: string }
   | { op: "remove_track"; id: string }
@@ -412,11 +422,43 @@ export type Op =
   | { op: "set_track"; track: string; fields: { [K in keyof Omit<Track, "id" | "clips">]?: Track[K] | null } }
   | { op: "set_output"; fields: { [K in keyof Output]?: Output[K] | null } }
   | { op: "cut"; start: number; end: number }
+  /** Several `[start, end]` ranges in times from before the edit; joined where they overlap and cut latest first. */
+  | { op: "cut_ranges"; ranges: [number, number][] }
   | { op: "add_composition"; id: string; params?: Record<string, string> }
   | { op: "remove_composition"; id: string }
   | { op: "set_composition"; composition: string; fields: { params?: Record<string, string> | null } }
   /** Moves clips into a new composition and leaves one clip (`clip`, default the composition's id) playing it. */
   | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string };
+
+/** What is said in one media file, as `dukcut transcribe` writes it. `dukcut schema --transcript` describes it. */
+export interface Transcript {
+  version: 1;
+  /** As the tool that made it names the language, usually a code such as `en`. */
+  language?: string;
+  /** What made it, e.g. `whisper.cpp ggml-base.en.bin`. */
+  origin?: string;
+  segments: TranscriptSegment[];
+}
+
+export interface TranscriptSegment {
+  /** Seconds in the media file. */
+  start: number;
+  end: number;
+  text: string;
+  words?: TranscriptWord[];
+}
+
+export interface TranscriptWord {
+  /** With the punctuation that follows it. */
+  text: string;
+  /** Seconds in the media file. */
+  start: number;
+  end: number;
+  /** From 0 to 1, when the recognizer gives one. */
+  probability?: number;
+  /** Times guessed from the segment's, not measured. */
+  estimated?: boolean;
+}
 
 /** Something wrong with a project or an edit, and often how to fix it. */
 export interface Issue {

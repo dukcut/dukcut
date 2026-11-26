@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::cube::Cube;
+use crate::transcript::Transcript;
 
 use crate::project::{
     self, Animated, Blend, BlendMode, ChromaKey, ClipAudio, Effects, Grade, Mask, MaskKind, Pitch,
@@ -320,6 +321,11 @@ pub struct Media {
     pub still: bool,
     /// Whether the clip contributes sound.
     pub audio: bool,
+    /// Whether the asset has sound at all.
+    pub has_sound: bool,
+    /// What is said in the asset, when it names a transcript. It plays no
+    /// part in what is rendered.
+    pub transcript: Option<Arc<Transcript>>,
 }
 
 impl Clip {
@@ -576,12 +582,14 @@ pub fn resolve(
 
     let (order, looping, cycles) = composition_order(project);
     issues.extend(cycles);
+    let transcripts = read_transcripts(project, base, &mut issues);
     let mut env = Env {
         project,
         base,
         probe,
         media: BTreeMap::new(),
         luts: BTreeMap::new(),
+        transcripts,
         track_ids: HashSet::new(),
         clip_ids: HashSet::new(),
         issues,
@@ -701,6 +709,8 @@ struct Env<'p, 'f> {
     media: BTreeMap<&'p str, Option<MediaInfo>>,
     /// Each LUT file read, or the issue code and message reading it gave.
     luts: BTreeMap<PathBuf, Result<Arc<Cube>, (&'static str, String)>>,
+    /// The transcript of each asset that names a readable one.
+    transcripts: BTreeMap<&'p str, Arc<Transcript>>,
     track_ids: HashSet<&'p str>,
     clip_ids: HashSet<&'p str>,
     issues: Vec<Issue>,
@@ -1818,6 +1828,8 @@ fn resolve_tracks<'p>(
                     still: info.still,
                     // A freeze frame is silent.
                     audio: info.audio.is_some() && !clip.mute && clip.speed != Animated::Fixed(0.0),
+                    has_sound: info.audio.is_some(),
+                    transcript: env.transcripts.get(asset_id.as_str()).cloned(),
                 })),
             ));
         }
@@ -1856,6 +1868,60 @@ fn resolve_tracks<'p>(
         });
     }
     resolved_tracks
+}
+
+/// Reads the transcript every asset names, used or not, reporting those
+/// that cannot be read or are not transcripts.
+fn read_transcripts<'p>(
+    project: &'p Project,
+    base: &Path,
+    issues: &mut Vec<Issue>,
+) -> BTreeMap<&'p str, Arc<Transcript>> {
+    let mut read: BTreeMap<PathBuf, Result<Arc<Transcript>, (&'static str, String)>> =
+        BTreeMap::new();
+    let mut transcripts = BTreeMap::new();
+    for (id, asset) in &project.assets {
+        let Some(name) = &asset.transcript else {
+            continue;
+        };
+        let at = format!("/assets/{}/transcript", pointer(id));
+        if name.trim().is_empty() {
+            issues.push(
+                Issue::new("transcript_unreadable", at, format!("asset {id}: transcript path is empty"))
+                    .hint("set it to a file `dukcut transcribe` wrote, relative to the project file, or remove it"),
+            );
+            continue;
+        }
+        let file = base.join(name);
+        let result =
+            read.entry(file.clone())
+                .or_insert_with(|| match std::fs::read_to_string(&file) {
+                    Err(error) => Err((
+                        "transcript_unreadable",
+                        format!("cannot read {name}: {error}"),
+                    )),
+                    Ok(text) => Transcript::parse(&text)
+                        .map(Arc::new)
+                        .map_err(|error| ("invalid_transcript", format!("{name}: {error}"))),
+                });
+        match result {
+            Ok(transcript) => {
+                transcripts.insert(id.as_str(), transcript.clone());
+            }
+            Err((code, message)) => {
+                let hint = match *code {
+                    "transcript_unreadable" => {
+                        "paths are relative to the project file; make one with `dukcut transcribe <media>`"
+                    }
+                    _ => {
+                        "convert it with `dukcut transcribe <media> --import <file>`, which reads whisper.cpp and OpenAI Whisper JSON, .srt and .vtt"
+                    }
+                };
+                issues.push(Issue::new(code, at, format!("asset {id}: {message}")).hint(hint));
+            }
+        }
+    }
+    transcripts
 }
 
 /// The timeline of a composition: the output's format around its tracks.
@@ -3170,6 +3236,68 @@ mod tests {
             .is_err(),
             "unknown blend modes are rejected"
         );
+    }
+
+    #[test]
+    fn transcripts_are_read_at_resolve_for_every_asset_that_names_one() {
+        let dir =
+            std::env::temp_dir().join(format!("dukcut-core-transcript-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("good.json"),
+            r#"{"version": 1, "segments": [{"start": 0, "end": 1, "text": "Hi", "words": [{"text": "Hi", "start": 0.1, "end": 0.4}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("bad.json"),
+            r#"{"version": 1, "segments": [{"start": 2, "end": 1, "text": ""}]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("other.json"), r#"{"text": "hello"}"#).unwrap();
+        let project = |assets: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "assets": {{{assets}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "c", "asset": "a", "start": 0, "duration": 1}}]}}]}}"#
+            );
+            let project: Project = serde_json::from_str(&json).unwrap();
+            resolve(&project, &dir, &mut |_| Ok(media(10.0, true, true)))
+        };
+        let timeline = project(r#""a": {"path": "a.mp4", "transcript": "good.json"}"#).unwrap();
+        let transcript = timeline.tracks[0].clips[0]
+            .media()
+            .unwrap()
+            .transcript
+            .as_ref()
+            .unwrap();
+        assert_eq!(transcript.words().next().unwrap().text, "Hi");
+
+        let issues = project(
+            r#""a": {"path": "a.mp4"}, "gone": {"path": "x.mp4", "transcript": "missing.json"},
+               "bad": {"path": "x.mp4", "transcript": "bad.json"}, "other": {"path": "x.mp4", "transcript": "other.json"},
+               "empty": {"path": "x.mp4", "transcript": " "}"#,
+        )
+        .unwrap_err();
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|issue| (issue.code, issue.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("invalid_transcript", "/assets/bad/transcript"),
+                ("transcript_unreadable", "/assets/empty/transcript"),
+                ("transcript_unreadable", "/assets/gone/transcript"),
+                ("invalid_transcript", "/assets/other/transcript"),
+            ]
+        );
+        assert!(
+            issues[0]
+                .message
+                .contains("segments/0: ends at 1 before it starts at 2")
+        );
+        assert!(issues[3].hint.as_deref().unwrap().contains("--import"));
     }
 
     #[test]

@@ -1,0 +1,490 @@
+//! Transcripts end to end, run as a caller would run them: `transcribe
+//! --import`, linking one to an asset, `words`, cutting by words, and
+//! subtitles from a transcript.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+fn workspace(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Runs `dukcut --json …` in `dir` and returns its exit code and answer.
+fn run(dir: &Path, arguments: &[&str]) -> (i32, Value) {
+    let output = Command::new(env!("CARGO_BIN_EXE_dukcut"))
+        .current_dir(dir)
+        .arg("--json")
+        .args(arguments)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    (
+        output.status.code().unwrap(),
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("not JSON: {text}")),
+    )
+}
+
+/// Runs `dukcut …` in `dir` and returns what it printed.
+fn text(dir: &Path, arguments: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_dukcut"))
+        .current_dir(dir)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// 20 s of near silence as a 16 kHz mono WAV file: a source to hang a
+/// transcript on.
+fn write_wav(path: &Path) {
+    let rate = 16_000u32;
+    let samples: Vec<i16> = (0..rate * 20).map(|i| ((i % 7) as i16 - 3) * 4).collect();
+    let mut bytes = Vec::new();
+    let data = samples.len() as u32 * 2;
+    bytes.extend(b"RIFF");
+    bytes.extend((36 + data).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(rate.to_le_bytes());
+    bytes.extend((rate * 2).to_le_bytes());
+    bytes.extend(2u16.to_le_bytes());
+    bytes.extend(16u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend(data.to_le_bytes());
+    for sample in samples {
+        bytes.extend(sample.to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// What `talk.wav` says, in OpenAI Whisper's JSON (the `whisper`
+/// command's `--word_timestamps True --output_format json`).
+const SAID: &str = r#"{"text": "...", "language": "en", "segments": [
+  {"id": 0, "seek": 0, "start": 0.5, "end": 4.0, "text": " Hello everyone, um welcome to the show.", "tokens": [], "temperature": 0.0, "avg_logprob": -0.2, "compression_ratio": 1.1, "no_speech_prob": 0.01,
+   "words": [{"word": " Hello", "start": 0.5, "end": 0.9, "probability": 0.99}, {"word": " everyone,", "start": 1.0, "end": 1.6, "probability": 0.98},
+             {"word": " um", "start": 2.0, "end": 2.3, "probability": 0.6}, {"word": " welcome", "start": 2.6, "end": 3.1, "probability": 0.97},
+             {"word": " to", "start": 3.1, "end": 3.3, "probability": 0.99}, {"word": " the", "start": 3.3, "end": 3.4, "probability": 0.99},
+             {"word": " show.", "start": 3.4, "end": 3.9, "probability": 0.95}]},
+  {"id": 1, "seek": 0, "start": 10.0, "end": 14.0, "text": " Today we talk about pricing. Uh, pricing matters.", "tokens": [], "temperature": 0.0, "avg_logprob": -0.2, "compression_ratio": 1.1, "no_speech_prob": 0.01,
+   "words": [{"word": " Today", "start": 10.2, "end": 10.6, "probability": 0.99}, {"word": " we", "start": 10.7, "end": 10.8, "probability": 0.99},
+             {"word": " talk", "start": 10.9, "end": 11.2, "probability": 0.99}, {"word": " about", "start": 11.2, "end": 11.5, "probability": 0.99},
+             {"word": " pricing.", "start": 11.6, "end": 12.2, "probability": 0.9}, {"word": " Uh,", "start": 12.6, "end": 12.9, "probability": 0.5},
+             {"word": " pricing", "start": 13.0, "end": 13.4, "probability": 0.9}, {"word": " matters.", "start": 13.5, "end": 14.0, "probability": 0.9}]}]}"#;
+
+/// `talk.wav` from 0 for 4 s, then from 10 at double speed for 2 s.
+const PROJECT: &str = r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+  "assets": {"talk": {"path": "talk.wav"}},
+  "tracks": [{"id": "a", "kind": "audio", "clips": [
+    {"id": "c1", "asset": "talk", "start": 0, "duration": 4},
+    {"id": "c2", "asset": "talk", "start": 4, "in": 10, "duration": 2, "speed": 2}]}]}"#;
+
+/// A project with `talk.wav` and its transcript, imported and linked.
+fn linked(name: &str) -> PathBuf {
+    let dir = workspace(name);
+    write_wav(&dir.join("talk.wav"));
+    std::fs::write(dir.join("said.json"), SAID).unwrap();
+    std::fs::write(dir.join("project.json"), PROJECT).unwrap();
+    let (code, answer) = run(&dir, &["transcribe", "talk.wav", "--import", "said.json"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["output"], json!("talk.wav.transcript.json"));
+    assert_eq!(answer["words"], json!(15));
+    let (code, answer) = run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "set_asset", "id": "talk", "fields": {"transcript": "talk.wav.transcript.json"}}"#,
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(
+        answer["changes"],
+        json!(["~ asset talk transcript none -> talk.wav.transcript.json"])
+    );
+    dir
+}
+
+fn said(answer: &Value) -> Vec<(String, f64, f64, String)> {
+    answer["words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|word| {
+            (
+                word["text"].as_str().unwrap().to_string(),
+                word["start"].as_f64().unwrap(),
+                word["end"].as_f64().unwrap(),
+                word["clip"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn transcribe_imports_other_tools_transcripts() {
+    let dir = workspace("transcribe-import");
+    write_wav(&dir.join("talk.wav"));
+    // whisper.cpp's `-ojf`, cut down: tokens are pieces of words.
+    let whisper = r#"{"systeminfo": "", "params": {"model": "ggml-base.en.bin", "language": "en", "translate": false},
+        "result": {"language": "en"}, "transcription": [{"timestamps": {"from": "00:00:00,000", "to": "00:00:02,000"},
+        "offsets": {"from": 0, "to": 2000}, "text": " Hello world.", "tokens": [
+          {"text": "[_BEG_]", "timestamps": {"from": "00:00:00,000", "to": "00:00:00,000"}, "offsets": {"from": 0, "to": 0}, "id": 50363, "p": 0.9, "t_dtw": -1},
+          {"text": " Hel", "timestamps": {"from": "00:00:00,100", "to": "00:00:00,300"}, "offsets": {"from": 100, "to": 300}, "id": 1, "p": 0.8, "t_dtw": -1},
+          {"text": "lo", "timestamps": {"from": "00:00:00,300", "to": "00:00:00,600"}, "offsets": {"from": 300, "to": 600}, "id": 2, "p": 1.0, "t_dtw": -1},
+          {"text": " world", "timestamps": {"from": "00:00:00,700", "to": "00:00:01,200"}, "offsets": {"from": 700, "to": 1200}, "id": 3, "p": 0.9, "t_dtw": -1},
+          {"text": ".", "timestamps": {"from": "00:00:01,200", "to": "00:00:01,900"}, "offsets": {"from": 1200, "to": 1900}, "id": 4, "p": 0.9, "t_dtw": -1}]}]}"#;
+    std::fs::write(dir.join("whisper.json"), whisper).unwrap();
+    let (code, answer) = run(
+        &dir,
+        &[
+            "transcribe",
+            "talk.wav",
+            "--import",
+            "whisper.json",
+            "-o",
+            "w.json",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["language"], json!("en"));
+    assert_eq!(answer["estimated_words"], json!(0));
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("w.json")).unwrap()).unwrap();
+    assert_eq!(written["version"], json!(1));
+    assert_eq!(
+        written["segments"][0]["words"],
+        json!([
+            {"text": "Hello", "start": 0.1, "end": 0.6, "probability": 0.9},
+            {"text": "world.", "start": 0.7, "end": 1.2, "probability": 0.9}
+        ])
+    );
+
+    // Subtitles have no word times: they are spread, and said to be.
+    std::fs::write(
+        dir.join("talk.srt"),
+        "1\n00:00:01,000 --> 00:00:02,000\nHi there\n",
+    )
+    .unwrap();
+    let (code, answer) = run(&dir, &["transcribe", "talk.wav", "--import", "talk.srt"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["estimated_words"], json!(2));
+    let printed = text(&dir, &["transcribe", "talk.wav", "--import", "talk.srt"]);
+    assert!(
+        printed.contains("2 of the words have times guessed"),
+        "{printed}"
+    );
+
+    // A file it cannot place, and a media file that is not there.
+    std::fs::write(dir.join("notes.json"), r#"{"notes": []}"#).unwrap();
+    let (code, answer) = run(&dir, &["transcribe", "talk.wav", "--import", "notes.json"]);
+    assert_eq!(code, 1);
+    assert!(answer["error"].as_str().unwrap().contains("transcription"));
+    let (code, _) = run(&dir, &["transcribe", "gone.wav", "--import", "talk.srt"]);
+    assert_eq!(code, 1);
+}
+
+#[cfg(not(feature = "whisper"))]
+#[test]
+fn without_speech_recognition_transcribe_says_how_to_get_it() {
+    let dir = workspace("transcribe-unavailable");
+    write_wav(&dir.join("talk.wav"));
+    let (code, answer) = run(&dir, &["transcribe", "talk.wav"]);
+    assert_eq!(code, 1);
+    let error = answer["error"].as_str().unwrap();
+    assert!(
+        error.contains("--features whisper") && error.contains("--import"),
+        "{error}"
+    );
+}
+
+#[test]
+fn words_places_what_is_said_on_the_timeline() {
+    let dir = linked("words-timeline");
+    let (code, answer) = run(&dir, &["words", "project.json"]);
+    assert_eq!(code, 0, "{answer}");
+    let words = said(&answer);
+    // c1 as in the source; c2 from 4 s, reading source 10 s on at speed 2.
+    assert_eq!(words.len(), 15);
+    assert_eq!(words[0], ("Hello".into(), 0.5, 0.9, "c1".into()));
+    assert_eq!(words[7], ("Today".into(), 4.1, 4.3, "c2".into()));
+    assert_eq!(words[14], ("matters.".into(), 5.75, 6.0, "c2".into()));
+    assert_eq!(answer["words"][7]["source_start"], json!(10.2));
+    assert_eq!(answer["words"][7]["probability"], json!(0.99));
+    assert_eq!(
+        answer["lines"][0]["text"],
+        json!("Hello everyone, um welcome to the show.")
+    );
+
+    let (_, answer) = run(&dir, &["words", "project.json", "--range", "4:5"]);
+    let texts: Vec<String> = said(&answer).into_iter().map(|word| word.0).collect();
+    assert_eq!(texts, ["Today", "we", "talk", "about", "pricing."]);
+    let (_, answer) = run(&dir, &["words", "project.json", "--clip", "c1"]);
+    assert_eq!(said(&answer).len(), 7);
+
+    let printed = text(&dir, &["words", "project.json"]);
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(
+        lines[0],
+        "    0.500  c1  Hello everyone, um welcome to the show."
+    );
+    assert_eq!(lines[1], "    4.100  c2  Today we talk about pricing.");
+}
+
+#[test]
+fn find_says_where_and_cut_ranges_removes_it() {
+    let dir = linked("words-find");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--find",
+            "UM",
+            "--find",
+            "uh",
+            "--find",
+            "talk about pricing",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let matches = answer["matches"].as_array().unwrap();
+    let found: Vec<(f64, f64, &str)> = matches
+        .iter()
+        .map(|m| {
+            (
+                m["start"].as_f64().unwrap(),
+                m["end"].as_f64().unwrap(),
+                m["text"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (2.0, 2.3, "um"),
+            (4.45, 5.1, "talk about pricing."),
+            (5.3, 5.45, "Uh,")
+        ]
+    );
+    assert_eq!(matches[0]["clips"], json!(["c1"]));
+    assert_eq!(matches[0]["previous_end"], json!(1.6));
+    assert_eq!(matches[0]["next_start"], json!(2.6));
+    assert_eq!(matches[2]["words"][0]["source_start"], json!(12.6));
+    let printed = text(&dir, &["words", "project.json", "--find", "pricing"]);
+    assert!(printed.ends_with("2 matches\n"), "{printed}");
+
+    // Each filler and the pause after it, in times from before the edit.
+    let (code, answer) = run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "cut_ranges", "ranges": [[5.3, 5.5], [2.0, 2.6]]}"#,
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let (_, answer) = run(&dir, &["words", "project.json"]);
+    let words = said(&answer);
+    let texts: Vec<&str> = words.iter().map(|word| word.0.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Hello",
+            "everyone,",
+            "welcome",
+            "to",
+            "the",
+            "show.",
+            "Today",
+            "we",
+            "talk",
+            "about",
+            "pricing.",
+            "pricing",
+            "matters."
+        ]
+    );
+    assert_eq!(words[2], ("welcome".into(), 2.0, 2.5, "c1_2".into()));
+    assert_eq!(words[11], ("pricing".into(), 4.7, 4.9, "c2_2".into()));
+    let (_, answer) = run(&dir, &["words", "project.json", "--find", "um"]);
+    assert_eq!(answer["matches"], json!([]));
+}
+
+#[test]
+fn subtitles_come_from_the_words_on_the_timeline() {
+    let dir = linked("subtitles-transcript");
+    run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "cut_ranges", "ranges": [[2.0, 2.6]]}"#,
+        ],
+    );
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "--dry-run"]);
+    assert_eq!(code, 0, "{answer}");
+    let (code, answer) = run(&dir, &["subtitles", "project.json"]);
+    assert_eq!(code, 0, "{answer}");
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap()).unwrap();
+    let subs = project["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|track| track["id"] == "subs")
+        .unwrap();
+    let cues: Vec<(&str, f64)> = subs["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|clip| {
+            (
+                clip["text"]["content"].as_str().unwrap(),
+                clip["start"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        cues,
+        [
+            ("Hello everyone, welcome to the show.", 0.5),
+            ("Today we talk about pricing.", 3.5),
+            ("Uh, pricing matters.", 4.7)
+        ]
+    );
+
+    // A transcript file is placed as it is, like an .srt.
+    let dir = linked("subtitles-file");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "talk.wav.transcript.json",
+            "--max-words",
+            "3",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap()).unwrap();
+    let first = &project["tracks"][1]["clips"][0];
+    assert_eq!(first["text"]["content"], json!("Hello everyone, um"));
+    assert_eq!(first["start"], json!(0.5));
+    // Another tool's JSON must be converted first.
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "said.json"]);
+    assert_eq!(code, 1);
+    assert!(answer["error"].as_str().unwrap().contains("--import"));
+}
+
+#[test]
+fn a_bad_transcript_link_is_reported_where_it_is() {
+    let dir = linked("transcript-link");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "set_asset", "id": "talk", "fields": {"transcript": "gone.json"}}"#,
+        ],
+    );
+    assert_eq!(code, 2);
+    assert_eq!(answer["issues"][0]["code"], json!("transcript_unreadable"));
+    assert_eq!(
+        answer["issues"][0]["path"],
+        json!("/assets/talk/transcript")
+    );
+
+    std::fs::write(
+        dir.join("talk.wav.transcript.json"),
+        r#"{"version": 1, "segments": [{"start": 1}]}"#,
+    )
+    .unwrap();
+    let (code, answer) = run(&dir, &["validate", "project.json"]);
+    assert_eq!(code, 2);
+    assert_eq!(answer["issues"][0]["code"], json!("invalid_transcript"));
+    assert!(
+        answer["issues"][0]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--import")
+    );
+
+    // Without any transcript, `words` says how to link one.
+    let dir = workspace("transcript-none");
+    write_wav(&dir.join("talk.wav"));
+    std::fs::write(dir.join("project.json"), PROJECT).unwrap();
+    let (code, answer) = run(&dir, &["words", "project.json"]);
+    assert_eq!(code, 2);
+    assert_eq!(answer["issues"][0]["code"], json!("no_transcript"));
+}
+
+#[test]
+fn the_transcript_schema_is_printed() {
+    let dir = workspace("transcript-schema");
+    let (code, schema) = run(&dir, &["schema", "--transcript"]);
+    assert_eq!(code, 0);
+    assert_eq!(schema["title"], json!("Transcript"));
+    assert!(schema["properties"]["segments"].is_object());
+}
+
+/// Speech recognition for real, in builds with the `whisper` feature, when
+/// `DUKCUT_WHISPER_MODEL` names a model and `DUKCUT_WHISPER_SAMPLE`
+/// whisper.cpp's `samples/jfk.wav`; skipped otherwise.
+#[cfg(feature = "whisper")]
+#[test]
+fn whisper_writes_down_the_jfk_sample() {
+    let (Some(_), Some(sample)) = (
+        std::env::var_os("DUKCUT_WHISPER_MODEL"),
+        std::env::var_os("DUKCUT_WHISPER_SAMPLE"),
+    ) else {
+        eprintln!("skipped: set DUKCUT_WHISPER_MODEL and DUKCUT_WHISPER_SAMPLE");
+        return;
+    };
+    let dir = workspace("whisper-jfk");
+    std::fs::copy(sample, dir.join("jfk.wav")).unwrap();
+    let (code, answer) = run(&dir, &["transcribe", "jfk.wav"]);
+    assert_eq!(code, 0, "{answer}");
+    let transcript: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("jfk.wav.transcript.json")).unwrap(),
+    )
+    .unwrap();
+    let words: Vec<(String, f64, f64)> = transcript["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|segment| segment["words"].as_array().unwrap().clone())
+        .map(|word| {
+            (
+                word["text"].as_str().unwrap().to_lowercase(),
+                word["start"].as_f64().unwrap(),
+                word["end"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    let text: Vec<&str> = words
+        .iter()
+        .map(|word| word.0.trim_matches([',', '.']))
+        .collect();
+    assert!(
+        text.join(" ")
+            .contains("ask not what your country can do for you"),
+        "{text:?}"
+    );
+    assert!(
+        words.windows(2).all(|pair| pair[0].1 <= pair[1].1),
+        "in order"
+    );
+    // Speech starts at 0.33 s, and "ask" follows a pause from 2.3 to 3.3 s.
+    assert!((0.2..0.8).contains(&words[0].1), "{:?}", words[0]);
+    let ask = words.iter().find(|word| word.0 == "ask").unwrap();
+    assert!((3.0..3.6).contains(&ask.1), "{ask:?}");
+}

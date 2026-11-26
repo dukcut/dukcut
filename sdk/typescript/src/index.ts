@@ -93,9 +93,9 @@ export class ProjectBuilder {
     this.project = { version: 1, output, assets: {}, tracks: [] };
   }
 
-  /** Registers a media file. `path` is relative to where the project is saved. */
-  asset(id: string, path: string): this {
-    this.project.assets[id] = { path };
+  /** Registers a media file. `path`, and `transcript` (what `dukcut transcribe` wrote for it), are relative to where the project is saved. */
+  asset(id: string, path: string, options: { transcript?: string } = {}): this {
+    this.project.assets[id] = options.transcript ? { path, transcript: options.transcript } : { path };
     return this;
   }
 
@@ -237,6 +237,85 @@ export interface ProbeResult {
   audio: { codec: string; sample_rate: number; channels: number } | null;
 }
 
+export interface TranscribeOptions {
+  /** Convert this transcript instead of recognizing speech: whisper.cpp or OpenAI Whisper JSON, .srt or .vtt. */
+  import?: string;
+  /** Where to write it; `<media>.transcript.json` by default. */
+  output?: string;
+  language?: string;
+  /** whisper.cpp model file; `$DUKCUT_WHISPER_MODEL` by default. Only for builds with the `whisper` feature. */
+  model?: string;
+  threads?: number;
+  translate?: boolean;
+}
+
+export interface TranscribeResult {
+  output: string;
+  language: string | null;
+  origin: string | null;
+  segments: number;
+  words: number;
+  /** Words whose times were guessed from their segment's (from subtitles, for one). */
+  estimated_words: number;
+  /** Where the last word ends, in seconds of the media file. */
+  end: number;
+}
+
+/** A word said on the timeline. */
+export interface SpokenWord {
+  text: string;
+  /** Timeline seconds. */
+  start: number;
+  end: number;
+  /** The clip that plays the asset, and the track it is on. */
+  clip: string;
+  track: string;
+  /** The clips playing the compositions it is inside, outermost first. */
+  via?: string[];
+  asset: string;
+  /** Seconds in the asset. */
+  source_start: number;
+  source_end: number;
+  probability?: number;
+  estimated?: true;
+  /** An edit cut into the word. */
+  partial?: true;
+}
+
+export interface WordsResult {
+  words: SpokenWord[];
+  /** The words grouped for reading, each line led by its clip (`outer/inner` inside a composition). */
+  lines: { start: number; end: number; clip: string; text: string }[];
+  /** Clips with a transcript that are not heard: muted, frozen, or of an asset without sound. */
+  unheard: { clip: string; via: string[]; reason: "muted" | "frozen" | "no sound"; words: number }[];
+}
+
+export interface WordMatch {
+  phrase: string;
+  start: number;
+  end: number;
+  clips: string[];
+  text: string;
+  /** Where the word before it ends and the one after it starts, to cut the pause along with it. */
+  previous_end: number | null;
+  next_start: number | null;
+  words: SpokenWord[];
+}
+
+export interface SubtitlesOptions {
+  track?: string;
+  size?: number;
+  y?: number;
+  offset?: number;
+  noBackground?: boolean;
+  /** From a transcript: longest subtitle in characters (default 42), most words in one, and the pause in seconds that starts a new one (default 0.8). */
+  maxChars?: number;
+  maxWords?: number;
+  pause?: number;
+  dryRun?: boolean;
+  preview?: string;
+}
+
 export interface Finding {
   code: string;
   start: number;
@@ -281,6 +360,49 @@ export class Dukcut {
   /** Silences and shot changes in a media file. */
   analyze(file: string): Promise<Answer> {
     return this.run(["analyze", file]);
+  }
+
+  /** Writes a transcript of what is said in a media file, or converts one made elsewhere with `import`. */
+  transcribe(media: string, options: TranscribeOptions = {}): Promise<TranscribeResult> {
+    const flags = [
+      ...(options.import ? ["--import", options.import] : []),
+      ...(options.output ? ["-o", options.output] : []),
+      ...(options.language ? ["--language", options.language] : []),
+      ...(options.model ? ["--model", options.model] : []),
+      ...(options.threads ? ["--threads", options.threads] : []),
+      ...(options.translate ? ["--translate"] : []),
+    ];
+    return this.run(["transcribe", media, ...flags]) as Promise<TranscribeResult>;
+  }
+
+  /** What is said on the timeline, from the transcripts the project's assets name. */
+  words(project: string, options: { range?: [number, number]; clip?: string } = {}): Promise<WordsResult> {
+    const flags = [...(options.range ? ["--range", options.range.join(":")] : []), ...(options.clip ? ["--clip", options.clip] : [])];
+    return this.run(["words", project, ...flags]) as Promise<WordsResult>;
+  }
+
+  /** Where each phrase is said on the timeline, ignoring case and punctuation. */
+  async find(project: string, phrases: string | string[], options: { range?: [number, number]; clip?: string } = {}): Promise<WordMatch[]> {
+    const flags = [...(options.range ? ["--range", options.range.join(":")] : []), ...(options.clip ? ["--clip", options.clip] : [])];
+    const finds = [phrases].flat().flatMap((phrase) => ["--find", phrase]);
+    return (await this.run(["words", project, ...finds, ...flags])).matches;
+  }
+
+  /** Adds subtitles as text clips: from an .srt, .vtt or transcript `file`, or without one from the words on the timeline. */
+  subtitles(project: string, file?: string, options: SubtitlesOptions = {}): Promise<EditResult> {
+    const flags = [
+      ...(options.track ? ["--track", options.track] : []),
+      ...(options.size !== undefined ? ["--size", options.size] : []),
+      ...(options.y !== undefined ? ["--y", options.y] : []),
+      ...(options.offset !== undefined ? ["--offset", options.offset] : []),
+      ...(options.noBackground ? ["--no-background"] : []),
+      ...(options.maxChars ? ["--max-chars", options.maxChars] : []),
+      ...(options.maxWords ? ["--max-words", options.maxWords] : []),
+      ...(options.pause !== undefined ? ["--pause", options.pause] : []),
+      ...(options.dryRun ? ["--dry-run"] : []),
+      ...(options.preview ? ["--preview", options.preview] : []),
+    ];
+    return this.run(["subtitles", project, ...(file ? [file] : []), ...flags]) as Promise<EditResult>;
   }
 
   async validate(project: string): Promise<Summary> {

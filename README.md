@@ -60,6 +60,16 @@ cargo build --release
 cargo test
 ```
 
+Speech recognition for `dukcut transcribe` is an optional feature: it
+builds [whisper.cpp](https://github.com/ggml-org/whisper.cpp) from source
+through the `whisper-rs` crate, which needs `cmake` and a C++ compiler
+(`apt-get install -y cmake g++`). Without it, `transcribe` still converts
+transcripts made elsewhere (see [Transcripts](#transcripts)).
+
+```bash
+cargo build --release --features whisper
+```
+
 A build that does not depend on the system's FFmpeg, like the released one:
 
 ```bash
@@ -99,12 +109,17 @@ builds and checks without publishing. It builds with the `dist` profile,
 which is `release` without line tables or symbols.
 
 The released binaries are GPL, unlike the source: see [License](#license).
+They are built without the `whisper` feature, so their `transcribe` only
+converts transcripts (`--import`); build from source with `--features
+whisper` for speech recognition.
 
 ## Usage
 
 ```bash
 dukcut probe clip.mp4                       # duration and stream properties
 dukcut analyze clip.mp4                     # loudness, silences and shot changes
+dukcut transcribe talk.mp4                  # what is said, word by word (see Transcripts)
+dukcut words project.json --find "um"       # where it is said on the timeline
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
@@ -228,7 +243,8 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 
 | Operation | Effect |
 |---|---|
-| `add_asset`, `remove_asset` | Register or drop a media file |
+| `add_asset`, `remove_asset` | Register (with its `transcript`, optionally) or drop a media file |
+| `set_asset` | Set asset fields, such as `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
 | `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips |
 | `add_clip` | Add a clip to a track; an id is assigned when omitted |
 | `remove_clip` | Remove a clip; `ripple` closes the gap |
@@ -239,6 +255,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `set_track` | Set track fields, such as `duck` or `audio` |
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track of the project and close the gap |
+| `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first (see [Transcripts](#transcripts)) |
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
 | `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](#compositions)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
 
@@ -285,6 +302,7 @@ to the project file. Unknown fields are rejected.
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](#sound)) |
 | `track.audio` | Filters, EQ, noise gate and compressor on the track's summed sound (see [Sound effects](#sound-effects)) |
+| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](#transcripts)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](#compositions)) |
 | `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](#adjustment-clips) that changes what is beneath it. Exactly one of the five |
 | `clip.start` | Where the clip begins on the timeline |
@@ -398,7 +416,9 @@ its `viewBox`).
 
 Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
 and animation like any other clip. `dukcut subtitles project.json subs.srt`
-turns an `.srt` file into one text clip per subtitle on its own track.
+turns an `.srt` file into one text clip per subtitle on its own track;
+without a file it makes them from the transcripts of the project's assets,
+where the clips play them (see [Transcripts](#transcripts)).
 
 ### Shapes
 
@@ -947,6 +967,154 @@ speech.
 
 `dukcut check` and `output.loudness` measure the processed mix.
 
+## Transcripts
+
+A transcript is what is said in one media file, word by word, in that
+file's own time. dukcut keeps it in a JSON file of its own beside the
+media, and an asset names it with `transcript`. Then `dukcut words` reads
+what is said *on the timeline*, through every cut, `in`, speed, ramp and
+composition, so an agent can find a quote, cut a topic or drop filler words
+by their timeline times, and `dukcut subtitles` can caption the edited
+video.
+
+```bash
+dukcut transcribe media/talk.mp4                        # speech recognition (needs the whisper feature)
+dukcut transcribe media/talk.mp4 --import talk.srt      # or convert one made elsewhere
+dukcut edit project.json '{"op":"set_asset","id":"talk","fields":{"transcript":"media/talk.mp4.transcript.json"}}'
+dukcut words project.json                               # what is said, line by line, at timeline times
+dukcut words project.json --find "pricing" --find "um"  # where, with the clip that says it
+dukcut subtitles project.json                           # captions from the words on the timeline
+```
+
+`transcribe` writes `<media>.transcript.json` next to the media (`-o` for
+another place):
+
+```
+$ dukcut transcribe jfk.wav --model ggml-tiny.en.bin
+transcript  jfk.wav.transcript.json  2 segments, 22 words to 10.740s, language en
+origin      whisper.cpp ggml-tiny.en.bin
+     0.000  And so my fellow Americans ask not what your country can do for you
+     7.960  ask what you can do for your country.
+```
+
+With `--import FILE` it converts instead of listening: whisper.cpp's JSON
+(`whisper-cli -oj`, or `-ojf` for word times, whose sub-word tokens are
+joined into words), OpenAI Whisper's JSON (the API's `verbose_json` with
+word timestamps, or the `whisper` command's `--word_timestamps True
+--output_format json`; faster-whisper and WhisperX write the same shape),
+`.srt` and `.vtt`. Subtitles and segment-only JSON have no word times, so
+their words are **estimated**: each gets a share of its cue as long as its
+text, is marked `"estimated": true`, and the answer says how many. Cutting
+on an estimated word is a guess; look at the result.
+
+#### Speech recognition
+
+A build with the `whisper` feature (see [Build](#build)) recognizes speech
+itself with whisper.cpp. dukcut does not download models; get one from
+[huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp):
+
+```bash
+curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin   # English, 148 MB
+dukcut transcribe talk.mp4 --model ggml-base.en.bin     # or set DUKCUT_WHISPER_MODEL
+```
+
+`ggml-tiny.en.bin` (75 MB) is faster and rougher; `ggml-base.bin`,
+`ggml-small.bin` and up understand other languages too. Options:
+`--language es` (detected by default; English for `.en` models),
+`--threads N` (up to 8 by default), `--translate` (write English instead).
+The sound is decoded to 16 kHz mono with dukcut's own reader, so any file
+it can play works. Word times come from whisper's token alignment (DTW
+for the official model files, recognized by name), then each word's edges
+are pulled out of the silence around it; they are good to a few
+hundredths of a second on clear speech, coarser with noise or music
+underneath. Leave a little air when cutting.
+
+#### The format
+
+```json
+{
+  "version": 1,
+  "language": "en",
+  "origin": "whisper.cpp ggml-tiny.en.bin",
+  "segments": [
+    {"start": 0.0, "end": 7.96, "text": "And so my fellow Americans ask not",
+     "words": [{"text": "And", "start": 0.33, "end": 0.76, "probability": 0.667},
+               {"text": "so", "start": 0.76, "end": 1.06, "probability": 0.972}]}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Always `1` |
+| `language` | As the recognizer names it, usually a code such as `en`; optional |
+| `origin` | What made it; optional |
+| `segments` | Stretches of speech in order: `start`, `end` (seconds in the media file), `text` and `words` |
+| `word.text` | The word with the punctuation that follows it (`Americans,`) |
+| `word.start`, `word.end` | Seconds in the media file |
+| `word.probability` | How sure the recognizer was, `0` to `1`, when it says |
+| `word.estimated` | `true` when the times were guessed from the segment's |
+
+`dukcut schema --transcript` prints its JSON Schema. A transcript an asset
+names is read when the project is: a missing file is `transcript_unreadable`
+and a malformed one `invalid_transcript`, each at
+`/assets/<id>/transcript`. It never changes what is rendered, so it does not
+affect the cache or stream copy.
+
+#### Words on the timeline
+
+```
+$ dukcut words project.json
+    0.500  c1  Hello everyone, um welcome to the show.
+    4.100  c2  Today we talk about pricing.
+    5.300  c2  Uh, pricing matters.
+$ dukcut words project.json --find um --find pricing
+    2.000-2.300  c1  um
+    4.800-5.100  c2  pricing.
+    5.500-5.700  c2  pricing
+3 matches
+```
+
+Each line starts at its first word's timeline time and names the clip
+saying it (`outer/inner` inside a composition); a line breaks at a pause,
+at the end of a sentence and where the clip changes. A clip says the words
+of its own source range, from `in` as far as its `speed` (or speed ramp)
+takes it, between its first and last frame; a word cut by an edit belongs
+to the clip that has its middle, with its times kept inside that clip, and
+is marked `partial`. Frames a clip plays into a neighbour's transition add
+nothing, so no word is listed twice. Muted clips, freeze frames
+(`speed: 0`), clips of an asset without sound and clips playing a muted
+composition are not heard: their words are left out and listed as
+`unheard`. The picture and sound of one
+recording on two tracks say each word once.
+
+`--range START:END` and `--clip ID` narrow it; `--find PHRASE`
+(repeatable) matches words in a row, ignoring case and punctuation, even
+across a cut. `--json` gives every word with its timeline `start`/`end`,
+`clip`, `track`, `asset`, `source_start`/`source_end`, `probability`,
+`estimated` and `partial`, grouped `lines`, and `unheard` clips; with
+`--find`, `matches` each with `start`, `end`, `clips`, `text`, its `words`,
+and `previous_end`/`next_start`, the edges of the pauses around it.
+
+#### Cutting by words
+
+Timeline times from `words` go straight into edits. To remove many
+stretches, such as every filler word, use one `cut_ranges`: every range is
+given in times from before the edit, overlapping ranges are joined, and
+the latest is cut first so the earlier ones stay where they were:
+
+```bash
+dukcut edit project.json '{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5],[41.2,41.6]]}'
+```
+
+An array of `cut` operations does the same only when ordered from the
+last range to the first; in any other order each cut moves the times of
+those after it. Afterwards, `dukcut words` shows the new timeline;
+`dukcut subtitles project.json` (no file) captions it from there, which an
+`.srt` of the source no longer matches. Subtitles from a transcript break
+at a pause of `--pause 0.8` seconds, after a sentence, and at
+`--max-chars 42`; `--max-words 3` makes short captions.
+
 ## Generating projects
 
 Two ways to make projects from data instead of writing each one out.
@@ -1025,6 +1193,12 @@ const path = await build.save("project.json");
 await dukcut.validate(path);                                // throws DukcutError with .issues
 await dukcut.edit(path, { op: "trim", clip: "c1", tail: 0.5, ripple: true });
 await dukcut.render(path, "out.mp4");
+
+// Transcripts: what is said on the timeline, cutting by it, subtitles.
+await dukcut.transcribe("media/talk.mp4", { import: "talk.srt" });
+const fillers = await dukcut.find(path, ["um", "uh"]);     // timeline times and clips
+await dukcut.edit(path, { op: "cut_ranges", ranges: fillers.map((m) => [m.start, m.next_start ?? m.end] as [number, number]) });
+await dukcut.subtitles(path);                               // from the words on the timeline
 ```
 
 `cd sdk/typescript && bun install && bun test` runs its tests against

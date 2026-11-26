@@ -1,4 +1,4 @@
-//! Reads SubRip (.srt) subtitle files.
+//! Reads SubRip (.srt) and WebVTT (.vtt) subtitle files.
 
 /// One subtitle: when it shows, in seconds, and what it says.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +19,15 @@ fn timestamp(text: &str) -> Option<f64> {
     Some(hours.parse::<f64>().ok()? * 3600.0 + minutes.parse::<f64>().ok()? * 60.0 + seconds)
 }
 
+/// A WebVTT time: `01:02.500` or `00:01:02.500`.
+fn vtt_timestamp(text: &str) -> Option<f64> {
+    let text = text.trim();
+    match text.matches(':').count() {
+        1 => timestamp(&format!("0:{text}")),
+        _ => timestamp(text),
+    }
+}
+
 /// Removes markup such as `<i>` and `{\an8}`.
 fn plain(line: &str) -> String {
     let mut out = String::new();
@@ -37,14 +46,34 @@ fn plain(line: &str) -> String {
 
 /// Parses the cues of an .srt file, or says which block is malformed.
 pub fn parse(text: &str) -> Result<Vec<Cue>, String> {
+    cues(text, false, timestamp)
+}
+
+/// Parses the cues of a WebVTT (.vtt) file: its header, notes, styles and
+/// regions are skipped, and so are cue settings after the end time.
+pub fn parse_vtt(text: &str) -> Result<Vec<Cue>, String> {
+    let text = text.trim_start_matches('\u{feff}');
+    if !text.starts_with("WEBVTT") {
+        return Err("a WebVTT file starts with WEBVTT".into());
+    }
+    cues(text, true, vtt_timestamp)
+}
+
+fn cues(text: &str, vtt: bool, timestamp: fn(&str) -> Option<f64>) -> Result<Vec<Cue>, String> {
     let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let mut cues = Vec::new();
-    for (number, block) in text
+    let blocks = text
         .split("\n\n")
         .map(str::trim)
         .filter(|block| !block.is_empty())
-        .enumerate()
-    {
+        // The header and the blocks that are not cues.
+        .filter(|block| {
+            !vtt || (!block.starts_with("WEBVTT")
+                && !block.starts_with("NOTE")
+                && !block.starts_with("STYLE")
+                && !block.starts_with("REGION"))
+        });
+    for (number, block) in blocks.enumerate() {
         let mut lines = block.lines();
         // The counter line is optional in practice.
         let timing = lines
@@ -106,5 +135,27 @@ mod tests {
             parse("00:00:02,000 --> 00:00:01,000\nx\n").unwrap_err(),
             "subtitle 1 ends before it starts"
         );
+    }
+
+    #[test]
+    fn reads_webvtt_and_skips_what_is_not_a_cue() {
+        let cues = parse_vtt("WEBVTT - talk\n\nNOTE made by hand\n\nSTYLE\n::cue { color: red }\n\nintro\n00:01.000 --> 00:03.500 align:start position:10%\n<v Ana>Hello</v> there\n\n01:00:00.250 --> 01:00:02.000\nLater\n")
+            .unwrap();
+        assert_eq!(
+            cues,
+            [
+                Cue {
+                    start: 1.0,
+                    end: 3.5,
+                    text: "Hello there".into()
+                },
+                Cue {
+                    start: 3600.25,
+                    end: 3602.0,
+                    text: "Later".into()
+                },
+            ]
+        );
+        assert!(parse_vtt("1\n00:00:01,000 --> 00:00:02,000\nx\n").is_err());
     }
 }

@@ -277,3 +277,10 @@ test("types.ts declares the edit operations of `dukcut schema --ops`", () => {
   compare(fromSchema(root, root.items, "Op"), fromType(declared("Op"), "Op"), "Op", problems);
   expect(problems).toEqual([]);
 });
+
+test("types.ts declares the transcript format of `dukcut schema --transcript`", () => {
+  const root = schema("--transcript");
+  const problems: string[] = [];
+  compare(fromSchema(root, root, "Transcript"), fromType(declared("Transcript"), "Transcript"), "Transcript", problems);
+  expect(problems).toEqual([]);
+});

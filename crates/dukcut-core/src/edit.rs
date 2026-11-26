@@ -13,8 +13,20 @@ use crate::project::{Asset, Clip, Composition, Project, Track, TrackKind};
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
-    /// Registers a media file under an id.
-    AddAsset { id: String, path: String },
+    /// Registers a media file under an id, with the transcript of what is
+    /// said in it when there is one.
+    AddAsset {
+        id: String,
+        path: String,
+        #[serde(default)]
+        transcript: Option<String>,
+    },
+    /// Sets asset fields, e.g. `{"transcript": "talk.mp4.transcript.json"}`.
+    /// `null` removes the transcript.
+    SetAsset {
+        id: String,
+        fields: Map<String, Value>,
+    },
     /// Removes an asset no clip uses.
     RemoveAsset { id: String },
     /// Adds an empty track on top, or at `index` (0 is the bottom): to
@@ -81,6 +93,11 @@ pub enum Op {
     /// Deletes the time range `start..end` from every track of the project
     /// and closes the gap.
     Cut { start: f64, end: f64 },
+    /// Deletes several time ranges, each `[start, end]` in timeline seconds
+    /// as they are before this edit, like one `cut` each. Overlapping
+    /// ranges are joined, and the latest is cut first, so no time needs
+    /// working out again after each cut.
+    CutRanges { ranges: Vec<[f64; 2]> },
     /// Adds an empty composition, to fill with `add_track` and `add_clip`.
     AddComposition {
         id: String,
@@ -152,6 +169,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
             | Op::Trim { .. }
             | Op::Split { .. }
             | Op::Cut { .. }
+            | Op::CutRanges { .. }
             | Op::Group { .. }
     ) {
         drop_orphan_transitions(project);
@@ -182,14 +200,35 @@ fn drop_orphan_transitions(project: &mut Project) {
 
 fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
     match op {
-        Op::AddAsset { id, path } => {
+        Op::AddAsset {
+            id,
+            path,
+            transcript,
+        } => {
             if project.assets.contains_key(id) {
                 return Err(EditError::new(format!("asset {id:?} already exists"))
                     .hint("pick another id, or remove_asset first"));
             }
-            project
+            project.assets.insert(
+                id.clone(),
+                Asset {
+                    path: path.clone(),
+                    transcript: transcript.clone(),
+                },
+            );
+        }
+        Op::SetAsset { id, fields } => {
+            if fields.contains_key("id") {
+                return Err(EditError::new("an asset's id cannot be set this way")
+                    .hint("add_asset under the new id, move the clips to it, then remove_asset"));
+            }
+            let target = project
                 .assets
-                .insert(id.clone(), Asset { path: path.clone() });
+                .get(id)
+                .ok_or_else(|| unknown_asset(project, id))?;
+            let changed = merged(target, fields)
+                .map_err(|error| EditError::new(format!("asset {id}: {error}")))?;
+            project.assets.insert(id.clone(), changed);
         }
         Op::RemoveAsset { id } => {
             let users: Vec<&str> = project
@@ -393,6 +432,33 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 )));
             }
             cut(project, *start, *end);
+        }
+        Op::CutRanges { ranges } => {
+            if ranges.is_empty() {
+                return Err(EditError::new("cut_ranges needs at least one range")
+                    .hint(r#"ranges: [[12.4, 12.9], [30.1, 30.6]]"#));
+            }
+            if let Some([start, end]) = ranges.iter().find(|[start, end]| {
+                !(start.is_finite() && end.is_finite() && 0.0 <= *start && start < end)
+            }) {
+                return Err(EditError::new(format!(
+                    "cut range {start}..{end} is empty or negative"
+                ))
+                .hint("each range is [start, end] with start before end"));
+            }
+            let mut sorted = ranges.clone();
+            sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let mut joined: Vec<[f64; 2]> = Vec::new();
+            for [start, end] in sorted {
+                match joined.last_mut() {
+                    Some(last) if start <= last[1] + EPSILON => last[1] = last[1].max(end),
+                    _ => joined.push([start, end]),
+                }
+            }
+            // From the last: a cut moves only what comes after it.
+            for [start, end] in joined.into_iter().rev() {
+                cut(project, start, end);
+            }
         }
         Op::AddComposition { id, params } => {
             if project.compositions.contains_key(id) {
@@ -860,6 +926,84 @@ mod tests {
             layout(&p, "v1"),
             ["a 0 10 4", "c 4 40 2"],
             "a clip inside the range disappears"
+        );
+    }
+
+    #[test]
+    fn cut_ranges_cuts_each_range_where_it_was() {
+        // In any order, two of them overlapping: 1-2, 3-5 (from 3-4 and
+        // 3.5-5), and 11-11.5, each in times from before the edit.
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "cut_ranges", "ranges": [[11, 11.5], [3, 4], [1, 2], [3.5, 5]]}]"#,
+        )
+        .unwrap();
+        let mut q = project();
+        edit(
+            &mut q,
+            r#"[{"op": "cut", "start": 11, "end": 11.5}, {"op": "cut", "start": 3, "end": 5}, {"op": "cut", "start": 1, "end": 2}]"#,
+        )
+        .unwrap();
+        assert_eq!(p, q);
+        assert_eq!(
+            layout(&p, "v1"),
+            [
+                "a 0 10 1",
+                "a_2 1 12 1",
+                "b 2 21 5",
+                "c 7 40 1",
+                "c_2 8 41.5 0.5"
+            ]
+        );
+        assert_eq!(p.tracks[1].clips.last().unwrap().end(), 8.5);
+
+        for ranges in ["[]", "[[2, 1]]", "[[-1, 1]]"] {
+            let ops = format!(r#"[{{"op": "cut_ranges", "ranges": {ranges}}}]"#);
+            assert!(edit(&mut project(), &ops).is_err(), "{ranges}");
+        }
+    }
+
+    #[test]
+    fn assets_take_a_transcript() {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "add_asset", "id": "talk", "path": "talk.mp4", "transcript": "talk.mp4.transcript.json"},
+                {"op": "set_asset", "id": "x", "fields": {"transcript": "x.json"}}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            p.assets["talk"].transcript.as_deref(),
+            Some("talk.mp4.transcript.json")
+        );
+        assert_eq!(p.assets["x"].transcript.as_deref(), Some("x.json"));
+        edit(
+            &mut p,
+            r#"[{"op": "set_asset", "id": "x", "fields": {"transcript": null}}]"#,
+        )
+        .unwrap();
+        assert_eq!(p.assets["x"].transcript, None);
+        assert!(
+            edit(
+                &mut p,
+                r#"[{"op": "set_asset", "id": "nope", "fields": {}}]"#
+            )
+            .is_err()
+        );
+        assert!(
+            edit(
+                &mut p,
+                r#"[{"op": "set_asset", "id": "x", "fields": {"id": "y"}}]"#
+            )
+            .is_err()
+        );
+        assert!(
+            edit(
+                &mut p,
+                r#"[{"op": "set_asset", "id": "x", "fields": {"speakers": 2}}]"#
+            )
+            .is_err()
         );
     }
 

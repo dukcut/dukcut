@@ -16,12 +16,27 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         lines.push(format!("~ output {name} {before} -> {after}"));
     }
     for (id, asset) in &new.assets {
+        let transcript = |asset: &crate::project::Asset| match &asset.transcript {
+            Some(path) => path.clone(),
+            None => "none".into(),
+        };
         match old.assets.get(id) {
-            None => lines.push(format!("+ asset {id} {}", asset.path)),
-            Some(before) if before != asset => {
-                lines.push(format!("~ asset {id} {} -> {}", before.path, asset.path))
+            None => lines.push(match &asset.transcript {
+                Some(path) => format!("+ asset {id} {} transcript {path}", asset.path),
+                None => format!("+ asset {id} {}", asset.path),
+            }),
+            Some(before) => {
+                if before.path != asset.path {
+                    lines.push(format!("~ asset {id} {} -> {}", before.path, asset.path));
+                }
+                if before.transcript != asset.transcript {
+                    lines.push(format!(
+                        "~ asset {id} transcript {} -> {}",
+                        transcript(before),
+                        transcript(asset)
+                    ));
+                }
             }
-            _ => {}
         }
     }
     for id in old.assets.keys().filter(|id| !new.assets.contains_key(*id)) {

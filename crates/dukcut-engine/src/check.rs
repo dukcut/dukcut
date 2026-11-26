@@ -118,7 +118,10 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         .flat_map(|track| &track.clips)
         .filter(|clip| frames.start < clip.end_frame && clip.start_frame < frames.end)
         .filter(|clip| clip.plays_audio() && clip.pitch == Pitch::Keep)
-        .filter(|clip| !(0.5..=2.0).contains(&clip.speed))
+        .filter(|clip| {
+            let speeds = clip.speed.values();
+            speeds.iter().any(|speed| !(0.5..=2.0).contains(speed))
+        })
     {
         findings.push(Finding {
             code: "stretched_audio",
@@ -126,7 +129,18 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
             end: seconds(clip.end_frame),
             message: format!(
                 "clip {} plays its sound at speed {} with its pitch kept, which can sound choppy or echoing",
-                clip.id, clip.speed
+                clip.id,
+                match clip.speed.fixed() {
+                    Some(speed) => speed.to_string(),
+                    None => {
+                        let speeds = clip.speed.values();
+                        format!(
+                            "{} to {}",
+                            speeds.iter().copied().fold(f64::INFINITY, f64::min),
+                            speeds.iter().copied().fold(0.0, f64::max)
+                        )
+                    }
+                }
             ),
             hint: "keep the speed between 0.5 and 2, set pitch to shift, or mute the clip".into(),
         });
@@ -143,7 +157,8 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         let Source::Text { text, font } = &clip.source else {
             continue;
         };
-        let sprite = text_sprite(text, font.as_deref(), canvas)?;
+        // The color does not change where the letters fall.
+        let sprite = text_sprite(text, [255; 3], font.as_deref(), canvas)?;
         let largest = clip.scale.values().into_iter().fold(0.0, f64::max) as f32;
         let angles = turns(&clip.rotation);
         // How far inside the canvas the text stays, at its worst moment.

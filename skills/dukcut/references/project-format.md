@@ -64,11 +64,11 @@ in this order:
 | `start` | Where the clip begins on the timeline |
 | `in` | Offset into the asset where playback begins, default `0`. Assets only |
 | `duration` | How long the clip plays, on the timeline |
-| `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently. Default `1`. Assets only |
+| `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently. Default `1`. Assets only. Can be animated (a speed ramp, keys from `0.1` to `10`) |
 | `pitch` | How the sound follows `speed`: `keep` (default) keeps its pitch, `shift` lets it rise and fall like a tape |
-| `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets only |
+| `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets only. Can be animated |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
-| `radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`. Assets only; a large value makes a square picture a circle |
+| `radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`. Assets only; a large value makes a square picture a circle. Can be animated |
 | `scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `position` | Center offset from the canvas center. Can be animated |
 | `opacity` | `0` to `1`, default `1`. Can be animated |
@@ -90,9 +90,22 @@ at `in + n / fps × speed`; slow motion repeats frames, nothing is
 interpolated. `"speed": 0` holds the frame at `in` (a freeze frame) and is
 silent. Sound with `pitch` `keep` is time-stretched: fine between `0.5` and
 `2`, choppy beyond (`check` reports `stretched_audio`); use `shift` or `mute`
-there. Speed is constant over a clip: split it to change speed partway.
-`trim`, `split` and `cut` work in timeline seconds and move `in` by the
+there. `trim`, `split` and `cut` work in timeline seconds and move `in` by the
 source those seconds play.
+
+Keyframes on `speed` make a ramp, here up to 4× and back:
+
+```json
+{"id": "punch", "asset": "interview", "start": 7, "in": 26, "duration": 3,
+ "speed": [{"t": 0, "v": 1, "ease": "in_out"}, {"t": 1, "v": 4, "ease": "hold"}, {"t": 2, "v": 4, "ease": "in_out"}, {"t": 3, "v": 1}]}
+```
+
+The clip then plays as much of the asset as its speeds add up to (the area
+under the curve: 9 s here), which cannot run past the asset's end;
+`describe --clip ID` shows the source range, `describe --at T` the speed at
+one moment. Every key must be between `0.1` and `10`: to end a ramp on a
+still picture, follow the clip with one at speed `0`. The sound follows the
+ramp with either `pitch`. Edits keep a ramp in place on the timeline.
 
 ### Position
 
@@ -120,7 +133,7 @@ footage.
 |---|---|
 | `text.content` | The words. `\n` breaks a line; long lines wrap |
 | `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
-| `text.color` | `"#rrggbb"`, default white |
+| `text.color` | `"#rrggbb"`, default white. Can be animated |
 | `text.font` | A `.ttf` or `.otf` file relative to the project. A system sans-serif font when omitted |
 | `text.align` | `left`, `center` (default) or `right`: how lines line up with each other |
 | `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
@@ -146,7 +159,7 @@ closer than 2.5% to an edge.
 |---|---|
 | `shape.kind` | `rect` (default) or `ellipse` |
 | `shape.size` | Width and height as fractions of the canvas width and height. Required |
-| `shape.color` | `"#rrggbb"`, default white |
+| `shape.color` | `"#rrggbb"`, default white. Can be animated |
 | `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
 | `shape.outline` | Width of a border, as a fraction of the canvas height |
 | `shape.outline_color` | Color of the border, default black |
@@ -206,8 +219,9 @@ move), each with `direction` `left` (default, comes in from the right),
 
 ## Animation
 
-`scale`, `position`, `opacity`, `rotation` and `gain_db` take either one
-value or a list of keyframes:
+`scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
+`gain_db`, `text.color` and `shape.color` take either one value or a list of
+keyframes:
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],
@@ -219,6 +233,10 @@ value or a list of keyframes:
   (starts slowly), `out` (ends slowly), `in_out`, or `hold` (stays, then
   jumps).
 - Before the first key and after the last, the value holds.
+- Colors move channel by channel: `"color": [{"t": 0, "v": "#ffffff"}, {"t": 0.3, "v": "#ffd400"}]`.
+- An animated `crop` moves in steps of two pixels of the asset; for a slow,
+  smooth push-in animate `scale` and `position` instead.
+- Keys on `speed` make a speed ramp (see Speed).
 
 For a plain fade use `fade_in` / `fade_out` rather than opacity keyframes:
 they also fade the sound and are kept correct by edits.

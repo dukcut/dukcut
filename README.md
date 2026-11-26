@@ -285,11 +285,11 @@ to the project file. Unknown fields are rejected.
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset where playback begins, default `0` |
 | `clip.duration` | How long the clip plays |
-| `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in` (see [Speed](#speed)) |
+| `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in` (see [Speed](#speed)). Can be animated for a speed ramp |
 | `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
-| `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half |
+| `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half. Can be animated |
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
-| `clip.radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`; a large value makes a square picture round |
+| `clip.radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`; a large value makes a square picture round. Can be animated |
 | `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated |
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
@@ -312,8 +312,7 @@ when rendering, not in the project (see [Output formats](#output-formats)).
 `speed` plays the asset faster or slower: `2` twice as fast, `0.5` at half
 speed, anything from `0.1` to `10`. `duration` stays the clip's length on
 the timeline, so this clip plays 6 seconds of the asset, from 20 to 26, and
-`in + duration × speed` cannot run past its end. For a change of speed
-partway, split the clip.
+`in + duration × speed` cannot run past its end.
 
 Output frame `n` of a clip shows the source frame on screen at
 `in + n / fps × speed` seconds. Slow motion repeats frames and fast motion
@@ -322,16 +321,32 @@ skips them; nothing is interpolated.
 `"speed": 0` is a freeze frame: the frame at `in` for the whole clip, with
 no sound.
 
+Keyframes make a speed ramp (see [Animation](#animation)):
+
+```json
+{"id": "punch", "asset": "interview", "start": 7, "in": 26, "duration": 3,
+ "speed": [{"t": 0, "v": 1, "ease": "in_out"}, {"t": 1, "v": 4, "ease": "hold"}, {"t": 2, "v": 4, "ease": "in_out"}, {"t": 3, "v": 1}]}
+```
+
+This clip eases from normal speed up to 4× over its first second, holds it
+for a second and eases back. It plays as much of the asset as its speeds add
+up to (the area under the curve, here 9 seconds), and that cannot run past
+the asset's end; `dukcut describe project.json --clip punch` shows the
+source range it reads. Every keyframe must be between `0.1` and `10`: to end
+a ramp on a still picture, follow the clip with one at speed `0`. Before the
+first key and after the last the speed holds, as for any animation.
+
 The sound follows the speed. With `"pitch": "keep"` (the default) it is
 stretched in time and keeps its pitch, which sounds natural between speeds
 `0.5` and `2` and grows choppy or echoing beyond them (`dukcut check`
 reports `stretched_audio` there). `"pitch": "shift"` resamples it instead,
 so the pitch rises and falls with the speed, like a tape. Either way it
-lasts exactly as long as the clip.
+lasts exactly as long as the clip, and follows a ramp sample by sample.
 
 Edits work in timeline seconds: trimming `head` from a clip at speed `2`
 moves its `in` by twice that, and splitting it starts the second half where
-the first one's source ends. Animation keys are in timeline seconds too and
+the first one's source ends; a ramp stays where it was on the timeline, each
+half keeping its share. Animation keys are in timeline seconds too and
 are not affected by `speed`. A clip with a speed other than `1` is never
 copied from its source (see [Stream copy](#stream-copy)).
 
@@ -352,7 +367,7 @@ footage.
 |---|---|
 | `text.content` | The words. Line breaks are kept; long lines wrap |
 | `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
-| `text.color` | `"#rrggbb"`, default white |
+| `text.color` | `"#rrggbb"`, default white. Can be animated |
 | `text.font` | A `.ttf`/`.otf` file relative to the project; a system sans-serif font when omitted |
 | `text.align` | `left`, `center` (default) or `right` |
 | `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
@@ -378,7 +393,7 @@ turns an `.srt` file into one text clip per subtitle on its own track.
 |---|---|
 | `shape.kind` | `rect` (default) or `ellipse` |
 | `shape.size` | Width and height as fractions of the canvas width and height |
-| `shape.color` | `"#rrggbb"`, default white |
+| `shape.color` | `"#rrggbb"`, default white. Can be animated |
 | `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
 | `shape.outline` | Width of a border, as a fraction of the canvas height |
 | `shape.outline_color` | Color of the border, default black |
@@ -412,14 +427,21 @@ as if lit from one side.
 
 ### Animation
 
-`scale`, `position`, `opacity`, `rotation` and `gain_db` accept keyframes instead of a
+`scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
+`gain_db`, `text.color` and `shape.color` accept keyframes instead of a
 single value. `t` is in seconds from the start of the clip; a key's `ease`
 shapes the move from it to the next key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out"}, {"t": 0.8, "v": [0, 0]}],
-"opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}]
+"opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}],
+"crop": [{"t": 0, "v": [0, 0, 1, 1], "ease": "in_out"}, {"t": 4, "v": [0.25, 0.25, 0.5, 0.5]}]
 ```
+
+Colors move channel by channel between their `"#rrggbb"` values. An animated
+`crop` moves in steps of two pixels of the asset, since its edges fall on
+even pixels: for a slow, smooth push-in animate `scale` and `position`
+instead. Keyframes on `speed` make a [speed ramp](#speed).
 
 Edits keep animations in place on the timeline: trimming or splitting a
 clip shifts its keyframes to match.

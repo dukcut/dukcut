@@ -108,7 +108,7 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
             Source::Media(media) => {
                 // Only written when it is not 1, so older keys stay valid.
                 let speed = match clip.is_sped() {
-                    true => format!(" speed {}", clip.speed),
+                    true => format!(" speed {:?}", clip.speed),
                     false => String::new(),
                 };
                 format!(
@@ -124,8 +124,8 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
             }
             Source::Shape(shape) => format!("{shape:?}"),
         };
-        // Only a clip that fades or moves looks different depending on how
-        // far into it the piece starts.
+        // Only a clip that fades, moves or changes pace looks different
+        // depending on how far into it the piece starts.
         let progress = match looks_steady(clip) {
             true => String::new(),
             false => format!(
@@ -135,8 +135,8 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
             ),
         };
         let look = (
-            clip.crop,
-            clip.radius,
+            &clip.crop,
+            &clip.radius,
             clip.fit,
             &clip.scale,
             &clip.position,
@@ -195,6 +195,8 @@ fn looks_steady(clip: &Clip) -> bool {
         && clip.position.fixed().is_some()
         && clip.opacity.fixed().is_some()
         && clip.rotation.fixed().is_some()
+        && clip.speed.fixed().is_some()
+        && clip.looks_fixed()
 }
 
 /// A file's path, size and modification time: enough to notice it changed.
@@ -395,6 +397,14 @@ mod tests {
         // Two seconds at speed 0.5 show the first second of plain's source:
         // same source time at the start, but not the same pictures.
         assert_ne!(media_keys(r#", "speed": 0.5"#)[0], plain[0]);
+        // A ramp that starts at 2× is not a clip at 2×, and a later ramp
+        // is another one even where both pieces start on the same picture.
+        let ramp = media_keys(r#", "speed": [{"t": 0, "v": 2}, {"t": 1, "v": 1}]"#);
+        assert_ne!(ramp[0], fast[0]);
+        assert_ne!(
+            ramp[0],
+            media_keys(r#", "speed": [{"t": 0.5, "v": 2}, {"t": 1, "v": 1}]"#)[0]
+        );
         let frozen = media_keys(r#", "speed": 0"#);
         assert_eq!(
             frozen[0], frozen[1],

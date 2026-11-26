@@ -176,10 +176,10 @@ pub struct Clip {
     pub end_frame: i64,
     pub source: Source,
     /// Part of the source picture shown: `[x, y, width, height]` fractions.
-    pub crop: Option<[f64; 4]>,
+    pub crop: Option<Animated<[f64; 4]>>,
     pub fit: Fit,
     /// Corner rounding as a fraction of the canvas height at scale 1.
-    pub radius: f64,
+    pub radius: Animated<f64>,
     pub scale: Animated<f64>,
     pub position: Animated<[f64; 2]>,
     pub opacity: Animated<f64>,
@@ -191,7 +191,8 @@ pub struct Clip {
     pub fade_out: i64,
     pub gain_db: Animated<f64>,
     /// Source seconds played per timeline second; 0 holds one frame.
-    pub speed: f64,
+    /// Keyframes make a speed ramp.
+    pub speed: Animated<f64>,
     pub pitch: Pitch,
     /// How it comes in from the clip that ends where it starts.
     pub transition: Option<Entering>,
@@ -254,7 +255,8 @@ impl Clip {
     }
 
     /// The source time on screen at `frame`: `in` plus the time since the
-    /// clip's start times `speed`, to the nearest flick. A still stays on
+    /// clip's start times `speed` (along a ramp, the speeds added up over
+    /// that time), to the nearest flick. A still stays on
     /// its one picture.
     pub fn source_time(&self, frame: i64, fps: FrameRate) -> Time {
         match self.media() {
@@ -266,11 +268,12 @@ impl Clip {
         }
     }
 
-    /// How much source `elapsed` of the timeline plays.
+    /// How much source the clip plays from its start to `elapsed` after it.
     pub fn source_span(&self, elapsed: Time) -> Time {
-        match self.speed == 1.0 {
-            true => elapsed,
-            false => Time((elapsed.0 as f64 * self.speed).round() as i64),
+        match self.speed.fixed() {
+            Some(1.0) => elapsed,
+            Some(speed) => Time((elapsed.0 as f64 * speed).round() as i64),
+            None => Time::from_secs_f64(self.speed.integral(elapsed.as_secs_f64())),
         }
     }
 
@@ -286,10 +289,20 @@ impl Clip {
             Some(media) if !media.still && !self.is_frozen() => {
                 let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
                 let out = media.source_in + self.source_span(length);
-                (
-                    Some(media.source_in.as_secs_f64() / self.speed),
-                    Some((media.source_duration - out).as_secs_f64().max(0.0) / self.speed),
-                )
+                let before = media.source_in.as_secs_f64();
+                match self.speed.fixed() {
+                    Some(speed) => (
+                        Some(before / speed),
+                        Some((media.source_duration - out).as_secs_f64().max(0.0) / speed),
+                    ),
+                    // A ramp goes on at its first speed before its first
+                    // key and at its last after the last one.
+                    None => {
+                        let whole = (media.source_duration - media.source_in).as_secs_f64();
+                        let end = self.speed.seconds_for(whole) - length.as_secs_f64();
+                        (Some(-self.speed.seconds_for(-before)), Some(end.max(0.0)))
+                    }
+                }
             }
             _ => (None, None),
         }
@@ -298,12 +311,12 @@ impl Clip {
     /// Whether the clip plays its source at another pace than its own,
     /// or holds a single frame of it.
     pub fn is_sped(&self) -> bool {
-        self.speed != 1.0
+        self.speed != Animated::Fixed(1.0)
     }
 
     /// Whether the clip holds one frame of its source.
     pub fn is_frozen(&self) -> bool {
-        self.speed == 0.0
+        self.speed == Animated::Fixed(0.0)
     }
 
     /// How far the fades let the clip through at `position` frames from its
@@ -350,6 +363,19 @@ impl Clip {
             && self.opacity.fixed().is_some()
             && self.rotation.fixed().is_some()
             && self.gain_db.fixed().is_some()
+            && self.speed.fixed().is_some()
+            && self.looks_fixed()
+    }
+
+    /// Whether crop, corners and color stay as they are for the whole clip.
+    pub fn looks_fixed(&self) -> bool {
+        self.radius.fixed().is_some()
+            && self.crop.as_ref().is_none_or(|crop| crop.fixed().is_some())
+            && match &self.source {
+                Source::Media(_) => true,
+                Source::Text { text, .. } => text.color.fixed().is_some(),
+                Source::Shape(shape) => shape.color.fixed().is_some(),
+            }
     }
 }
 
@@ -504,6 +530,46 @@ pub fn resolve(
                 .iter()
                 .all(|value| value.components().iter().all(|v| v.is_finite()));
             animated("position", clip.position.problem(), position_ok, "finite");
+            animated(
+                "radius",
+                clip.radius.problem(),
+                all(clip.radius.values(), |v| (0.0..=4.0).contains(&v)),
+                "between 0 and 4",
+            );
+            if let Some(text) = &clip.text {
+                animated("text/color", text.color.problem(), true, "");
+            }
+            if let Some(shape) = &clip.shape {
+                animated("shape/color", shape.color.problem(), true, "");
+            }
+            let speed_ok = match clip.speed.fixed() {
+                Some(speed) => speed == 0.0 || (0.1..=10.0).contains(&speed),
+                None => all(clip.speed.values(), |v| (0.1..=10.0).contains(&v)),
+            };
+            if clip.speed.problem().is_some() {
+                animated("speed", clip.speed.problem(), true, "");
+            } else if !speed_ok {
+                let (found, hint) = match clip.speed.fixed() {
+                    Some(speed) => (
+                        format!(
+                            "speed is {speed}, must be 0 (a freeze frame) or between 0.1 and 10"
+                        ),
+                        "2 plays twice as fast, 0.5 at half speed; use keyframes for a speed ramp",
+                    ),
+                    None => (
+                        "every speed keyframe must be between 0.1 and 10".to_string(),
+                        "to end a ramp on a still picture, follow the clip with one at speed 0",
+                    ),
+                };
+                issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        format!("{path}/speed"),
+                        format!("clip {}: {found}", clip.id),
+                    )
+                    .hint(hint),
+                );
+            }
             for (name, value) in [("fade_in", clip.fade_in), ("fade_out", clip.fade_out)] {
                 if !value.is_finite() || value < 0.0 {
                     issues.push(Issue::new(
@@ -527,20 +593,6 @@ pub fn resolve(
                 );
             }
 
-            if !(clip.speed == 0.0 || (0.1..=10.0).contains(&clip.speed)) {
-                issues.push(
-                    Issue::new(
-                        "invalid_value",
-                        format!("{path}/speed"),
-                        format!(
-                            "clip {}: speed is {}, must be 0 (a freeze frame) or between 0.1 and 10",
-                            clip.id, clip.speed
-                        ),
-                    )
-                    .hint("2 plays twice as fast, 0.5 at half speed; split the clip for a change of speed"),
-                );
-            }
-
             let start_frame = Time::from_secs_f64(clip.start).round_to_frame(output.fps);
             let end_frame =
                 Time::from_secs_f64(clip.start + clip.duration).round_to_frame(output.fps);
@@ -550,9 +602,9 @@ pub fn resolve(
                 start_frame,
                 end_frame,
                 source,
-                crop: clip.crop,
+                crop: clip.crop.clone(),
                 fit: clip.fit,
-                radius: clip.radius,
+                radius: clip.radius.clone(),
                 scale: clip.scale.clone(),
                 position: clip.position.clone(),
                 opacity: clip.opacity.clone(),
@@ -561,7 +613,7 @@ pub fn resolve(
                 fade_in: frames_of(clip.fade_in),
                 fade_out: frames_of(clip.fade_out),
                 gain_db: clip.gain_db.clone(),
-                speed: clip.speed,
+                speed: clip.speed.clone(),
                 pitch: clip.pitch,
                 transition: clip.transition.as_ref().map(|style| {
                     let frames = frames_of(style.duration());
@@ -585,16 +637,24 @@ pub fn resolve(
                 );
             };
 
-            if let Some(crop) = clip.crop {
-                let [x, y, w, h] = crop;
-                let inside = crop.iter().all(|v| v.is_finite())
-                    && x >= 0.0
-                    && y >= 0.0
-                    && w > 0.0
-                    && h > 0.0
-                    && x + w <= 1.0 + 1e-9
-                    && y + h <= 1.0 + 1e-9;
-                if !inside {
+            if let Some(crop) = &clip.crop {
+                let outside = crop.values().into_iter().find(|crop| {
+                    let [x, y, w, h] = *crop;
+                    let inside = crop.iter().all(|v| v.is_finite())
+                        && x >= 0.0
+                        && y >= 0.0
+                        && w > 0.0
+                        && h > 0.0
+                        && x + w <= 1.0 + 1e-9
+                        && y + h <= 1.0 + 1e-9;
+                    !inside
+                });
+                if let Some(problem) = crop.problem() {
+                    issues.push(
+                        Issue::new("invalid_animation", format!("{path}/crop"), format!("clip {}: crop {problem}", clip.id))
+                            .hint(r#"use [x, y, width, height], or keyframes like [{"t": 0, "v": [0, 0, 1, 1]}, {"t": 1, "v": [0.25, 0.25, 0.5, 0.5]}]"#),
+                    );
+                } else if let Some(crop) = outside {
                     issues.push(
                         Issue::new(
                             "invalid_value",
@@ -604,13 +664,6 @@ pub fn resolve(
                         .hint("[x, y, width, height] as fractions from 0 to 1, with x + width and y + height at most 1"),
                     );
                 }
-            }
-            if !(0.0..=4.0).contains(&clip.radius) {
-                issues.push(Issue::new(
-                    "invalid_value",
-                    format!("{path}/radius"),
-                    format!("clip {}: radius must be between 0 and 4", clip.id),
-                ));
             }
             if let Some(shadow) = &clip.shadow {
                 let offset_ok = shadow
@@ -645,8 +698,8 @@ pub fn resolve(
             if clip.asset.is_none() {
                 for (name, set) in [
                     ("crop", clip.crop.is_some()),
-                    ("radius", clip.radius != 0.0),
-                    ("speed", clip.speed != 1.0),
+                    ("radius", clip.radius != Animated::Fixed(0.0)),
+                    ("speed", clip.speed != Animated::Fixed(1.0)),
                 ] {
                     if set {
                         issues.push(
@@ -887,21 +940,27 @@ pub fn resolve(
             // A still image lasts as long as the clip wants it to.
             let available = info.duration.as_secs_f64();
             let reads_to = clip.source_in + clip.source_seconds(clip.duration);
-            if !info.still && reads_to > available + clip.source_seconds(one_frame) {
-                let fix = if clip.source_in >= available {
-                    format!("set in below {available:.3}")
-                } else if clip.speed == 1.0 {
-                    format!("set duration to at most {:.3}", available - clip.source_in)
-                } else {
-                    format!(
+            let slack =
+                clip.source_seconds(clip.duration + one_frame) - clip.source_seconds(clip.duration);
+            if !info.still && reads_to > available + slack {
+                let left = available - clip.source_in;
+                let fix = match clip.speed.fixed() {
+                    _ if left <= 0.0 => format!("set in below {available:.3}"),
+                    Some(1.0) => format!("set duration to at most {left:.3}"),
+                    Some(speed) => format!(
                         "set duration to at most {:.3}, or speed to at most {:.3}",
-                        (available - clip.source_in) / clip.speed,
-                        (available - clip.source_in) / clip.duration
-                    )
+                        left / speed,
+                        left / clip.duration
+                    ),
+                    None => format!(
+                        "set duration to at most {:.3}, or lower the speeds",
+                        clip.speed.seconds_for(left)
+                    ),
                 };
-                let pace = match clip.speed == 1.0 {
-                    true => String::new(),
-                    false => format!(" at speed {}", clip.speed),
+                let pace = match clip.speed.fixed() {
+                    Some(1.0) => String::new(),
+                    Some(speed) => format!(" at speed {speed}"),
+                    None => " along its speed ramp".to_string(),
                 };
                 issues.push(
                     Issue::new(
@@ -934,7 +993,7 @@ pub fn resolve(
                         .map(|v| (v.width, v.height)),
                     still: info.still,
                     // A freeze frame is silent.
-                    audio: info.audio.is_some() && !clip.mute && clip.speed != 0.0,
+                    audio: info.audio.is_some() && !clip.mute && clip.speed != Animated::Fixed(0.0),
                 })),
             ));
         }

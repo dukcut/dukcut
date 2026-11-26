@@ -11,7 +11,14 @@ use dukcut_media::{AudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::{Yuv420, shape, text};
 
-use crate::speed::Sped;
+use crate::speed::{Pace, Sped};
+
+/// A clip drawn at one canvas size: track, clip, width and height.
+type Slot = (usize, usize, u32, u32);
+
+/// A rounded-corner mask, with the picture width and height and the radius
+/// (as bits) it was made for.
+type Corners = ((u32, u32, u32), Vec<u8>);
 
 /// Draws frames of a timeline onto a canvas of any size.
 ///
@@ -26,10 +33,12 @@ pub struct Compositor<'a> {
     /// A second canvas for transitions that combine two pictures, made the
     /// first time one is drawn.
     spare: Spare,
-    /// Rendered text and shapes, by track, clip and canvas size.
-    sprites: HashMap<(usize, usize, u32, u32), text::Sprite>,
-    /// Rounded-corner masks of pictures, by track, clip and canvas size.
-    corners: HashMap<(usize, usize, u32, u32), Vec<u8>>,
+    /// Rendered text and shapes, by track, clip and canvas size, each
+    /// with the color it was drawn in.
+    sprites: HashMap<Slot, ([u8; 3], text::Sprite)>,
+    /// Rounded-corner masks of pictures, by track, clip and canvas size,
+    /// each with the picture size and radius it was made for.
+    corners: HashMap<Slot, Corners>,
     /// A picture's own transparency combined with its rounded corners.
     combined: Vec<u8>,
     /// Threads each decoder may use; 0 for every core.
@@ -300,8 +309,8 @@ impl<'a> Compositor<'a> {
                 let picture = reader
                     .frame_at(clip.source_time(frame, fps))
                     .with_context(|| format!("clip {}", clip.id))?;
-                let (x0, y0, width, height) =
-                    crop_rect(clip.crop, picture.width(), picture.height());
+                let crop = clip.crop.as_ref().and_then(|crop| crop.at(local));
+                let (x0, y0, width, height) = crop_rect(crop, picture.width(), picture.height());
                 fn offset(plane: &[u8], stride: usize, x: u32, y: u32) -> &[u8] {
                     &plane[y as usize * stride + x as usize..]
                 }
@@ -321,15 +330,22 @@ impl<'a> Compositor<'a> {
                         .map(|(plane, stride)| (at(plane, stride, 0), stride as u32)),
                 };
                 let rect = placement(clip.fit, scale, position, (width, height), size);
-                if clip.radius > 0.0 {
+                let radius = clip.radius.at(local).unwrap_or(0.0);
+                if radius > 0.0 {
                     let key = (track_index, clip_index, size.0, size.1);
-                    let corners = self.corners.entry(key).or_insert_with(|| {
-                        // The radius is set at scale 1 and grows with the picture.
-                        let unscaled = placement(clip.fit, 1.0, position, (width, height), size);
-                        let radius =
-                            clip.radius as f32 * size.1 as f32 * height as f32 / unscaled.height;
-                        shape::mask(shape::Kind::Rect, width, height, radius)
-                    });
+                    // The radius is set at scale 1 and grows with the picture.
+                    let unscaled = placement(clip.fit, 1.0, position, (width, height), size);
+                    let radius = radius as f32 * size.1 as f32 * height as f32 / unscaled.height;
+                    // Made again only while the crop or the radius moves.
+                    let made_for = (width, height, radius.to_bits());
+                    let entry = self.corners.entry(key).or_default();
+                    if entry.0 != made_for {
+                        *entry = (
+                            made_for,
+                            shape::mask(shape::Kind::Rect, width, height, radius),
+                        );
+                    }
+                    let corners = &entry.1;
                     layer.alpha = Some(match layer.alpha {
                         None => (corners.as_slice(), width),
                         Some((own, stride)) => {
@@ -361,15 +377,29 @@ impl<'a> Compositor<'a> {
             }
             Source::Text { .. } | Source::Shape(_) => {
                 let key = (track_index, clip_index, size.0, size.1);
-                if let Entry::Vacant(slot) = self.sprites.entry(key) {
-                    slot.insert(match &clip.source {
-                        Source::Text { text, font } => text_sprite(text, font.as_deref(), size)
-                            .with_context(|| format!("clip {}", clip.id))?,
-                        Source::Shape(shape) => shape_sprite(shape, size),
-                        Source::Media(_) => unreachable!(),
-                    });
+                let color = match &clip.source {
+                    Source::Text { text, .. } => text.color.at(local),
+                    Source::Shape(shape) => shape.color.at(local),
+                    Source::Media(_) => unreachable!(),
                 }
-                let sprite = &self.sprites[&key];
+                .map_or([255; 3], |color| color.0);
+                // Drawn again only while the color moves.
+                let fresh = match self.sprites.entry(key) {
+                    Entry::Occupied(slot) => slot.get().0 != color,
+                    Entry::Vacant(_) => true,
+                };
+                if fresh {
+                    let sprite = match &clip.source {
+                        Source::Text { text, font } => {
+                            text_sprite(text, color, font.as_deref(), size)
+                                .with_context(|| format!("clip {}", clip.id))?
+                        }
+                        Source::Shape(shape) => shape_sprite(shape, color, size),
+                        Source::Media(_) => unreachable!(),
+                    };
+                    self.sprites.insert(key, (color, sprite));
+                }
+                let sprite = &self.sprites[&key].1;
                 if !*cleared {
                     cpu::clear(canvas, self.background);
                     *cleared = true;
@@ -515,8 +545,8 @@ pub(crate) fn crop_rect(crop: Option<[f64; 4]>, width: u32, height: u32) -> (u32
     (x0, y0, x1.min(width) - x0, y1.min(height) - y0)
 }
 
-/// Renders a shape clip for a canvas of the given size.
-fn shape_sprite(shape: &Shape, canvas: (u32, u32)) -> text::Sprite {
+/// Renders a shape clip in `color` for a canvas of the given size.
+fn shape_sprite(shape: &Shape, color: [u8; 3], canvas: (u32, u32)) -> text::Sprite {
     let kind = match shape.kind {
         ShapeKind::Rect => shape::Kind::Rect,
         ShapeKind::Ellipse => shape::Kind::Ellipse,
@@ -530,26 +560,27 @@ fn shape_sprite(shape: &Shape, canvas: (u32, u32)) -> text::Sprite {
             width,
             height,
             radius,
-            shape.color.0,
+            color,
             (
                 shape.outline_color.0,
                 (shape.outline * canvas.1 as f64) as f32,
             ),
         ),
-        false => shape::rasterize(kind, width, height, radius, shape.color.0),
+        false => shape::rasterize(kind, width, height, radius, color),
     }
 }
 
-/// Renders a text clip for a canvas of the given size.
+/// Renders a text clip with its letters in `color` for a canvas of the given size.
 pub(crate) fn text_sprite(
     text: &Text,
+    color: [u8; 3],
     font: Option<&Path>,
     canvas: (u32, u32),
 ) -> Result<text::Sprite> {
     text::rasterize(&text::Style {
         content: &text.content,
         size: (text.size * canvas.1 as f64) as f32,
-        color: text.color.0,
+        color,
         align: match text.align {
             Align::Left => text::Align::Left,
             Align::Center => text::Align::Center,
@@ -764,7 +795,7 @@ impl<'a> Mixer<'a> {
                                     &media.path,
                                     rate,
                                     clip.source_time(first, fps),
-                                    clip.speed,
+                                    Pace::new(&clip.speed, clip.local_seconds(first, fps), rate),
                                     clip.pitch,
                                 )?;
                                 let into = time.sample_index(rate)

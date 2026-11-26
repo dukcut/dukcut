@@ -312,25 +312,28 @@ pub struct Clip {
     /// speed. `duration` stays the clip's length on the timeline, so it reads
     /// `duration × speed` seconds of the asset from `in`. `0` holds the
     /// frame at `in` for the whole clip, silently (a freeze frame).
-    /// Otherwise between 0.1 and 10.
-    #[serde(default = "one", skip_serializing_if = "is_one")]
-    pub speed: f64,
+    /// Otherwise between 0.1 and 10. Can be animated for a speed ramp, with
+    /// every keyframe between 0.1 and 10: the clip then reads as much of the
+    /// asset as the speeds along it add up to.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub speed: Animated<f64>,
     /// How the sound of a sped-up or slowed-down clip follows `speed`.
     #[serde(default, skip_serializing_if = "is_default")]
     pub pitch: Pitch,
     /// The part of the asset's picture to show, as `[x, y, width, height]`
     /// fractions of it: `[0.5, 0, 0.5, 1]` is its right half. The whole
-    /// picture when omitted.
+    /// picture when omitted. Can be animated; its edges fall on even pixels
+    /// of the asset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crop: Option<[f64; 4]>,
+    pub crop: Option<Animated<[f64; 4]>>,
     /// How the picture is sized onto the canvas before `scale` applies.
     #[serde(default, skip_serializing_if = "is_default")]
     pub fit: Fit,
     /// Rounds the corners of the asset's picture, as a fraction of the canvas
     /// height at scale 1. Past half the picture's shorter side the corners
-    /// meet, so a large value turns a square picture into a circle.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub radius: f64,
+    /// meet, so a large value turns a square picture into a circle. Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub radius: Animated<f64>,
     /// Size multiplier applied after `fit`. Can be animated.
     #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
     pub scale: Animated<f64>,
@@ -371,9 +374,10 @@ impl Clip {
         self.start + self.duration
     }
 
-    /// Seconds of the asset that `seconds` of the timeline play.
+    /// Seconds of the asset that the first `seconds` of the clip play;
+    /// negative before its start.
     pub fn source_seconds(&self, seconds: f64) -> f64 {
-        seconds * self.speed
+        self.speed.integral(seconds)
     }
 
     /// Moves every animation key by `seconds`, keeping animations in place
@@ -384,6 +388,17 @@ impl Clip {
         self.opacity.shift(seconds);
         self.rotation.shift(seconds);
         self.gain_db.shift(seconds);
+        self.speed.shift(seconds);
+        self.radius.shift(seconds);
+        if let Some(crop) = &mut self.crop {
+            crop.shift(seconds);
+        }
+        if let Some(text) = &mut self.text {
+            text.color.shift(seconds);
+        }
+        if let Some(shape) = &mut self.shape {
+            shape.color.shift(seconds);
+        }
     }
 }
 
@@ -536,14 +551,6 @@ fn is_zero(value: &f64) -> bool {
     *value == 0.0
 }
 
-fn one() -> f64 {
-    1.0
-}
-
-fn is_one(value: &f64) -> bool {
-    *value == 1.0
-}
-
 /// How a clip's sound follows its `speed`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -598,6 +605,19 @@ pub enum Ease {
 }
 
 impl Ease {
+    /// The area under the curve from 0 to `progress`.
+    fn area(self, progress: f64) -> f64 {
+        let u = progress.clamp(0.0, 1.0);
+        match self {
+            Ease::Linear => u * u / 2.0,
+            Ease::In => u.powi(4) / 4.0,
+            Ease::Out => u - (1.0 - (1.0 - u).powi(4)) / 4.0,
+            Ease::InOut if u < 0.5 => u.powi(4),
+            Ease::InOut => u - 0.5 + (2.0 - 2.0 * u).powi(4) / 16.0,
+            Ease::Hold => 0.0,
+        }
+    }
+
     /// Maps progress between two keys (0–1) to how far the value has moved.
     fn apply(self, progress: f64) -> f64 {
         let u = progress.clamp(0.0, 1.0);
@@ -616,7 +636,7 @@ impl Ease {
 pub trait Blend: Copy {
     fn blend(self, other: Self, amount: f64) -> Self;
     /// The numbers that make up the value.
-    fn components(&self) -> &[f64];
+    fn components(&self) -> Vec<f64>;
 }
 
 impl Blend for f64 {
@@ -624,8 +644,8 @@ impl Blend for f64 {
         self + (other - self) * amount
     }
 
-    fn components(&self) -> &[f64] {
-        std::slice::from_ref(self)
+    fn components(&self) -> Vec<f64> {
+        vec![*self]
     }
 }
 
@@ -637,8 +657,86 @@ impl Blend for [f64; 2] {
         ]
     }
 
-    fn components(&self) -> &[f64] {
-        self
+    fn components(&self) -> Vec<f64> {
+        self.to_vec()
+    }
+}
+
+impl Blend for [f64; 4] {
+    fn blend(self, other: [f64; 4], amount: f64) -> [f64; 4] {
+        std::array::from_fn(|i| self[i].blend(other[i], amount))
+    }
+
+    fn components(&self) -> Vec<f64> {
+        self.to_vec()
+    }
+}
+
+/// Channel by channel, on the `#rrggbb` values as they are written.
+impl Blend for Color {
+    fn blend(self, other: Color, amount: f64) -> Color {
+        Color(std::array::from_fn(|i| {
+            (self.0[i] as f64).blend(other.0[i] as f64, amount).round() as u8
+        }))
+    }
+
+    fn components(&self) -> Vec<f64> {
+        self.0.iter().map(|&channel| channel as f64).collect()
+    }
+}
+
+impl Animated<f64> {
+    /// The value added up from the start of the clip to `seconds` after it
+    /// (negative before): for a speed, the seconds of source played.
+    pub fn integral(&self, seconds: f64) -> f64 {
+        let keys = match self {
+            Animated::Fixed(value) => return value * seconds,
+            Animated::Keys(keys) => keys,
+        };
+        let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
+            return 0.0;
+        };
+        // From the first key to `t`.
+        let upto = |t: f64| {
+            if t <= first.t {
+                return (t - first.t) * first.v;
+            }
+            let mut area = 0.0;
+            for pair in keys.windows(2) {
+                let (from, to) = (&pair[0], &pair[1]);
+                let span = to.t - from.t;
+                let progress = ((t - from.t) / span).clamp(0.0, 1.0);
+                area += span * (from.v * progress + (to.v - from.v) * from.ease.area(progress));
+                if t <= to.t {
+                    return area;
+                }
+            }
+            area + (t - last.t) * last.v
+        };
+        upto(seconds) - upto(0.0)
+    }
+
+    /// The seconds from the start of the clip at which [`Self::integral`]
+    /// reaches `total`. Every value must be above 0.
+    pub fn seconds_for(&self, total: f64) -> f64 {
+        if let Animated::Fixed(value) = self {
+            return total / value;
+        }
+        let values = self.values();
+        let slowest = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let fastest = values.iter().copied().fold(0.0, f64::max);
+        let (mut low, mut high) = match total >= 0.0 {
+            true => (total / fastest, total / slowest),
+            false => (total / slowest, total / fastest),
+        };
+        for _ in 0..64 {
+            let middle = (low + high) / 2.0;
+            match self.integral(middle) < total {
+                true => low = middle,
+                false => high = middle,
+            }
+        }
+        (low + high) / 2.0
     }
 }
 
@@ -716,8 +814,9 @@ pub struct Text {
         skip_serializing_if = "is_default_text_size"
     )]
     pub size: f64,
+    /// Can be animated.
     #[serde(default = "white", skip_serializing_if = "is_white")]
-    pub color: Color,
+    pub color: Animated<Color>,
     /// A .ttf or .otf file, relative to the project file. A system sans-serif font when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
@@ -796,11 +895,11 @@ fn is_default_background_opacity(opacity: &f64) -> bool {
     *opacity == default_background_opacity()
 }
 
-fn white() -> Color {
-    Color([255, 255, 255])
+fn white() -> Animated<Color> {
+    Animated::Fixed(Color([255, 255, 255]))
 }
 
-fn is_white(color: &Color) -> bool {
+fn is_white(color: &Animated<Color>) -> bool {
     *color == white()
 }
 
@@ -813,8 +912,9 @@ pub struct Shape {
     /// Width and height as fractions of the canvas width and height:
     /// `[1, 0.2]` is a band across the whole picture.
     pub size: [f64; 2],
+    /// Can be animated.
     #[serde(default = "white", skip_serializing_if = "is_white")]
-    pub color: Color,
+    pub color: Animated<Color>,
     /// Corner rounding of a rectangle, as a fraction of the canvas height.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub radius: f64,
@@ -855,4 +955,56 @@ pub enum Fit {
     Cover,
     /// Exactly the canvas size, ignoring aspect ratio.
     Stretch,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(json: &str) -> Animated<f64> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_speed_adds_up_to_the_source_it_plays() {
+        assert_eq!(Animated::Fixed(2.0).integral(1.5), 3.0);
+        // 1× until 1 s, up to 3× by 3 s, 3× from then on; also before 0.
+        let ramp = keys(r#"[{"t": 1, "v": 1}, {"t": 3, "v": 3}]"#);
+        for (seconds, played) in [(-2.0, -2.0), (1.0, 1.0), (2.0, 2.5), (3.0, 5.0), (4.0, 8.0)] {
+            assert!((ramp.integral(seconds) - played).abs() < 1e-12, "{seconds}");
+            assert!(
+                (ramp.seconds_for(played) - seconds).abs() < 1e-9,
+                "{seconds}"
+            );
+        }
+        // Every ease adds up to what its own curve gives, step by step.
+        for ease in ["linear", "in", "out", "in_out", "hold"] {
+            let ramp = keys(&format!(
+                r#"[{{"t": 0.5, "v": 0.5, "ease": "{ease}"}}, {{"t": 2.5, "v": 4}}]"#
+            ));
+            let steps = 200_000;
+            let summed: f64 = (0..steps)
+                .map(|n| {
+                    ramp.at((n as f64 + 0.5) * 3.0 / steps as f64).unwrap() * 3.0 / steps as f64
+                })
+                .sum();
+            assert!((ramp.integral(3.0) - summed).abs() < 1e-4, "{ease}");
+        }
+    }
+
+    #[test]
+    fn crops_and_colors_take_keyframes() {
+        let crop: Animated<[f64; 4]> = serde_json::from_str(
+            r#"[{"t": 0, "v": [0, 0, 1, 1]}, {"t": 2, "v": [0.5, 0, 0.5, 1]}]"#,
+        )
+        .unwrap();
+        assert_eq!(crop.at(1.0), Some([0.25, 0.0, 0.75, 1.0]));
+        let color: Animated<Color> =
+            serde_json::from_str(r##"[{"t": 0, "v": "#000000"}, {"t": 1, "v": "#ff8000"}]"##)
+                .unwrap();
+        assert_eq!(color.at(0.5), Some(Color([128, 64, 0])));
+        let fixed: Animated<Color> = serde_json::from_str(r##""#ff0000""##).unwrap();
+        assert_eq!(fixed.fixed(), Some(Color([255, 0, 0])));
+        assert_eq!(serde_json::to_string(&fixed).unwrap(), r##""#ff0000""##);
+    }
 }

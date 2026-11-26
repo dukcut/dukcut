@@ -419,18 +419,70 @@ fn crop_shows_part_of_a_picture_and_radius_rounds_its_corners() {
     assert!((at(117, 2) - 128).abs() < 8, "corner {}", at(117, 2));
     assert!((at(100, 90) - 128).abs() < 8, "outside {}", at(100, 90));
 
+    // Animated: the crop jumps from the left half to the right one, the
+    // corners go from square to round, and a shape goes from black to white.
+    let json = r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30, "background": "#808080"},
+        "assets": {"halves": {"path": "halves.png"}}, "tracks": [{"id": "v", "kind": "video", "clips": [
+            {"id": "jump", "asset": "halves", "start": 0, "duration": 1, "fit": "stretch",
+             "crop": [{"t": 0, "v": [0, 0, 0.5, 1], "ease": "hold"}, {"t": 0.5, "v": [0.5, 0, 0.5, 1]}]},
+            {"id": "pan", "asset": "halves", "start": 1, "duration": 1, "fit": "stretch",
+             "crop": [{"t": 0, "v": [0, 0, 0.5, 1]}, {"t": 1, "v": [0.5, 0, 0.5, 1]}]},
+            {"id": "round", "asset": "halves", "start": 2, "duration": 1, "crop": [0, 0, 0.5, 1],
+             "radius": [{"t": 0, "v": 0}, {"t": 1, "v": 0.25}]},
+            {"id": "tint", "shape": {"size": [1, 1], "color": [{"t": 0, "v": "#000000"}, {"t": 1, "v": "#ffffff"}]},
+             "start": 3, "duration": 1}]}]}"##;
+    std::fs::write(dir.join("moving.json"), json).unwrap();
+    let timeline = dukcut_engine::load(&dir.join("moving.json")).unwrap();
+    let red = |frame: i64, x: u32, y: u32| {
+        stills::frame(&timeline, frame, None).unwrap().pixel(x, y)[0] as i32
+    };
+    assert!(red(14, 160, 90) > 245 && red(15, 160, 90) < 10);
+    // Half way through the pan the crop is the middle of the picture: white
+    // on its left, black on its right.
+    assert!(red(45, 80, 90) > 245 && red(45, 240, 90) < 10);
+    assert!(red(31, 240, 90) > 245 && red(59, 80, 90) < 10);
+    // The corner at (117, 2) is picture at first and background at the end.
+    assert!(red(60, 117, 2) > 245, "square {}", red(60, 117, 2));
+    assert!(
+        (red(89, 117, 2) - 128).abs() < 8,
+        "round {}",
+        red(89, 117, 2)
+    );
+    let tints: Vec<i32> = [90, 105, 119].map(|frame| red(frame, 160, 90)).into();
+    assert!(
+        tints[0] < 8 && (tints[1] - 128).abs() < 8 && tints[2] > 240,
+        "{tints:?}"
+    );
+
+    // A render in cached pieces shows the same as a still of each frame.
+    let options = RenderOptions {
+        encode: options(),
+        ..Default::default()
+    };
+    dukcut_engine::render(&timeline, &dir.join("moving.mp4"), &options).unwrap();
+    let mut reader = VideoReader::open(dir.join("moving.mp4")).unwrap();
+    assert!(luma(&mut reader, 45, 80, 90) > 225 && luma(&mut reader, 45, 240, 90) < 26);
+    assert!((luma(&mut reader, 105, 160, 90) - 126).abs() < 10);
+
     let problems = {
         let json = r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30}, "assets": {"halves": {"path": "halves.png"}},
             "tracks": [{"id": "v", "kind": "video", "clips": [
                 {"id": "past", "asset": "halves", "start": 0, "duration": 1, "crop": [0.6, 0, 0.5, 1]},
-                {"id": "shaped", "shape": {"size": [1, 1]}, "start": 1, "duration": 1, "radius": 0.1}]}]}"#;
+                {"id": "shaped", "shape": {"size": [1, 1]}, "start": 1, "duration": 1, "radius": 0.1},
+                {"id": "wide", "asset": "halves", "start": 2, "duration": 1, "crop": [{"t": 0, "v": [0, 0, 1, 1]}, {"t": 1, "v": [0.5, 0, 1, 1]}]},
+                {"id": "sharp", "asset": "halves", "start": 3, "duration": 1, "radius": [{"t": 1, "v": 0}, {"t": 0, "v": 1}]}]}]}"#;
         std::fs::write(dir.join("bad.json"), json).unwrap();
         dukcut_engine::load(&dir.join("bad.json")).unwrap_err()
     };
     let paths: Vec<&str> = problems.iter().map(|issue| issue.path.as_str()).collect();
     assert_eq!(
         paths,
-        ["/tracks/0/clips/0/crop", "/tracks/0/clips/1/radius"]
+        [
+            "/tracks/0/clips/0/crop",
+            "/tracks/0/clips/1/radius",
+            "/tracks/0/clips/2/crop",
+            "/tracks/0/clips/3/radius"
+        ]
     );
 }
 

@@ -32,6 +32,11 @@ fn shown<T: Blend>(value: &Animated<T>) -> String {
     }
 }
 
+/// `#rrggbb`, or `animated` when it has keyframes.
+fn color(value: &Animated<crate::project::Color>) -> String {
+    value.fixed().map_or("animated".into(), String::from)
+}
+
 /// `rect 1x0.2 #000000`.
 fn shape_summary(shape: &Shape) -> String {
     let kind = match shape.kind {
@@ -42,7 +47,7 @@ fn shape_summary(shape: &Shape) -> String {
         "{kind} {}x{} {}",
         shape.size[0],
         shape.size[1],
-        String::from(shape.color)
+        color(&shape.color)
     );
     if shape.outline > 0.0 {
         write!(
@@ -97,15 +102,14 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
 fn settings(clip: &Clip) -> String {
     let mut out = String::new();
     if clip.is_sped() && !clip.is_frozen() {
-        write!(out, " speed {}", clip.speed).unwrap();
+        write!(out, " speed {}", shown(&clip.speed)).unwrap();
         if clip.plays_audio() && clip.pitch == crate::project::Pitch::Shift {
             out.push_str(" pitch shift");
         }
     }
     if clip.shows_picture() {
-        if let Some(crop) = clip.crop {
-            let crop: Vec<String> = crop.iter().map(|v| format!("{v}")).collect();
-            write!(out, " crop {}", crop.join(",")).unwrap();
+        if let Some(crop) = &clip.crop {
+            write!(out, " crop {}", shown(crop)).unwrap();
         }
         if clip.fit != crate::Fit::Contain {
             write!(out, " fit {}", format!("{:?}", clip.fit).to_lowercase()).unwrap();
@@ -119,8 +123,8 @@ fn settings(clip: &Clip) -> String {
         if clip.opacity != Animated::Fixed(1.0) {
             write!(out, " opacity {}", shown(&clip.opacity)).unwrap();
         }
-        if clip.radius != 0.0 {
-            write!(out, " radius {}", clip.radius).unwrap();
+        if clip.radius != Animated::Fixed(0.0) {
+            write!(out, " radius {}", shown(&clip.radius)).unwrap();
         }
         if clip.rotation != Animated::Fixed(0.0) {
             write!(out, " rotation {}", shown(&clip.rotation)).unwrap();
@@ -336,12 +340,34 @@ pub fn at(timeline: &Timeline, frame: i64) -> String {
             // Animated settings are also reported as they are at this instant.
             let mut now = String::new();
             let local = clip.local_seconds(frame, fps);
+            if let (None, Some(speed)) = (clip.speed.fixed(), clip.speed.at(local)) {
+                write!(now, " speed={speed:.3}").unwrap();
+            }
             if clip.shows_picture() {
                 if let (None, Some(scale)) = (clip.scale.fixed(), clip.scale.at(local)) {
                     write!(now, " scale={scale:.3}").unwrap();
                 }
                 if let (None, Some([x, y])) = (clip.position.fixed(), clip.position.at(local)) {
                     write!(now, " position={x:.3},{y:.3}").unwrap();
+                }
+                if let Some((None, Some(crop))) = clip
+                    .crop
+                    .as_ref()
+                    .map(|crop| (crop.fixed(), crop.at(local)))
+                {
+                    let crop: Vec<String> = crop.iter().map(|v| format!("{v:.3}")).collect();
+                    write!(now, " crop={}", crop.join(",")).unwrap();
+                }
+                if let (None, Some(radius)) = (clip.radius.fixed(), clip.radius.at(local)) {
+                    write!(now, " radius={radius:.3}").unwrap();
+                }
+                let tint = match &clip.source {
+                    Source::Text { text, .. } => Some(&text.color),
+                    Source::Shape(shape) => Some(&shape.color),
+                    Source::Media(_) => None,
+                };
+                if let Some((None, Some(tint))) = tint.map(|tint| (tint.fixed(), tint.at(local))) {
+                    write!(now, " color={}", String::from(tint)).unwrap();
                 }
                 if clip.opacity.fixed().is_none() || clip.fade_in > 0 || clip.fade_out > 0 {
                     write!(now, " opacity={:.3}", clip.opacity_at(frame, fps)).unwrap();
@@ -410,16 +436,16 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
                 media.asset
             )
             .unwrap();
-            match clip.speed {
-                0.0 => writeln!(out, "handles   unlimited (freeze frame of {from:.3}s)").unwrap(),
-                1.0 => writeln!(
+            match clip.speed.fixed() {
+                Some(0.0) => writeln!(out, "handles   unlimited (freeze frame of {from:.3}s)").unwrap(),
+                Some(1.0) => writeln!(
                     out,
                     "handles   {from:.3}s before, {:.3}s after",
                     after.as_secs_f64()
                 )
                 .unwrap(),
                 // Spare source is played at the clip's speed when it is extended.
-                speed => writeln!(
+                Some(speed) => writeln!(
                     out,
                     "handles   {from:.3}s before, {:.3}s after; at speed {speed} that is {:.3}s and {:.3}s of timeline",
                     after.as_secs_f64(),
@@ -427,6 +453,17 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
                     after.as_secs_f64() / speed
                 )
                 .unwrap(),
+                None => {
+                    let (before, later) = clip.spare(fps);
+                    writeln!(
+                        out,
+                        "handles   {from:.3}s before, {:.3}s after; along the speed ramp that is {:.3}s and {:.3}s of timeline",
+                        after.as_secs_f64(),
+                        before.unwrap_or(0.0),
+                        later.unwrap_or(0.0)
+                    )
+                    .unwrap()
+                }
             }
         }
         Source::Text { text, .. } => {

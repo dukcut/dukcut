@@ -20,7 +20,7 @@ export interface Text {
   content: string;
   /** Letter height as a fraction of the canvas height. Default 0.06. */
   size?: number;
-  color?: Color;
+  color?: Animated<Color>;
   /** A .ttf or .otf file, relative to the project file. */
   font?: string;
   align?: "left" | "center" | "right";
@@ -43,7 +43,7 @@ export interface Shape {
   kind?: "rect" | "ellipse";
   /** Width and height as fractions of the canvas width and height. */
   size: [number, number];
-  color?: Color;
+  color?: Animated<Color>;
   /** Corner rounding of a rectangle, as a fraction of the canvas height. */
   radius?: number;
   /** Width of a border drawn inside the edge, as a fraction of the canvas height. */
@@ -113,15 +113,15 @@ export interface Clip extends Placement {
   in?: number;
   /** Seconds. */
   duration: number;
-  /** Source seconds played per timeline second: 2 is twice as fast, 0.5 half speed, 0 a freeze frame of `in`. Default 1; otherwise 0.1 to 10. */
-  speed?: number;
+  /** Source seconds played per timeline second: 2 is twice as fast, 0.5 half speed, 0 a freeze frame of `in`. Default 1; otherwise 0.1 to 10. Keyframes (0.1 to 10) make a speed ramp. */
+  speed?: Animated<number>;
   /** `keep` (default) stretches the sound and keeps its pitch; `shift` resamples it, so pitch follows speed. */
   pitch?: "keep" | "shift";
   /** Part of the asset's picture to show: `[x, y, width, height]` fractions. */
-  crop?: [number, number, number, number];
+  crop?: Animated<[number, number, number, number]>;
   fit?: "contain" | "cover" | "stretch";
   /** Rounds the picture's corners, as a fraction of the canvas height at scale 1. */
-  radius?: number;
+  radius?: Animated<number>;
   gain_db?: Animated<number>;
   mute?: boolean;
 }

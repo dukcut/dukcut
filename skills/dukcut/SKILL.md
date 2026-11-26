@@ -110,11 +110,11 @@ from every track, so cut first and add music, titles and logos afterwards.
 
 - [references/project-format.md](references/project-format.md): every field;
   text, images, shapes, fades, color correction and effects, keyframe
-  animation, placement.
+  animation, placement, compositions (reusable blocks and groups).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): removing silences,
-  subtitles, lower thirds, picture in picture, dissolves, vertical video,
+  subtitles, lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
   color looks, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the

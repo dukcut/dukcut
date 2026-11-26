@@ -16,6 +16,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}` |
+| `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips` |
 
 A `video` track's clips show their picture and play their own sound. An
@@ -59,14 +60,15 @@ in this order:
 
 | Field | Meaning |
 |---|---|
-| `id` | Unique among all clips of the project |
-| `asset` / `text` / `shape` | What it shows. Exactly one of the three |
+| `id` | Unique among all clips of the project, those inside compositions included |
+| `asset` / `text` / `shape` / `composition` | What it shows. Exactly one of the four |
+| `params` | Values for the params of the composition it plays. Compositions only |
 | `start` | Where the clip begins on the timeline |
-| `in` | Offset into the asset where playback begins, default `0`. Assets only |
+| `in` | Offset into the asset or composition where playback begins, default `0` |
 | `duration` | How long the clip plays, on the timeline |
 | `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently. Default `1`. Assets only. Can be animated (a speed ramp, keys from `0.1` to `10`) |
 | `pitch` | How the sound follows `speed`: `keep` (default) keeps its pitch, `shift` lets it rise and fall like a tape |
-| `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets only. Can be animated |
+| `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets and compositions only. Can be animated |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
 | `radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`. Assets only; a large value makes a square picture a circle. Can be animated |
 | `scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
@@ -259,6 +261,50 @@ move), each with `direction` `left` (default, comes in from the right),
 - `remove_clip`, `move_clip`, `trim` without `ripple` and `cut` drop a
   transition when they leave a gap before its clip; `split` leaves a plain
   cut between the halves.
+
+## Compositions
+
+A composition is a block of clips with its own timeline, defined once and
+played by clips as one unit. Use one to reuse a design (a lower third, an
+intro, an end card) or to move, fade or filter several clips together.
+
+```json
+"compositions": {
+  "lower_third": {
+    "params": {"name": "Name", "role": ""},
+    "tracks": [
+      {"id": "lt_band", "kind": "video", "clips": [
+        {"id": "lt_box", "shape": {"size": [0.5, 0.16], "color": "#101418", "radius": 0.03},
+         "start": 0, "duration": 4, "position": [-0.42, 0.7], "opacity": 0.85}]},
+      {"id": "lt_words", "kind": "video", "clips": [
+        {"id": "lt_name", "text": {"content": "${name}\n${role}", "size": 0.05, "align": "left"},
+         "start": 0.3, "duration": 3.7, "position": [-0.42, 0.7], "fade_in": 0.2}]}]}
+}
+```
+
+```json
+{"id": "ana", "composition": "lower_third", "params": {"name": "Ana Ruiz", "role": "Product lead"},
+ "start": 2, "duration": 4, "fade_out": 0.3}
+```
+
+- Times inside start at `0`; the composition lasts until its last clip
+  ends. A clip plays `duration` seconds of it from `in`, and no more than it
+  holds (`source_overrun` otherwise).
+- It is as large as the output and transparent where its clips draw
+  nothing, so positions inside mean what they mean in the project.
+- The playing clip's `scale`, `position`, `rotation`, `opacity`, `crop`,
+  `radius`, `shadow`, `grade`, `effects`, fades and `transition` apply to the
+  whole as one picture; `gain_db` and `mute` to all its sound. Fading a
+  group does not let its lower clips show through its upper ones.
+- `params` declares names with default words. `text.content` and
+  `text.highlight` inside show one with `${name}`; each playing clip sets its
+  own with `params`. An undeclared `${name}` is an error (`unknown_param`).
+- Clip and track ids are unique across the project and every composition.
+- A composition can play another one and pass a param on
+  (`"params": {"name": "${name}"}`), never itself (`composition_cycle`).
+- Not available: `speed` on the playing clip, and `duck` on tracks inside.
+- `dukcut describe` lists each composition once, after the tracks, in its
+  own time; `describe --at` shows what plays inside at that moment.
 
 ## Animation
 

@@ -54,7 +54,7 @@ with the state before the edit on the top row and after it below.
 |---|---|---|
 | `add_asset` | `id`, `path` | Registers a media file |
 | `remove_asset` | `id` | Drops one no clip uses |
-| `add_track` | `id`, `kind`, `index`? | Adds a track on top, or at `index` (0 is the bottom) |
+| `add_track` | `id`, `kind`, `index`?, `composition`? | Adds a track on top, or at `index` (0 is the bottom); to that composition when named |
 | `remove_track` | `id` | Removes a track and its clips |
 | `add_clip` | `track`, `clip` | Adds a clip object; an id is made up when it has none |
 | `remove_clip` | `clip`, `ripple`? | Removes a clip; `ripple` closes the gap on its track |
@@ -64,7 +64,11 @@ with the state before the edit on the top row and after it below.
 | `set` | `clip`, `fields` | Sets any clip fields except `id`; `null` resets one to its default |
 | `set_track` | `track`, `fields` | Sets track fields except `id` and `clips`, e.g. `{"duck": {"under": ["voice"]}}`; `null` resets one |
 | `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` or `{"loudness": -14}`; `null` resets one |
-| `cut` | `start`, `end` | Deletes that time range from every track and closes the gap |
+| `cut` | `start`, `end` | Deletes that time range from every track of the project and closes the gap |
+| `add_composition` | `id`, `params`? | Adds an empty composition; fill it with `add_track` (`composition`) and `add_clip` |
+| `remove_composition` | `id` | Removes one no clip plays |
+| `set_composition` | `composition`, `fields` | Sets its `params`, e.g. `{"params": {"name": "Name"}}` |
+| `group` | `clips`, `composition`, `clip`?, `track`? | Moves those clips into a new composition and leaves one clip playing it: id `clip` (default the composition's id), on `track` (default the topmost track they were on) |
 
 Each is written `{"op": "<name>", ...fields}`. Examples:
 
@@ -73,6 +77,7 @@ Each is written `{"op": "<name>", ...fields}`. Examples:
 {"op": "move_clip", "clip": "logo", "start": 4.5, "track": "overlay"}
 {"op": "trim", "clip": "c3", "head": 0.5}
 {"op": "set", "clip": "song", "fields": {"gain_db": -18, "fade_out": 2}}
+{"op": "group", "clips": ["band", "name"], "composition": "title"}
 ```
 
 `trim` with `head` keeps the rest of the clip where it was on the timeline
@@ -82,6 +87,11 @@ seconds and `in` moves by the source they play, along a speed ramp too. An edit 
 before a clip with a `transition` drops the transition (the answer shows
 `~ c2 transition {...} -> default`); `split` joins its halves with a plain
 cut.
+
+Clips and tracks inside a composition are edited by id like any others;
+`ripple` there moves only the clips of that composition, whose times are
+its own. After `group`, the new clip's settings (`set` its `opacity`,
+`position`, `scale`, fades) apply to all the grouped clips as one.
 
 Undo history is kept in `.dukcut/` beside the project. It also captures
 changes made to the file by hand, so `undo` works after those too.

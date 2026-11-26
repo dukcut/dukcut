@@ -43,10 +43,9 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
         dukcut_media::probe(media).map_err(|error| format!("{error:#}"))
     })?;
     let needs_system_font = timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .any(|clip| matches!(&clip.source, Source::Text { font: None, .. }));
+        .all_clips()
+        .into_iter()
+        .any(|(_, clip)| matches!(&clip.source, Source::Text { font: None, .. }));
     if needs_system_font && !dukcut_render::text::has_system_font() {
         let issue = Issue::new(
             "no_font",

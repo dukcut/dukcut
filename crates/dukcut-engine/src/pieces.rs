@@ -42,16 +42,10 @@ pub(crate) fn split<'a>(
     settings: &str,
 ) -> Result<Vec<Piece<'a>>> {
     let length = ((timeline.fps.as_f64() * PIECE_SECONDS).round() as i64).max(1);
-    // Wherever a picture starts or ends, what is on screen changes.
-    let mut edges: Vec<i64> = timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .filter(|clip| clip.shows_picture())
-        .flat_map(|clip| [clip.start_frame, clip.end_frame])
-        .chain([0, timeline.frames])
-        .chain(transition_edges(timeline))
-        .collect();
+    // Wherever a picture or a transition starts or ends, what is on screen
+    // changes.
+    let mut edges: Vec<i64> = timeline.edges(true);
+    edges.extend([0, timeline.frames]);
     edges.sort_unstable();
     edges.dedup();
     // Boundaries are counted from each edge, never from the start of the
@@ -123,6 +117,12 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
                 format!("{text:?} {:?}", font.as_deref().map(identity).transpose()?)
             }
             Source::Shape(shape) => format!("{shape:?}"),
+            // What it shows at this frame, wherever the composition is
+            // defined and whatever it is called.
+            Source::Composition(nested) => format!(
+                "composition {{{}}}",
+                on_screen(&nested.timeline, frame - clip.start_frame + nested.first)?
+            ),
         };
         // Only a clip that fades, moves or changes pace looks different
         // depending on how far into it the piece starts.
@@ -157,22 +157,6 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
         out.push_str(&format!("[{what} {look:?}{filters} {progress}]"));
     }
     Ok(out)
-}
-
-/// Where transitions begin and end: what is on screen changes there.
-fn transition_edges(timeline: &Timeline) -> impl Iterator<Item = i64> + '_ {
-    timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .filter_map(|clip| {
-            let entering = clip.transition.as_ref()?;
-            Some([
-                clip.start_frame - entering.before,
-                clip.start_frame + entering.after,
-            ])
-        })
-        .flatten()
 }
 
 /// The clips a track shows at `frame`, the first of a transition's two

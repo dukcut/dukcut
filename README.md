@@ -292,6 +292,7 @@ to the project file. Unknown fields are rejected.
 | `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
 | `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half. Can be animated |
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
+| `clip.mask` | Shows only the part of the clip inside a shape (see [Masks](#masks)) |
 | `clip.radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`; a large value makes a square picture round. Can be animated |
 | `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
 | `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated |
@@ -361,6 +362,13 @@ An asset can be an image (PNG, JPEG, …). It shows for as long as the clip
 lasts, and transparency in the image is kept, so a PNG logo can sit over
 footage.
 
+An `.svg` file is an image too, with everything it holds: strokes,
+gradients, groups, text (in fonts this machine has). It is drawn once, at
+the size that covers the canvas, and kept under `.dukcut/svg` next to the
+project, so it stays sharp at any `fit` up to scale `1`; a larger `scale`
+enlarges that picture. Its size is the `width` and `height` of the SVG (or
+its `viewBox`).
+
 ### Text
 
 ```json
@@ -396,12 +404,17 @@ turns an `.srt` file into one text clip per subtitle on its own track.
 
 | Field | Meaning |
 |---|---|
-| `shape.kind` | `rect` (default) or `ellipse` |
-| `shape.size` | Width and height as fractions of the canvas width and height |
+| `shape.kind` | `rect` (default), `ellipse`, `line`, `arrow` or `path` |
+| `shape.size` | Width and height as fractions of the canvas width and height. For `rect`, `ellipse` and `path` |
 | `shape.color` | `"#rrggbb"`, default white. Can be animated |
 | `shape.radius` | Corner rounding of a rectangle, as a fraction of the canvas height |
 | `shape.outline` | Width of a border, as a fraction of the canvas height |
 | `shape.outline_color` | Color of the border, default black |
+| `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
+| `shape.width` | Thickness of a `line` or an `arrow`, as a fraction of the canvas height, default `0.01` |
+| `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
+| `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
+| `shape.fill_rule` | `nonzero` (default) or `evenodd`, as in SVG |
 
 A shape is a solid color: a band behind a caption, a full-canvas card, a
 dot. Like text it is centered on `position` and takes `scale`, `opacity`,
@@ -409,6 +422,50 @@ fades and animation. A clip has exactly one of `asset`, `text`, `shape` and
 `composition`.
 The border is drawn inside the shape's edge, so it does not change the
 shape's size, and follows rounded corners and ellipses.
+
+```json
+{"id": "pointer", "start": 2, "duration": 3,
+ "shape": {"kind": "arrow", "points": [[-0.5, 0.4], [0.2, -0.1]], "width": 0.012, "color": "#ffd400"}}
+{"id": "star", "start": 2, "duration": 3, "position": [0.7, -0.6],
+ "shape": {"kind": "path", "size": [0.2, 0.2], "color": "#ffd400",
+           "path": "M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"}}
+```
+
+A `line` is a stroke through its `points`, with round ends and corners; an
+`arrow` is a line with a head at its last point. They are placed by their
+points rather than by `size`: `position` moves them from there, and `scale`
+and `rotation` work about their middle. A `path` fills SVG path data (every
+command, curves and arcs included), so the `d` of an icon or a logo can be
+pasted in. It keeps its proportions and is as large as fits in `size`. To
+build a drawing from several paths of one SVG, give each its own clip with
+the same `size`, `position` and `view` (the SVG's `viewBox`), so they line
+up. `outline` works on all of them. Only fills are drawn, in one color: for
+strokes, gradients or a whole drawing, use the `.svg` file as an asset.
+
+### Masks
+
+```json
+{"id": "face", "asset": "interview", "start": 0, "duration": 8,
+ "mask": {"kind": "ellipse", "size": [0.5, 0.9], "feather": 0.05}}
+```
+
+| Field | Meaning |
+|---|---|
+| `mask.kind` | `rect` (default), `ellipse` or `path` |
+| `mask.size` | Width and height as fractions of the clip's picture, default `[1, 1]`. Can be animated |
+| `mask.position` | Center offset from the picture's center: `[1, 1]` is its bottom-right corner. Can be animated |
+| `mask.radius` | Corner rounding of a `rect`, as a fraction of the picture's height. Can be animated |
+| `mask.feather` | Width of a soft edge, as a fraction of the picture's height. Sharp when `0`. Can be animated |
+| `mask.path`, `mask.view`, `mask.fill_rule` | The outline of a `path` mask, as for a [shape](#shapes). It keeps its proportions inside `size` |
+| `mask.invert` | `true` shows what is outside the shape instead: the shape cuts a hole |
+
+A mask shows only the part of what a clip draws that lies inside a shape.
+It is set in the picture's own proportions (after `crop`), so it moves,
+scales and turns with the clip, and it works on text and shapes too. The
+soft edge is centered on the shape's edge. The clip's `shadow` follows the
+mask, and `grade` and `effects` apply to what is left. `size`, `position`,
+`radius` and `feather` can be animated: an iris that opens, a spotlight
+that follows someone. A masked clip is never copied from its source.
 
 ### Shadows
 
@@ -474,13 +531,15 @@ Text, shapes, images with transparency and pictures with rounded corners
 blur their outline too, which spreads past where it was; their shadow
 follows the softened outline. `{}` and the defaults change nothing, and a
 clip whose `grade` or `effects` change its picture is never copied from its
-source (see [Stream copy](#stream-copy)). There are no LUTs, curves or
-masks; to treat part of a picture, put a cropped copy of the clip above it.
+source (see [Stream copy](#stream-copy)). There are no LUTs or curves; to
+treat part of a picture, put a copy of the clip above it, cropped or with a
+[mask](#masks).
 
 ### Animation
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `text.color`, `shape.color` and every value of `grade` and
+`gain_db`, `text.color`, `shape.color`, the `size`, `position`, `radius` and
+`feather` of a `mask`, and every value of `grade` and
 `effects` accept keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
 key (`linear`, `in`, `out`, `in_out`, or `hold` to jump).

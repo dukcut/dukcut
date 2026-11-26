@@ -6,6 +6,7 @@ mod copy;
 mod format;
 mod gif;
 mod probe;
+pub mod svg;
 #[doc(hidden)]
 pub mod testing;
 mod video;

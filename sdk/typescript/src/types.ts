@@ -40,9 +40,10 @@ export interface Text {
 }
 
 export interface Shape {
-  kind?: "rect" | "ellipse";
-  /** Width and height as fractions of the canvas width and height. */
-  size: [number, number];
+  /** `line` and `arrow` go through `points`; `path` fills SVG path data. Default `rect`. */
+  kind?: "rect" | "ellipse" | "line" | "arrow" | "path";
+  /** Width and height as fractions of the canvas width and height. For `rect`, `ellipse` and `path` (which keeps its proportions inside it). */
+  size?: [number, number];
   color?: Animated<Color>;
   /** Corner rounding of a rectangle, as a fraction of the canvas height. */
   radius?: number;
@@ -50,6 +51,37 @@ export interface Shape {
   outline?: number;
   /** Default black. */
   outline_color?: Color;
+  /** The points of a `line` or an `arrow`, in the coordinates of `position`: `[-1, -1]` is the canvas's top-left corner. An arrow points at the last one. */
+  points?: [number, number][];
+  /** Thickness of a `line` or an `arrow`, as a fraction of the canvas height. Default 0.01. */
+  width?: number;
+  /** SVG path data (the `d` of a `<path>`) that a `path` fills. */
+  path?: string;
+  /** The part of the path's coordinates that `size` holds: `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted. */
+  view?: [number, number, number, number];
+  fill_rule?: FillRule;
+}
+
+/** Which parts of a path that overlaps itself are filled, as in SVG. */
+export type FillRule = "nonzero" | "evenodd";
+
+/** Shows only the part of a clip's picture inside a shape. Sizes are fractions of that picture. */
+export interface Mask {
+  kind?: "rect" | "ellipse" | "path";
+  /** Default `[1, 1]`: the whole picture. A `path` keeps its proportions inside it. */
+  size?: Animated<[number, number]>;
+  /** Center offset from the picture's center: `[1, 1]` is its bottom-right corner. */
+  position?: Animated<[number, number]>;
+  /** Corner rounding of a `rect`, as a fraction of the picture's height. */
+  radius?: Animated<number>;
+  /** Width of a soft edge, as a fraction of the picture's height. */
+  feather?: Animated<number>;
+  /** SVG path data (the `d` of a `<path>`). */
+  path?: string;
+  view?: [number, number, number, number];
+  fill_rule?: FillRule;
+  /** Shows what is outside the shape instead. */
+  invert?: boolean;
 }
 
 /** A soft shadow cast by what a clip draws. Lengths are fractions of the canvas height at scale 1. */
@@ -124,6 +156,7 @@ export interface Placement {
   opacity?: Animated<number>;
   /** Degrees clockwise about the clip's center. */
   rotation?: Animated<number>;
+  mask?: Mask;
   shadow?: Shadow;
   grade?: Grade;
   effects?: Effects;

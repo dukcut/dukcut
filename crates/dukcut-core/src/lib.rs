@@ -4,6 +4,7 @@ pub mod describe;
 pub mod diff;
 pub mod edit;
 pub mod media;
+pub mod path;
 pub mod project;
 pub mod srt;
 pub mod template;

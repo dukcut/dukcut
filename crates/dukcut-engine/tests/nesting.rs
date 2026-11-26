@@ -306,3 +306,40 @@ fn params_change_the_words_each_clip_shows() {
         "one thin letter: {other} vs {own}"
     );
 }
+
+#[test]
+fn a_composition_takes_a_mask_and_plays_svg_assets() {
+    let dir = workspace("nesting-mask-svg");
+    std::fs::write(
+        dir.join("blue.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="18"><rect width="32" height="18" fill="#0000ff"/></svg>"##,
+    )
+    .unwrap();
+    let timeline = project(
+        &dir,
+        r#""blue": {"path": "blue.svg"}"#,
+        &format!(
+            r#"{BADGE}, "sign": {{"tracks": [{{"id": "s", "kind": "video", "clips": [
+                {{"id": "s1", "asset": "blue", "start": 0, "duration": 1, "scale": 0.5}}]}}]}}"#
+        ),
+        r#"{"id": "v", "kind": "video", "clips": [
+               {"id": "left", "composition": "badge", "start": 0, "duration": 1,
+                "mask": {"size": [0.5, 1], "position": [-0.5, 0]}},
+               {"id": "svg", "composition": "sign", "start": 1, "duration": 1}]}"#,
+    );
+    let check = |what: &str, frame: i64, (x, y): (u32, u32), expected: [u8; 3]| {
+        let found = pixel(&timeline, frame, x, y);
+        assert!(
+            near(found, expected, 8),
+            "{what}: {found:?} vs {expected:?}"
+        );
+    };
+    // The mask keeps the left half of the whole group: card and mark alike.
+    check("the card's left", 10, (100, 90), RED);
+    check("the mark's left", 10, (140, 90), WHITE);
+    check("the mark's right is cut", 10, (180, 90), GREEN);
+    check("the card's right is cut", 10, (220, 90), GREEN);
+    // The SVG inside a composition is drawn like one on the timeline.
+    check("the svg", 40, (160, 90), [0, 0, 255]);
+    check("around the svg", 40, (40, 20), GREEN);
+}

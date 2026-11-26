@@ -154,6 +154,9 @@ fn on_screen(timeline: &Timeline, frame: i64) -> Result<String> {
         if !clip.effects.is_neutral() {
             filters.push_str(&format!(" {:?}", clip.effects));
         }
+        if let Some(mask) = &clip.mask {
+            filters.push_str(&format!(" {mask:?}"));
+        }
         out.push_str(&format!("[{what} {look:?}{filters} {progress}]"));
     }
     Ok(out)
@@ -474,6 +477,9 @@ mod tests {
             r#", "shadow": {}"#,
             r#", "shadow": {"blur": 0.02}"#,
             r##", "shadow": {"color": "#ff0000"}"##,
+            r#", "mask": {"kind": "ellipse"}"#,
+            r#", "mask": {"kind": "ellipse", "invert": true}"#,
+            r#", "mask": {"kind": "path", "path": "M0 0H9V9z"}"#,
         ];
         let mut seen = vec![plain[0].clone()];
         for fields in variants {
@@ -484,6 +490,8 @@ mod tests {
         for shape in [
             r#", "outline": 0.01"#,
             r##", "outline": 0.01, "outline_color": "#ffffff""##,
+            r#", "kind": "path", "path": "M0 0H9V9z""#,
+            r#", "kind": "path", "path": "M0 0H9V9z", "view": [0, 0, 18, 18]"#,
         ] {
             let key = keys_of(shape, "")[0].clone();
             assert!(!seen.contains(&key), "{shape} changes the key");

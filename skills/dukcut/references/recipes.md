@@ -285,6 +285,30 @@ copy and give each part its own `crop` and `position`, or crop a region
 large enough for the whole move. A `radius` rounds the patch and softens
 its edge.
 
+## Point at something, or spotlight it
+
+An arrow goes from where there is room to what it points at, in canvas
+coordinates (`[-1, -1]` top-left, `[1, 1]` bottom-right). A thin outline in
+a contrasting color keeps it readable over any footage:
+
+```json
+{"id": "notes", "kind": "video", "clips": [
+  {"id": "look", "start": 3, "duration": 2.5, "fade_in": 0.2, "fade_out": 0.2,
+   "shape": {"kind": "arrow", "points": [[-0.1, 0.5], [0.35, 0.1]], "width": 0.014,
+             "color": "#ffd400", "outline": 0.003, "outline_color": "#101418"}}]}
+```
+
+More than two points make a bent arrow; `"kind": "line"` with two points
+underlines a word. For a spotlight, dim the clip and put an unchanged copy
+above it that shows only through a soft ellipse (`size` and `position` are
+fractions of the picture, like `crop`):
+
+```json
+{"id": "c1", "asset": "talk", "start": 0, "in": 5, "duration": 4, "grade": {"brightness": -0.3}}
+{"id": "c1_spot", "asset": "talk", "start": 0, "in": 5, "duration": 4, "mute": true,
+ "mask": {"kind": "ellipse", "size": [0.3, 0.5], "position": [0.4, -0.2], "feather": 0.06}}
+```
+
 ## Title card
 
 A full-canvas shape with text over it; no footage needed:

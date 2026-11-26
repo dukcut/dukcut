@@ -252,5 +252,4 @@ project format and of the edit operations.
   clips that meet on one track. Nothing fancier (no 3D, no custom masks).
 - Beats are found in music with a clear pulse (within 0.5 BPM on most
   produced music); bars only when one beat in 4 (or 3) is clearly
-  stronger, else none are reported. Sound sampled below 22.05 kHz is only
-  partly analyzed.
+  stronger, else none are reported.

@@ -1704,8 +1704,6 @@ tracks are found within 20 ms of every beat. Things to know:
   inside it can number bars wrongly after the break.
 - Beat times are within about 10 ms on clean attacks; a cut is placed on
   the nearest frame (33 ms at 30 fps).
-- Sound sampled below 22.05 kHz is analyzed only partly (the reader cuts
-  its end short when it raises the sample rate).
 
 **How it works.** The sound, mixed to mono at 22.05 kHz, gives a spectral
 flux envelope (how much a quarter-octave spectrum grows, every 5.8 ms).

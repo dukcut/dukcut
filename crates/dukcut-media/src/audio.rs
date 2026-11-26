@@ -27,7 +27,48 @@ pub struct AudioReader {
     /// Sample frames still to drop so that output begins exactly at `start`.
     /// Unknown until the first frame is decoded.
     skip: Option<usize>,
+    /// Decoded sample frames (at the source's rate) still to drop before
+    /// the resampler: see [`Alignment`].
+    drop: usize,
     ended: bool,
+}
+
+/// Where resampling starts, when the source's rate is not the one asked.
+///
+/// The resampler's first output sample is at the time of its first input
+/// sample, and later ones follow at the output rate. To land each on the
+/// output's own grid (sample `n` at `n / rate` seconds into the source,
+/// wherever reading began), resampling starts on an input sample that is
+/// also on that grid: a multiple of `period`. And it starts at least
+/// `warm_up` input samples before `start`, so that the filter has the same
+/// history there as when the source is read from its beginning: a reader
+/// opened later then gives the very same samples.
+struct Alignment {
+    period: i64,
+    warm_up: i64,
+}
+
+impl Alignment {
+    fn of(source: u32, rate: u32) -> Alignment {
+        let gcd = |mut a: u32, mut b: u32| {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        };
+        // libswresample's default filter reaches 16 taps either side, at
+        // the lower of the two rates; with room to spare.
+        let ratio = source.div_ceil(rate) as i64;
+        Alignment {
+            period: (source / gcd(source, rate)) as i64,
+            warm_up: 64 * ratio + 64,
+        }
+    }
+
+    /// How far before `start` to seek, in input samples.
+    fn margin(&self) -> i64 {
+        self.period + self.warm_up
+    }
 }
 
 impl AudioReader {
@@ -46,8 +87,18 @@ impl AudioReader {
         let decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())?
             .decoder()
             .audio()?;
-        if start > Time::ZERO {
-            crate::seek(&mut input, start)?;
+        let source = decoder.rate();
+        // Earlier, when resampling, so that it can start on an aligned sample.
+        let margin = match source != rate && source > 0 {
+            true => {
+                let samples = Alignment::of(source, rate).margin();
+                let flicks = samples * dukcut_core::time::FLICKS_PER_SECOND;
+                Time((flicks + source as i64 - 1) / source as i64)
+            }
+            false => Time::ZERO,
+        };
+        if start > margin {
+            crate::seek(&mut input, Time(start.0 - margin.0))?;
         }
         Ok(AudioReader {
             input,
@@ -59,6 +110,7 @@ impl AudioReader {
             resampler: None,
             ready: Vec::new(),
             skip: None,
+            drop: 0,
             ended: false,
         })
     }
@@ -98,12 +150,15 @@ impl AudioReader {
             }
         }
         self.ended = true;
-        // The resampler holds back a few samples; collect them.
-        if let Some(resampler) = &mut self.resampler {
-            let mut tail = frame::Audio::empty();
-            if resampler.flush(&mut tail).is_ok() {
-                self.append(&tail);
+        // The resampler holds back the last samples (its filter's reach);
+        // collect them until it has none left.
+        while let Some(resampler) = &mut self.resampler {
+            let mut tail = output_frame(resampler, 0);
+            resampler.flush(&mut tail)?;
+            if tail.samples() == 0 {
+                break;
             }
+            self.append(&tail);
         }
         Ok(())
     }
@@ -119,12 +174,38 @@ impl AudioReader {
             // Seeking lands on a packet boundary before `start`; a stream may
             // also begin after it. Trim or pad so output starts on time.
             let first = self.clock.time(decoded.timestamp()).unwrap_or(self.start);
-            let offset = self.start.sample_index(self.rate) - first.sample_index(self.rate);
+            let source = decoded.rate();
+            let begin = if source == self.rate {
+                first.sample_index(self.rate)
+            } else {
+                // Resampling starts on the aligned input sample `from`.
+                let align = Alignment::of(source, self.rate);
+                let at = first.sample_index(source);
+                let wanted = self.start.sample_index(source) - align.warm_up;
+                let mut from = wanted.div_euclid(align.period) * align.period;
+                if from < at {
+                    // Reading from the beginning, or a stream that begins
+                    // late: the first aligned sample there is.
+                    from = (at + align.period - 1).div_euclid(align.period) * align.period;
+                }
+                self.drop = (from - at) as usize;
+                // Exact, as `from` is a multiple of `period`.
+                from * self.rate as i64 / source as i64
+            };
+            let offset = self.start.sample_index(self.rate) - begin;
             if offset < 0 {
                 self.ready
                     .resize(offset.unsigned_abs() as usize * CHANNELS, 0.0);
             }
             self.skip = Some(offset.max(0) as usize);
+        }
+        if self.drop > 0 {
+            let dropped = self.drop.min(decoded.samples());
+            self.drop -= dropped;
+            if dropped == decoded.samples() {
+                return Ok(());
+            }
+            *decoded = after(decoded, dropped);
         }
         if self.resampler.is_none() {
             self.resampler = Some(resampling::Context::get(
@@ -136,11 +217,9 @@ impl AudioReader {
                 self.rate,
             )?);
         }
-        let mut converted = frame::Audio::empty();
-        self.resampler
-            .as_mut()
-            .unwrap()
-            .run(decoded, &mut converted)?;
+        let resampler = self.resampler.as_mut().unwrap();
+        let mut converted = output_frame(resampler, decoded.samples());
+        resampler.run(decoded, &mut converted)?;
         self.append(&converted);
         Ok(())
     }
@@ -161,6 +240,48 @@ impl AudioReader {
                 .map(|b| f32::from_ne_bytes(*b)),
         );
     }
+}
+
+/// The sample frames of `frame` from `from` on.
+fn after(frame: &frame::Audio, from: usize) -> frame::Audio {
+    let format = frame.format();
+    let mut rest = frame::Audio::new(format, frame.samples() - from, frame.channel_layout());
+    rest.set_rate(frame.rate());
+    rest.set_pts(frame.pts());
+    let width = match frame.is_packed() {
+        true => format.bytes() * frame.channels() as usize,
+        false => format.bytes(),
+    };
+    let length = (frame.samples() - from) * width;
+    for plane in 0..frame.planes() {
+        let source = &frame.data(plane)[from * width..from * width + length];
+        rest.data_mut(plane)[..length].copy_from_slice(source);
+    }
+    rest
+}
+
+/// An output frame with room for everything `resampler` can give for
+/// `input` more sample frames, on top of what it holds already.
+///
+/// `resampling::Context::run` would otherwise size it to the input: when
+/// raising the rate, each call then hands out fewer samples than it could
+/// and keeps the rest of the input queued inside, so that a growing part of
+/// the sound only came out at the end, if at all. Draining with a null
+/// input instead would mean the end of the stream to libswresample.
+fn output_frame(resampler: &mut resampling::Context, input: usize) -> frame::Audio {
+    // SAFETY: the context is valid for as long as `resampler` lives.
+    let room = unsafe { ffmpeg::ffi::swr_get_out_samples(resampler.as_mut_ptr(), input as i32) };
+    let output = *resampler.output();
+    // Never too small to make progress: at the end of the stream the
+    // estimate may leave out the filter's padding, and whatever does not
+    // fit comes out at the next flush.
+    let mut frame = frame::Audio::new(
+        output.format,
+        (room.max(0) as usize).max(1024),
+        output.channel_layout,
+    );
+    frame.set_rate(output.rate);
+    frame
 }
 
 /// Samples decoded at a time when reading backwards: about 1.4 s at 48 kHz.
@@ -288,6 +409,123 @@ mod tests {
             out[2000]
         );
         assert!(out[2001].abs() < 1e-3);
+    }
+
+    /// Reads all of `path` at `rate` from `start`.
+    fn read_all(path: &Path, rate: u32, start: Time) -> Vec<f32> {
+        let mut reader = AudioReader::open(path, rate, start).unwrap();
+        let mut all = Vec::new();
+        let mut block = vec![0f32; 4096 * CHANNELS];
+        loop {
+            let read = reader.read(&mut block).unwrap();
+            all.extend_from_slice(&block[..read * CHANNELS]);
+            if read * CHANNELS < block.len() {
+                return all;
+            }
+        }
+    }
+
+    /// The root mean square of the left channel over sample frames `range`.
+    fn rms(samples: &[f32], range: std::ops::Range<usize>) -> f32 {
+        let sum: f32 = range.clone().map(|i| samples[i * CHANNELS].powi(2)).sum();
+        (sum / range.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn a_raised_sample_rate_keeps_the_end_of_the_sound() {
+        for rate in [44_100u32, 8_000] {
+            let path = std::env::temp_dir().join(format!("dukcut-upsample-{rate}.wav"));
+            // Ten seconds of a 440 Hz tone at half of full scale.
+            let length = rate as usize * 10;
+            let samples: Vec<[i16; 2]> = (0..length)
+                .map(|i| {
+                    let phase = i as f64 * 440.0 / rate as f64 * std::f64::consts::TAU;
+                    let value = (phase.sin() * 16384.0) as i16;
+                    [value, value]
+                })
+                .collect();
+            plain_wav(&path, rate, &samples);
+            let out = read_all(&path, 48_000, Time::ZERO);
+            let frames = out.len() / CHANNELS;
+            assert!(
+                frames.abs_diff(480_000) <= 4,
+                "{rate} Hz: {frames} sample frames, wanted 480000"
+            );
+            // The tone is there to the last 10 ms, at its level (0.5 / √2).
+            let level = rms(&out, frames - 480..frames);
+            assert!((level - 0.3536).abs() < 0.02, "{rate} Hz: level {level}");
+        }
+    }
+
+    #[test]
+    fn a_raised_sample_rate_keeps_the_sound_on_time() {
+        let path = std::env::temp_dir().join("dukcut-upsample-click.wav");
+        // A minute of silence with a 2 ms burst at 59.5 s.
+        let rate = 44_100;
+        let burst = 59.5 * rate as f64;
+        let samples: Vec<[i16; 2]> = (0..rate * 60)
+            .map(|i| {
+                let on = (i as f64) >= burst && (i as f64) < burst + 0.002 * rate as f64;
+                let value = if on { 16384 } else { 0 };
+                [value, value]
+            })
+            .collect();
+        plain_wav(&path, rate as u32, &samples);
+        let out = read_all(&path, 48_000, Time::ZERO);
+        let frames = out.len() / CHANNELS;
+        assert!(frames >= 60 * 48_000 - 4, "{frames} sample frames");
+        let onset = out
+            .chunks(CHANNELS)
+            .position(|pair| pair[0] > 0.25)
+            .expect("the burst is missing");
+        let wanted = 59.5 * 48_000.0;
+        assert!(
+            (onset as f64 - wanted).abs() <= 48.0,
+            "burst at sample {onset}, wanted {wanted}"
+        );
+    }
+
+    #[test]
+    fn a_resampled_source_reads_the_same_wherever_it_starts() {
+        for (source, rate) in [
+            (44_100u32, 48_000u32),
+            (8_000, 48_000),
+            (96_000, 48_000),
+            (48_000, 44_100),
+            (48_000, 22_050),
+            (44_100, 47_999),
+        ] {
+            let path = std::env::temp_dir().join(format!("dukcut-align-{source}-{rate}.wav"));
+            // Three seconds of a rising tone, different on each side.
+            let samples: Vec<[i16; 2]> = (0..source as usize * 3)
+                .map(|i| {
+                    let t = i as f64 / source as f64;
+                    let phase = (300.0 + 400.0 * t) * t * std::f64::consts::TAU;
+                    [
+                        (phase.sin() * 12000.0) as i16,
+                        (phase.cos() * 9000.0) as i16,
+                    ]
+                })
+                .collect();
+            plain_wav(&path, source, &samples);
+            let whole = read_all(&path, rate, Time::ZERO);
+            assert_eq!(
+                whole.len(),
+                rate as usize * 3 * CHANNELS,
+                "{source} to {rate}"
+            );
+            for start in [0.0001, 0.003, 0.5, 1.234567, 2.9] {
+                let start = Time::from_secs_f64(start);
+                let from = start.sample_index(rate) as usize * CHANNELS;
+                let part = read_all(&path, rate, start);
+                assert!(
+                    part == whole[from..],
+                    "{source} to {rate}, from {start:?}: {} samples, wanted {}",
+                    part.len(),
+                    whole.len() - from
+                );
+            }
+        }
     }
 
     #[test]

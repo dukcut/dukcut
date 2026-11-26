@@ -110,12 +110,13 @@ fn assert_near(found: &[f64], expected: &[f64]) {
 #[test]
 fn analyze_reports_the_tempo_beats_bars_and_onsets() {
     let dir = workspace("beats-analyze");
-    // Stereo at 44.1 kHz with the clicks on the left only, and mono at
-    // 22.05 kHz.
+    // Stereo at 44.1 kHz with the clicks on the left only, mono at the
+    // 22.05 kHz the analysis works at, and mono at 16 kHz, raised to it.
     write_clicks(&dir.join("stereo.wav"), 44_100, 2, 12.0);
     write_clicks(&dir.join("mono.wav"), 22_050, 1, 12.0);
+    write_clicks(&dir.join("speech.wav"), 16_000, 1, 12.0);
     let grid: Vec<f64> = (0..23).map(|i| 0.5 + i as f64 * 0.5).collect();
-    for file in ["stereo.wav", "mono.wav"] {
+    for file in ["stereo.wav", "mono.wav", "speech.wav"] {
         let answer = ok(
             &dir,
             &[

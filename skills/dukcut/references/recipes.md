@@ -46,6 +46,38 @@ A band, and a name over it, on two tracks above the footage:
    "start": 1.4, "duration": 3.6, "position": [-0.42, 0.7], "fade_in": 0.2, "fade_out": 0.3}]}
 ```
 
+## The same lower third for several people
+
+Define it once as a composition with the words as params, then play it
+with a clip per person. Each clip can also move or fade the whole block:
+
+```json
+"compositions": {"lower_third": {"params": {"name": "Name", "role": ""}, "tracks": [
+  {"id": "lt_band", "kind": "video", "clips": [
+    {"id": "lt_box", "shape": {"size": [0.5, 0.16], "color": "#101418", "radius": 0.03},
+     "start": 0, "duration": 4, "position": [-0.42, 0.7], "opacity": 0.85}]},
+  {"id": "lt_words", "kind": "video", "clips": [
+    {"id": "lt_name", "text": {"content": "${name}\n${role}", "size": 0.05, "align": "left"},
+     "start": 0.3, "duration": 3.7, "position": [-0.42, 0.7], "fade_in": 0.2}]}]}}
+```
+
+```json
+{"id": "titles", "kind": "video", "clips": [
+  {"id": "ana", "composition": "lower_third", "params": {"name": "Ana Ruiz", "role": "Product lead"},
+   "start": 2, "duration": 4, "fade_out": 0.3,
+   "position": [{"t": 0, "v": [-1.2, 0], "ease": "out"}, {"t": 0.4, "v": [0, 0]}]},
+  {"id": "luis", "composition": "lower_third", "params": {"name": "Luis Vega", "role": "Engineer"},
+   "start": 14, "duration": 4, "fade_out": 0.3}]}
+```
+
+Changing `lt_box` or `lt_name` changes every use. To turn clips that
+already exist into such a block:
+
+```sh
+dukcut edit project.json '{"op": "group", "clips": ["band", "name"], "composition": "title"}'
+dukcut edit project.json '{"op": "set", "clip": "title", "fields": {"fade_out": 0.3, "scale": 0.9}}'
+```
+
 ## Logo in a corner
 
 ```json

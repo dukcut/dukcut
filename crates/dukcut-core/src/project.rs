@@ -22,7 +22,28 @@ pub struct Project {
     /// Media files by id. Paths are relative to the project file.
     #[serde(default)]
     pub assets: BTreeMap<String, Asset>,
+    /// Reusable blocks by id: timelines of their own that clips play as
+    /// one unit with `composition`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compositions: BTreeMap<String, Composition>,
     /// Bottom to top: later video tracks draw over earlier ones.
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+}
+
+/// A block of clips with a timeline of its own, starting at 0 and as long
+/// as its last clip: a lower third, an intro, a group of clips to move
+/// together. It has the size of the output and is transparent wherever
+/// its clips draw nothing. A clip plays it with `composition`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Composition {
+    /// Words that change from one use to the next, by name, each with the
+    /// value it has when a clip does not set it. Text inside the
+    /// composition shows a parameter with `${name}`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    /// Bottom to top, like the project's own tracks. They cannot duck.
     #[serde(default)]
     pub tracks: Vec<Track>,
 }
@@ -37,15 +58,32 @@ impl Project {
         serde_json::to_string_pretty(self).expect("projects always serialize") + "\n"
     }
 
+    /// The project's own tracks, then those of every composition.
+    pub fn all_tracks(&self) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().chain(
+            self.compositions
+                .values()
+                .flat_map(|composition| &composition.tracks),
+        )
+    }
+
+    /// Like [`Self::all_tracks`], in the same order.
+    pub fn all_tracks_mut(&mut self) -> impl Iterator<Item = &mut Track> {
+        self.tracks.iter_mut().chain(
+            self.compositions
+                .values_mut()
+                .flat_map(|composition| &mut composition.tracks),
+        )
+    }
+
+    /// Every clip, those inside compositions included.
     pub fn clips(&self) -> impl Iterator<Item = (&Track, &Clip)> {
-        self.tracks
-            .iter()
+        self.all_tracks()
             .flat_map(|track| track.clips.iter().map(move |clip| (track, clip)))
     }
 
     pub fn clip_mut(&mut self, id: &str) -> Option<&mut Clip> {
-        self.tracks
-            .iter_mut()
+        self.all_tracks_mut()
             .flat_map(|track| &mut track.clips)
             .find(|clip| clip.id == id)
     }
@@ -285,25 +323,37 @@ pub enum TrackKind {
     Audio,
 }
 
-/// Something placed on the timeline: a stretch of an asset, a piece of text, or a shape.
+/// Something placed on the timeline: a stretch of an asset, a piece of
+/// text, a shape, or a composition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
     /// Unique among all clips. Stays the same across edits.
     #[serde(default)]
     pub id: String,
-    /// Id of the asset to play. A clip has exactly one of `asset`, `text` and `shape`.
+    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape` and `composition`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
-    /// Text to draw. A clip has exactly one of `asset`, `text` and `shape`.
+    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape` and `composition`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
-    /// A shape to draw. A clip has exactly one of `asset`, `text` and `shape`.
+    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape` and `composition`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
+    /// Id of the composition to play: its clips, drawn and heard as one
+    /// unit that this clip's `scale`, `position`, `opacity`, `rotation`,
+    /// `grade`, `effects`, fades, transition and `gain_db` apply to as a
+    /// whole. A clip has exactly one of `asset`, `text`, `shape` and
+    /// `composition`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<String>,
+    /// Values for the composition's `params`, by name; the others keep
+    /// the composition's own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
     /// Where the clip begins on the timeline, in seconds.
     pub start: f64,
-    /// Offset into the asset where playback begins, in seconds.
+    /// Offset into the asset or composition where playback begins, in seconds.
     #[serde(rename = "in", default, skip_serializing_if = "is_zero")]
     pub source_in: f64,
     /// How long the clip plays, in seconds.
@@ -320,16 +370,16 @@ pub struct Clip {
     /// How the sound of a sped-up or slowed-down clip follows `speed`.
     #[serde(default, skip_serializing_if = "is_default")]
     pub pitch: Pitch,
-    /// The part of the asset's picture to show, as `[x, y, width, height]`
-    /// fractions of it: `[0.5, 0, 0.5, 1]` is its right half. The whole
-    /// picture when omitted. Can be animated; its edges fall on even pixels
-    /// of the asset.
+    /// The part of the asset's picture, or of a composition, to show, as
+    /// `[x, y, width, height]` fractions of it: `[0.5, 0, 0.5, 1]` is its
+    /// right half. The whole picture when omitted. Can be animated; its
+    /// edges fall on even pixels of the asset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<Animated<[f64; 4]>>,
     /// How the picture is sized onto the canvas before `scale` applies.
     #[serde(default, skip_serializing_if = "is_default")]
     pub fit: Fit,
-    /// Rounds the corners of the asset's picture, as a fraction of the canvas
+    /// Rounds the corners of the picture of an asset or a composition, as a fraction of the canvas
     /// height at scale 1. Past half the picture's shorter side the corners
     /// meet, so a large value turns a square picture into a circle. Can be animated.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]

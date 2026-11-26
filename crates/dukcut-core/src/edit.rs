@@ -5,7 +5,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::project::{Asset, Clip, Project, Track, TrackKind};
+use std::collections::BTreeMap;
+
+use crate::project::{Asset, Clip, Composition, Project, Track, TrackKind};
 
 /// One edit. Times are timeline seconds.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -15,12 +17,15 @@ pub enum Op {
     AddAsset { id: String, path: String },
     /// Removes an asset no clip uses.
     RemoveAsset { id: String },
-    /// Adds an empty track on top, or at `index` (0 is the bottom).
+    /// Adds an empty track on top, or at `index` (0 is the bottom): to
+    /// the project, or to the composition named.
     AddTrack {
         id: String,
         kind: TrackKind,
         #[serde(default)]
         index: Option<usize>,
+        #[serde(default)]
+        composition: Option<String>,
     },
     /// Removes a track and its clips.
     RemoveTrack { id: String },
@@ -73,8 +78,36 @@ pub enum Op {
     },
     /// Sets output fields, e.g. `{"width": 1080, "height": 1920}`.
     SetOutput { fields: Map<String, Value> },
-    /// Deletes the time range `start..end` from every track and closes the gap.
+    /// Deletes the time range `start..end` from every track of the project
+    /// and closes the gap.
     Cut { start: f64, end: f64 },
+    /// Adds an empty composition, to fill with `add_track` and `add_clip`.
+    AddComposition {
+        id: String,
+        #[serde(default)]
+        params: BTreeMap<String, String>,
+    },
+    /// Removes a composition no clip plays, with its tracks and clips.
+    RemoveComposition { id: String },
+    /// Sets composition fields, e.g. `{"params": {"name": "Name"}}`.
+    SetComposition {
+        composition: String,
+        fields: Map<String, Value>,
+    },
+    /// Turns clips into a group: moves them into a new composition, which
+    /// starts where the first of them did, and puts one clip that plays it
+    /// in their place. That clip gets the id `clip` (the composition's own
+    /// id when omitted) and goes on `track`, or on the topmost track the
+    /// clips were on. It draws them all at its own place in the track
+    /// order, and its settings then apply to them as one.
+    Group {
+        clips: Vec<String>,
+        composition: String,
+        #[serde(default)]
+        clip: Option<String>,
+        #[serde(default)]
+        track: Option<String>,
+    },
 }
 
 /// Why an edit could not be applied.
@@ -119,6 +152,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
             | Op::Trim { .. }
             | Op::Split { .. }
             | Op::Cut { .. }
+            | Op::Group { .. }
     ) {
         drop_orphan_transitions(project);
     }
@@ -130,7 +164,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
 fn drop_orphan_transitions(project: &mut Project) {
     let fps = project.output.fps;
     let frame = |seconds: f64| crate::Time::from_secs_f64(seconds).round_to_frame(fps);
-    for track in &mut project.tracks {
+    for track in project.all_tracks_mut() {
         let ends: Vec<(i64, i64)> = track
             .clips
             .iter()
@@ -175,14 +209,19 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 .remove(id)
                 .ok_or_else(|| unknown_asset(project, id))?;
         }
-        Op::AddTrack { id, kind, index } => {
-            if project.tracks.iter().any(|track| track.id == *id) {
-                return Err(EditError::new(format!("track {id:?} already exists")));
+        Op::AddTrack {
+            id,
+            kind,
+            index,
+            composition,
+        } => {
+            if project.all_tracks().any(|track| track.id == *id) {
+                return Err(EditError::new(format!("track {id:?} already exists"))
+                    .hint("track ids are unique across the project and its compositions"));
             }
-            let index = index
-                .unwrap_or(project.tracks.len())
-                .min(project.tracks.len());
-            project.tracks.insert(
+            let tracks = tracks_mut(project, composition.as_deref())?;
+            let index = index.unwrap_or(tracks.len()).min(tracks.len());
+            tracks.insert(
                 index,
                 Track {
                     id: id.clone(),
@@ -193,12 +232,11 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             );
         }
         Op::RemoveTrack { id } => {
-            let index = project
-                .tracks
-                .iter()
-                .position(|track| track.id == *id)
+            let scope = scopes(project)
+                .into_iter()
+                .find(|scope| lanes(project, scope).iter().any(|track| track.id == *id))
                 .ok_or_else(|| unknown_track(project, id))?;
-            project.tracks.remove(index);
+            tracks_mut(project, scope.as_deref())?.retain(|track| track.id != *id);
             // Other tracks stop ducking under it.
             for track in &mut project.tracks {
                 if let Some(duck) = &mut track.duck {
@@ -237,9 +275,9 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             track_mut(project, track)?.clips.push(clip);
         }
         Op::RemoveClip { clip, ripple } => {
-            let removed = take_clip(project, clip)?.1;
+            let (scope, removed) = take_clip(project, clip)?;
             if *ripple {
-                shift_from(project, removed.end(), -removed.duration);
+                shift_from(project, &scope, removed.end(), -removed.duration);
             }
         }
         Op::MoveClip { clip, start, track } => {
@@ -259,6 +297,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             tail,
             ripple,
         } => {
+            let scope = locate(project, clip)?.0;
             let target = clip_mut(project, clip)?;
             let (old_end, duration) = (target.end(), target.duration - head - tail);
             if duration <= EPSILON {
@@ -294,7 +333,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             target.fade_in = target.fade_in.min(target.duration);
             target.fade_out = target.fade_out.min(target.duration - target.fade_in);
             if *ripple {
-                shift_from(project, old_end, -(head + tail));
+                shift_from(project, &scope, old_end, -(head + tail));
             } else {
                 target.start = tidy(target.start + head);
             }
@@ -307,8 +346,9 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 Some(id) => id.clone(),
                 None => fresh_id(project, &format!("{clip}_")),
             };
-            let (track, index) = locate(project, clip)?;
-            let first = &mut project.tracks[track].clips[index];
+            let (scope, track, index) = locate(project, clip)?;
+            let clips = &mut tracks_mut(project, scope.as_deref())?[track].clips;
+            let first = &mut clips[index];
             if *at <= first.start + EPSILON || *at >= first.end() - EPSILON {
                 return Err(EditError::new(format!(
                     "{at:.3} is not inside clip {clip} ({:.3}-{:.3})",
@@ -330,7 +370,7 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             second.fade_out = second.fade_out.min(second.duration);
             first.fade_out = 0.0;
             first.fade_in = first.fade_in.min(first.duration);
-            project.tracks[track].clips.insert(index + 1, second);
+            clips.insert(index + 1, second);
         }
         Op::Set { clip, fields } => {
             if fields.contains_key("id") {
@@ -353,7 +393,174 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
             }
             cut(project, *start, *end);
         }
+        Op::AddComposition { id, params } => {
+            if project.compositions.contains_key(id) {
+                return Err(EditError::new(format!("composition {id:?} already exists"))
+                    .hint("pick another id, or remove_composition first"));
+            }
+            project.compositions.insert(
+                id.clone(),
+                Composition {
+                    params: params.clone(),
+                    tracks: Vec::new(),
+                },
+            );
+        }
+        Op::RemoveComposition { id } => {
+            let users: Vec<&str> = project
+                .clips()
+                .filter(|(_, clip)| clip.composition.as_ref() == Some(id))
+                .map(|(_, clip)| clip.id.as_str())
+                .collect();
+            if !users.is_empty() {
+                return Err(EditError::new(format!(
+                    "composition {id:?} is played by {}",
+                    users.join(", ")
+                ))
+                .hint("remove those clips first"));
+            }
+            project
+                .compositions
+                .remove(id)
+                .ok_or_else(|| unknown_composition(project, id))?;
+        }
+        Op::SetComposition {
+            composition,
+            fields,
+        } => {
+            if fields.contains_key("tracks") {
+                return Err(
+                    EditError::new("a composition's tracks cannot be set this way")
+                        .hint("use the track and clip operations to change them"),
+                );
+            }
+            let target = project
+                .compositions
+                .get(composition)
+                .ok_or_else(|| unknown_composition(project, composition))?;
+            let changed = merged(target, fields)
+                .map_err(|error| EditError::new(format!("composition {composition}: {error}")))?;
+            project.compositions.insert(composition.clone(), changed);
+        }
+        Op::Group {
+            clips,
+            composition,
+            clip,
+            track,
+        } => group(
+            project,
+            clips,
+            composition,
+            clip.as_deref(),
+            track.as_deref(),
+        )?,
     }
+    Ok(())
+}
+
+/// Moves `clips` into a new composition and leaves one clip playing it.
+fn group(
+    project: &mut Project,
+    clips: &[String],
+    composition: &str,
+    clip: Option<&str>,
+    track: Option<&str>,
+) -> Result<(), EditError> {
+    if project.compositions.contains_key(composition) {
+        return Err(
+            EditError::new(format!("composition {composition:?} already exists"))
+                .hint("pick another id for the group"),
+        );
+    }
+    let Some(first) = clips.first() else {
+        return Err(
+            EditError::new("group names no clips").hint("list the ids of the clips to group")
+        );
+    };
+    let scope = locate(project, first)?.0;
+    for id in clips {
+        if locate(project, id)?.0 != scope {
+            return Err(EditError::new(format!(
+                "clips {first} and {id} are not on the same timeline"
+            ))
+            .hint("group clips of the project, or clips of one composition"));
+        }
+    }
+    let id = match clip {
+        Some(id) => id.to_string(),
+        None if project.clips().all(|(_, clip)| clip.id != composition) => composition.to_string(),
+        None => fresh_id(project, &format!("{composition}_")),
+    };
+    if project.clips().any(|(_, clip)| clip.id == id) {
+        return Err(EditError::new(format!("clip {id:?} already exists")));
+    }
+    if let Some(track) = track
+        && !lanes(project, &scope).iter().any(|lane| lane.id == track)
+    {
+        return Err(unknown_track(project, track)
+            .hint("the group's clip goes on a track of the timeline its clips were on"));
+    }
+    let mut taken: Vec<String> = project.all_tracks().map(|track| track.id.clone()).collect();
+    // One track of the composition for each track the clips were on, in
+    // the same order, so they keep covering each other as they did.
+    let mut inside: Vec<Track> = Vec::new();
+    let mut home = None;
+    for lane in tracks_mut(project, scope.as_deref())? {
+        let (moved, kept): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut lane.clips)
+            .into_iter()
+            .partition(|clip| clips.contains(&clip.id));
+        lane.clips = kept;
+        if moved.is_empty() {
+            continue;
+        }
+        // The topmost of their tracks, a video one if any is.
+        if lane.kind == TrackKind::Video
+            || home
+                .as_ref()
+                .is_none_or(|(_, kind)| *kind != TrackKind::Video)
+        {
+            home = Some((lane.id.clone(), lane.kind));
+        }
+        let name = (1..)
+            .map(|n| match n {
+                1 => format!("{composition}_{}", lane.id),
+                n => format!("{composition}_{}{n}", lane.id),
+            })
+            .find(|name| !taken.contains(name))
+            .unwrap();
+        taken.push(name.clone());
+        inside.push(Track {
+            id: name,
+            kind: lane.kind,
+            duck: None,
+            clips: moved,
+        });
+    }
+    let grouped = || inside.iter().flat_map(|track| &track.clips);
+    let start = grouped()
+        .map(|clip| clip.start)
+        .fold(f64::INFINITY, f64::min);
+    let end = grouped().map(Clip::end).fold(0.0, f64::max);
+    for clip in inside.iter_mut().flat_map(|track| &mut track.clips) {
+        clip.start = tidy(clip.start - start);
+    }
+    let playing: Clip = serde_json::from_value(serde_json::json!({
+        "id": id,
+        "composition": composition,
+        "start": tidy(start),
+        "duration": tidy(end - start),
+    }))
+    .expect("a clip that plays a composition");
+    let home = track.map(str::to_string).or(home.map(|(id, _)| id));
+    let home = home.expect("the clips were on some track");
+    track_mut(project, &home)?.clips.push(playing);
+    project.compositions.insert(
+        composition.to_string(),
+        Composition {
+            params: BTreeMap::new(),
+            tracks: inside,
+        },
+    );
     Ok(())
 }
 
@@ -424,9 +631,13 @@ fn cut(project: &mut Project, from: f64, to: f64) {
     }
 }
 
-/// Moves every clip that starts at or after `time` by `delta` seconds.
-fn shift_from(project: &mut Project, time: f64, delta: f64) {
-    for clip in project.tracks.iter_mut().flat_map(|track| &mut track.clips) {
+/// Moves every clip of one timeline that starts at or after `time` by
+/// `delta` seconds.
+fn shift_from(project: &mut Project, scope: &Scope, time: f64, delta: f64) {
+    let Ok(tracks) = tracks_mut(project, scope.as_deref()) else {
+        return;
+    };
+    for clip in tracks.iter_mut().flat_map(|track| &mut track.clips) {
         if clip.start >= time - EPSILON {
             clip.start = tidy(clip.start + delta);
         }
@@ -446,17 +657,55 @@ fn fresh_id(project: &Project, prefix: &str) -> String {
         .unwrap()
 }
 
-fn locate(project: &Project, id: &str) -> Result<(usize, usize), EditError> {
-    project
-        .tracks
-        .iter()
-        .enumerate()
-        .find_map(|(t, track)| {
-            track
-                .clips
+/// A timeline with a time of its own: the project's (`None`) or that of
+/// the composition named.
+type Scope = Option<String>;
+
+fn scopes(project: &Project) -> Vec<Scope> {
+    std::iter::once(None)
+        .chain(project.compositions.keys().cloned().map(Some))
+        .collect()
+}
+
+fn lanes<'a>(project: &'a Project, scope: &Scope) -> &'a [Track] {
+    match scope {
+        None => &project.tracks,
+        Some(id) => project
+            .compositions
+            .get(id)
+            .map_or(&[], |composition| &composition.tracks),
+    }
+}
+
+fn tracks_mut<'a>(
+    project: &'a mut Project,
+    scope: Option<&str>,
+) -> Result<&'a mut Vec<Track>, EditError> {
+    match scope {
+        None => Ok(&mut project.tracks),
+        Some(id) if project.compositions.contains_key(id) => {
+            Ok(&mut project.compositions.get_mut(id).unwrap().tracks)
+        }
+        Some(id) => Err(unknown_composition(project, id)),
+    }
+}
+
+/// The timeline a clip is on, and its track and place there.
+fn locate(project: &Project, id: &str) -> Result<(Scope, usize, usize), EditError> {
+    scopes(project)
+        .into_iter()
+        .find_map(|scope| {
+            lanes(project, &scope)
                 .iter()
-                .position(|clip| clip.id == id)
-                .map(|c| (t, c))
+                .enumerate()
+                .find_map(|(t, track)| {
+                    track
+                        .clips
+                        .iter()
+                        .position(|clip| clip.id == id)
+                        .map(|c| (t, c))
+                })
+                .map(|(t, c)| (scope, t, c))
         })
         .ok_or_else(|| {
             let known: Vec<&str> = project.clips().map(|(_, clip)| clip.id.as_str()).collect();
@@ -465,29 +714,40 @@ fn locate(project: &Project, id: &str) -> Result<(usize, usize), EditError> {
 }
 
 fn clip_mut<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut Clip, EditError> {
-    let (track, index) = locate(project, id)?;
-    Ok(&mut project.tracks[track].clips[index])
+    let (scope, track, index) = locate(project, id)?;
+    Ok(&mut tracks_mut(project, scope.as_deref())?[track].clips[index])
 }
 
-fn take_clip(project: &mut Project, id: &str) -> Result<(usize, Clip), EditError> {
-    let (track, index) = locate(project, id)?;
-    Ok((track, project.tracks[track].clips.remove(index)))
+fn take_clip(project: &mut Project, id: &str) -> Result<(Scope, Clip), EditError> {
+    let (scope, track, index) = locate(project, id)?;
+    let clip = tracks_mut(project, scope.as_deref())?[track]
+        .clips
+        .remove(index);
+    Ok((scope, clip))
 }
 
 fn track_mut<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut Track, EditError> {
-    match project.tracks.iter().position(|track| track.id == id) {
-        Some(index) => Ok(&mut project.tracks[index]),
-        None => Err(unknown_track(project, id)),
+    if !project.all_tracks().any(|track| track.id == id) {
+        return Err(unknown_track(project, id));
     }
+    Ok(project
+        .all_tracks_mut()
+        .find(|track| track.id == id)
+        .expect("just found"))
 }
 
 fn unknown_track(project: &Project, id: &str) -> EditError {
     let known: Vec<&str> = project
-        .tracks
-        .iter()
+        .all_tracks()
         .map(|track| track.id.as_str())
         .collect();
     EditError::new(format!("no track named {id:?}")).hint(format!("tracks: {}", list(&known)))
+}
+
+fn unknown_composition(project: &Project, id: &str) -> EditError {
+    let known: Vec<&str> = project.compositions.keys().map(String::as_str).collect();
+    EditError::new(format!("no composition named {id:?}"))
+        .hint(format!("compositions: {}", list(&known)))
 }
 
 fn unknown_asset(project: &Project, id: &str) -> EditError {
@@ -880,6 +1140,103 @@ mod tests {
             ),
             ["a 0 -", "c 10 -"]
         );
+    }
+
+    /// The project with a title over a: a band (1-3) on v2 and words (1.5-3) on v3.
+    fn titled() -> Project {
+        let mut p = project();
+        edit(
+            &mut p,
+            r#"[{"op": "add_track", "id": "v2", "kind": "video"},
+                {"op": "add_track", "id": "v3", "kind": "video"},
+                {"op": "add_clip", "track": "v2", "clip": {"id": "band", "shape": {"size": [1, 0.2]}, "start": 1, "duration": 2}},
+                {"op": "add_clip", "track": "v2", "clip": {"id": "later", "shape": {"size": [1, 0.2]}, "start": 8, "duration": 1}},
+                {"op": "add_clip", "track": "v3", "clip": {"id": "words", "text": {"content": "Hi"}, "start": 1.5, "duration": 1.5,
+                    "opacity": [{"t": 0, "v": 0}, {"t": 1, "v": 1}]}}]"#,
+        )
+        .unwrap();
+        p
+    }
+
+    #[test]
+    fn grouping_moves_clips_into_a_composition_that_one_clip_plays() {
+        let mut p = titled();
+        edit(
+            &mut p,
+            r#"[{"op": "group", "clips": ["band", "words"], "composition": "title"}]"#,
+        )
+        .unwrap();
+        // The group starts where its first clip did and its clips keep
+        // their order, each on a track named after the one it was on.
+        let title = &p.compositions["title"];
+        let inside: Vec<String> = title
+            .tracks
+            .iter()
+            .flat_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .map(move |c| format!("{} {} {} {}", track.id, c.id, c.start, c.duration))
+            })
+            .collect();
+        assert_eq!(inside, ["title_v2 band 0 2", "title_v3 words 0.5 1.5"]);
+        assert_eq!(layout(&p, "v2"), ["later 8 0 1"]);
+        assert_eq!(
+            layout(&p, "v3"),
+            ["title 1 0 2"],
+            "on the topmost of their tracks"
+        );
+        assert_eq!(
+            p.clip_mut("title").unwrap().composition.as_deref(),
+            Some("title")
+        );
+        // Animations are in each clip's own time and stay as they were.
+        assert_eq!(p.clip_mut("words").unwrap().opacity.at(0.5), Some(0.5));
+
+        // Clips inside are edited by id; a ripple stays inside the composition.
+        edit(
+            &mut p,
+            r#"[{"op": "set", "clip": "words", "fields": {"scale": 2}},
+                {"op": "add_track", "id": "title_top", "kind": "video", "composition": "title"},
+                {"op": "add_clip", "track": "title_v2", "clip": {"id": "tail", "shape": {"size": [1, 1]}, "start": 2, "duration": 1}},
+                {"op": "trim", "clip": "band", "tail": 0.5, "ripple": true},
+                {"op": "set_composition", "composition": "title", "fields": {"params": {"name": "Name"}}},
+                {"op": "set", "clip": "title", "fields": {"params": {"name": "Ana"}, "opacity": 0.5}}]"#,
+        )
+        .unwrap();
+        let title = &p.compositions["title"];
+        assert_eq!(title.tracks.len(), 3);
+        assert_eq!(title.tracks[0].clips[1].start, 1.5, "tail follows band");
+        assert_eq!(layout(&p, "v1")[2], "c 10 40 2", "the project's clips stay");
+        assert_eq!(title.params["name"], "Name");
+        let text = p.to_json();
+        assert_eq!(Project::parse(&text).unwrap(), p);
+        assert!(text.contains(r#""composition": "title""#), "{text}");
+
+        let error = edit(&mut p, r#"[{"op": "remove_composition", "id": "title"}]"#).unwrap_err();
+        assert_eq!(error.message, "composition \"title\" is played by title");
+        let error = edit(
+            &mut p,
+            r#"[{"op": "group", "clips": ["a", "band"], "composition": "mixed"}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.message,
+            "clips a and band are not on the same timeline"
+        );
+        let error = edit(
+            &mut p,
+            r#"[{"op": "add_track", "id": "title_v2", "kind": "video"}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.message, "track \"title_v2\" already exists");
+        edit(
+            &mut p,
+            r#"[{"op": "remove_clip", "clip": "title"}, {"op": "remove_composition", "id": "title"},
+                {"op": "add_composition", "id": "fresh", "params": {"a": "b"}}]"#,
+        )
+        .unwrap();
+        assert_eq!(p.compositions.keys().collect::<Vec<_>>(), ["fresh"]);
     }
 
     #[test]

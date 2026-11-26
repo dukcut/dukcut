@@ -56,22 +56,11 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
         drawn.extend(picture.map(|picture| (media.to_path_buf(), picture)));
         Ok(info)
     })?;
-    for clip in timeline
-        .tracks
-        .iter_mut()
-        .flat_map(|track| &mut track.clips)
-    {
-        if let Source::Media(media) = &mut clip.source
-            && let Some(picture) = drawn.get(&media.path)
-        {
-            media.path = picture.clone();
-        }
-    }
+    play_drawn(&mut timeline, &drawn);
     let needs_system_font = timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .any(|clip| matches!(&clip.source, Source::Text { font: None, .. }));
+        .all_clips()
+        .into_iter()
+        .any(|(_, clip)| matches!(&clip.source, Source::Text { font: None, .. }));
     if needs_system_font && !dukcut_render::text::has_system_font() {
         let issue = Issue::new(
             "no_font",
@@ -84,6 +73,26 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
         }]);
     }
     Ok(timeline)
+}
+
+/// Makes every clip of an SVG asset play the picture drawn of it, in
+/// `timeline` and in the compositions its clips play.
+fn play_drawn(timeline: &mut Timeline, drawn: &HashMap<PathBuf, PathBuf>) {
+    for clip in timeline
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.clips)
+    {
+        match &mut clip.source {
+            Source::Media(media) => {
+                if let Some(picture) = drawn.get(&media.path) {
+                    media.path = picture.clone();
+                }
+            }
+            Source::Composition(nested) => play_drawn(&mut nested.timeline, drawn),
+            Source::Text { .. } | Source::Shape(_) => {}
+        }
+    }
 }
 
 /// The picture of the SVG file `svg`, drawn for a canvas of the given size

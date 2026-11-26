@@ -51,6 +51,10 @@ Two paths, chosen by output format:
 - **H.264 into `.mp4`/`.mov`/`.m4v`**: `plan.rs` finds stretches that can be stream-copied from a source (whole GOPs only; partial GOPs at the edges are re-encoded). The rest is split by `pieces.rs` into pieces of at most two seconds, encoded in parallel (one worker thread per core, or `--workers`) and stored in `.dukcut/cache` next to the project. A piece's cache key describes *what it shows* (sources, clip settings, encoder options), not where it sits on the timeline, so ripple edits leave later pieces valid. Anything that changes pixels or encoded bytes must be reflected in that key, or stale pieces will be reused. Each piece uses a fixed thread count (`PIECE_THREADS`) so its bytes are reproducible across machines.
 - **Everything else** (other codecs, GIF, audio-only): one sequential pass, no cache, no copy.
 
+### Compositions
+
+A project's `compositions` are timelines of their own that clips play with `composition`. `resolve()` validates each one once where it is defined, then resolves it again for every clip that plays it (with that clip's `params` filled into its text) into a `Source::Composition` holding a nested `Timeline`. Anything that walks clips to decide what a frame shows or sounds like has to follow them down: `Timeline::edges()` and `all_clips()` do, as do the piece keys (`pieces.rs`), `diff::changed_frames`, and the nested `Compositor`/`Mixer` in `compose.rs`. A clip that shows its composition untouched draws its clips straight onto the canvas; otherwise they are drawn apart on a canvas that also records coverage (`Surface.cover`), which becomes the alpha of one layer.
+
 With ducking or the limiter on, audio is always mixed from the start of the timeline so a `--range` render sounds identical to the same stretch of a full render.
 
 ## Things that must stay in sync

@@ -6,7 +6,7 @@ use std::ops::Range;
 use anyhow::Result;
 use dukcut_core::describe::gaps;
 use dukcut_core::project::{Animated, Pitch, Transition};
-use dukcut_core::{Source, Timeline, TrackKind};
+use dukcut_core::{Clip, Source, Timeline, TrackKind};
 use serde::Serialize;
 
 use crate::compose::{Compositor, Mixer, sprite_rect, text_sprite};
@@ -148,12 +148,9 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
 
     // Text is laid out for the real canvas to see where its edges fall.
     let canvas = (timeline.width, timeline.height);
-    for clip in timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .filter(|clip| frames.start < clip.end_frame && clip.start_frame < frames.end)
-    {
+    let mut texts = Vec::new();
+    placed(timeline, 0, frames.clone(), &mut texts);
+    for (clip, shown) in texts {
         let Source::Text { text, font } = &clip.source else {
             continue;
         };
@@ -199,8 +196,8 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         };
         findings.push(Finding {
             code,
-            start: seconds(clip.start_frame),
-            end: seconds(clip.end_frame),
+            start: seconds(shown.start),
+            end: seconds(shown.end),
             message: format!("text {} {message}", clip.id),
             hint: hint.into(),
         });
@@ -325,6 +322,37 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
 
     findings.sort_by(|a, b| a.start.total_cmp(&b.start));
     Ok(Report { findings, audio })
+}
+
+/// The clips that touch `within`, each with the output frames it covers
+/// there: the timeline's own, `offset` frames from its start, and those of
+/// the compositions that clips show where and as they are. A composition
+/// that is moved, scaled, turned or cropped puts its clips somewhere only
+/// a look at the picture can tell.
+fn placed<'t>(
+    timeline: &'t Timeline,
+    offset: i64,
+    within: Range<i64>,
+    found: &mut Vec<(&'t Clip, Range<i64>)>,
+) {
+    for clip in timeline.tracks.iter().flat_map(|track| &track.clips) {
+        let shown = (clip.start_frame + offset).max(within.start)
+            ..(clip.end_frame + offset).min(within.end);
+        if shown.start >= shown.end {
+            continue;
+        }
+        found.push((clip, shown.clone()));
+        if let Source::Composition(nested) = &clip.source {
+            let as_it_is = clip.scale == Animated::Fixed(1.0)
+                && clip.position == Animated::Fixed([0.0, 0.0])
+                && clip.rotation == Animated::Fixed(0.0)
+                && clip.crop.is_none();
+            if as_it_is {
+                let start = offset + clip.start_frame - nested.first;
+                placed(&nested.timeline, start, shown, found);
+            }
+        }
+    }
 }
 
 /// Angles in radians that cover every turn `rotation` passes through:

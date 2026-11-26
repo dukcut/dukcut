@@ -34,12 +34,23 @@ pub struct Compositor<'a> {
     /// Decoders by track, each with the file it reads and the clip it last
     /// read for. One per track, or two on a track with transitions.
     pictures: Vec<Vec<(PathBuf, usize, VideoReader)>>,
+    /// The compositions being played, by track and clip.
+    groups: HashMap<(usize, usize), Box<Group<'a>>>,
     /// A second canvas for transitions that combine two pictures, made the
-    /// first time one is drawn.
+    /// first time one is drawn, and one for what they cover.
     spare: Spare,
+    spare_cover: Spare,
     /// Rendered text and shapes, by track, clip and canvas size, each
     /// with the color it was drawn in.
     sprites: HashMap<Slot, ([u8; 3], text::Sprite)>,
+    scratch: Scratch,
+    /// Threads each decoder may use; 0 for every core.
+    decoder_threads: usize,
+}
+
+/// Buffers kept from one clip and one frame to the next.
+#[derive(Default)]
+struct Scratch {
     /// Rounded-corner masks of pictures, by track, clip and canvas size,
     /// each with the picture size and radius it was made for.
     corners: HashMap<Slot, Corners>,
@@ -52,8 +63,104 @@ pub struct Compositor<'a> {
     masked: Vec<u8>,
     /// A clip's picture with its color correction and effects applied.
     looked: Picture,
-    /// Threads each decoder may use; 0 for every core.
-    decoder_threads: usize,
+    /// A plane of nothing but 255: any layer, as the area it covers.
+    white: Vec<u8>,
+}
+
+/// What a frame is drawn on: the picture, and when the clips of a
+/// composition are drawn apart from what is under them, how much of each
+/// pixel they have covered so far. That one is a picture too, black where
+/// nothing was drawn and white where the clips hide everything; its
+/// half-size planes hold the same for the half-size color planes.
+struct Surface<'s, 'p> {
+    picture: &'s mut Yuv420Mut<'p>,
+    cover: Option<&'s mut Yuv420Mut<'p>>,
+}
+
+/// A composition one clip plays: what draws it, and the canvas it is drawn
+/// on by itself when the clip does more than show it as it is.
+struct Group<'a> {
+    compositor: Compositor<'a>,
+    picture: [Vec<u8>; 3],
+    cover: [Vec<u8>; 3],
+}
+
+/// What the canvas of a composition holds where nothing is drawn: black.
+/// Any color would do, it never shows.
+const UNDER: [u8; 3] = [16, 128, 128];
+
+/// How one clip's layer goes onto the canvas.
+struct Brush {
+    /// Pixels the layer is moved by.
+    shift: [f32; 2],
+    shadow: Option<cpu::Shadow>,
+    /// Radians clockwise.
+    angle: f32,
+    opacity: f32,
+}
+
+impl Brush {
+    fn paint(
+        &self,
+        surface: &mut Surface<'_, '_>,
+        layer: &Yuv420<'_>,
+        rect: Rect,
+        white: &mut Vec<u8>,
+    ) {
+        let rect = Rect {
+            x: rect.x + self.shift[0],
+            y: rect.y + self.shift[1],
+            ..rect
+        };
+        self.draw(surface.picture, layer, rect, self.shadow.as_ref());
+        let Some(cover) = surface.cover.as_deref_mut() else {
+            return;
+        };
+        // The same shape in white, shadow included: what it covers.
+        let (width, height) = (layer.width as usize, layer.height as usize);
+        if white.len() < width * height {
+            white.resize(width * height, 255);
+        }
+        let solid = Yuv420 {
+            width: layer.width,
+            height: layer.height,
+            planes: [white, white, white],
+            strides: [
+                layer.width,
+                layer.width.div_ceil(2),
+                layer.width.div_ceil(2),
+            ],
+            alpha: layer.alpha,
+        };
+        let shadow = self.shadow.map(|shadow| cpu::Shadow {
+            color: [255; 3],
+            ..shadow
+        });
+        self.draw(cover, &solid, rect, shadow.as_ref());
+    }
+
+    fn draw(
+        &self,
+        canvas: &mut Yuv420Mut<'_>,
+        layer: &Yuv420<'_>,
+        rect: Rect,
+        shadow: Option<&cpu::Shadow>,
+    ) {
+        if let Some(shadow) = shadow {
+            cpu::draw_shadow(
+                canvas,
+                layer.alpha,
+                (layer.width, layer.height),
+                rect,
+                self.angle,
+                shadow,
+            );
+        }
+        match self.angle == 0.0 {
+            true => cpu::draw(canvas, layer, rect, self.opacity),
+            false => cpu::draw_rotated(canvas, layer, rect, self.angle, self.opacity),
+        }
+    }
 }
 
 impl<'a> Compositor<'a> {
@@ -62,13 +169,11 @@ impl<'a> Compositor<'a> {
             timeline,
             background: cpu::rgb_to_yuv709(timeline.background),
             pictures: timeline.tracks.iter().map(|_| Vec::new()).collect(),
+            groups: HashMap::new(),
             spare: Spare::default(),
+            spare_cover: Spare::default(),
             sprites: HashMap::new(),
-            corners: HashMap::new(),
-            combined: Vec::new(),
-            masks: HashMap::new(),
-            masked: Vec::new(),
-            looked: Picture::default(),
+            scratch: Scratch::default(),
             decoder_threads: 0,
         }
     }
@@ -84,7 +189,33 @@ impl<'a> Compositor<'a> {
     pub fn draw(&mut self, frame: i64, canvas: &mut Yuv420Mut<'_>) -> Result<()> {
         // Filling the canvas is wasted work when the first layer covers it all.
         let mut cleared = false;
-        for (track_index, track) in self.timeline.tracks.iter().enumerate() {
+        let mut surface = Surface {
+            picture: canvas,
+            cover: None,
+        };
+        self.draw_on(frame, &mut surface, &mut cleared, [0.0; 2])?;
+        if !cleared {
+            cpu::clear(canvas, self.background);
+        }
+        Ok(())
+    }
+
+    /// Draws the timeline's clips at `frame` over what `surface` holds,
+    /// moved by `shift` pixels. `cleared` tells whether the canvas has
+    /// been filled yet, and is set once something is drawn.
+    fn draw_on(
+        &mut self,
+        frame: i64,
+        surface: &mut Surface<'_, '_>,
+        cleared: &mut bool,
+        shift: [f32; 2],
+    ) -> Result<()> {
+        let timeline = self.timeline;
+        // A composition's decoders close once its clip is over.
+        self.groups.retain(|&(track, clip), _| {
+            timeline.tracks[track].clips[clip].shown().contains(&frame)
+        });
+        for (track_index, track) in timeline.tracks.iter().enumerate() {
             let Some(now) = track.playing(frame) else {
                 continue;
             };
@@ -103,9 +234,9 @@ impl<'a> Compositor<'a> {
                     clip_index,
                     clip,
                     frame,
-                    canvas,
-                    &mut cleared,
-                    [0.0; 2],
+                    surface,
+                    cleared,
+                    shift,
                     None,
                 )?;
                 continue;
@@ -116,31 +247,31 @@ impl<'a> Compositor<'a> {
             // A transition works on the picture of everything up to its
             // track: each clip is drawn over what is below as it would be on
             // its own, then the two results are combined.
-            if !cleared {
-                cpu::clear(canvas, self.background);
-                cleared = true;
+            if !*cleared {
+                cpu::clear(surface.picture, self.background);
+                *cleared = true;
             }
             let progress = entering.progress(step) as f32;
-            let size = (canvas.width as f32, canvas.height as f32);
-            let outgoing = |me: &mut Self, canvas: &mut Yuv420Mut<'_>, shift| {
+            let size = (surface.picture.width as f32, surface.picture.height as f32);
+            let outgoing = |me: &mut Self, surface: &mut Surface<'_, '_>, shift| {
                 me.draw_clip(
                     track_index,
                     from.0,
                     from.1,
                     frame,
-                    canvas,
+                    surface,
                     &mut true,
                     shift,
                     Some(to.0),
                 )
             };
-            let incoming = |me: &mut Self, canvas: &mut Yuv420Mut<'_>, shift| {
+            let incoming = |me: &mut Self, surface: &mut Surface<'_, '_>, shift| {
                 me.draw_clip(
                     track_index,
                     to.0,
                     to.1,
                     frame,
-                    canvas,
+                    surface,
                     &mut true,
                     shift,
                     Some(from.0),
@@ -150,23 +281,47 @@ impl<'a> Compositor<'a> {
                 Transition::Dip { color, .. } => {
                     let color = cpu::rgb_to_yuv709(color.0);
                     match progress < 0.5 {
-                        true => outgoing(self, canvas, [0.0; 2])?,
-                        false => incoming(self, canvas, [0.0; 2])?,
+                        true => outgoing(self, surface, shift)?,
+                        false => incoming(self, surface, shift)?,
                     }
-                    tint(canvas, color, 1.0 - (2.0 * progress - 1.0).abs());
+                    let amount = 1.0 - (2.0 * progress - 1.0).abs();
+                    tint(surface.picture, color, amount);
+                    // The color fills the canvas, whatever was under it.
+                    if let Some(cover) = surface.cover.as_deref_mut() {
+                        tint(cover, [255; 3], amount);
+                    }
                 }
                 Transition::Dissolve { .. } | Transition::Wipe { .. } => {
                     let mut spare = std::mem::take(&mut self.spare);
-                    let mut other = spare.canvas(canvas);
-                    outgoing(self, canvas, [0.0; 2])?;
-                    incoming(self, &mut other, [0.0; 2])?;
-                    match &entering.style {
-                        Transition::Wipe { direction, .. } => {
-                            wipe(canvas, &other, *direction, progress)
-                        }
-                        _ => mix(canvas, &other, progress),
+                    let mut spare_cover = std::mem::take(&mut self.spare_cover);
+                    let mut other = spare.canvas(surface.picture);
+                    let mut other_cover = surface
+                        .cover
+                        .as_deref()
+                        .map(|cover| spare_cover.canvas(cover));
+                    outgoing(self, surface, shift)?;
+                    incoming(
+                        self,
+                        &mut Surface {
+                            picture: &mut other,
+                            cover: other_cover.as_mut(),
+                        },
+                        shift,
+                    )?;
+                    let combine =
+                        |canvas: &mut Yuv420Mut<'_>, other: &Yuv420Mut<'_>| match &entering.style {
+                            Transition::Wipe { direction, .. } => {
+                                wipe(canvas, other, *direction, progress)
+                            }
+                            _ => mix(canvas, other, progress),
+                        };
+                    combine(surface.picture, &other);
+                    if let (Some(cover), Some(other)) = (surface.cover.as_deref_mut(), &other_cover)
+                    {
+                        combine(cover, other);
                     }
                     self.spare = spare;
+                    self.spare_cover = spare_cover;
                 }
                 Transition::Slide { direction, .. } | Transition::Push { direction, .. } => {
                     // Whole pixels, so pushed pictures meet without a seam.
@@ -177,15 +332,14 @@ impl<'a> Compositor<'a> {
                         Direction::Down => ([0.0, 1.0], size.1),
                     };
                     let moved = (progress * extent).round();
-                    let at = |distance: f32| unit.map(|u: f32| u * distance);
+                    let at = |distance: f32| {
+                        [shift[0] + unit[0] * distance, shift[1] + unit[1] * distance]
+                    };
                     let pushed = matches!(entering.style, Transition::Push { .. });
-                    outgoing(self, canvas, at(if pushed { moved } else { 0.0 }))?;
-                    incoming(self, canvas, at(moved - extent))?;
+                    outgoing(self, surface, at(if pushed { moved } else { 0.0 }))?;
+                    incoming(self, surface, at(moved - extent))?;
                 }
             }
-        }
-        if !cleared {
-            cpu::clear(canvas, self.background);
         }
         Ok(())
     }
@@ -241,21 +395,15 @@ impl<'a> Compositor<'a> {
         &mut self,
         track_index: usize,
         clip_index: usize,
-        clip: &Clip,
+        clip: &'a Clip,
         frame: i64,
-        canvas: &mut Yuv420Mut<'_>,
+        surface: &mut Surface<'_, '_>,
         cleared: &mut bool,
         shift: [f32; 2],
         busy: Option<usize>,
     ) -> Result<()> {
         let fps = self.timeline.fps;
-        let size = (canvas.width, canvas.height);
-        let whole = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: size.0 as f32,
-            height: size.1 as f32,
-        };
+        let size = (surface.picture.width, surface.picture.height);
         let opacity = clip.opacity_at(frame, fps) as f32;
         if !clip.shows_picture() || opacity <= 0.0 {
             return Ok(());
@@ -279,26 +427,19 @@ impl<'a> Compositor<'a> {
                 blur: shadow.blur as f32 * unit,
             }
         });
-        let paint = |canvas: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect| {
-            let rect = Rect {
-                x: rect.x + shift[0],
-                y: rect.y + shift[1],
-                ..rect
-            };
-            if let Some(shadow) = &shadow {
-                cpu::draw_shadow(
-                    canvas,
-                    layer.alpha,
-                    (layer.width, layer.height),
-                    rect,
-                    angle,
-                    shadow,
-                );
-            }
-            match angle == 0.0 {
-                true => cpu::draw(canvas, layer, rect, opacity),
-                false => cpu::draw_rotated(canvas, layer, rect, angle, opacity),
-            }
+        let brush = Brush {
+            shift,
+            shadow,
+            angle,
+            opacity,
+        };
+        let placing = Placing {
+            slot: (track_index, clip_index, size.0, size.1),
+            clip,
+            local,
+            scale,
+            position,
+            background: self.background,
         };
 
         match &clip.source {
@@ -323,90 +464,58 @@ impl<'a> Compositor<'a> {
                 let picture = reader
                     .frame_at(clip.source_time(frame, fps))
                     .with_context(|| format!("clip {}", clip.id))?;
-                let crop = clip.crop.as_ref().and_then(|crop| crop.at(local));
-                let (x0, y0, width, height) = crop_rect(crop, picture.width(), picture.height());
-                fn offset(plane: &[u8], stride: usize, x: u32, y: u32) -> &[u8] {
-                    &plane[y as usize * stride + x as usize..]
-                }
-                let at =
-                    |plane, stride, shift: u32| offset(plane, stride, x0 >> shift, y0 >> shift);
                 let strides = [0, 1, 2].map(|p| picture.stride(p));
-                let mut layer = Yuv420 {
-                    width,
-                    height,
-                    planes: [
-                        at(picture.data(0), strides[0], 0),
-                        at(picture.data(1), strides[1], 1),
-                        at(picture.data(2), strides[2], 1),
-                    ],
+                let whole = Yuv420 {
+                    width: picture.width(),
+                    height: picture.height(),
+                    planes: [picture.data(0), picture.data(1), picture.data(2)],
                     strides: strides.map(|stride| stride as u32),
-                    alpha: alpha_plane(picture)
-                        .map(|(plane, stride)| (at(plane, stride, 0), stride as u32)),
+                    alpha: alpha_plane(picture).map(|(plane, stride)| (plane, stride as u32)),
                 };
-                let mut rect = placement(clip.fit, scale, position, (width, height), size);
-                // Picture pixels per canvas pixel at scale 1, for lengths
-                // that are set at scale 1 and grow with the picture.
-                let unscaled = placement(clip.fit, 1.0, position, (width, height), size);
-                let density = height as f32 / unscaled.height;
-                let radius = clip.radius.at(local).unwrap_or(0.0);
-                if radius > 0.0 {
-                    let key = (track_index, clip_index, size.0, size.1);
-                    let radius = radius as f32 * size.1 as f32 * density;
-                    // Made again only while the crop or the radius moves.
-                    let made_for = (width, height, radius.to_bits());
-                    let entry = self.corners.entry(key).or_default();
-                    if entry.0 != made_for {
-                        *entry = (
-                            made_for,
-                            shape::mask(shape::Kind::Rect, width, height, radius),
-                        );
-                    }
-                    layer.alpha = Some(cut(
-                        layer.alpha,
-                        &entry.1,
-                        (width, height),
-                        &mut self.combined,
-                    ));
-                }
-                if let Some(mask) = &clip.mask {
-                    // Made again only while the crop or the mask moves.
-                    let key = (track_index, clip_index, size.0, size.1);
-                    let made_for = mask_at(mask, local, width, height);
-                    let entry = self.masks.entry(key).or_default();
-                    if entry.0 != made_for {
-                        *entry = (made_for, mask_plane(mask, &made_for));
-                    }
-                    layer.alpha = Some(cut(
-                        layer.alpha,
-                        &entry.1,
-                        (width, height),
-                        &mut self.masked,
-                    ));
-                }
-                let look = look_at(clip, local, size.1 as f32 * density);
-                if !look.is_neutral() {
-                    let grown = look::apply(&layer, &look, &mut self.looked);
-                    rect = widened(rect, (width, height), grown);
-                    layer = self.looked.layer();
-                }
-                let covers = rect == whole
-                    && shift == [0.0, 0.0]
-                    && opacity >= 1.0
-                    && layer.alpha.is_none()
+                placing.place(&whole, &brush, surface, cleared, &mut self.scratch);
+            }
+            Source::Composition(nested) => {
+                let inside = frame - clip.start_frame + nested.first;
+                let key = (track_index, clip_index);
+                let mut group = self.groups.remove(&key).unwrap_or_else(|| {
+                    Box::new(Group {
+                        compositor: Compositor {
+                            background: self.background,
+                            decoder_threads: self.decoder_threads,
+                            ..Compositor::new(&nested.timeline)
+                        },
+                        picture: Default::default(),
+                        cover: Default::default(),
+                    })
+                });
+                // Shown as it is, its clips go straight onto the canvas.
+                let as_it_is = scale == 1.0
+                    && position == [0.0, 0.0]
                     && angle == 0.0
-                    && shadow.is_none();
-                if !*cleared && !covers {
-                    cpu::clear(canvas, self.background);
-                }
-                *cleared = true;
-                paint(canvas, &layer, rect);
+                    && opacity >= 1.0
+                    && brush.shadow.is_none()
+                    && clip.crop.is_none()
+                    && clip.radius.at(local).unwrap_or(0.0) <= 0.0
+                    && clip.mask.is_none()
+                    && look_at(clip, local, 1.0).is_neutral();
+                let drawn = match as_it_is {
+                    true => group.compositor.draw_on(inside, surface, cleared, shift),
+                    // Otherwise they are drawn apart, on a canvas that
+                    // remembers what they cover, and that goes on as one
+                    // picture with transparency.
+                    false => group.draw(inside, size).map(|whole| {
+                        placing.place(&whole, &brush, surface, cleared, &mut self.scratch)
+                    }),
+                };
+                self.groups.insert(key, group);
+                drawn.with_context(|| format!("clip {}", clip.id))?;
             }
             Source::Text { .. } | Source::Shape(_) => {
                 let key = (track_index, clip_index, size.0, size.1);
                 let color = match &clip.source {
                     Source::Text { text, .. } => text.color.at(local),
                     Source::Shape(shape) => shape.color.at(local),
-                    Source::Media(_) => unreachable!(),
+                    Source::Media(_) | Source::Composition(_) => unreachable!(),
                 }
                 .map_or([255; 3], |color| color.0);
                 // Drawn again only while the color moves.
@@ -421,13 +530,13 @@ impl<'a> Compositor<'a> {
                                 .with_context(|| format!("clip {}", clip.id))?
                         }
                         Source::Shape(shape) => shape_sprite(shape, color, size),
-                        Source::Media(_) => unreachable!(),
+                        Source::Media(_) | Source::Composition(_) => unreachable!(),
                     };
                     self.sprites.insert(key, (color, sprite));
                 }
                 let sprite = &self.sprites[&key].1;
                 if !*cleared {
-                    cpu::clear(canvas, self.background);
+                    cpu::clear(surface.picture, self.background);
                     *cleared = true;
                 }
                 let mut layer = sprite.layer();
@@ -441,25 +550,199 @@ impl<'a> Compositor<'a> {
                     rect.y += corner[1] + (drawn.1 as f32 - size.1 as f32) / 2.0;
                 }
                 if let Some(mask) = &clip.mask {
-                    let drawn = (sprite.width, sprite.height);
-                    let made_for = mask_at(mask, local, drawn.0, drawn.1);
-                    let entry = self.masks.entry(key).or_default();
+                    let made_for = mask_at(mask, local, sprite.width, sprite.height);
+                    let entry = self.scratch.masks.entry(key).or_default();
                     if entry.0 != made_for {
                         *entry = (made_for, mask_plane(mask, &made_for));
                     }
-                    layer.alpha = Some(cut(layer.alpha, &entry.1, drawn, &mut self.masked));
+                    layer.alpha = Some(cut(
+                        layer.alpha,
+                        &entry.1,
+                        (sprite.width, sprite.height),
+                        &mut self.scratch.masked,
+                    ));
                 }
                 // Sprites are drawn at the canvas's own scale.
                 let look = look_at(clip, local, size.1 as f32);
                 if !look.is_neutral() {
-                    let grown = look::apply(&layer, &look, &mut self.looked);
+                    let grown = look::apply(&layer, &look, &mut self.scratch.looked);
                     rect = widened(rect, (sprite.width, sprite.height), grown);
-                    layer = self.looked.layer();
+                    layer = self.scratch.looked.layer();
                 }
-                paint(canvas, &layer, rect);
+                brush.paint(surface, &layer, rect, &mut self.scratch.white);
             }
         }
         Ok(())
+    }
+}
+
+impl Group<'_> {
+    /// Draws frame `inside` of the composition by itself on a canvas of
+    /// `size`, and gives it as a picture that is transparent wherever its
+    /// clips drew nothing.
+    fn draw(&mut self, inside: i64, size: (u32, u32)) -> Result<Yuv420<'_>> {
+        let (width, height) = (size.0 as usize, size.1 as usize);
+        let sizes = [
+            width * height,
+            (width / 2) * (height / 2),
+            (width / 2) * (height / 2),
+        ];
+        for p in 0..3 {
+            self.picture[p].clear();
+            self.picture[p].resize(sizes[p], UNDER[p]);
+            self.cover[p].clear();
+            self.cover[p].resize(sizes[p], 0);
+        }
+        let strides = [size.0, size.0 / 2, size.0 / 2];
+        {
+            let [y, u, v] = &mut self.picture;
+            let mut picture = Yuv420Mut {
+                width: size.0,
+                height: size.1,
+                planes: [y, u, v],
+                strides,
+            };
+            let [y, u, v] = &mut self.cover;
+            let mut cover = Yuv420Mut {
+                width: size.0,
+                height: size.1,
+                planes: [y, u, v],
+                strides,
+            };
+            let mut surface = Surface {
+                picture: &mut picture,
+                cover: Some(&mut cover),
+            };
+            self.compositor
+                .draw_on(inside, &mut surface, &mut true, [0.0; 2])?;
+        }
+        // What was drawn is blended with the black under it wherever it
+        // only partly covers a pixel; as a layer, it needs its own colors.
+        for p in 0..3 {
+            let under = UNDER[p] as i32;
+            for (value, &cover) in self.picture[p].iter_mut().zip(&self.cover[p.min(1)]) {
+                if cover != 0 && cover != 255 {
+                    let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
+                    let own = under + (over + over.signum() * cover / 2) / cover;
+                    *value = own.clamp(0, 255) as u8;
+                }
+            }
+        }
+        let [y, u, v] = &self.picture;
+        Ok(Yuv420 {
+            width: size.0,
+            height: size.1,
+            planes: [y, u, v],
+            strides,
+            alpha: Some((&self.cover[0], size.0)),
+        })
+    }
+}
+
+/// Where and how one clip's picture goes onto the canvas.
+struct Placing<'c> {
+    slot: Slot,
+    clip: &'c Clip,
+    /// Seconds into the clip.
+    local: f64,
+    scale: f32,
+    position: [f32; 2],
+    background: [u8; 3],
+}
+
+impl Placing<'_> {
+    /// Draws the clip's part of the `whole` picture of its source: cropped,
+    /// fitted to the canvas, with its corners, color correction and effects.
+    fn place(
+        &self,
+        whole: &Yuv420<'_>,
+        brush: &Brush,
+        surface: &mut Surface<'_, '_>,
+        cleared: &mut bool,
+        scratch: &mut Scratch,
+    ) {
+        let (clip, local) = (self.clip, self.local);
+        let size = (self.slot.2, self.slot.3);
+        let canvas = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: size.0 as f32,
+            height: size.1 as f32,
+        };
+        let crop = clip.crop.as_ref().and_then(|crop| crop.at(local));
+        let (x0, y0, width, height) = crop_rect(crop, whole.width, whole.height);
+        fn offset(plane: &[u8], stride: u32, x: u32, y: u32) -> &[u8] {
+            &plane[y as usize * stride as usize + x as usize..]
+        }
+        let at = |plane, stride, shift: u32| offset(plane, stride, x0 >> shift, y0 >> shift);
+        let mut layer = Yuv420 {
+            width,
+            height,
+            planes: [
+                at(whole.planes[0], whole.strides[0], 0),
+                at(whole.planes[1], whole.strides[1], 1),
+                at(whole.planes[2], whole.strides[2], 1),
+            ],
+            strides: whole.strides,
+            alpha: whole
+                .alpha
+                .map(|(plane, stride)| (at(plane, stride, 0), stride)),
+        };
+        let mut rect = placement(clip.fit, self.scale, self.position, (width, height), size);
+        // Picture pixels per canvas pixel at scale 1, for lengths
+        // that are set at scale 1 and grow with the picture.
+        let unscaled = placement(clip.fit, 1.0, self.position, (width, height), size);
+        let density = height as f32 / unscaled.height;
+        let radius = clip.radius.at(local).unwrap_or(0.0);
+        if radius > 0.0 {
+            let radius = radius as f32 * size.1 as f32 * density;
+            // Made again only while the crop or the radius moves.
+            let made_for = (width, height, radius.to_bits());
+            let entry = scratch.corners.entry(self.slot).or_default();
+            if entry.0 != made_for {
+                *entry = (
+                    made_for,
+                    shape::mask(shape::Kind::Rect, width, height, radius),
+                );
+            }
+            layer.alpha = Some(cut(
+                layer.alpha,
+                &entry.1,
+                (width, height),
+                &mut scratch.combined,
+            ));
+        }
+        if let Some(mask) = &clip.mask {
+            // Made again only while the crop or the mask moves.
+            let made_for = mask_at(mask, local, width, height);
+            let entry = scratch.masks.entry(self.slot).or_default();
+            if entry.0 != made_for {
+                *entry = (made_for, mask_plane(mask, &made_for));
+            }
+            layer.alpha = Some(cut(
+                layer.alpha,
+                &entry.1,
+                (width, height),
+                &mut scratch.masked,
+            ));
+        }
+        let look = look_at(clip, local, size.1 as f32 * density);
+        if !look.is_neutral() {
+            let grown = look::apply(&layer, &look, &mut scratch.looked);
+            rect = widened(rect, (width, height), grown);
+            layer = scratch.looked.layer();
+        }
+        let covers = rect == canvas
+            && brush.shift == [0.0, 0.0]
+            && brush.opacity >= 1.0
+            && layer.alpha.is_none()
+            && brush.angle == 0.0
+            && brush.shadow.is_none();
+        if !*cleared && !covers {
+            cpu::clear(surface.picture, self.background);
+        }
+        *cleared = true;
+        brush.paint(surface, &layer, rect, &mut scratch.white);
     }
 }
 
@@ -931,11 +1214,13 @@ impl Crossfade {
 }
 
 /// Where a clip's sound comes from.
-enum Sound {
+enum Sound<'a> {
     /// The source as it is, read from wherever the clip was joined.
     Plain(AudioReader),
     /// The source at another speed.
     Sped(Box<Sped>),
+    /// The mix of the composition the clip plays.
+    Nested(Box<Mixer<'a>>),
 }
 
 /// Produces the timeline's audio one video frame at a time, in order, each
@@ -943,7 +1228,7 @@ enum Sound {
 pub struct Mixer<'a> {
     timeline: &'a Timeline,
     /// The clips being read on each track, by index: two during a transition.
-    sounds: Vec<Vec<(usize, Sound)>>,
+    sounds: Vec<Vec<(usize, Sound<'a>)>>,
     /// Each track's sound during the last frame mixed.
     buses: Vec<Vec<f32>>,
     scratch: Vec<f32>,
@@ -978,6 +1263,17 @@ impl<'a> Mixer<'a> {
         // covers all of the frame's samples.
         let samples =
             (fps.frame_time(frame + 1).sample_index(rate) - time.sample_index(rate)) as usize;
+        self.fill(frame, samples)?;
+        Ok(&self.buses)
+    }
+
+    /// Fills each track's bus with the `samples` stereo samples it plays
+    /// from the start of `frame`. Whoever plays this timeline as a
+    /// composition decides how many samples its own frame holds.
+    fn fill(&mut self, frame: i64, samples: usize) -> Result<()> {
+        let (fps, rate) = (self.timeline.fps, self.timeline.sample_rate);
+        let time = fps.frame_time(frame);
+        self.scratch.clear();
         self.scratch.resize(samples * 2, 0.0);
         for ((track, voices), bus) in self
             .timeline
@@ -1013,19 +1309,24 @@ impl<'a> Mixer<'a> {
                 .collect();
             voices.retain(|(open, _)| heard.iter().any(|((index, _), _)| index == open));
             for ((index, clip), weight) in heard {
-                let media = clip.media().expect("only media clips play audio");
                 let voice = match voices.iter().position(|(open, _)| *open == index) {
                     Some(at) => at,
                     None => {
-                        let sound = match clip.is_sped() {
-                            false => Sound::Plain(AudioReader::open(
+                        let sound = match (&clip.source, clip.is_sped()) {
+                            (Source::Composition(nested), _) => {
+                                Sound::Nested(Box::new(Mixer::new(&nested.timeline)))
+                            }
+                            (Source::Text { .. } | Source::Shape(_), _) => {
+                                unreachable!("text and shapes play no audio")
+                            }
+                            (Source::Media(media), false) => Sound::Plain(AudioReader::open(
                                 &media.path,
                                 rate,
                                 clip.source_time(frame, fps),
                             )?),
                             // Always from the clip's first sample, so that it
                             // sounds the same wherever the mix starts.
-                            true => {
+                            (Source::Media(media), true) => {
                                 let first = clip.shown().start;
                                 let mut sped = Sped::open(
                                     &media.path,
@@ -1048,6 +1349,17 @@ impl<'a> Mixer<'a> {
                 let read = match &mut voices[voice].1 {
                     Sound::Plain(reader) => reader.read(&mut self.scratch),
                     Sound::Sped(sped) => sped.read(&mut self.scratch).map(|()| samples),
+                    Sound::Nested(mixer) => {
+                        let inside = clip.nested(frame).map_or(frame, |(_, inside)| inside);
+                        mixer.fill(inside, samples).map(|()| {
+                            for bus in &mixer.buses {
+                                for (out, heard) in self.scratch.iter_mut().zip(bus) {
+                                    *out += heard;
+                                }
+                            }
+                            samples
+                        })
+                    }
                 }
                 .with_context(|| format!("clip {}", clip.id))?;
                 // Gain is ramped across the frame so fades and animated volume
@@ -1071,6 +1383,6 @@ impl<'a> Mixer<'a> {
                 }
             }
         }
-        Ok(&self.buses)
+        Ok(())
     }
 }

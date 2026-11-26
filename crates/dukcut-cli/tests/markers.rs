@@ -2,52 +2,14 @@
 //! edits, listed, used as times by every command that takes one, carried
 //! through cuts and undo, and never changing what is rendered.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+mod common;
 
+use std::path::Path;
+
+use common::{ok, run, text, workspace};
 use dukcut_core::FrameRate;
 use dukcut_media::{EncodeOptions, Writer};
 use serde_json::{Value, json};
-
-fn workspace(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// Runs `dukcut --json …` in `dir` and returns its exit code and answer.
-fn run(dir: &Path, arguments: &[&str]) -> (i32, Value) {
-    let output = Command::new(env!("CARGO_BIN_EXE_dukcut"))
-        .current_dir(dir)
-        .arg("--json")
-        .args(arguments)
-        .output()
-        .unwrap();
-    let text = String::from_utf8(output.stdout).unwrap();
-    (
-        output.status.code().unwrap(),
-        serde_json::from_str(&text).unwrap_or_else(|_| panic!("not JSON: {text}")),
-    )
-}
-
-/// Like [`run`], for a command that must succeed.
-fn ok(dir: &Path, arguments: &[&str]) -> Value {
-    let (code, answer) = run(dir, arguments);
-    assert_eq!(code, 0, "{arguments:?}: {answer}");
-    answer
-}
-
-/// Runs `dukcut …` in `dir` and returns what it printed.
-fn text(dir: &Path, arguments: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_dukcut"))
-        .current_dir(dir)
-        .args(arguments)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout).unwrap()
-}
 
 /// Red for 4 s, blue for 4 s, green for 4 s.
 const COLORS: &str = r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},

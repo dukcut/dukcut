@@ -5,37 +5,16 @@
 
 mod common;
 
-use std::path::Path;
-
-use common::{make_clip, options, workspace};
+use common::{
+    media::make_clip,
+    options,
+    picture::{assert_near, colour_at},
+    project::load_with_compositions,
+    workspace,
+};
 use dukcut_core::{Timeline, describe};
-use dukcut_engine::{RenderOptions, stills};
+use dukcut_engine::RenderOptions;
 use dukcut_media::EncodeOptions;
-
-fn load(dir: &Path, compositions: &str, tracks: &str) -> Timeline {
-    let json = format!(
-        r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": "#000000"}},
-            "compositions": {{{compositions}}}, "tracks": [{tracks}]}}"##
-    );
-    let path = dir.join("project.json");
-    std::fs::write(&path, json).unwrap();
-    dukcut_engine::load(&path).unwrap()
-}
-
-fn colour_at(timeline: &Timeline, frame: i64, x: u32, y: u32) -> [i32; 3] {
-    stills::frame(timeline, frame, None)
-        .unwrap()
-        .pixel(x, y)
-        .map(i32::from)
-}
-
-#[track_caller]
-fn assert_near(found: [i32; 3], expected: [i32; 3], what: &str) {
-    assert!(
-        found.iter().zip(expected).all(|(f, e)| (f - e).abs() <= 4),
-        "{what}: {found:?}, expected {expected:?}"
-    );
-}
 
 /// `#c86432` in black and white: its BT.709 luma, 200·0.2126 + 100·0.7152 + 50·0.0722.
 const ORANGE: [i32; 3] = [200, 100, 50];
@@ -44,7 +23,7 @@ const GRAY: [i32; 3] = [117, 117, 117];
 #[test]
 fn an_adjustment_grades_what_is_beneath_it_while_it_lasts_and_inside_its_mask() {
     let dir = workspace("adjust_span");
-    let timeline = load(
+    let timeline = load_with_compositions(
         &dir,
         "",
         r##"{"id": "picture", "kind": "video", "clips": [
@@ -102,7 +81,7 @@ fn inside_a_composition_an_adjustment_changes_only_its_picture() {
                 {"id": "c_faint", "shape": {"size": [0.5, 0.5], "color": "#c86432"}, "start": 3, "duration": 1, "opacity": 0.5}]},
             {"id": "c_look", "kind": "video", "clips": [
                 {"id": "c_mono", "adjustment": {}, "start": 0, "duration": 4, "grade": {"saturation": 0}}]}]}"##;
-    let timeline = load(
+    let timeline = load_with_compositions(
         &dir,
         compositions,
         r##"{"id": "outside", "kind": "video", "clips": [
@@ -199,7 +178,7 @@ fn an_adjustment_can_dissolve_in_and_its_grade_reaches_the_copy_plan_and_the_cac
 #[test]
 fn check_reports_blends_and_adjustments_over_nothing() {
     let dir = workspace("adjust_check");
-    let timeline = load(
+    let timeline = load_with_compositions(
         &dir,
         "",
         r##"{"id": "picture", "kind": "video", "clips": [

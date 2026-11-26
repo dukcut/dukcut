@@ -6,7 +6,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{options, workspace};
+use common::{options, project::load_at_fps, workspace};
 use dukcut_core::{FrameRate, Playing, Time, Timeline};
 use dukcut_engine::RenderOptions;
 use dukcut_media::testing::{Tags, Video, write_video};
@@ -37,16 +37,6 @@ fn make_frames(path: &Path, fps: FrameRate, frames: u32, step: f64, interval: u3
             .unwrap();
     }
     writer.finish().unwrap();
-}
-
-fn load(dir: &Path, fps: &str, assets: &str, tracks: &str) -> Timeline {
-    let json = format!(
-        r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": {fps}}},
-            "assets": {{{assets}}}, "tracks": [{tracks}]}}"#
-    );
-    let path = dir.join("project.json");
-    std::fs::write(&path, json).unwrap();
-    dukcut_engine::load(&path).unwrap()
 }
 
 fn render_with(
@@ -115,7 +105,7 @@ fn slow_motion_mixes_the_two_frames_around_each_moment() {
         )
     };
     let assets = r#""a": {"path": "a.mp4"}"#;
-    let blended = load(&dir, "30", assets, &tracks(r#", "frames": "blend""#));
+    let blended = load_at_fps(&dir, "30", assets, &tracks(r#", "frames": "blend""#));
     assert_eq!(blended.frames, 60);
     let shown = render(&blended, &dir.join("blend.mp4"));
     // Output frame n shows source frame 2 + n × speed, between two frames
@@ -135,7 +125,7 @@ fn slow_motion_mixes_the_two_frames_around_each_moment() {
 
     // Nearest repeats frames: every in-between picture differs from it by
     // at least a quarter of a step, and the others are the same frames.
-    let nearest = load(&dir, "30", assets, &tracks(""));
+    let nearest = load_at_fps(&dir, "30", assets, &tracks(""));
     let repeated = render(&nearest, &dir.join("nearest.mp4"));
     let floors: Vec<f64> = positions.iter().map(|&p| level(p.floor(), 8.0)).collect();
     assert_levels(&repeated, &floors, 1.0, "nearest");
@@ -178,8 +168,8 @@ fn at_speed_1_on_a_source_of_the_same_rate_blending_changes_nothing() {
         (stats.copied, planes, std::fs::read(&output).unwrap())
     };
     for start in [0.0, fps.frame_time(7).as_secs_f64()] {
-        let nearest = load(&dir, "30", assets, &tracks("", start));
-        let blended = load(&dir, "30", assets, &tracks(r#", "frames": "blend""#, start));
+        let nearest = load_at_fps(&dir, "30", assets, &tracks("", start));
+        let blended = load_at_fps(&dir, "30", assets, &tracks(r#", "frames": "blend""#, start));
         // Encoded, the same pictures make the same file.
         let (_, near_planes, near_bytes) = render_all(&nearest, "near.mp4", true);
         let (_, blend_planes, blend_bytes) = render_all(&blended, "blend.mp4", true);
@@ -207,8 +197,8 @@ fn at_speed_1_on_a_source_of_the_same_rate_blending_changes_nothing() {
                 {{"id": "c", "asset": "a", "start": 0, "in": {half}, "duration": 1{frames}}}]}}"#
         )
     };
-    let nearest = load(&dir, "30", assets, &tracks(""));
-    let blended = load(&dir, "30", assets, &tracks(r#", "frames": "blend""#));
+    let nearest = load_at_fps(&dir, "30", assets, &tracks(""));
+    let blended = load_at_fps(&dir, "30", assets, &tracks(r#", "frames": "blend""#));
     assert!(render_all(&nearest, "near.mp4", false).0 > 0);
     let options = RenderOptions {
         encode: options(),
@@ -226,7 +216,7 @@ fn frame_rates_are_converted_by_mixing_and_fast_motion_averages() {
     make_frames(&dir.join("a24.mp4"), FrameRate::new(24, 1), 40, 5.0, 24);
     make_frames(&dir.join("a60.mp4"), FrameRate::new(60, 1), 40, 5.0, 60);
     make_frames(&dir.join("a30.mp4"), FrameRate::new(30, 1), 40, 5.0, 30);
-    let timeline = load(
+    let timeline = load_at_fps(
         &dir,
         "30",
         r#""a24": {"path": "a24.mp4"}, "a60": {"path": "a60.mp4"}, "a30": {"path": "a30.mp4"}"#,
@@ -261,7 +251,7 @@ fn a_ramp_and_a_reversed_clip_blend_at_whatever_moment_they_reach() {
     let dir = workspace("blend-ramp");
     let fps = FrameRate::new(30, 1);
     make_frames(&dir.join("a.mp4"), fps, 40, 5.0, 10);
-    let timeline = load(
+    let timeline = load_at_fps(
         &dir,
         "30",
         r#""a": {"path": "a.mp4"}"#,
@@ -310,7 +300,7 @@ fn a_blended_clip_is_the_same_in_every_piece_in_any_range_and_from_the_cache() {
                 {{"id": "back", "asset": "a", "start": 3, "in": 0.1, "duration": 2, "speed": -0.5{frames}}}]}}"#
         )
     };
-    let timeline = load(&dir, "30", assets, &tracks(r#", "frames": "blend""#));
+    let timeline = load_at_fps(&dir, "30", assets, &tracks(r#", "frames": "blend""#));
     let frame = fps.frame_time(1);
     let expected: Vec<f64> = (0..150)
         .map(|n| level(position(&timeline, (n >= 90) as usize, n, frame), 5.0))
@@ -350,7 +340,7 @@ fn a_blended_clip_is_the_same_in_every_piece_in_any_range_and_from_the_cache() {
         }
     }
     // The same clips without blending are other pieces.
-    let nearest = load(&dir, "30", assets, &tracks(""));
+    let nearest = load_at_fps(&dir, "30", assets, &tracks(""));
     let (stats, _) = render_with(&nearest, &dir.join("nearest.mp4"), &options(None));
     assert_eq!(stats.cached, 0, "nearest and blend have their own pieces");
 }
@@ -393,7 +383,7 @@ fn transparency_is_blended_with_the_colors_it_covers() {
         )
     };
     let assets = r#""logo": {"path": "logo.mkv"}"#;
-    let blended = load(&dir, "30", assets, &tracks(r#", "frames": "blend""#));
+    let blended = load_at_fps(&dir, "30", assets, &tracks(r#", "frames": "blend""#));
     let shown = render(&blended, &dir.join("blend.mp4"));
     // Over black (16), frame n alone shows 16 + a(n) (y(n) - 16) / 255;
     // mixed, colors are weighted by their opacity, so a mix of two is the
@@ -425,7 +415,7 @@ fn each_clip_of_a_transition_blends_its_own_frames() {
     let dir = workspace("blend-transition");
     let fps = FrameRate::new(30, 1);
     make_frames(&dir.join("up.mp4"), fps, 40, 5.0, 30);
-    let timeline = load(
+    let timeline = load_at_fps(
         &dir,
         "30",
         r#""up": {"path": "up.mp4"}"#,

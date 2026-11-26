@@ -8,26 +8,18 @@ use std::path::Path;
 
 use dukcut_core::{FrameRate, Time};
 use dukcut_engine::{EncodeOptions, RenderOptions};
-use dukcut_media::{AudioReader, CopySource, VideoReader};
+use dukcut_media::{CopySource, VideoReader};
 
 mod common;
 
-use common::{RATE, make_clip, make_source, options, workspace};
-
-fn luma_at(reader: &mut VideoReader, frame: i64) -> i32 {
-    let picture = reader
-        .frame_at(FrameRate::new(30, 1).frame_time(frame))
-        .unwrap();
-    picture.data(0)[90 * picture.stride(0) + 160] as i32
-}
-
-fn loudness(path: &Path, from: f64, seconds: f64) -> f32 {
-    let mut reader = AudioReader::open(path, RATE, Time::from_secs_f64(from)).unwrap();
-    let mut samples = vec![0f32; (seconds * RATE as f64) as usize * 2];
-    let read = reader.read(&mut samples).unwrap();
-    assert_eq!(read * 2, samples.len(), "audio ends early");
-    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
-}
+use common::{
+    RATE,
+    media::{make_clip, make_source},
+    options,
+    picture::middle_luma,
+    sound::loudness,
+    workspace,
+};
 
 #[test]
 fn cuts_land_on_the_exact_source_frames() {
@@ -84,7 +76,7 @@ fn cuts_land_on_the_exact_source_frames() {
     ];
     let mut reader = VideoReader::open(&output).unwrap();
     for (frame, luma) in expected {
-        let found = luma_at(&mut reader, frame);
+        let found = middle_luma(&mut reader, frame);
         assert!(
             (found - luma).abs() <= 1,
             "output frame {frame}: luma {found}, expected {luma}"
@@ -102,7 +94,7 @@ fn cuts_land_on_the_exact_source_frames() {
     let stats = dukcut_engine::render(&timeline, &part, &render(Some(33..48))).unwrap();
     assert_eq!(stats.frames, 15);
     let mut reader = VideoReader::open(&part).unwrap();
-    assert!((luma_at(&mut reader, 0) - b(12)).abs() <= 1);
+    assert!((middle_luma(&mut reader, 0) - b(12)).abs() <= 1);
 }
 
 /// Asserts that output frame `frame` of `path` shows source frame `source`
@@ -110,7 +102,7 @@ fn cuts_land_on_the_exact_source_frames() {
 fn assert_source_frames(path: &Path, expected: impl IntoIterator<Item = (i64, i64)>) {
     let mut reader = VideoReader::open(path).unwrap();
     for (frame, source) in expected {
-        let found = luma_at(&mut reader, frame);
+        let found = middle_luma(&mut reader, frame);
         assert!(
             (found - (20 + source as i32)).abs() <= 1,
             "output frame {frame}: luma {found}, expected source frame {source}"

@@ -6,7 +6,7 @@ mod common;
 use std::ops::Range;
 use std::path::Path;
 
-use common::{options, workspace};
+use common::{has_font, options, workspace};
 use dukcut_core::edit::{Op, apply};
 use dukcut_engine::check::{CheckOptions, check};
 use dukcut_engine::{RenderOptions, stills};
@@ -25,14 +25,6 @@ fn timeline(dir: &Path, text: &str, duration: f64) -> dukcut_core::Timeline {
     );
     std::fs::write(dir.join("project.json"), json).unwrap();
     dukcut_engine::load(&dir.join("project.json")).unwrap()
-}
-
-fn has_font() -> bool {
-    let found = dukcut_render::text::has_system_font();
-    if !found {
-        eprintln!("skipped: no system font installed");
-    }
-    found
 }
 
 type Pixel = [u8; 3];

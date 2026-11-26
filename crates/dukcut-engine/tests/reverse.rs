@@ -5,11 +5,10 @@ mod common;
 
 use std::path::Path;
 
-use common::{RATE, options, workspace};
+use common::{RATE, options, sound::pull, workspace};
 use dukcut_core::edit::{Op, apply};
 use dukcut_core::{FrameRate, Project, Timeline};
 use dukcut_engine::RenderOptions;
-use dukcut_engine::mix::Master;
 use dukcut_media::{EncodeOptions, VideoReader, Writer};
 
 /// Luma and chroma that mark source frame `n`: up to 1500 frames.
@@ -379,13 +378,6 @@ fn wav(path: &Path, count: usize, value: impl Fn(usize) -> i16) {
         bytes.extend_from_slice(&(-value(n)).to_le_bytes());
     }
     std::fs::write(path, bytes).unwrap();
-}
-
-/// Every sample of the mix from sample `from` on.
-fn pull(timeline: &Timeline, from: i64) -> Vec<f32> {
-    let total = timeline.fps.frame_time(timeline.frames).sample_index(RATE);
-    let mut master = Master::new(timeline).unwrap();
-    master.samples(from..total).unwrap().to_vec()
 }
 
 #[test]

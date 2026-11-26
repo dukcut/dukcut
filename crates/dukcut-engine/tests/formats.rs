@@ -15,7 +15,7 @@ use dukcut_render::cpu::rgb_to_yuv709;
 
 mod common;
 
-use common::{RATE, make_source, workspace};
+use common::{RATE, media::make_source, sound::loudness, workspace};
 
 const COLOR: [u8; 3] = [0x33, 0x66, 0xcc];
 
@@ -93,14 +93,6 @@ fn yuv_at(path: &Path, time: f64) -> [i32; 3] {
     ]
 }
 
-fn rms(path: &Path, from: f64, seconds: f64) -> f32 {
-    let mut reader = AudioReader::open(path, RATE, Time::from_secs_f64(from)).unwrap();
-    let mut samples = vec![0f32; (seconds * RATE as f64) as usize * 2];
-    let read = reader.read(&mut samples).unwrap();
-    assert_eq!(read * 2, samples.len(), "audio ends early");
-    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
-}
-
 /// Renders the test project to `file` and checks what comes back.
 fn check_video(
     name: &str,
@@ -146,7 +138,7 @@ fn check_video(
         );
     }
     // What the WAV render (exactly the mix) measures here.
-    let level = rms(&output, 0.1, 0.5);
+    let level = loudness(&output, 0.1, 0.5);
     assert!((level - 0.127).abs() < 0.01, "{file}: RMS {level}");
 }
 
@@ -392,7 +384,7 @@ fn audio_only_files_hold_exactly_the_mix() {
             "{file}: duration {}",
             info.duration
         );
-        let level = rms(&output, 0.1, 0.5);
+        let level = loudness(&output, 0.1, 0.5);
         assert!((level - 0.127).abs() < 0.01, "{file}: RMS {level}");
     }
 }

@@ -5,22 +5,19 @@ mod common;
 
 use std::path::Path;
 
-use common::{RATE, make_clip, make_source, options, workspace};
+use common::{
+    RATE,
+    media::{make_clip, make_source},
+    options,
+    project::load_with_assets,
+    workspace,
+};
 use dukcut_core::{FrameRate, Time};
 use dukcut_engine::check::{CheckOptions, check};
 use dukcut_engine::{RenderOptions, stills};
 use dukcut_media::{AudioReader, VideoReader};
 
 const FPS: FrameRate = FrameRate { num: 30, den: 1 };
-
-fn project(dir: &Path, assets: &str, tracks: &str) -> dukcut_core::Timeline {
-    let json = format!(
-        r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": "#000000"}},
-            "assets": {{{assets}}}, "tracks": [{tracks}]}}"##
-    );
-    std::fs::write(dir.join("project.json"), json).unwrap();
-    dukcut_engine::load(&dir.join("project.json")).unwrap()
-}
 
 /// Luma of the rendered file at a pixel of one output frame.
 fn luma(reader: &mut VideoReader, frame: i64, x: usize, y: usize) -> i32 {
@@ -40,7 +37,7 @@ fn fades_and_animation_shape_picture_and_sound() {
     let dir = workspace("fades");
     // A flat bright picture (luma 216 = 200 above black) with a steady tone.
     make_clip(&dir.join("a.mp4"), 30, 120, &options(), |_| 216, |_| 0.5);
-    let timeline = project(
+    let timeline = load_with_assets(
         &dir,
         r#""a": {"path": "a.mp4"}"#,
         r#"{"id": "v1", "kind": "video", "clips": [
@@ -145,7 +142,7 @@ fn a_steady_clip_is_still_copied_outside_its_fades() {
         |n| (40 + n) as u8,
         |_| 0.5,
     );
-    let timeline = project(
+    let timeline = load_with_assets(
         &dir,
         r#""a": {"path": "a.mp4"}"#,
         r#"{"id": "v1", "kind": "video", "clips": [{"id": "c", "asset": "a", "start": 0, "duration": 3, "fade_in": 0.5, "fade_out": 0.5}]}"#,
@@ -180,7 +177,7 @@ fn a_steady_clip_is_still_copied_outside_its_fades() {
         r#""rotation": [{"t": 0, "v": 0}, {"t": 3, "v": 0}]"#,
         r#""shadow": {}"#,
     ] {
-        let timeline = project(
+        let timeline = load_with_assets(
             &dir,
             r#""a": {"path": "a.mp4"}"#,
             &format!(
@@ -224,7 +221,7 @@ fn stills_keep_their_transparency() {
         .write_image_data(&pixels)
         .unwrap();
 
-    let timeline = project(
+    let timeline = load_with_assets(
         &dir,
         r#""a": {"path": "a.mp4"}, "logo": {"path": "logo.png"}"#,
         r#"{"id": "v1", "kind": "video", "clips": [{"id": "base", "asset": "a", "start": 0, "duration": 1, "mute": true}]},
@@ -261,7 +258,7 @@ fn text_is_drawn_and_checked_against_the_edges() {
     }
     let dir = workspace("text");
     let timeline = |position: &str| {
-        project(
+        load_with_assets(
             &dir,
             "",
             &format!(
@@ -356,7 +353,7 @@ fn text_is_drawn_and_checked_against_the_edges() {
 #[test]
 fn shapes_are_drawn_where_they_are_placed() {
     let dir = workspace("shapes");
-    let timeline = project(
+    let timeline = load_with_assets(
         &dir,
         "",
         r##"{"id": "back", "kind": "video", "clips": [
@@ -395,7 +392,7 @@ fn lines_arrows_and_paths_are_drawn_where_they_are_placed() {
     // On a 320×180 canvas: a line 18 px thick across the middle half, the
     // same line moved down a quarter of the canvas, an arrow pointing down
     // on the right, and a triangle that keeps its proportions in its box.
-    let timeline = project(
+    let timeline = load_with_assets(
         &dir,
         "",
         r##"{"id": "v", "kind": "video", "clips": [
@@ -464,7 +461,7 @@ fn a_mask_cuts_a_clip_to_a_shape() {
             3,
         ),
     ];
-    let timeline = project(
+    let timeline = load_with_assets(
         &dir,
         r#""a": {"path": "a.mp4"}"#,
         &format!(
@@ -542,7 +539,7 @@ fn an_svg_file_is_an_asset_drawn_sharp_at_the_canvas_size() {
     let tracks = r#"{"id": "v", "kind": "video", "clips": [
         {"id": "full", "asset": "logo", "start": 0, "duration": 1},
         {"id": "small", "asset": "logo", "start": 1, "duration": 1, "scale": 0.5, "position": [0.5, 0.5]}]}"#;
-    let timeline = project(&dir, r#""logo": {"path": "logo.svg"}"#, tracks);
+    let timeline = load_with_assets(&dir, r#""logo": {"path": "logo.svg"}"#, tracks);
     let red = |frame: i64, x: u32, y: u32| {
         stills::frame(&timeline, frame, None).unwrap().pixel(x, y)[0] as i32
     };
@@ -559,7 +556,7 @@ fn an_svg_file_is_an_asset_drawn_sharp_at_the_canvas_size() {
     // It is drawn once, and again only when the file changes.
     let drawn = || std::fs::read_dir(dir.join(".dukcut/svg")).unwrap().count();
     assert_eq!(drawn(), 1);
-    project(&dir, r#""logo": {"path": "logo.svg"}"#, tracks);
+    load_with_assets(&dir, r#""logo": {"path": "logo.svg"}"#, tracks);
     assert_eq!(drawn(), 1);
     std::fs::write(dir.join("logo.svg"), "<svg><rect").unwrap();
     std::fs::write(

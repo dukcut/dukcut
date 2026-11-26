@@ -1,7 +1,8 @@
 //! The `template` command, run as a caller would run it.
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -14,27 +15,16 @@ const TEMPLATE: &str = r##"{
     {"id": "card-{{label}}", "shape": {"size": [1, 1], "color": "{{color}}"}, "start": 0, "duration": "{{hold}}"}]}]
 }"##;
 
+/// A workspace with the template in it as `card.json`.
 fn workspace(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::workspace(name);
     std::fs::write(dir.join("card.json"), TEMPLATE).unwrap();
     dir
 }
 
 /// Runs `dukcut --json template card.json …` and returns its exit code and answer.
 fn run(dir: &Path, arguments: &[&str]) -> (i32, Value) {
-    let output = Command::new(env!("CARGO_BIN_EXE_dukcut"))
-        .current_dir(dir)
-        .args(["--json", "template", "card.json"])
-        .args(arguments)
-        .output()
-        .unwrap();
-    let text = String::from_utf8(output.stdout).unwrap();
-    (
-        output.status.code().unwrap(),
-        serde_json::from_str(&text).unwrap_or_else(|_| panic!("not JSON: {text}")),
-    )
+    common::run(dir, &[&["template", "card.json"], arguments].concat())
 }
 
 #[test]

@@ -3,44 +3,20 @@
 
 mod common;
 
-use std::f64::consts::PI;
 use std::path::Path;
 
-use common::{make_clip, options, workspace};
+use common::{
+    RATE,
+    media::{make_clip, tone},
+    options,
+    sound::{component, db, pull_in_chunks},
+    workspace,
+};
 use dukcut_core::Timeline;
 use dukcut_core::edit::{Op, apply};
 use dukcut_engine::RenderOptions;
 use dukcut_engine::check::{CheckOptions, inspect};
 use dukcut_engine::mix::Master;
-
-const RATE: u32 = 48_000;
-
-/// A 16-bit stereo WAV file of a sine at `hz`, whose amplitude at each
-/// second is `volume(seconds)`.
-fn tone(path: &Path, seconds: f64, hz: f64, volume: impl Fn(f64) -> f64) {
-    let count = (seconds * RATE as f64) as u32;
-    let data = count * 4;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&RATE.to_le_bytes());
-    bytes.extend_from_slice(&(RATE * 4).to_le_bytes());
-    bytes.extend_from_slice(&4u16.to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data.to_le_bytes());
-    for n in 0..count {
-        let t = n as f64 / RATE as f64;
-        let value = (volume(t) * (2.0 * PI * hz * t).sin() * 32767.0).round() as i16;
-        bytes.extend_from_slice(&value.to_le_bytes());
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    std::fs::write(path, bytes).unwrap();
-}
 
 fn load(dir: &Path, output: &str, tracks: &str) -> Timeline {
     let json = format!(
@@ -51,36 +27,6 @@ fn load(dir: &Path, output: &str, tracks: &str) -> Timeline {
     let path = dir.join("project.json");
     std::fs::write(&path, json).unwrap();
     dukcut_engine::load(&path).unwrap()
-}
-
-/// Every sample of the timeline's mix, pulled `chunk` samples at a time.
-fn pull(timeline: &Timeline, from: i64, chunk: i64) -> Vec<f32> {
-    let total = timeline.fps.frame_time(timeline.frames).sample_index(RATE);
-    let mut master = Master::new(timeline).unwrap();
-    let mut out = Vec::new();
-    let mut at = from;
-    while at < total {
-        let end = (at + chunk).min(total);
-        out.extend_from_slice(master.samples(at..end).unwrap());
-        at = end;
-    }
-    out
-}
-
-/// Amplitude of the `hz` component of the left channel over `from..to` seconds.
-fn component(samples: &[f32], hz: f64, from: f64, to: f64) -> f64 {
-    let range = (from * RATE as f64) as usize..(to * RATE as f64) as usize;
-    let (mut re, mut im) = (0.0, 0.0);
-    for n in range.clone() {
-        let phase = 2.0 * PI * hz * n as f64 / RATE as f64;
-        re += samples[2 * n] as f64 * phase.cos();
-        im += samples[2 * n] as f64 * phase.sin();
-    }
-    2.0 * (re * re + im * im).sqrt() / range.len() as f64
-}
-
-fn db(amplitude: f64) -> f64 {
-    20.0 * amplitude.log10()
 }
 
 fn peak(samples: &[f32]) -> f32 {
@@ -114,11 +60,11 @@ fn the_limiter_holds_the_ceiling_and_check_stops_reporting_clipping() {
     );
 
     let limited = load(&dir, r#", "limiter": {"ceiling_db": -1}"#, tracks);
-    let samples = pull(&limited, 0, 4096);
+    let samples = pull_in_chunks(&limited, 0, 4096);
     let ceiling = 10f32.powf(-1.0 / 20.0);
     assert!(peak(&samples) <= ceiling, "{}", peak(&samples));
     // Lowered by the same gain throughout, it keeps its shape.
-    let level = db(component(&samples, 1000.0, 1.0, 2.0));
+    let level = db(component(&samples, 0, 1000.0, 1.0, 2.0));
     assert!((level - -1.0).abs() < 0.05, "{level}");
     let report = inspect(&limited, &audio_only).unwrap();
     assert!(
@@ -173,9 +119,9 @@ fn loudness_normalization_reaches_the_target() {
     let found = after.integrated.unwrap();
     assert!((found - -14.0).abs() < 0.5, "{found}");
     // The gain is the same throughout: the halves keep their difference.
-    let samples = pull(&timeline, 0, 4096);
+    let samples = pull_in_chunks(&timeline, 0, 4096);
     let difference =
-        db(component(&samples, 440.0, 4.0, 5.0) / component(&samples, 440.0, 1.0, 2.0));
+        db(component(&samples, 0, 440.0, 4.0, 5.0) / component(&samples, 0, 440.0, 1.0, 2.0));
     assert!((difference - db(2.5)).abs() < 0.05, "{difference}");
 
     // A loud target makes the limiter work, and nothing passes the ceiling.
@@ -184,7 +130,7 @@ fn loudness_normalization_reaches_the_target() {
         r#", "loudness": -6, "limiter": {"ceiling_db": -2}"#,
         tracks,
     );
-    let samples = pull(&loud, 0, 4096);
+    let samples = pull_in_chunks(&loud, 0, 4096);
     assert!(peak(&samples) <= 10f32.powf(-2.0 / 20.0));
 }
 
@@ -203,8 +149,8 @@ fn music_ducks_under_a_voice_and_comes_back() {
             "clips": [{"id": "song", "asset": "music", "start": 0, "duration": 8}]},
         {"id": "v", "kind": "audio", "clips": [{"id": "talk", "asset": "voice", "start": 0, "duration": 8}]}"#;
     let timeline = load(&dir, "", tracks);
-    let samples = pull(&timeline, 0, 1024);
-    let music = |from: f64, to: f64| db(component(&samples, 200.0, from, to) / 0.25);
+    let samples = pull_in_chunks(&timeline, 0, 1024);
+    let music = |from: f64, to: f64| db(component(&samples, 0, 200.0, from, to) / 0.25);
     assert!(music(1.0, 2.8).abs() < 0.05, "before: {}", music(1.0, 2.8));
     // Fully down when the voice starts, and through its pause.
     assert!(
@@ -221,7 +167,7 @@ fn music_ducks_under_a_voice_and_comes_back() {
     // Back once the hold and release are over.
     assert!(music(5.8, 8.0).abs() < 0.05, "after: {}", music(5.8, 8.0));
     // The voice itself is untouched.
-    assert!((db(component(&samples, 2000.0, 3.0, 3.9) / 0.3)).abs() < 0.05);
+    assert!((db(component(&samples, 0, 2000.0, 3.0, 3.9) / 0.3)).abs() < 0.05);
     // Going down and up takes many samples: no step is audible.
     let largest = samples
         .chunks(2)
@@ -233,8 +179,8 @@ fn music_ducks_under_a_voice_and_comes_back() {
 
     // A quiet voice below the threshold leaves the music alone.
     let quiet = tracks.replace(r#""release": 0.4"#, r#""release": 0.4, "threshold_db": -6"#);
-    let samples = pull(&load(&dir, "", &quiet), 0, 1024);
-    assert!(db(component(&samples, 200.0, 3.0, 5.0) / 0.25).abs() < 0.05);
+    let samples = pull_in_chunks(&load(&dir, "", &quiet), 0, 1024);
+    assert!(db(component(&samples, 0, 200.0, 3.0, 5.0) / 0.25).abs() < 0.05);
 }
 
 #[test]
@@ -256,12 +202,12 @@ fn the_mix_is_the_same_however_it_is_pulled_and_wherever_it_starts() {
         r#", "loudness": -8, "limiter": {"ceiling_db": -12}"#,
         tracks,
     );
-    let whole = pull(&timeline, 0, 4096);
-    assert_eq!(pull(&timeline, 0, 1024), whole);
-    assert_eq!(pull(&timeline, 0, 1601), whole);
+    let whole = pull_in_chunks(&timeline, 0, 4096);
+    assert_eq!(pull_in_chunks(&timeline, 0, 1024), whole);
+    assert_eq!(pull_in_chunks(&timeline, 0, 1601), whole);
     // A range render starts mid-way; its samples are those of the whole.
     for start in [RATE as i64 * 2, RATE as i64 * 3 + 77] {
-        let part = pull(&timeline, start, 1024);
+        let part = pull_in_chunks(&timeline, start, 1024);
         assert_eq!(part, whole[start as usize * 2..], "from sample {start}");
     }
     // And so does the frame-by-frame mix a render makes.

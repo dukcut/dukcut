@@ -7,49 +7,17 @@ mod common;
 use std::f64::consts::PI;
 use std::path::Path;
 
-use common::{make_clip, make_source, options, workspace};
+use common::{
+    RATE, has_font,
+    media::{make_clip, make_source, sine, tone, wav},
+    options, workspace,
+};
 use dukcut_core::Timeline;
 use dukcut_core::edit::{Op, apply};
 use dukcut_core::project::CheckRule;
 use dukcut_engine::RenderOptions;
 use dukcut_engine::check::{CheckOptions, Finding, Level, inspect};
 use dukcut_engine::image::Image;
-
-const RATE: u32 = 48_000;
-
-/// A 16-bit stereo WAV file whose samples at second `t` are `left(t)` and `right(t)`.
-fn wav(path: &Path, seconds: f64, left: impl Fn(f64) -> f64, right: impl Fn(f64) -> f64) {
-    let count = (seconds * RATE as f64) as u32;
-    let data = count * 4;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&RATE.to_le_bytes());
-    bytes.extend_from_slice(&(RATE * 4).to_le_bytes());
-    bytes.extend_from_slice(&4u16.to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data.to_le_bytes());
-    for n in 0..count {
-        let t = n as f64 / RATE as f64;
-        for value in [left(t), right(t)] {
-            bytes.extend_from_slice(&((value * 32767.0).round() as i16).to_le_bytes());
-        }
-    }
-    std::fs::write(path, bytes).unwrap();
-}
-
-fn sine(hz: f64, amplitude: f64) -> impl Fn(f64) -> f64 {
-    move |t| amplitude * (2.0 * PI * hz * t).sin()
-}
-
-fn tone(path: &Path, seconds: f64, hz: f64, amplitude: f64) {
-    wav(path, seconds, sine(hz, amplitude), sine(hz, amplitude));
-}
 
 /// Deterministic noise of the given amplitude, like the hiss of speech.
 fn noise(amplitude: f64) -> impl Fn(f64) -> f64 {
@@ -139,14 +107,6 @@ fn summary(findings: &[Finding]) -> Vec<(&'static str, String, f64, f64)> {
             )
         })
         .collect()
-}
-
-fn has_font() -> bool {
-    let found = dukcut_render::text::has_system_font();
-    if !found {
-        eprintln!("skipped: no system font");
-    }
-    found
 }
 
 #[test]
@@ -481,7 +441,7 @@ fn jump_cuts_are_noted_and_replayed_source_is_a_warning() {
 #[test]
 fn audio_cut_mid_word_gives_the_trim_to_the_word_edge() {
     let dir = workspace("check-mid-word");
-    tone(&dir.join("voice.wav"), 4.0, 200.0, 0.3);
+    tone(&dir.join("voice.wav"), 4.0, 200.0, |_| 0.3);
     transcript(
         &dir,
         "voice.wav",
@@ -538,7 +498,7 @@ fn audio_cut_mid_word_gives_the_trim_to_the_word_edge() {
 #[test]
 fn abrupt_audio_hears_sound_that_starts_or_stops_dead() {
     let dir = workspace("check-abrupt");
-    tone(&dir.join("tone.wav"), 4.0, 300.0, 0.5);
+    tone(&dir.join("tone.wav"), 4.0, 300.0, |_| 0.5);
     wav(&dir.join("hiss.wav"), 4.0, noise(0.3), noise(0.3));
     let cosine = |t: f64| 0.5 * (2.0 * PI * 1000.0 * t).cos();
     wav(&dir.join("high.wav"), 4.0, cosine, cosine);
@@ -625,8 +585,8 @@ fn abrupt_audio_hears_sound_that_starts_or_stops_dead() {
 #[test]
 fn music_over_voice_wants_the_voice_well_above_other_tracks() {
     let dir = workspace("check-over-voice");
-    tone(&dir.join("voice.wav"), 4.0, 200.0, 0.3);
-    tone(&dir.join("music.wav"), 4.0, 1000.0, 0.2);
+    tone(&dir.join("voice.wav"), 4.0, 200.0, |_| 0.3);
+    tone(&dir.join("music.wav"), 4.0, 1000.0, |_| 0.2);
     let words: Vec<(String, f64, f64)> = (0..9)
         .map(|n| (format!("w{n}"), 0.2 + n as f64 * 0.4, 0.5 + n as f64 * 0.4))
         .collect();
@@ -684,8 +644,8 @@ fn music_over_voice_wants_the_voice_well_above_other_tracks() {
 #[test]
 fn loudness_is_reported_only_without_a_target() {
     let dir = workspace("check-loudness");
-    tone(&dir.join("quiet.wav"), 4.0, 1000.0, 0.01);
-    tone(&dir.join("fine.wav"), 4.0, 1000.0, 0.2);
+    tone(&dir.join("quiet.wav"), 4.0, 1000.0, |_| 0.01);
+    tone(&dir.join("fine.wav"), 4.0, 1000.0, |_| 0.2);
     let load = |asset: &str, output: &str| {
         project(
             &dir,
@@ -726,7 +686,7 @@ fn mono_side_finds_a_microphone_on_one_channel() {
     let dir = workspace("check-mono-side");
     wav(&dir.join("left.wav"), 2.0, sine(300.0, 0.3), |_| 0.0);
     wav(&dir.join("right.wav"), 2.0, |_| 0.0, sine(300.0, 0.3));
-    tone(&dir.join("both.wav"), 2.0, 300.0, 0.3);
+    tone(&dir.join("both.wav"), 2.0, 300.0, |_| 0.3);
     let load = |asset: &str, audio: &str| {
         project(
             &dir,
@@ -773,7 +733,7 @@ fn mono_side_finds_a_microphone_on_one_channel() {
 #[test]
 fn hygiene_notes_unused_assets_and_compositions_and_lost_markers() {
     let dir = workspace("check-hygiene");
-    tone(&dir.join("voice.wav"), 4.0, 300.0, 0.3);
+    tone(&dir.join("voice.wav"), 4.0, 300.0, |_| 0.3);
     png(&dir, "spare.png", 32, 18, [0, 0, 0]);
     let timeline = project(
         &dir,
@@ -829,7 +789,7 @@ fn hygiene_notes_unused_assets_and_compositions_and_lost_markers() {
 fn offbeat_cut_notes_a_cut_that_just_misses_the_marked_beats() {
     let dir = workspace("check-offbeat");
     png(&dir, "a.png", 320, 180, [90, 120, 150]);
-    tone(&dir.join("music.wav"), 8.0, 300.0, 0.1);
+    tone(&dir.join("music.wav"), 8.0, 300.0, |_| 0.1);
     let markers: Vec<String> = (1..=8)
         .map(|n| format!(r#"{{"id": "bar_{n}", "at": {}}}"#, n as f64 - 0.5))
         .collect();
@@ -964,7 +924,7 @@ fn a_well_made_project_has_nothing_to_report() {
             ("talk.", 3.4, 3.8),
         ],
     );
-    tone(&dir.join("music.wav"), 5.0, 440.0, 0.2);
+    tone(&dir.join("music.wav"), 5.0, 440.0, |_| 0.2);
     let timeline = project(
         &dir,
         r#", "loudness": -14"#,

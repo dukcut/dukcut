@@ -6,20 +6,12 @@ mod common;
 
 use std::path::Path;
 
-use common::{RATE, make_clip, options, workspace};
+use common::{
+    RATE, media::make_clip, options, picture::assert_near, project::load_with_assets, workspace,
+};
 use dukcut_core::{FrameRate, Timeline, describe};
 use dukcut_engine::{RenderOptions, stills};
 use dukcut_media::{EncodeOptions, VideoReader, Writer};
-
-fn load(dir: &Path, assets: &str, tracks: &str) -> Timeline {
-    let json = format!(
-        r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": "#000000"}},
-            "assets": {{{assets}}}, "tracks": [{tracks}]}}"##
-    );
-    let path = dir.join("project.json");
-    std::fs::write(&path, json).unwrap();
-    dukcut_engine::load(&path).unwrap()
-}
 
 /// The R'G'B' at `(x, y)` of output frame `frame`.
 fn colour(timeline: &Timeline, frame: i64, (x, y): (u32, u32)) -> [i32; 3] {
@@ -27,14 +19,6 @@ fn colour(timeline: &Timeline, frame: i64, (x, y): (u32, u32)) -> [i32; 3] {
         .unwrap()
         .pixel(x, y)
         .map(i32::from)
-}
-
-#[track_caller]
-fn assert_near(found: [i32; 3], expected: [i32; 3], what: &str) {
-    assert!(
-        found.iter().zip(expected).all(|(f, e)| (f - e).abs() <= 4),
-        "{what}: {found:?}, expected {expected:?}"
-    );
 }
 
 /// A 320×180 source, black on the left half and white on the right.
@@ -70,7 +54,7 @@ fn make_halves(path: &Path, frames: u32) {
 #[test]
 fn grade_changes_colours_and_can_be_animated() {
     let dir = workspace("grade");
-    let timeline = load(
+    let timeline = load_with_assets(
         &dir,
         "",
         r##"{"id": "v", "kind": "video", "clips": [
@@ -120,7 +104,7 @@ fn blur_keeps_the_edges_of_opaque_pictures_and_softens_outlines() {
     let dir = workspace("blur");
     make_halves(&dir.join("halves.mp4"), 30);
     make_clip(&dir.join("white.mp4"), 30, 30, &options(), |_| 235, |_| 0.0);
-    let timeline = load(
+    let timeline = load_with_assets(
         &dir,
         r#""halves": {"path": "halves.mp4"}, "white": {"path": "white.mp4"}"#,
         r##"{"id": "v", "kind": "video", "clips": [
@@ -156,7 +140,7 @@ fn blur_keeps_the_edges_of_opaque_pictures_and_softens_outlines() {
 fn sharpen_and_vignette() {
     let dir = workspace("vignette");
     make_halves(&dir.join("halves.mp4"), 60);
-    let timeline = load(
+    let timeline = load_with_assets(
         &dir,
         r#""halves": {"path": "halves.mp4"}"#,
         r##"{"id": "v", "kind": "video", "clips": [

@@ -3,7 +3,10 @@
 
 mod common;
 
-use common::{make_clip, make_source, options, workspace};
+use common::{
+    media::{make_clip, make_source},
+    options, workspace,
+};
 use dukcut_core::edit::{Op, apply};
 use dukcut_engine::check::{CheckOptions, check};
 use dukcut_engine::{analyze, stills};

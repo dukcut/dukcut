@@ -7,9 +7,9 @@ mod common;
 
 use std::path::Path;
 
-use common::{make_clip, options, workspace};
+use common::{media::make_clip, options, picture::colour_at, workspace};
 use dukcut_core::{FrameRate, Timeline, describe};
-use dukcut_engine::{RenderOptions, stills};
+use dukcut_engine::RenderOptions;
 use dukcut_media::VideoReader;
 
 fn load(dir: &Path, output: &str, tracks: &str) -> Timeline {
@@ -24,13 +24,6 @@ fn load(dir: &Path, output: &str, tracks: &str) -> Timeline {
     let path = dir.join("project.json");
     std::fs::write(&path, json).unwrap();
     dukcut_engine::load(&path).unwrap()
-}
-
-fn colour_at(timeline: &Timeline, frame: i64, x: u32, y: u32) -> [i32; 3] {
-    stills::frame(timeline, frame, None)
-        .unwrap()
-        .pixel(x, y)
-        .map(i32::from)
 }
 
 #[track_caller]

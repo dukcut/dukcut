@@ -1,6 +1,6 @@
 ---
 name: dukcut
-description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, cut by what is said (a topic, a quote, filler words) using transcripts, add titles, captions, subtitles, logos, lower thirds or fades, color correct, blur or stylize clips, key out a green screen, blend overlays such as light leaks, apply a look over the whole video, remove silences, make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
+description: Edit and render video from the terminal with the dukcut command and a JSON project file. Use when asked to cut, trim, join or reorder video or audio clips, cut by what is said (a topic, a quote, filler words) using transcripts, add titles, captions, subtitles, logos, lower thirds or fades, color correct, blur or stylize clips, key out a green screen, blend overlays such as light leaks, apply a look over the whole video, remove silences, cut to the beat of music (tempo, beats, bars, accents), make many videos from one template and a list of data, or render an MP4, and whenever a dukcut project file is involved.
 ---
 
 # dukcut
@@ -34,7 +34,8 @@ without asking.
 
 1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
    frame rate. `dukcut analyze file.mp4` lists silences and shot changes,
-   which is where to cut. For speech, `dukcut transcribe file.mp4` writes
+   which is where to cut, and for sound the tempo, beats, bars and accents
+   (you cannot hear the music: this is how you know where its beats are). For speech, `dukcut transcribe file.mp4` writes
    what is said, word by word (or `--import` a transcript you were given);
    name it in the asset (`"transcript": "file.mp4.transcript.json"`) and
    `dukcut words project.json` shows what is said on the timeline, at
@@ -96,6 +97,32 @@ dukcut render project.json -o part.mp4 --range @hook_end:@outro
   rendered. At the start of a session, `dukcut describe` and `dukcut markers`
   show what was left for you; when you stop with work undone, leave a note
   saying what and where.
+
+## Cutting to music
+
+You cannot hear, so let dukcut find the beats, then work in timeline times.
+
+```sh
+dukcut beats project.json --clip song             # the music clip's beats where it plays them, a line per bar
+dukcut beats project.json --clip song --what accents   # drops, new sections: where the big cuts go
+dukcut edit project.json '{"op":"mark_beats","clip":"song"}'           # bar_N markers on the music clip
+dukcut edit project.json '{"op":"snap","track":"v1","of":"song"}' --dry-run   # each cut to the nearest beat
+```
+
+- `snap` is a rolling edit: the clips on both sides of each cut change,
+  nothing else moves. Its notes say, cut by cut, what moved and what could
+  not (no beat within `within`, default 0.25 s; not enough source; a
+  transition that would not fit). `"to": "bars"` snaps to downbeats only.
+- `mark_beats` marks bars when dukcut could tell them apart, otherwise
+  every 4th beat; use `"what"`, `"every"`, `"range"` to choose. Then place
+  clips with `@bar_12` like any marker. Do not mark every beat of a long
+  song.
+- The first `beats`/`mark_beats`/`snap` on a file analyzes it (about 2 s
+  for a song) and keeps the answer in `.dukcut/beats`; later calls are
+  instant.
+- Check `confidence`: below about 0.3 the pulse is weak (speech, ambient,
+  rubato), and with no steady pulse there are no beats at all, only onsets.
+  The tempo can come out at half or double for very fast or slow music.
 
 ## A minimal project
 
@@ -169,7 +196,7 @@ cut first and add music, titles and logos afterwards.
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
-  between them, leaving notes for the next session, removing silences,
+  between them, a montage cut to the beat, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel, playing a
@@ -223,3 +250,7 @@ project format and of the edit operations.
   spectral noise reduction, reverb or de-essing.
 - Transitions: dissolve, dip to a color, wipe, slide and push, between
   clips that meet on one track. Nothing fancier (no 3D, no custom masks).
+- Beats are found in music with a clear pulse (within 0.5 BPM on most
+  produced music); bars only when one beat in 4 (or 3) is clearly
+  stronger, else none are reported. Sound sampled below 22.05 kHz is only
+  partly analyzed.

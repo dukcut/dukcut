@@ -535,9 +535,80 @@ fn markers(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &
         return;
     }
     writeln!(out, "{indent}markers").unwrap();
-    for placed in shown {
-        writeln!(out, "{indent}  {}", marker_line(placed)).unwrap();
+    for line in marker_lines(&shown) {
+        writeln!(out, "{indent}  {line}").unwrap();
     }
+}
+
+/// How many markers in a row of one series (`bar_1`, `bar_2` …) are
+/// written as one line.
+const SERIES: usize = 4;
+
+/// One line per marker, except that a series of [`SERIES`] or more that
+/// only differ by number (`bar_2` … `bar_45`, as `mark_beats` makes them:
+/// same prefix, same clip, no note) is one line where its first one would
+/// be: `bar_2..bar_45  44 markers 3.000-89.000 on clip song`.
+pub fn marker_lines(placed: &[&Placed]) -> Vec<String> {
+    // What the markers of a series share.
+    let series = |placed: &Placed| {
+        let (prefix, number) = placed.id.rsplit_once('_')?;
+        let plain = placed.note.is_none() && !placed.span && !number.is_empty();
+        (plain && number.chars().all(|c| c.is_ascii_digit())).then(|| {
+            (
+                prefix.to_string(),
+                placed.clip.clone(),
+                placed.via.clone(),
+                placed.hidden.is_some(),
+            )
+        })
+    };
+    let keys: Vec<_> = placed.iter().map(|p| series(p)).collect();
+    let mut lines = Vec::new();
+    let mut done = vec![false; placed.len()];
+    for at in 0..placed.len() {
+        if done[at] {
+            continue;
+        }
+        let members: Vec<usize> = match &keys[at] {
+            Some(key) => (at..placed.len())
+                .filter(|&i| keys[i].as_ref() == Some(key))
+                .collect(),
+            None => vec![at],
+        };
+        if members.len() < SERIES {
+            done[at] = true;
+            lines.push(marker_line(placed[at]));
+            continue;
+        }
+        members.iter().for_each(|&i| done[i] = true);
+        let (first, last) = (placed[members[0]], placed[*members.last().unwrap()]);
+        let when = match (first.times(), last.times()) {
+            (Some((start, _)), Some((end, _))) => format!("{start:.3}-{end:.3}"),
+            _ => "-".into(),
+        };
+        let mut line = format!(
+            "{}..{}  {} markers {when}",
+            first.id,
+            last.id,
+            members.len()
+        );
+        if let Some(clip) = &first.clip {
+            let path: Vec<&str> = first
+                .via
+                .iter()
+                .map(String::as_str)
+                .chain([clip.as_str()])
+                .collect();
+            write!(line, " on clip {}", path.join("/")).unwrap();
+        } else if let Some(composition) = &first.composition {
+            write!(line, " in composition {composition}").unwrap();
+        }
+        if first.hidden.is_some() {
+            line.push_str(", not on the timeline");
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 /// Stretches of `frames` where no video clip shows a picture.

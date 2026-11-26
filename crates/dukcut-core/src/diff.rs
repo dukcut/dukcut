@@ -285,8 +285,30 @@ fn marks(project: &Project) -> BTreeMap<String, Mark> {
 fn marker_changes(old: &Project, new: &Project) -> Vec<String> {
     let (before, after) = (marks(old), marks(new));
     let mut lines = Vec::new();
-    for (id, mark) in before.iter().filter(|(id, _)| !after.contains_key(*id)) {
-        lines.push(format!("- marker {id} ({})", mark.place()));
+    // Many removed from one owner (as `mark_beats` replaces them) make
+    // one line.
+    let removed: Vec<(&String, &Mark)> = before
+        .iter()
+        .filter(|(id, _)| !after.contains_key(*id))
+        .collect();
+    let mut owners: Vec<&str> = removed.iter().map(|(_, m)| m.owner.as_str()).collect();
+    owners.dedup();
+    owners.sort();
+    owners.dedup();
+    for owner in owners {
+        let theirs: Vec<&(&String, &Mark)> =
+            removed.iter().filter(|(_, m)| m.owner == owner).collect();
+        if theirs.len() >= MANY {
+            let whose = match owner {
+                "" => "the timeline".to_string(),
+                owner => owner.to_string(),
+            };
+            lines.push(format!("- {} markers of {whose}", theirs.len()));
+        } else {
+            for (id, mark) in theirs {
+                lines.push(format!("- marker {id} ({})", mark.place()));
+            }
+        }
     }
     let mut order: Vec<(&String, &Mark)> = after.iter().collect();
     let start = |mark: &Mark| mark.at.map_or(f64::INFINITY, |(start, _)| start);
@@ -302,15 +324,54 @@ fn marker_changes(old: &Project, new: &Project) -> Vec<String> {
         }
         moved.clear();
     };
+    // Markers added in a row to one owner without notes (a series, as
+    // `mark_beats` makes) are one line when there are many.
+    let mut added: Vec<(&String, &Mark)> = Vec::new();
+    let flush_added = |added: &mut Vec<(&String, &Mark)>, lines: &mut Vec<String>| {
+        match added.len() >= MANY {
+            true => {
+                let (first, last) = (added[0], added[added.len() - 1]);
+                let at = |mark: &Mark| mark.at.map_or("-".to_string(), |(s, _)| format!("{s:.3}"));
+                let whose = match first.1.owner.as_str() {
+                    "" => String::new(),
+                    owner => format!(" on {owner}"),
+                };
+                lines.push(format!(
+                    "+ markers {}..{} ({} markers){whose} {}-{}",
+                    first.0,
+                    last.0,
+                    added.len(),
+                    at(first.1),
+                    at(last.1)
+                ));
+            }
+            false => {
+                for (id, mark) in added.iter() {
+                    let note = mark
+                        .marker
+                        .note
+                        .as_ref()
+                        .map_or(String::new(), |note| format!(" note {note:?}"));
+                    lines.push(format!("+ marker {id} {}{note}", mark.place()));
+                }
+            }
+        }
+        added.clear();
+    };
     for (id, mark) in order {
         let Some(was) = before.get(id) else {
             flush(&mut moved, &mut lines);
-            let note = mark
-                .marker
-                .note
-                .as_ref()
-                .map_or(String::new(), |note| format!(" note {note:?}"));
-            lines.push(format!("+ marker {id} {}{note}", mark.place()));
+            let joins = added
+                .last()
+                .is_none_or(|(_, last)| last.owner == mark.owner)
+                && mark.marker.note.is_none();
+            if !joins {
+                flush_added(&mut added, &mut lines);
+            }
+            added.push((id, mark));
+            if mark.marker.note.is_some() {
+                flush_added(&mut added, &mut lines);
+            }
             continue;
         };
         let mut changes = Vec::new();
@@ -352,6 +413,7 @@ fn marker_changes(old: &Project, new: &Project) -> Vec<String> {
         match (changes.is_empty(), shift) {
             (true, None) => {}
             (true, Some(delta)) => {
+                flush_added(&mut added, &mut lines);
                 if moved
                     .last()
                     .is_some_and(|(_, previous)| (previous - delta).abs() > 1e-9)
@@ -361,6 +423,7 @@ fn marker_changes(old: &Project, new: &Project) -> Vec<String> {
                 moved.push((id.clone(), delta));
             }
             (false, shift) => {
+                flush_added(&mut added, &mut lines);
                 flush(&mut moved, &mut lines);
                 if let Some(delta) = shift {
                     changes.push(format!("moved {delta:+.3}s"));
@@ -370,8 +433,12 @@ fn marker_changes(old: &Project, new: &Project) -> Vec<String> {
         }
     }
     flush(&mut moved, &mut lines);
+    flush_added(&mut added, &mut lines);
     lines
 }
+
+/// From how many markers a series is reported in one line.
+const MANY: usize = 4;
 
 fn span(clip: &Clip) -> String {
     format!("{:.3}-{:.3}", clip.start, clip.end())

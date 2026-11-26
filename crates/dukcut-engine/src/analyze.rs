@@ -1,13 +1,98 @@
-//! Finding structure in a media file: where it is silent and where the
-//! picture cuts. Both are heuristics meant to suggest edit points.
+//! Finding structure in a media file: where it is silent, where the
+//! picture cuts, and the rhythm of its sound. All are heuristics meant to
+//! suggest edit points.
 
-use std::path::Path;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use dukcut_core::Time;
+use dukcut_core::beats::Rhythm;
 use dukcut_media::{AudioReader, VideoReader};
 
+use crate::beats::{Analyzer, RATE};
 use crate::dynamics::LoudnessMeter;
+
+/// The tempo, beats, bars and onsets of the file's sound, in seconds of
+/// the file (see [`crate::beats`]). Its channels are mixed to one.
+pub fn rhythm(path: &Path) -> Result<Rhythm> {
+    const CHUNK: usize = 8192;
+    let mut reader = AudioReader::open(path, RATE, Time::ZERO)?;
+    let mut analyzer = Analyzer::new();
+    let mut stereo = vec![0f32; CHUNK * 2];
+    let mut mono = vec![0f32; CHUNK];
+    loop {
+        let read = reader.read(&mut stereo)?;
+        for (out, [left, right]) in mono.iter_mut().zip(stereo[..read * 2].as_chunks::<2>().0) {
+            *out = 0.5 * (left + right);
+        }
+        analyzer.push(&mono[..read]);
+        if read < CHUNK {
+            return Ok(analyzer.finish());
+        }
+    }
+}
+
+/// Changes whenever the analysis would give another answer for the same
+/// file, so older cached answers are not used.
+const RHYTHM_VERSION: u32 = 1;
+
+/// [`rhythm`], kept in `folder` (a project's `.dukcut/beats`) under a name
+/// made of the file's path, size and modification time, so asking again
+/// about an unchanged file is instant. Also says whether the answer came
+/// from there.
+pub fn rhythm_cached(path: &Path, folder: &Path) -> Result<(Rhythm, bool)> {
+    let entry = folder.join(format!("{}.json", rhythm_key(path)?));
+    if let Ok(text) = std::fs::read_to_string(&entry)
+        && let Ok(found) = serde_json::from_str::<Rhythm>(&text)
+    {
+        return Ok((found, true));
+    }
+    let found = rhythm(path)?;
+    // Not being able to keep it is no reason to fail.
+    if std::fs::create_dir_all(folder).is_ok() {
+        let temporary = entry.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&temporary, serde_json::to_string(&found)?).is_ok() {
+            let _ = std::fs::rename(&temporary, &entry);
+        }
+    }
+    Ok((found, false))
+}
+
+/// Where a project keeps the rhythm of its media: `.dukcut/beats` next to it.
+pub fn rhythm_folder(project: &Path) -> PathBuf {
+    project
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join(".dukcut")
+        .join("beats")
+}
+
+/// The name of a file's cached rhythm: its full path, size and
+/// modification time, and the analysis version.
+fn rhythm_key(path: &Path) -> Result<String> {
+    let metadata =
+        std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let identity = format!(
+        "{RHYTHM_VERSION} {} {} {modified}",
+        full.display(),
+        metadata.len()
+    );
+    let digest = |salt: u8| {
+        let mut hasher = DefaultHasher::new();
+        (salt, &identity).hash(&mut hasher);
+        hasher.finish()
+    };
+    Ok(format!("{:016x}{:016x}", digest(0), digest(1)))
+}
 
 /// Stretches of at least `min_seconds` where the audio stays below
 /// `threshold_db` (decibels relative to full scale), as `(start, end)` seconds.

@@ -588,7 +588,28 @@ export type Op =
   /** Moves, lengthens, renames or re-notes a marker; `note: ""` removes the note. */
   | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; rename?: string }
   /** `{"note": null}` removes the project's note. */
-  | { op: "set_project"; fields: { note?: string | null } };
+  | { op: "set_project"; fields: { note?: string | null } }
+  /** Marks a clip's beats (bars by default when told apart, else every 4th beat) as markers on that clip: `bar_3`, `beat_12`. Replaces the clip's markers with the same prefix. */
+  | { op: "mark_beats"; clip: string; what?: BeatPick; every?: number; prefix?: string; range?: Span }
+  /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */
+  | { op: "snap"; track?: string; clips?: string[]; of: string; to?: BeatPick; every?: number; within?: number };
+
+/** Which moments of a clip's rhythm an edit or `beats` uses. */
+export type BeatPick = "beats" | "bars" | "accents" | "onsets";
+
+/** The rhythm of a media file, as `dukcut analyze` reports it, in seconds of the file. */
+export interface Rhythm {
+  /** Beats per minute; null when there is no steady pulse. */
+  tempo: number | null;
+  /** 0 to 1: about 0.5 and up for music with a clear pulse, under 0.2 for none. */
+  confidence: number;
+  /** Slowest and fastest local tempo, when it changes by more than a few percent. */
+  tempo_range: [number, number] | null;
+  /** Beats in a bar, when bars could be told apart. */
+  meter: number | null;
+  beats: { time: number; strength: number; bar?: number; position?: number }[];
+  onsets: { time: number; strength: number; accent: boolean }[];
+}
 
 /** What is said in one media file, as `dukcut transcribe` writes it. `dukcut schema --transcript` describes it. */
 export interface Transcript {

@@ -281,3 +281,38 @@ test("markers and notes are built, listed and used as times", async () => {
   expect((await dukcut.markers(path)).find((marker) => marker.id === "hook_end")).toMatchObject({ start: 0.5, note: null });
   await expect(dukcut.frame(path, "@nope", join(dir, "nope.png"))).rejects.toThrow('no marker named "nope"');
 });
+
+test("beats are found, placed on the timeline, marked and cut to", async () => {
+  // 6 s of clicks at 120 BPM from 0.5 s, as a 22.05 kHz mono WAV.
+  const rate = 22_050;
+  const frames = rate * 6;
+  const wav = Buffer.alloc(44 + frames * 2);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + frames * 2, 4);
+  wav.write("WAVEfmt ", 8);
+  [16, 0x10001, rate, rate * 2, 0x100002].forEach((value, i) => wav.writeUInt32LE(value, 16 + 4 * i));
+  wav.write("data", 36);
+  wav.writeUInt32LE(frames * 2, 40);
+  let seed = 1;
+  for (let beat = 0.5; beat < 5.9; beat += 0.5) {
+    for (let i = 0; i < rate * 0.03; i++) {
+      seed = (seed * 1_664_525 + 1_013_904_223) % 4_294_967_296;
+      const value = (seed / 4_294_967_296) * 2 - 1;
+      wav.writeInt16LE(Math.round(value * Math.exp(-i / (rate * 0.005)) * 20_000), 44 + (Math.round(beat * rate) + i) * 2);
+    }
+  }
+  await writeFile(join(dir, "clicks.wav"), wav);
+  const found = await dukcut.analyze(join(dir, "clicks.wav"), { noScenes: true, noSilence: true });
+  expect(Math.round(found.rhythm!.tempo!)).toBe(120);
+
+  const build = cards().asset("music", "clicks.wav");
+  build.track("m", "audio").media("music", { id: "song", start: 0, in: 0.25, duration: 3 });
+  const path = await build.save(join(dir, "beats.json"));
+  const placed = await dukcut.beats(path, "song");
+  expect(placed.beats.map((beat) => Math.round(beat.time * 100) / 100)).toEqual([0.25, 0.75, 1.25, 1.75, 2.25, 2.75]);
+  expect((await dukcut.beats(path, "song", { range: [1, 2] })).cached).toBe(true);
+  const marked = await dukcut.edit(path, { op: "mark_beats", clip: "song", what: "beats", every: 2 });
+  expect(marked.notes[0]).toContain("marked 3 beats of clip song");
+  const snapped = await dukcut.edit(path, { op: "snap", track: "back", of: "song", within: 0.3 });
+  expect(snapped.notes.at(-1)).toBe("snap: 2 cuts moved, 0 stayed");
+});

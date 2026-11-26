@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { At, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
+import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Rhythm, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./types.ts";
 
@@ -414,6 +414,60 @@ export interface MarkerInfo {
   playing: { track: string; clip: string }[];
 }
 
+export interface AnalyzeOptions {
+  noSilence?: boolean;
+  noScenes?: boolean;
+  noLoudness?: boolean;
+  /** Skip the tempo, beats and onsets. */
+  noBeats?: boolean;
+}
+
+export interface AnalyzeResult {
+  duration: string;
+  silences: { start: number; end: number }[];
+  /** Times of shot changes. */
+  scenes: number[];
+  loudness: number | null;
+  /** Null without sound, or with `noBeats`. */
+  rhythm: Rhythm | null;
+}
+
+/** A beat or onset where a clip plays it. */
+export interface PlacedBeat {
+  /** Seconds on the clip's timeline. */
+  time: number;
+  /** Seconds of the media file. */
+  source: number;
+  /** Its number in the file, from 1 (the bar's number for bars). */
+  number: number;
+  strength: number;
+  bar?: number;
+  position?: number;
+  accent?: boolean;
+}
+
+/** What `dukcut beats` answers. */
+export interface BeatsResult {
+  clip: string;
+  asset: string;
+  path: string;
+  /** `project`, or `composition ID` when the clip is inside one: whose seconds `time` is in. */
+  timeline: string;
+  /** Whether the analysis was kept in `.dukcut/beats` from before. */
+  cached: boolean;
+  tempo: number | null;
+  /** The tempo as heard on the timeline, at the clip's fixed speed. */
+  timeline_tempo: number | null;
+  confidence: number;
+  tempo_range: [number, number] | null;
+  meter: number | null;
+  what: BeatPick;
+  beats: PlacedBeat[];
+  onsets: PlacedBeat[];
+  /** Why there is nothing of `what` in the file at all, such as no bars told apart. */
+  missing: string | null;
+}
+
 export interface Finding {
   code: string;
   start: number;
@@ -455,9 +509,25 @@ export class Dukcut {
     return (await this.run(["probe", file])) as ProbeResult;
   }
 
-  /** Silences and shot changes in a media file. */
-  analyze(file: string): Promise<Answer> {
-    return this.run(["analyze", file]);
+  /** Silences, shot changes, loudness and rhythm (tempo, beats, bars, onsets) of a media file. */
+  analyze(file: string, options: AnalyzeOptions = {}): Promise<AnalyzeResult> {
+    const flags = [
+      ...(options.noSilence ? ["--no-silence"] : []),
+      ...(options.noScenes ? ["--no-scenes"] : []),
+      ...(options.noLoudness ? ["--no-loudness"] : []),
+      ...(options.noBeats ? ["--no-beats"] : []),
+    ];
+    return this.run(["analyze", file, ...flags]) as Promise<AnalyzeResult>;
+  }
+
+  /** The beats (or bars, accents, onsets) of a clip's sound at the timeline times the clip plays them. */
+  beats(project: string, clip: string, options: { range?: TimeRange; what?: BeatPick; every?: number } = {}): Promise<BeatsResult> {
+    const flags = [
+      ...rangeFlag(options.range),
+      ...(options.what ? ["--what", options.what] : []),
+      ...(options.every ? ["--every", options.every] : []),
+    ];
+    return this.run(["beats", project, "--clip", clip, ...flags]) as Promise<BeatsResult>;
   }
 
   /** Writes a transcript of what is said in a media file, or converts one made elsewhere with `import`. */

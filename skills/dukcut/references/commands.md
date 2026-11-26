@@ -17,7 +17,7 @@ number: `--range @intro:12`), and `--range @b_roll` for a marker with a
 | Command | Answer |
 |---|---|
 | `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG) |
-| `dukcut analyze FILE` | Its `loudness` in LUFS, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
+| `dukcut analyze FILE` | Its `loudness` in LUFS, its `tempo` (BPM, confidence, whether it varies), `bars`, `beats` (count and the first 16 times), `accents` and `onsets`, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
 | `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
 | `dukcut transcribe FILE --import T` | The same from another tool's transcript: whisper.cpp JSON (`-oj`/`-ojf`), OpenAI Whisper JSON (`verbose_json`, or `whisper --word_timestamps True --output_format json`), `.srt`, `.vtt` |
@@ -36,9 +36,31 @@ https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin`.
 `analyze` options: `--silence-db -35` (level below which sound is silence),
 `--min-silence 0.5` (shortest silence reported), `--scene-threshold 0.3`
 (lower finds more shot changes), `--no-silence`, `--no-scenes`,
-`--no-loudness`. Shot
+`--no-loudness`, `--no-beats`, `--all` (every beat and accent, not the
+first 16). Shot
 detection decodes the whole video; pass `--no-scenes` when you only want
 silences.
+
+Its rhythm part, in seconds of the file:
+
+```
+tempo     149.9 BPM, confidence 0.49
+bars      4 beats a bar, first downbeat 1.230
+beats     576 from 0.432 to 230.438
+          0.432 0.838 1.230 1.634 ... 560 more
+accents   1  0.431
+onsets    1644  (--json lists them with their strength)
+```
+
+`tempo` says `none: no steady pulse (confidence 0.04)` for speech,
+silence or ambient sound, `(low: check the beats)` under confidence 0.3,
+and `varies 100.0-110.0` when it drifts. `bars  not told apart` when no
+beat in 4 (or 3) is clearly stronger. With `--json`, `rhythm` is
+`{"tempo", "confidence", "tempo_range", "meter", "beats": [{"time",
+"strength", "bar", "position"}], "onsets": [{"time", "strength",
+"accent"}]}` (`null` without sound or with `--no-beats`). An accent is an
+onset where the sound gets at least 4 dB louder for the next second: a
+drop, a new section.
 
 ## Reading a project
 
@@ -49,6 +71,7 @@ silences.
 | `dukcut describe PROJECT --at 12.5` | What is on screen and audible at that time, track by track; inside a transition, both clips and how far it has gone |
 | `dukcut describe PROJECT --clip c3` | One clip in full: timeline and source range, spare footage before and after, neighbours |
 | `dukcut describe PROJECT --range 10:20` | Only clips touching that range |
+| `dukcut beats PROJECT --clip song` | The music clip's beats at the timeline times it plays them, one line per bar (`bar 20   1.630  2.033 …`, `-` for beats of a bar it does not play), or 8 a line without bars; then its `accents` and counts |
 | `dukcut markers PROJECT` | Every marker in time order: `id  TIME  frame N, plays CLIPS  note "…"`; for a clip's marker `on clip ID (source S)`; one not on the timeline says why (trimmed away, or in a composition not played) |
 | `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
 | `dukcut words PROJECT` | What is said on the timeline: one line per phrase, `TIME  CLIP  words`, from the transcripts the assets name |
@@ -69,6 +92,18 @@ clips. With `--json`: `words` (each with `text`, `start`, `end`, `clip`,
 `previous_end` and `next_start` (where the words around it end and start:
 cut `[start, next_start]` to take the pause after it too). Without any
 asset naming a transcript it fails with `no_transcript` (exit 2).
+
+`beats` options: `--what beats|bars|accents|onsets`, `--every N` (every
+Nth, counted in the file), `--range START:END` (seconds or markers). Times
+follow the clip's `start`, `in`, `speed`, ramp and direction; a clip in a
+composition gives the composition's seconds. The first call on a media
+file analyzes it and keeps the answer in `.dukcut/beats/` (keyed by path,
+size and modification time), so later calls, `mark_beats` and `snap` are
+instant; the header says `(kept from before)`. With `--json`: `tempo`,
+`timeline_tempo` (at the clip's speed), `confidence`, `tempo_range`,
+`meter`, `cached`, `missing` (why there is nothing of `--what`, e.g. no
+bars told apart), `beats` and `onsets`, each `{"time", "source", "number",
+"strength", "bar", "position", "accent"}`.
 
 `describe` shows the project's note, track and clip notes (` note "…"` at
 the end of their line), and a `markers` block in time order after the
@@ -128,6 +163,8 @@ with the state before the edit on the top row and after it below.
 | `remove_marker` | `id` | Removes a marker |
 | `set_marker` | `id`, `at`?, `duration`?, `note`?, `rename`? | Moves it, changes its length or note (`""` removes the note), or renames it |
 | `set_project` | `fields` | Sets the project's `note`; `null` removes it |
+| `mark_beats` | `clip`, `what`?, `every`?, `prefix`?, `range`? | Marks the music clip's `bars` (default, when told apart; else every 4th of the `beats`), `beats`, `accents` or `onsets` as markers on it, in its source seconds: `bar_N`, `beat_N`, `accent_N`, `onset_N` (numbered in the file; `prefix` changes the name). Replaces that clip's markers with the same prefix |
+| `snap` | `track` or `clips`, `of`, `to`?, `every`?, `within`? | Moves each cut of `track` (or at the edges of the `clips`) to the frame nearest the closest of clip `of`'s `beats` (or `bars`, `accents`, `onsets`) within `within` seconds (0.25): a rolling edit, the clip before the cut changes at its tail and the one after at its head. Cuts that cannot move stay; the notes say why |
 
 Times of operations (`cut`'s `start`/`end`, `split`'s `at`, `move_clip`'s
 `start`, `add_marker`/`set_marker`'s `at`) take a marker reference as a
@@ -154,6 +191,15 @@ Each is written `{"op": "<name>", ...fields}`. Examples:
 {"op": "set", "clip": "song", "fields": {"gain_db": -18, "fade_out": 2}}
 {"op": "group", "clips": ["band", "name"], "composition": "title"}
 ```
+
+`snap` answers with one note per cut: `cut a|b at 2.100 -> 2.033 (-0.067s),
+the beat at 2.033`, or `cut c|d at 5.800: stays, …` with the reason (no beat
+within `within`, a clip without enough source, a transition that would no
+longer fit, a clip shorter than a frame), then `snap: N cuts moved, M
+stayed`. Try it with `--dry-run` first. `mark_beats` answers `marked 7 bars
+of clip song: bar_19 at 0.031 to bar_25 at 9.632`; many markers added or
+removed at once show as one change (`+ markers bar_19..bar_25 (7 markers)
+…`), and `describe` lists such a series in one line.
 
 `trim` with `head` keeps the rest of the clip where it was on the timeline
 unless `ripple` is set. Edits keep keyframe animations in place on the

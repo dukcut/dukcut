@@ -433,6 +433,72 @@ For a dip at one moment that has nothing to do with speech, animate
 "gain_db": [{"t": 0, "v": -8}, {"t": 4.5, "v": -8}, {"t": 5, "v": -20}, {"t": 30, "v": -20}, {"t": 31, "v": -8}]
 ```
 
+## Montage cut to the beat
+
+Many short clips, each lasting one bar (or two beats) and each starting on
+a beat. Put the music clip on its own audio track first, then find where
+its bars fall on the timeline:
+
+```sh
+dukcut beats project.json --clip song --what bars
+# song  media/song.mp3  tempo 124.0 BPM, confidence 0.55, 4 beats a bar
+# bar 3      0.512    2.448    4.383    6.319    8.255   10.190   12.124   14.061
+```
+
+At 124 BPM a bar is 4 × 60 / 124 = 1.935 s. Lay the clips end to end at
+roughly that length from the first downbeat, then let `snap` put every
+cut on the real downbeat (the beats drift from a fixed grid; `snap`
+follows them):
+
+```sh
+dukcut edit project.json '[
+  {"op":"add_clip","track":"v1","clip":{"id":"m1","asset":"shots","in":3,"start":0.512,"duration":1.935}},
+  {"op":"add_clip","track":"v1","clip":{"id":"m2","asset":"shots","in":17,"start":2.447,"duration":1.935}},
+  {"op":"add_clip","track":"v1","clip":{"id":"m3","asset":"shots","in":42,"start":4.382,"duration":1.935}}]'
+dukcut edit project.json '{"op":"snap","track":"v1","of":"song","to":"bars","within":0.5}' --dry-run
+dukcut edit project.json '{"op":"snap","track":"v1","of":"song","to":"bars","within":0.5}'
+dukcut sheet project.json -o cuts.png --cuts
+```
+
+- Two beats per clip: lay them at half a bar and snap with `"to": "beats"`
+  (`"every": 2` keeps to every other beat of the song).
+- No bars (`bars  not told apart`, `"to": "bars"` refuses): use
+  `"to": "beats", "every": 4`, which lands every cut four beats apart,
+  though not necessarily on the "one".
+- The notes list any cut that stayed and why: usually a clip without
+  enough footage before its `in` to start earlier. Give it a later `in`
+  and snap again.
+- With the SDK, build the clips straight from the bar times:
+
+```ts
+const { beats: bars } = await dukcut.beats(path, "song", { what: "bars" });
+const ops = bars.slice(0, -1).map((bar, i) => ({
+  op: "add_clip" as const, track: "v1",
+  clip: { id: `m${i + 1}`, asset: "shots", in: 5 * i, start: bar.time, duration: bars[i + 1]!.time - bar.time },
+}));
+await dukcut.edit(path, ops);
+```
+
+Clip edges are rounded to frames when rendered; clips made from the same
+bar times stay adjacent.
+
+## A big cut on the drop
+
+Accents are where the music gets much louder: the drop, the chorus
+coming in. Put the hero shot there:
+
+```sh
+dukcut beats project.json --clip song --what accents
+# accent 1    0.512   15.983   46.940
+dukcut edit project.json '{"op":"mark_beats","clip":"song","what":"accents"}'
+dukcut edit project.json '{"op":"move_clip","clip":"hero","start":"@accent_2"}'
+```
+
+or, when the hero clip already follows another clip near the drop, roll
+that cut onto it: `{"op":"snap","clips":["hero"],"of":"song","to":"accents","within":1}`.
+The markers are on the music clip, so they stay on the drop when the song
+is moved or trimmed; `mark_beats` again refreshes them.
+
 ## Finishing the sound
 
 Set a loudness target, which also turns the limiter on:

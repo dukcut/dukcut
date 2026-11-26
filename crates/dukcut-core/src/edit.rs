@@ -7,6 +7,8 @@ use serde_json::{Map, Value};
 
 use std::collections::BTreeMap;
 
+use crate::Issue;
+use crate::beats::{self, Pick, Rhythm};
 use crate::marker::{self, At, Span};
 use crate::project::{Asset, Clip, Composition, Marker, Project, Track, TrackKind};
 
@@ -168,6 +170,76 @@ pub enum Op {
     },
     /// Sets project fields: `{"note": "..."}`; `null` removes it.
     SetProject { fields: Map<String, Value> },
+    /// Marks the beats (or bars, accents, onsets) of a clip's sound as
+    /// markers on that clip, kept in seconds of its source so they move
+    /// with it: `bar_3`, `beat_12`, `accent_2`, numbered as in the file.
+    /// By default the bars when they were told apart, otherwise every 4th
+    /// beat. Only what the clip plays (within `range`, when given) is
+    /// marked. Markers of the clip with the same prefix are replaced, so
+    /// running it again after an edit refreshes them.
+    MarkBeats {
+        clip: String,
+        /// `beats`, `bars`, `accents` or `onsets`.
+        #[serde(default)]
+        what: Option<Pick>,
+        /// Only every Nth, counted in the file (beats 1, 5, 9 … for 4).
+        #[serde(default)]
+        every: Option<u32>,
+        /// The ids' prefix, `bar`, `beat`, `accent` or `onset` by default.
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        range: Option<Span>,
+    },
+    /// Moves cuts onto the beats of the clip `of`: each cut between two
+    /// adjacent clips of `track` (or at either edge of the `clips` listed)
+    /// goes to the frame nearest the nearest beat (bar, accent or onset,
+    /// by `to`) within `within` seconds. A rolling edit: the clip before
+    /// the cut gets longer or shorter at its tail and the one after at its
+    /// head, so nothing else moves. A cut that cannot move (no beat near,
+    /// not enough source, a transition that would no longer fit, a clip
+    /// that would vanish) stays, and the notes say why.
+    Snap {
+        #[serde(default)]
+        track: Option<String>,
+        #[serde(default)]
+        clips: Vec<String>,
+        /// The clip whose sound has the beats, usually the music.
+        of: String,
+        #[serde(default)]
+        to: Pick,
+        #[serde(default)]
+        every: Option<u32>,
+        /// Furthest a cut moves, in seconds; 0.25 by default.
+        #[serde(default)]
+        within: Option<f64>,
+    },
+}
+
+/// What some edits need from outside the project: the rhythm of its media
+/// (`mark_beats`, `snap`) and whether a changed project still holds
+/// together against its media (`snap`). The engine provides it; this
+/// crate does no media I/O.
+pub trait Context {
+    /// The rhythm of the media file an asset names, `path` as the asset
+    /// writes it.
+    fn rhythm(&self, path: &str) -> Result<Rhythm, String>;
+    /// The problems of `project` against its media, as validation reports
+    /// them.
+    fn problems(&self, project: &Project) -> Vec<Issue>;
+}
+
+/// The context of [`apply`]: no media to ask about.
+struct Offline;
+
+impl Context for Offline {
+    fn rhythm(&self, _: &str) -> Result<Rhythm, String> {
+        Err("this needs the rhythm of the media, which only the dukcut command finds".into())
+    }
+
+    fn problems(&self, _: &Project) -> Vec<Issue> {
+        Vec::new()
+    }
 }
 
 /// Why an edit could not be applied.
@@ -220,7 +292,18 @@ pub fn apply_noting(
     op: &Op,
     notes: &mut Vec<String>,
 ) -> Result<(), EditError> {
-    apply_op(project, op, notes)?;
+    apply_in(project, op, notes, &Offline)
+}
+
+/// Like [`apply_noting`], with the media of the project at hand through
+/// `context`, as `mark_beats` and `snap` need.
+pub fn apply_in(
+    project: &mut Project,
+    op: &Op,
+    notes: &mut Vec<String>,
+    context: &dyn Context,
+) -> Result<(), EditError> {
+    apply_op(project, op, notes, context)?;
     // Moving clips around can leave a transition with nothing before it to
     // come in from; it is dropped (the change shows in the edit's reply).
     // Fields set directly are left for validation to judge.
@@ -233,6 +316,7 @@ pub fn apply_noting(
             | Op::Cut { .. }
             | Op::CutRanges { .. }
             | Op::Group { .. }
+            | Op::Snap { .. }
     ) {
         drop_orphan_transitions(project);
     }
@@ -268,7 +352,12 @@ fn seconds(project: &Project, scope: Option<&str>, at: &At) -> Result<f64, EditE
     }
 }
 
-fn apply_op(project: &mut Project, op: &Op, notes: &mut Vec<String>) -> Result<(), EditError> {
+fn apply_op(
+    project: &mut Project,
+    op: &Op,
+    notes: &mut Vec<String>,
+    context: &dyn Context,
+) -> Result<(), EditError> {
     match op {
         Op::AddAsset {
             id,
@@ -420,61 +509,8 @@ fn apply_op(project: &mut Project, op: &Op, notes: &mut Vec<String>) -> Result<(
         } => {
             let scope = locate(project, clip)?.0;
             let target = clip_mut(project, clip)?;
-            let old_start = target.start;
-            let (old_end, duration) = (target.end(), target.duration - head - tail);
-            if duration <= EPSILON {
-                return Err(EditError::new(format!(
-                    "trimming {:.3}s leaves nothing of clip {clip} ({:.3}s long)",
-                    head + tail,
-                    target.duration
-                ))
-                .hint("use remove_clip to delete it"));
-            }
-            let source_in = target.in_after_trim(*head, *tail);
-            if source_in < -EPSILON {
-                // Played backwards, the clip ends on its `in`.
-                let pace = target.speed.magnitude();
-                return Err(match target.reversed() {
-                    false => EditError::new(format!(
-                        "clip {clip} has only {:.3}s of source before its start",
-                        target.source_in
-                    ))
-                    .hint(format!(
-                        "use head of at least {:.3}",
-                        pace.seconds_for(-target.source_in)
-                    )),
-                    true => EditError::new(format!(
-                        "clip {clip} plays backwards and has only {:.3}s of source after its end",
-                        target.source_in
-                    ))
-                    .hint(format!(
-                        "use tail of at least {:.3}",
-                        target.duration
-                            - pace.seconds_for(
-                                target.source_seconds(target.duration) + target.source_in
-                            )
-                    )),
-                });
-            }
-            target.source_in = tidy(source_in.max(0.0));
-            target.duration = tidy(duration);
-            // Animations stay where they were on the timeline, and a fade
-            // does not survive losing the edge it was on.
-            target.shift_keys(-head);
-            if !target.keep_words() {
-                return Err(EditError::new(format!(
-                    "trimming clip {clip} leaves none of the words of its text"
-                ))
-                .hint("each word stays with the part that has its middle; use remove_clip to delete it"));
-            }
-            if *head > 0.0 {
-                target.fade_in = 0.0;
-            }
-            if *tail > 0.0 {
-                target.fade_out = 0.0;
-            }
-            target.fade_in = target.fade_in.min(target.duration);
-            target.fade_out = target.fade_out.min(target.duration - target.fade_in);
+            let (old_start, old_end) = (target.start, target.end());
+            trim_clip(target, *head, *tail, false)?;
             if *ripple {
                 shift_from(project, &scope, old_end, -(head + tail));
                 // What the clip showed moves as it does: its tail first,
@@ -732,6 +768,40 @@ fn apply_op(project: &mut Project, op: &Op, notes: &mut Vec<String>) -> Result<(
             note.as_deref(),
             rename.as_deref(),
         )?,
+        Op::MarkBeats {
+            clip,
+            what,
+            every,
+            prefix,
+            range,
+        } => mark_beats(
+            project,
+            context,
+            clip,
+            *what,
+            *every,
+            prefix.as_deref(),
+            range.as_ref(),
+            notes,
+        )?,
+        Op::Snap {
+            track,
+            clips,
+            of,
+            to,
+            every,
+            within,
+        } => snap(
+            project,
+            context,
+            track.as_deref(),
+            clips,
+            of,
+            *to,
+            every.unwrap_or(1),
+            within.unwrap_or(0.25),
+            notes,
+        )?,
         Op::SetProject { fields } => {
             for (name, value) in fields {
                 let hint = match name.as_str() {
@@ -762,6 +832,375 @@ fn apply_op(project: &mut Project, op: &Op, notes: &mut Vec<String>) -> Result<(
             }
         }
     }
+    Ok(())
+}
+
+/// The rhythm of the sound clip `id` plays, the timeline it is on, and
+/// the clip.
+fn rhythm_of<'a>(
+    project: &'a Project,
+    context: &dyn Context,
+    id: &str,
+) -> Result<(Rhythm, Scope, &'a Clip), EditError> {
+    let (scope, track, index) = locate(project, id)?;
+    let clip = &lanes(project, &scope)[track].clips[index];
+    let Some(asset) = &clip.asset else {
+        return Err(
+            EditError::new(format!("clip {id} plays no media file, so it has no beats"))
+                .hint("name the clip that plays the music"),
+        );
+    };
+    if clip.speed == crate::project::Animated::Fixed(0.0) {
+        return Err(EditError::new(format!(
+            "clip {id} is a freeze frame: it plays no sound, so no beats"
+        )));
+    }
+    let path = &project
+        .assets
+        .get(asset)
+        .ok_or_else(|| unknown_asset(project, asset))?
+        .path;
+    let rhythm = context
+        .rhythm(path)
+        .map_err(|error| EditError::new(format!("clip {id}: {error}")))?;
+    Ok((rhythm, scope, clip))
+}
+
+/// `mark_beats`.
+#[allow(clippy::too_many_arguments)]
+fn mark_beats(
+    project: &mut Project,
+    context: &dyn Context,
+    id: &str,
+    what: Option<Pick>,
+    every: Option<u32>,
+    prefix: Option<&str>,
+    range: Option<&Span>,
+    notes: &mut Vec<String>,
+) -> Result<(), EditError> {
+    let (rhythm, scope, clip) = rhythm_of(project, context, id)?;
+    // Bars when there are, else every 4th beat: a marker every bar or so.
+    let (what, every) = match (what, every) {
+        (Some(what), every) => (what, every.unwrap_or(1)),
+        (None, every) if rhythm.meter.is_some() => (Pick::Bars, every.unwrap_or(1)),
+        (None, every) => (Pick::Beats, every.unwrap_or(4)),
+    };
+    if every == 0 {
+        return Err(EditError::new("every must be 1 or more"));
+    }
+    if let Some(why) = beats::missing(&rhythm, what) {
+        return Err(EditError::new(format!("clip {id}: {why}")));
+    }
+    let prefix = prefix.unwrap_or(what.prefix()).to_string();
+    marker::valid_id(&prefix).map_err(|problem| {
+        EditError::new(format!("prefix {prefix:?} {problem}")).hint("use letters, digits and _")
+    })?;
+    let within = range
+        .map(|range| marker::span_seconds(range, &marker::place(project, scope.as_deref())))
+        .transpose()?;
+    let picked: Vec<beats::Placed> = beats::place(clip, &rhythm, what, every)
+        .into_iter()
+        .filter(|placed| {
+            within.is_none_or(|(from, to)| placed.time >= from - EPSILON && placed.time < to)
+        })
+        .collect();
+    if picked.is_empty() {
+        return Err(EditError::new(format!(
+            "clip {id} plays none of the {} of its sound{}",
+            what.name(),
+            match within {
+                Some(_) => " in that range",
+                None => "",
+            }
+        )));
+    }
+    // This clip's markers of the same name go, to be made again.
+    let ours = |marker_id: &str| {
+        marker_id
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let target = clip_mut(project, id)?;
+    let replaced = target.markers.len();
+    target.markers.retain(|marker| !ours(&marker.id));
+    let replaced = replaced - target.markers.len();
+    let taken: Vec<String> = marker::ids(project).into_iter().map(String::from).collect();
+    let mut made = Vec::new();
+    for placed in &picked {
+        let marker_id = format!("{prefix}_{}", placed.number);
+        if taken.contains(&marker_id) {
+            return Err(
+                EditError::new(format!("marker id {marker_id:?} is already used"))
+                    .hint("give these markers another prefix, e.g. \"prefix\": \"song_bar\""),
+            );
+        }
+        made.push(Marker {
+            id: marker_id,
+            at: tidy(placed.source),
+            duration: 0.0,
+            note: None,
+        });
+    }
+    let target = clip_mut(project, id)?;
+    target.markers.extend(made);
+    target.markers.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let (first, last) = (&picked[0], &picked[picked.len() - 1]);
+    let mut note = format!(
+        "marked {} {} of clip {id}: {prefix}_{} at {:.3} to {prefix}_{} at {:.3}",
+        picked.len(),
+        what.name(),
+        first.number,
+        first.time,
+        last.number,
+        last.time
+    );
+    if replaced > 0 {
+        note.push_str(&format!(", replacing {replaced} marked before"));
+    }
+    notes.push(note);
+    Ok(())
+}
+
+/// `snap`: rolling edits that put cuts on beats.
+#[allow(clippy::too_many_arguments)]
+fn snap(
+    project: &mut Project,
+    context: &dyn Context,
+    track: Option<&str>,
+    clips: &[String],
+    of: &str,
+    to: Pick,
+    every: u32,
+    within: f64,
+    notes: &mut Vec<String>,
+) -> Result<(), EditError> {
+    if !(within.is_finite() && within >= 0.0) {
+        return Err(EditError::new(format!(
+            "within is {within}, must be 0 or more seconds"
+        )));
+    }
+    if every == 0 {
+        return Err(EditError::new("every must be 1 or more"));
+    }
+    let (rhythm, music_scope, music) = rhythm_of(project, context, of)?;
+    if let Some(why) = beats::missing(&rhythm, to) {
+        return Err(EditError::new(format!("clip {of}: {why}")));
+    }
+    let targets: Vec<f64> = beats::place(music, &rhythm, to, every)
+        .iter()
+        .map(|placed| placed.time)
+        .collect();
+    // The tracks whose cuts move, with the clips whose edges do.
+    let (scope, tracks): (Scope, Vec<usize>) = match (track, clips.is_empty()) {
+        (Some(_), false) => {
+            return Err(EditError::new("snap takes a track or clips, not both"));
+        }
+        (None, true) => {
+            return Err(
+                EditError::new("snap needs the track whose cuts move, or the clips")
+                    .hint(r#"e.g. {"op": "snap", "track": "v1", "of": "song"}"#),
+            );
+        }
+        (Some(id), true) => {
+            let scope = track_scope(project, id)?;
+            let index = lanes(project, &scope)
+                .iter()
+                .position(|t| t.id == id)
+                .expect("the track is in its scope");
+            (scope, vec![index])
+        }
+        (None, false) => {
+            let mut scope = None;
+            let mut tracks = Vec::new();
+            for id in clips {
+                let (own, track, _) = locate(project, id)?;
+                if scope.as_ref().is_some_and(|s| *s != own) {
+                    return Err(EditError::new(
+                        "the clips to snap are on different timelines",
+                    ));
+                }
+                scope = Some(own);
+                if !tracks.contains(&track) {
+                    tracks.push(track);
+                }
+            }
+            (scope.flatten(), tracks)
+        }
+    };
+    if scope != music_scope {
+        let name = |scope: &Scope| match scope {
+            Some(id) => format!("composition {id}"),
+            None => "the project".to_string(),
+        };
+        return Err(EditError::new(format!(
+            "clip {of} is on the timeline of {}, the cuts on that of {}",
+            name(&music_scope),
+            name(&scope)
+        ))
+        .hint("snap to a clip on the same timeline as the cuts"));
+    }
+    let fps = project.output.fps;
+    let frame = |seconds: f64| crate::Time::from_secs_f64(seconds).round_to_frame(fps);
+    let at_frame = |frame: i64| tidy(fps.frame_time(frame).as_secs_f64());
+    // Each cut by the clips on either side of it, in time order.
+    let mut cuts: Vec<(f64, String, String)> = Vec::new();
+    for &t in &tracks {
+        let mut order: Vec<&Clip> = lanes(project, &scope)[t].clips.iter().collect();
+        order.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for pair in order.windows(2) {
+            let (before, after) = (pair[0], pair[1]);
+            let wanted =
+                clips.is_empty() || clips.iter().any(|id| *id == before.id || *id == after.id);
+            if wanted && frame(before.end()) == frame(after.start) {
+                cuts.push((after.start, before.id.clone(), after.id.clone()));
+            }
+        }
+    }
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if cuts.is_empty() {
+        notes.push("snap: no cuts there: no two clips meet".into());
+        return Ok(());
+    }
+    let key = |issue: &Issue| (issue.code, issue.path.clone());
+    let mut known: Vec<_> = context.problems(project).iter().map(key).collect();
+    let one_frame = at_frame(1);
+    let (mut moved, mut kept) = (0, 0);
+    for (_, before, after) in cuts {
+        let cut = clip_mut(project, &after)?.start;
+        let name = format!("cut {before}|{after} at {cut:.3}");
+        let Some(&beat) = targets
+            .iter()
+            .filter(|t| (*t - cut).abs() <= within + EPSILON)
+            .min_by(|a, b| (*a - cut).abs().total_cmp(&(*b - cut).abs()))
+        else {
+            notes.push(format!(
+                "{name}: stays, no {} within {within}s",
+                what_one(to)
+            ));
+            kept += 1;
+            continue;
+        };
+        let target = at_frame(frame(beat));
+        let delta = tidy(target - cut);
+        if delta.abs() < 1e-6 {
+            continue;
+        }
+        let mut changed = project.clone();
+        let rolled = (|| -> Result<(), EditError> {
+            let out = clip_mut(&mut changed, &before)?;
+            let tail = out.end() - target;
+            trim_clip(out, 0.0, tail, true)?;
+            let into = clip_mut(&mut changed, &after)?;
+            let head = target - into.start;
+            trim_clip(into, head, 0.0, true)?;
+            into.start = target;
+            for id in [&before, &after] {
+                let clip = clip_mut(&mut changed, id)?;
+                if clip.duration < one_frame - 1e-6 {
+                    return Err(EditError::new(format!(
+                        "clip {id} would be shorter than a frame"
+                    )));
+                }
+            }
+            Ok(())
+        })();
+        let problem = match rolled {
+            Err(error) => Some(error.message),
+            Ok(()) => {
+                let now = context.problems(&changed);
+                now.iter()
+                    .find(|issue| !known.contains(&key(issue)))
+                    .map(|issue| issue.message.clone())
+            }
+        };
+        match problem {
+            Some(why) => {
+                notes.push(format!(
+                    "{name}: stays, moving it {delta:+.3}s to the {} at {beat:.3}: {why}",
+                    what_one(to)
+                ));
+                kept += 1;
+            }
+            None => {
+                notes.push(format!(
+                    "{name} -> {target:.3} ({delta:+.3}s), the {} at {beat:.3}",
+                    what_one(to)
+                ));
+                *project = changed;
+                known = context.problems(project).iter().map(key).collect();
+                moved += 1;
+            }
+        }
+    }
+    notes.push(format!("snap: {moved} cuts moved, {kept} stayed"));
+    Ok(())
+}
+
+/// One of what `pick` names: `beat`, `bar`, `accent`, `onset`.
+fn what_one(pick: Pick) -> &'static str {
+    pick.prefix()
+}
+
+/// Takes `head` seconds off the start of `target` and `tail` off its end
+/// (negative lengthens it), keeping its start: what `trim` does to the
+/// clip itself. With `free`, a clip that plays no source (text, a shape,
+/// an adjustment) may grow at its head past `in` 0.
+fn trim_clip(target: &mut Clip, head: f64, tail: f64, free: bool) -> Result<(), EditError> {
+    let clip = target.id.clone();
+    let duration = target.duration - head - tail;
+    if duration <= EPSILON {
+        return Err(EditError::new(format!(
+            "trimming {:.3}s leaves nothing of clip {clip} ({:.3}s long)",
+            head + tail,
+            target.duration
+        ))
+        .hint("use remove_clip to delete it"));
+    }
+    let source_in = target.in_after_trim(head, tail);
+    let sourceless = target.asset.is_none() && target.composition.is_none();
+    if source_in < -EPSILON && !(free && sourceless) {
+        // Played backwards, the clip ends on its `in`.
+        let pace = target.speed.magnitude();
+        return Err(match target.reversed() {
+            false => EditError::new(format!(
+                "clip {clip} has only {:.3}s of source before its start",
+                target.source_in
+            ))
+            .hint(format!(
+                "use head of at least {:.3}",
+                pace.seconds_for(-target.source_in)
+            )),
+            true => EditError::new(format!(
+                "clip {clip} plays backwards and has only {:.3}s of source after its end",
+                target.source_in
+            ))
+            .hint(format!(
+                "use tail of at least {:.3}",
+                target.duration
+                    - pace.seconds_for(target.source_seconds(target.duration) + target.source_in)
+            )),
+        });
+    }
+    target.source_in = tidy(source_in.max(0.0));
+    target.duration = tidy(duration);
+    // Animations stay where they were on the timeline, and a fade
+    // does not survive losing the edge it was on.
+    target.shift_keys(-head);
+    if !target.keep_words() {
+        return Err(EditError::new(format!(
+            "trimming clip {clip} leaves none of the words of its text"
+        ))
+        .hint("each word stays with the part that has its middle; use remove_clip to delete it"));
+    }
+    if head > 0.0 {
+        target.fade_in = 0.0;
+    }
+    if tail > 0.0 {
+        target.fade_out = 0.0;
+    }
+    target.fade_in = target.fade_in.min(target.duration);
+    target.fade_out = target.fade_out.min(target.duration - target.fade_in);
     Ok(())
 }
 
@@ -2714,5 +3153,348 @@ mod tests {
         assert_eq!((laugh.at, laugh.note.as_deref()), (22.5, Some("later")));
         let error = noting(&mut p, r#"{"op": "set_marker", "id": "laugh", "at": 2}"#).unwrap_err();
         assert!(error.message.contains("not inside clip b"), "{error:?}");
+    }
+    /// Media for the beat edits: `x.mp4` 30 s of picture and sound,
+    /// `m.mp3` 60 s of music at 120 BPM in 4/4 from 0, a beat every 0.5 s.
+    struct Music;
+
+    impl Context for Music {
+        fn rhythm(&self, path: &str) -> Result<Rhythm, String> {
+            if path != "m.mp3" {
+                return Err(format!("no rhythm for {path}"));
+            }
+            let beats = (0..120)
+                .map(|i| crate::beats::Beat {
+                    time: i as f64 * 0.5,
+                    strength: 0.5,
+                    bar: Some(i / 4 + 1),
+                    position: Some(i % 4 + 1),
+                })
+                .collect();
+            let onsets = (0..120)
+                .map(|i| crate::beats::Onset {
+                    time: i as f64 * 0.5,
+                    strength: 0.5,
+                    accent: i == 16,
+                })
+                .collect();
+            Ok(Rhythm {
+                duration: 60.0,
+                tempo: Some(120.0),
+                confidence: 0.9,
+                tempo_range: None,
+                meter: Some(4),
+                beats,
+                onsets,
+            })
+        }
+
+        fn problems(&self, project: &Project) -> Vec<Issue> {
+            let probe = &mut |path: &std::path::Path| {
+                let (seconds, video) = match path.file_name().and_then(|n| n.to_str()) {
+                    Some("x.mp4") => (30.0, true),
+                    Some("m.mp3") => (60.0, false),
+                    _ => return Err("missing".to_string()),
+                };
+                Ok(crate::MediaInfo {
+                    duration: crate::Time::from_secs_f64(seconds),
+                    still: false,
+                    video: video.then(|| crate::VideoStreamInfo {
+                        codec: "h264".into(),
+                        width: 1920,
+                        height: 1080,
+                        fps: crate::FrameRate::new(30, 1),
+                        pixel_format: "yuv420p".into(),
+                        color: Default::default(),
+                    }),
+                    audio: Some(crate::AudioStreamInfo {
+                        codec: "aac".into(),
+                        sample_rate: 48_000,
+                        channels: 2,
+                    }),
+                })
+            };
+            crate::timeline::resolve(project, std::path::Path::new("/p"), probe)
+                .err()
+                .unwrap_or_default()
+        }
+    }
+
+    fn with_music(project: &mut Project, ops: &str) -> Result<Vec<String>, EditError> {
+        let ops: Vec<Op> = match ops.trim_start().starts_with('[') {
+            true => serde_json::from_str(ops).unwrap(),
+            false => vec![serde_json::from_str(ops).unwrap()],
+        };
+        let mut notes = Vec::new();
+        for op in &ops {
+            apply_in(project, op, &mut notes, &Music)?;
+        }
+        Ok(notes)
+    }
+
+    /// Track v1 holds a, b and c with cuts at 3.9 and 7.2; m holds the
+    /// song from 0, so its beats are on the half seconds of the timeline.
+    fn montage(b: &str, c: &str) -> Project {
+        Project::parse(&format!(
+            r#"{{"version": 1, "output": {{"width": 1920, "height": 1080, "fps": 30}},
+                "assets": {{"x": {{"path": "x.mp4"}}, "music": {{"path": "m.mp3"}}}},
+                "tracks": [
+                    {{"id": "v1", "kind": "video", "clips": [
+                        {{"id": "a", "asset": "x", "start": 0, "in": 10, "duration": 3.9}},
+                        {{"id": "b", "asset": "x", "start": 3.9, {b}}},
+                        {{"id": "c", "asset": "x", "start": 7.2, {c}}}]}},
+                    {{"id": "m", "kind": "audio", "clips": [{{"id": "song", "asset": "music", "start": 0, "duration": 12}}]}}
+                ]}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn snap_rolls_cuts_onto_the_nearest_beats() {
+        let mut p = montage(
+            r#""in": 20, "duration": 3.3"#,
+            r#""in": 2, "duration": 2.8"#,
+        );
+        let notes = with_music(&mut p, r#"{"op": "snap", "track": "v1", "of": "song"}"#).unwrap();
+        // 3.9 -> 4.0: a grows at its tail, b loses 0.1 at its head; 7.2 -> 7.0.
+        assert_eq!(
+            layout(&p, "v1"),
+            ["a 0 10 4", "b 4 20.1 3", "c 7 1.8 3"],
+            "{notes:#?}"
+        );
+        assert!(
+            notes[0].contains("cut a|b at 3.900 -> 4.000 (+0.100s)"),
+            "{notes:#?}"
+        );
+        assert_eq!(notes.last().unwrap(), "snap: 2 cuts moved, 0 stayed");
+        // On the beat already: nothing to do.
+        let notes = with_music(&mut p, r#"{"op": "snap", "track": "v1", "of": "song"}"#).unwrap();
+        assert_eq!(notes, ["snap: 0 cuts moved, 0 stayed"]);
+    }
+
+    #[test]
+    fn snap_follows_speed_and_playing_backwards() {
+        // b plays at twice the speed; c backwards, ending on its in.
+        let mut p = montage(
+            r#""in": 20, "duration": 3.3, "speed": 2"#,
+            r#""in": 2, "duration": 2.8, "speed": -1"#,
+        );
+        with_music(&mut p, r#"{"op": "snap", "track": "v1", "of": "song"}"#).unwrap();
+        // b's head loses 0.1 s of timeline, 0.2 s of source; its end (in
+        // 20.2 + 3.0 × 2 = 26.2) stays where it was (20 + 3.3 × 2).
+        // c gains 0.2 s at its head, which played backwards is the top of
+        // its stretch: in stays, it now plays 2 to 5 instead of 2 to 4.8.
+        assert_eq!(layout(&p, "v1"), ["a 0 10 4", "b 4 20.2 3", "c 7 2 3"]);
+
+        // Played backwards, c's tail moves its in.
+        let mut p = montage(
+            r#""in": 20, "duration": 3.3"#,
+            r#""in": 2, "duration": 2.8, "speed": -1"#,
+        );
+        p.tracks[0].clips.push(
+            serde_json::from_str(
+                r#"{"id": "d", "asset": "x", "start": 10.1, "in": 3, "duration": 1}"#,
+            )
+            .unwrap(),
+        );
+        p.tracks[0].clips[2].duration = 2.9;
+        with_music(&mut p, r#"{"op": "snap", "clips": ["d"], "of": "song"}"#).unwrap();
+        // Only the cut into d (10.1 -> 10.0) moves: c loses 0.1 at its
+        // tail, which backwards is the bottom of its stretch.
+        assert_eq!(
+            layout(&p, "v1"),
+            [
+                "a 0 10 3.9",
+                "b 3.9 20 3.3",
+                "c 7.2 2.1 2.8",
+                "d 10 2.9 1.1"
+            ]
+        );
+    }
+
+    #[test]
+    fn snap_leaves_a_cut_that_cannot_move_and_says_why() {
+        // c has no source before its in; a's tail would run past the end
+        // of x.mp4 (30 s); b's dissolve needs 0.2 s of a after its end.
+        let mut p = montage(
+            r#""in": 26.1, "duration": 3.3"#,
+            r#""in": 0, "duration": 2.8"#,
+        );
+        p.tracks[0].clips[0].source_in = 26.1;
+        let notes = with_music(
+            &mut p,
+            r#"{"op": "snap", "track": "v1", "of": "song", "within": 0.25}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            layout(&p, "v1"),
+            ["a 0 26.1 3.9", "b 3.9 26.1 3.3", "c 7.2 0 2.8"],
+            "{notes:#?}"
+        );
+        assert!(
+            notes[0].contains("stays") && notes[0].contains("30"),
+            "{notes:#?}"
+        );
+        assert!(
+            notes[1].contains("stays") && notes[1].contains("source before its start"),
+            "{notes:#?}"
+        );
+        assert_eq!(notes[2], "snap: 0 cuts moved, 2 stayed");
+
+        // A transition that would lose its handles.
+        let mut p = montage(
+            r#""in": 20, "duration": 3.3"#,
+            r#""in": 0.25, "duration": 2.8, "transition": {"kind": "dissolve", "duration": 0.4}"#,
+        );
+        let notes = with_music(&mut p, r#"{"op": "snap", "track": "v1", "of": "song"}"#).unwrap();
+        assert_eq!(layout(&p, "v1")[2], "c 7.2 0.25 2.8");
+        assert!(
+            notes[1].contains("needs 0.200s of its source before its in"),
+            "{notes:#?}"
+        );
+        assert!(p.tracks[0].clips[2].transition.is_some());
+
+        // Too far from any beat; and nothing to snap to without bars.
+        let mut p = montage(
+            r#""in": 20, "duration": 3.3"#,
+            r#""in": 2, "duration": 2.8"#,
+        );
+        let notes = with_music(
+            &mut p,
+            r#"{"op": "snap", "track": "v1", "of": "song", "within": 0.05}"#,
+        )
+        .unwrap();
+        assert!(
+            notes[0].ends_with("stays, no beat within 0.05s"),
+            "{notes:#?}"
+        );
+        let error = with_music(&mut p, r#"{"op": "snap", "track": "v1", "of": "a"}"#).unwrap_err();
+        assert!(error.message.contains("no rhythm for x.mp4"), "{error:?}");
+        let error = with_music(&mut p, r#"{"op": "snap", "of": "song"}"#).unwrap_err();
+        assert!(error.message.contains("needs the track"), "{error:?}");
+    }
+
+    #[test]
+    fn mark_beats_puts_bars_on_the_music_clip() {
+        let mut p = montage(
+            r#""in": 20, "duration": 3.3"#,
+            r#""in": 2, "duration": 2.8"#,
+        );
+        // The song from 1 s of the file, placed at 2 s: bars at 2, 4 … of
+        // the file show at 3, 5 … of the timeline.
+        let song = p.clip_mut("song").unwrap();
+        (song.start, song.source_in, song.duration) = (2.0, 1.0, 9.0);
+        let notes = with_music(&mut p, r#"{"op": "mark_beats", "clip": "song"}"#).unwrap();
+        let marks: Vec<(String, f64)> = p
+            .clip_mut("song")
+            .unwrap()
+            .markers
+            .iter()
+            .map(|m| (m.id.clone(), m.at))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                ("bar_2", 2.0),
+                ("bar_3", 4.0),
+                ("bar_4", 6.0),
+                ("bar_5", 8.0)
+            ]
+            .map(|(id, at)| (id.to_string(), at))
+        );
+        assert_eq!(
+            notes,
+            ["marked 4 bars of clip song: bar_2 at 3.000 to bar_5 at 9.000"]
+        );
+        let placed = marker::place(&p, None);
+        assert_eq!(
+            placed.iter().map(|m| m.start.unwrap()).collect::<Vec<_>>(),
+            [3.0, 5.0, 7.0, 9.0]
+        );
+
+        // Again, every second beat within a range: the bars go, replaced.
+        let notes = with_music(
+            &mut p,
+            r#"{"op": "mark_beats", "clip": "song", "what": "beats", "every": 2, "range": [3, 4.5], "prefix": "bar"}"#,
+        )
+        .unwrap();
+        let marks: Vec<String> = p
+            .clip_mut("song")
+            .unwrap()
+            .markers
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        assert_eq!(marks, ["bar_5", "bar_7"]);
+        assert!(notes[0].ends_with("replacing 4 marked before"), "{notes:?}");
+
+        // Accents, and ids that would clash.
+        with_music(
+            &mut p,
+            r#"{"op": "mark_beats", "clip": "song", "what": "accents"}"#,
+        )
+        .unwrap();
+        assert!(
+            p.clip_mut("song")
+                .unwrap()
+                .markers
+                .iter()
+                .any(|m| m.id == "accent_1" && m.at == 8.0)
+        );
+        with_music(&mut p, r#"{"op": "add_marker", "id": "beat_3", "at": 1}"#).unwrap();
+        let error = with_music(
+            &mut p,
+            r#"{"op": "mark_beats", "clip": "song", "what": "beats"}"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("\"beat_3\" is already used"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn beats_are_placed_through_in_speed_and_direction() {
+        let rhythm = Music.rhythm("m.mp3").unwrap();
+        let clip = |fields: &str| -> Clip {
+            serde_json::from_str(&format!(
+                r#"{{"id": "s", "asset": "music", "start": 10, {fields}}}"#
+            ))
+            .unwrap()
+        };
+        let times = |clip: &Clip| -> Vec<f64> {
+            beats::place(clip, &rhythm, Pick::Beats, 1)
+                .iter()
+                .map(|p| p.time)
+                .collect()
+        };
+        // in 1.25: the file's 1.5, 2.0 … at 10.25, 10.75 …
+        assert_eq!(
+            times(&clip(r#""in": 1.25, "duration": 1.5"#)),
+            [10.25, 10.75, 11.25]
+        );
+        // Twice as fast: two beats a second of the timeline.
+        assert_eq!(
+            times(&clip(r#""in": 1, "duration": 1, "speed": 2"#)),
+            [10.0, 10.25, 10.5, 10.75]
+        );
+        // Backwards from 3 down to 1: the file's 3 is not played (the
+        // clip ends before its in, at 12), 2.5 is at 10.5.
+        assert_eq!(
+            times(&clip(r#""in": 1, "duration": 2, "speed": -1"#)),
+            [10.0, 10.5, 11.0, 11.5]
+        );
+        let backwards = beats::place(
+            &clip(r#""in": 1, "duration": 2, "speed": -1"#),
+            &rhythm,
+            Pick::Beats,
+            1,
+        );
+        assert_eq!(
+            backwards.iter().map(|p| p.source).collect::<Vec<_>>(),
+            [3.0, 2.5, 2.0, 1.5]
+        );
+        // A freeze frame plays none.
+        assert!(times(&clip(r#""in": 1, "duration": 2, "speed": 0"#)).is_empty());
     }
 }

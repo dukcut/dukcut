@@ -1,5 +1,6 @@
 //! Timeline model shared by every dukcut crate.
 
+pub mod beats;
 pub mod caption;
 pub mod cube;
 pub mod describe;

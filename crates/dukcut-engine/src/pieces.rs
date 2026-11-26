@@ -384,6 +384,12 @@ mod tests {
     }
 
     fn media_keys_of(asset: &str, fields: &str) -> Vec<String> {
+        clip_keys(asset, &format!(r#""in": 1, "duration": 4{fields}"#))
+    }
+
+    /// The keys of the pieces of one clip at the start of the timeline,
+    /// with `fields` besides its id, asset and start.
+    fn clip_keys(asset: &str, fields: &str) -> Vec<String> {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
         // Written once: its modification time is part of every key.
@@ -394,7 +400,7 @@ mod tests {
             r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
                 "assets": {{"a": {asset}}},
                 "tracks": [{{"id": "v", "kind": "video", "clips": [
-                    {{"id": "c", "asset": "a", "start": 0, "in": 1, "duration": 4{fields}}}]}}]}}"#
+                    {{"id": "c", "asset": "a", "start": 0, {fields}}}]}}]}}"#
         );
         let project = dukcut_core::Project::parse(&json).unwrap();
         let timeline = dukcut_core::resolve(&project, &dir, &mut |_| {
@@ -501,6 +507,23 @@ mod tests {
             "a freeze frame looks the same throughout"
         );
         assert_ne!(frozen[0], plain[0]);
+    }
+
+    #[test]
+    fn a_reversed_clip_has_keys_of_its_own_that_follow_what_it_shows() {
+        let plain = media_keys("");
+        let back = media_keys(r#", "speed": -1"#);
+        assert_eq!(back.len(), 2);
+        assert!(back.iter().all(|key| !plain.contains(key)));
+        assert_ne!(back[0], back[1], "the source moves on");
+        assert_ne!(back, media_keys(r#", "speed": -2"#));
+        // 1 to 5 s backwards starts with the 2 s from 5 s down to 3 s, as
+        // the clip that plays only 3 to 5 s backwards does.
+        let shorter = clip_keys(
+            r#"{"path": "a.mp4"}"#,
+            r#""in": 3, "duration": 2, "speed": -1"#,
+        );
+        assert_eq!(shorter, back[..1]);
     }
 
     /// Pieces of two 3 s shape clips that meet at 3 s, the second coming in

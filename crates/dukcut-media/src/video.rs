@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -13,11 +14,16 @@ use crate::color::{Colour, Fixup, Matrix, Tags, ToneMap, sws_table};
 const SEEK_AHEAD: Time = Time(3 * dukcut_core::time::FLICKS_PER_SECOND);
 /// Absorbs timestamp rounding when comparing frame times (about 1.4 µs).
 const TOLERANCE: Time = Time(1000);
+/// The most the frames kept for reading backwards may take: 80 frames of
+/// 1080p, 20 of 4K.
+const WINDOW_BYTES: usize = 256 << 20;
 
 /// Random-access video decoding: the frame shown at any given time, as 8-bit
 /// YUV 4:2:0 (with an alpha plane when the source has transparency) in the
 /// working colour space: BT.709, limited range, SDR (see [`crate::color`]).
-/// Asking for increasing times decodes sequentially.
+/// Asking for increasing times decodes sequentially; asking for decreasing
+/// ones with [`frame_at_backward`](Self::frame_at_backward) decodes a window
+/// of frames at a time.
 pub struct VideoReader {
     input: ffmpeg::format::context::Input,
     decoder: ffmpeg::decoder::Video,
@@ -39,6 +45,41 @@ pub struct VideoReader {
     next_time: Option<Time>,
     draining: bool,
     ended: bool,
+    /// Frames decoded ahead for reading backwards.
+    window: Window,
+    /// Reading backwards moved the input: the next forward read seeks.
+    lost: bool,
+    /// How long one frame lasts, about.
+    frame_step: Time,
+    /// The most memory the window may take.
+    window_bytes: usize,
+}
+
+/// Consecutive frames of the stream in display order, with their times,
+/// for reading backwards.
+#[derive(Default)]
+struct Window {
+    frames: VecDeque<(Time, ffmpeg::frame::Video)>,
+    /// Whether the first one is the first frame of the stream.
+    from_start: bool,
+    /// The time of the frame after the last one; `None` when the last one
+    /// ends the stream.
+    after: Option<Time>,
+}
+
+impl Window {
+    /// Index of the frame on screen at `time`, when the window holds it.
+    fn find(&self, time: Time) -> Option<usize> {
+        let first = self.frames.front()?.0;
+        let reach = time + TOLERANCE;
+        if reach < first {
+            return self.from_start.then_some(0);
+        }
+        if self.after.is_some_and(|after| reach >= after) {
+            return None;
+        }
+        Some(self.frames.partition_point(|(at, _)| *at <= reach) - 1)
+    }
 }
 
 impl VideoReader {
@@ -59,6 +100,11 @@ impl VideoReader {
             .with_context(|| format!("{} has no video stream", path.display()))?;
         let index = stream.index();
         let clock = Clock::of(&stream);
+        let rate = stream.avg_frame_rate();
+        let frame_step = match (rate.numerator(), rate.denominator()) {
+            (num, den) if num > 0 && den > 0 => Time::from_timebase(1, den, num),
+            _ => Time(dukcut_core::time::FLICKS_PER_SECOND / 30),
+        };
 
         let mut context = ffmpeg::codec::Context::from_parameters(stream.parameters())?;
         context.set_threading(ffmpeg::threading::Config {
@@ -92,6 +138,10 @@ impl VideoReader {
             next_time: None,
             draining: false,
             ended: false,
+            window: Window::default(),
+            lost: false,
+            frame_step,
+            window_bytes: WINDOW_BYTES,
         })
     }
 
@@ -99,11 +149,12 @@ impl VideoReader {
     /// Past the end of the stream this is the last frame.
     pub fn frame_at(&mut self, time: Time) -> Result<&ffmpeg::frame::Video> {
         let position = self.current_time.unwrap_or(Time::ZERO);
-        if time + TOLERANCE < position || time > position + SEEK_AHEAD {
-            crate::seek(&mut self.input, time)?;
-            self.decoder.flush();
-            (self.current_time, self.next_time) = (None, None);
-            (self.draining, self.ended) = (false, false);
+        if self.lost || time + TOLERANCE < position || time > position + SEEK_AHEAD {
+            self.seek(time)?;
+        }
+        // Reading forwards again, the frames kept for reading backwards go.
+        if !self.window.frames.is_empty() {
+            self.window.frames.clear();
         }
         loop {
             if self.next_time.is_none() && !self.ended {
@@ -123,6 +174,85 @@ impl VideoReader {
             "no video frame could be decoded at {time}"
         );
         Ok(&self.current)
+    }
+
+    /// The frame on screen at `time`, as [`frame_at`](Self::frame_at) gives
+    /// it, for times that go down: the frames before `time` are decoded
+    /// forward from the keyframe before them, as many as fit in 256 MB, and
+    /// handed out from memory until a time before the first of them is
+    /// asked for. A source with keyframes further apart than that is
+    /// decoded again from its keyframe for each window.
+    pub fn frame_at_backward(&mut self, time: Time) -> Result<&ffmpeg::frame::Video> {
+        let index = match self.window.find(time) {
+            Some(index) => index,
+            None => {
+                self.fill_window(time)?;
+                self.window
+                    .find(time)
+                    .with_context(|| format!("no video frame could be decoded at {time}"))?
+            }
+        };
+        Ok(&self.window.frames[index].1)
+    }
+
+    /// Decodes the frames up to the one on screen at `time` into the
+    /// window, as many as it holds.
+    fn fill_window(&mut self, time: Time) -> Result<()> {
+        let reach = time + TOLERANCE;
+        let mut bytes = self.decoder.width() as usize * self.decoder.height() as usize * 3 / 2;
+        if self.transparent {
+            bytes += self.decoder.width() as usize * self.decoder.height() as usize;
+        }
+        let most = (self.window_bytes / bytes.max(1)).max(2);
+        let mut back = Time(self.frame_step.0 * (most as i64 - 1));
+        loop {
+            let target = time - back;
+            self.seek(target.max(Time::ZERO))?;
+            self.lost = true;
+            // Pictures of the last window are written over.
+            let mut spare: Vec<_> = self
+                .window
+                .frames
+                .drain(..)
+                .map(|(_, frame)| frame)
+                .collect();
+            self.window.from_start = target <= Time::ZERO;
+            self.window.after = None;
+            loop {
+                if let Some(frame) = spare.pop() {
+                    self.next = frame;
+                }
+                let Some(at) = self.decode_next()? else {
+                    break;
+                };
+                if at > reach && !self.window.frames.is_empty() {
+                    self.window.after = Some(at);
+                    break;
+                }
+                let picture = std::mem::replace(&mut self.next, ffmpeg::frame::Video::empty());
+                if self.window.frames.len() == most {
+                    let (_, old) = self.window.frames.pop_front().unwrap();
+                    spare.push(old);
+                    self.window.from_start = false;
+                }
+                self.window.frames.push_back((at, picture));
+            }
+            if self.window.from_start || self.window.find(time).is_some() {
+                return Ok(());
+            }
+            // The keyframe found comes after `time`: look further back.
+            back = Time(back.0.max(self.frame_step.0) * 2);
+        }
+    }
+
+    /// Moves to the keyframe at or before `time`, for decoding from there.
+    fn seek(&mut self, time: Time) -> Result<()> {
+        crate::seek(&mut self.input, time)?;
+        self.decoder.flush();
+        (self.current_time, self.next_time) = (None, None);
+        (self.draining, self.ended) = (false, false);
+        self.lost = false;
+        Ok(())
     }
 
     /// The next frame in display order with its time, or `None` at the end of
@@ -363,4 +493,75 @@ fn writable(frame: &mut ffmpeg::frame::Video, format: Pixel, width: u32, height:
 /// The opacity plane of a decoded frame and its stride, if it has one.
 pub fn alpha_plane(frame: &ffmpeg::frame::Video) -> Option<(&[u8], usize)> {
     (frame.format() == Pixel::YUVA420P).then(|| (frame.data(3), frame.stride(3)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EncodeOptions, Writer};
+    use dukcut_core::FrameRate;
+
+    /// Frame `n` of the test sources: its luma and its chroma.
+    fn marks(n: u32) -> (u8, u8) {
+        ((20 + 3 * (n % 60)) as u8, (40 + 12 * (n / 60)) as u8)
+    }
+
+    fn identify(picture: &ffmpeg::frame::Video) -> u32 {
+        let y = picture.data(0)[8 * picture.stride(0) + 8] as f64;
+        let u = picture.data(1)[4 * picture.stride(1) + 4] as f64;
+        ((u - 40.0) / 12.0).round() as u32 * 60 + ((y - 20.0) / 3.0).round() as u32
+    }
+
+    #[test]
+    fn reads_backwards_window_by_window_from_anywhere() {
+        let fps = FrameRate::new(30, 1);
+        for interval in [1, 4, 25, 1000] {
+            let path = std::env::temp_dir().join(format!("dukcut-backwards-{interval}.mp4"));
+            let options = EncodeOptions {
+                preset: Some("ultrafast".into()),
+                crf: Some(4),
+                keyframe_interval: Some(interval),
+                ..Default::default()
+            };
+            let mut writer = Writer::create(&path, 64, 64, fps, None, &options).unwrap();
+            for n in 0..150 {
+                writer
+                    .write_video(|[y, u, v], _| {
+                        let (luma, chroma) = marks(n);
+                        y.fill(luma);
+                        u.fill(chroma);
+                        v.fill(128);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+
+            let mut reader = VideoReader::open(&path).unwrap();
+            // Seven frames at a time, so long groups of pictures are
+            // decoded again for each window.
+            reader.window_bytes = 64 * 64 * 3 / 2 * 7;
+            for start in [149u32, 77, 3] {
+                for n in (0..=start).rev() {
+                    // Anywhere within the frame's time shows it.
+                    let within = fps.frame_time(n as i64) + Time(fps.frame_time(1).0 / 3);
+                    let shown = identify(reader.frame_at_backward(within).unwrap());
+                    assert_eq!(shown, n, "every {interval}: frame {n}, from {start}");
+                }
+                // Past either end: the first and the last frame.
+                let before = reader.frame_at_backward(Time(-1_000_000)).unwrap();
+                assert_eq!(identify(before), 0);
+                let after = reader.frame_at_backward(fps.frame_time(400)).unwrap();
+                assert_eq!(identify(after), 149);
+                assert!(reader.window.frames.len() <= 7);
+                // Forward reading still works after reading backwards.
+                let forward = reader.frame_at(fps.frame_time(start as i64)).unwrap();
+                assert_eq!(identify(forward), start, "every {interval}");
+            }
+            assert!(
+                reader.window.frames.is_empty(),
+                "reading forwards frees them"
+            );
+        }
+    }
 }

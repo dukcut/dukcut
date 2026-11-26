@@ -163,6 +163,86 @@ impl AudioReader {
     }
 }
 
+/// Samples decoded at a time when reading backwards: about 1.4 s at 48 kHz.
+const CHUNK: i64 = 1 << 16;
+/// Decoded before each chunk and dropped, so that a codec that needs to
+/// warm up after a seek has done so by the chunk's first sample.
+const PREROLL: i64 = 4096;
+
+/// Audio read backwards, as interleaved stereo `f32` at a chosen sample
+/// rate: each sample handed out is the one before the last.
+///
+/// The source is decoded forward in chunks that always start at the same
+/// samples, `CHUNK` long, and only one is held at a time; so what comes out
+/// is the same sample for sample wherever reading starts. Before the
+/// source's first sample and past its end it is silent.
+pub struct ReverseAudioReader {
+    path: std::path::PathBuf,
+    rate: u32,
+    /// The next sample handed out is the one before this index.
+    position: i64,
+    /// The chunk held, by index, and its samples.
+    chunk: Option<(i64, Vec<f32>)>,
+}
+
+impl ReverseAudioReader {
+    /// Reads `path` at `rate` Hz backwards from the sample before index
+    /// `before` (at `rate`, from the start of the stream).
+    pub fn open(path: impl AsRef<Path>, rate: u32, before: i64) -> Result<Self> {
+        let path = path.as_ref();
+        // Fails now, rather than at the first read, for a file without sound.
+        AudioReader::open(path, rate, Time::ZERO)?;
+        Ok(ReverseAudioReader {
+            path: path.to_path_buf(),
+            rate,
+            position: before,
+            chunk: None,
+        })
+    }
+
+    /// Fills `out` (interleaved stereo) with the samples before the last
+    /// ones handed out, latest first.
+    pub fn read(&mut self, out: &mut [f32]) -> Result<()> {
+        for pair in out.as_chunks_mut::<2>().0 {
+            self.position -= 1;
+            let index = self.position;
+            if index < 0 {
+                *pair = [0.0; 2];
+                continue;
+            }
+            let chunk = index.div_euclid(CHUNK);
+            if self.chunk.as_ref().is_none_or(|(held, _)| *held != chunk) {
+                self.chunk = Some((chunk, self.decode(chunk)?));
+            }
+            let samples = &self.chunk.as_ref().unwrap().1;
+            let at = (index - chunk * CHUNK) as usize * CHANNELS;
+            *pair = match samples.get(at..at + CHANNELS) {
+                Some(&[left, right]) => [left, right],
+                // Past the end of the source.
+                _ => [0.0; 2],
+            };
+        }
+        Ok(())
+    }
+
+    /// The samples of chunk `chunk`, fewer at the end of the source.
+    fn decode(&self, chunk: i64) -> Result<Vec<f32>> {
+        let first = chunk * CHUNK - PREROLL;
+        // The exact time of sample `first`, so the reader starts on it.
+        let rate = self.rate as i128;
+        let start = Time(
+            (first as i128 * dukcut_core::time::FLICKS_PER_SECOND as i128 + rate - 1)
+                .div_euclid(rate) as i64,
+        );
+        let mut reader = AudioReader::open(&self.path, self.rate, start)?;
+        let mut samples = vec![0.0; (PREROLL + CHUNK) as usize * CHANNELS];
+        let read = reader.read(&mut samples)?;
+        samples.truncate(read * CHANNELS);
+        samples.drain(..(PREROLL as usize * CHANNELS).min(samples.len()));
+        Ok(samples)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +288,33 @@ mod tests {
             out[2000]
         );
         assert!(out[2001].abs() < 1e-3);
+    }
+
+    #[test]
+    fn reads_backwards_the_same_wherever_it_starts() {
+        let path = std::env::temp_dir().join("dukcut-reverse.wav");
+        let value = |i: usize| ((i * 7) % 20_000) as i16 - 10_000;
+        let samples: Vec<[i16; 2]> = (0..200_000).map(|i| [value(i), -value(i)]).collect();
+        plain_wav(&path, 48_000, &samples);
+        let expected = |index: i64| match index {
+            0..200_000 => value(index as usize) as f32 / 32768.0,
+            _ => 0.0,
+        };
+        for before in [150_000i64, 65_537, 200_100, 10] {
+            let mut reader = ReverseAudioReader::open(&path, 48_000, before).unwrap();
+            let mut out = vec![0f32; (before as usize + 50) * CHANNELS];
+            // In uneven blocks, across chunk edges.
+            for block in out.chunks_mut(2 * 777) {
+                reader.read(block).unwrap();
+            }
+            for (k, pair) in out.chunks(2).enumerate() {
+                let index = before - 1 - k as i64;
+                let wanted = if index < 0 { 0.0 } else { expected(index) };
+                assert!(
+                    (pair[0] - wanted).abs() < 1e-6 && (pair[1] + wanted).abs() < 1e-6,
+                    "from {before}, sample {index}: {pair:?}, wanted {wanted}"
+                );
+            }
+        }
     }
 }

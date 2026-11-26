@@ -95,9 +95,9 @@ exactly like the full render.
 | `asset` / `text` / `shape` / `composition` / `adjustment` | What it shows, or `"adjustment": {}` for a clip that changes what is beneath it (see [Adjustment clips](#adjustment-clips)). Exactly one of the five |
 | `params` | Values for the params of the composition it plays. Compositions only |
 | `start` | Where the clip begins on the timeline |
-| `in` | Offset into the asset or composition where playback begins, default `0` |
+| `in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
 | `duration` | How long the clip plays, on the timeline |
-| `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently. Default `1`. Assets only. Can be animated (a speed ramp, keys from `0.1` to `10`) |
+| `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently; `-1` plays it backwards (`-10` to `-0.1`). Default `1`. Assets only. Can be animated (a speed ramp, keys all from `0.1` to `10` or all from `-10` to `-0.1`) |
 | `pitch` | How the sound follows `speed`: `keep` (default) keeps its pitch, `shift` lets it rise and fall like a tape |
 | `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets and compositions only. Can be animated |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
@@ -118,7 +118,7 @@ exactly like the full render.
 | `mute` | `true` silences the clip's own sound |
 | `audio` | Channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
 
-Clip edges snap to the nearest output frame. `in + duration × speed` cannot
+Clip edges snap to the nearest output frame. `in + duration × |speed|` cannot
 run past the end of the asset.
 
 ### Speed
@@ -132,6 +132,23 @@ silent. Sound with `pitch` `keep` is time-stretched: fine between `0.5` and
 there. `trim`, `split` and `cut` work in timeline seconds and move `in` by the
 source those seconds play.
 
+A negative `speed` plays the asset backwards: the same stretch as at the
+positive speed, `in` to `in + duration × |speed|`, from its end down to
+`in`. Flipping the sign reverses a clip without touching `in`; at `-1` its
+frames are those at `1` in reverse order, and its sound is the samples in
+reverse order. Since the clip ends on `in`, trimming its `head` keeps `in`
+and trimming its `tail` moves `in` up; of a `split`, the second half keeps
+`in`. In a transition it plays on into the source above its stretch before
+its start and below `in` after its end. Its words are not heard (`words`
+lists it as `unheard`, `reversed`). Never copied from the source; renders a
+few times slower than forwards.
+
+```json
+{"id": "rewind", "asset": "interview", "start": 7, "in": 20, "duration": 3, "speed": -2}
+```
+
+plays 26 s down to 20 s of the asset.
+
 Keyframes on `speed` make a ramp, here up to 4× and back:
 
 ```json
@@ -142,7 +159,9 @@ Keyframes on `speed` make a ramp, here up to 4× and back:
 The clip then plays as much of the asset as its speeds add up to (the area
 under the curve: 9 s here), which cannot run past the asset's end;
 `describe --clip ID` shows the source range, `describe --at T` the speed at
-one moment. Every key must be between `0.1` and `10`: to end a ramp on a
+one moment. Every key must be between `0.1` and `10`, or every one between
+`-10` and `-0.1` (a ramp backwards): a ramp cannot change direction, so
+slowing to a stop and rewinding is two clips. To end a ramp on a
 still picture, follow the clip with one at speed `0`. The sound follows the
 ramp with either `pitch`. Edits keep a ramp in place on the timeline.
 

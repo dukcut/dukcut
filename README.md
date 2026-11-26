@@ -306,9 +306,9 @@ to the project file. Unknown fields are rejected.
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](#compositions)) |
 | `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](#adjustment-clips) that changes what is beneath it. Exactly one of the five |
 | `clip.start` | Where the clip begins on the timeline |
-| `clip.in` | Offset into the asset or composition where playback begins, default `0` |
+| `clip.in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
 | `clip.duration` | How long the clip plays |
-| `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in` (see [Speed](#speed)). Can be animated for a speed ramp |
+| `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in`, `-1` plays it backwards (see [Speed](#speed)). Can be animated for a speed ramp |
 | `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
 | `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half. Can be animated |
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
@@ -350,6 +350,32 @@ skips them; nothing is interpolated.
 `"speed": 0` is a freeze frame: the frame at `in` for the whole clip, with
 no sound.
 
+A negative speed plays the asset backwards, from `-0.1` to `-10`:
+
+```json
+{"id": "rewind", "asset": "interview", "start": 7, "in": 20, "duration": 3, "speed": -2}
+```
+
+The clip plays the same stretch of the asset as it would at `2`, from `in`
+to `in + duration × |speed|` (20 to 26 here), but from its end down: it
+starts on 26 and ends on `in`. So flipping the sign of `speed` reverses a
+clip without touching `in`, and at `-1` its frames are those of the clip at
+`1` in reverse order: output frame `n` of a clip of `N` frames shows the
+source frame at `in + (N − 1 − n) / fps × |speed|`. The sound plays
+backwards too, through `pitch`, effects, fades and transitions like any
+other. `in + duration × |speed|` cannot run past the asset's end; `dukcut
+describe project.json --clip rewind` shows the stretch and that it plays
+backwards.
+
+A rewind, the picture running back over what was just seen, is two clips of
+the same asset: the forward one, then one at a negative speed whose stretch
+ends where the first one stops.
+
+```json
+{"id": "run", "asset": "interview", "start": 0, "in": 20, "duration": 3},
+{"id": "back", "asset": "interview", "start": 3, "in": 20, "duration": 1, "speed": -3}
+```
+
 Keyframes make a speed ramp (see [Animation](#animation)):
 
 ```json
@@ -361,7 +387,10 @@ This clip eases from normal speed up to 4× over its first second, holds it
 for a second and eases back. It plays as much of the asset as its speeds add
 up to (the area under the curve, here 9 seconds), and that cannot run past
 the asset's end; `dukcut describe project.json --clip punch` shows the
-source range it reads. Every keyframe must be between `0.1` and `10`: to end
+source range it reads. Every keyframe must be between `0.1` and `10`, or
+every one between `-10` and `-0.1` for a ramp played backwards: a ramp
+cannot change direction, so a slow-down that turns into a rewind is two
+clips, one ramping down to `0.1`, then one ramping from `-0.1` on. To end
 a ramp on a still picture, follow the clip with one at speed `0`. Before the
 first key and after the last the speed holds, as for any animation.
 
@@ -371,13 +400,29 @@ stretched in time and keeps its pitch, which sounds natural between speeds
 reports `stretched_audio` there). `"pitch": "shift"` resamples it instead,
 so the pitch rises and falls with the speed, like a tape. Either way it
 lasts exactly as long as the clip, and follows a ramp sample by sample.
+Played backwards, `|speed|` is what counts: at `-1` the samples are those
+of the stretch in reverse order, exactly.
 
 Edits work in timeline seconds: trimming `head` from a clip at speed `2`
 moves its `in` by twice that, and splitting it starts the second half where
 the first one's source ends; a ramp stays where it was on the timeline, each
-half keeping its share. Animation keys are in timeline seconds too and
-are not affected by `speed`. A clip with a speed other than `1` is never
-copied from its source (see [Stream copy](#stream-copy)).
+half keeping its share. Played backwards it is the other way round, since
+the clip ends on its `in`: trimming `head` keeps `in`, trimming `tail` moves
+it up by the source the tail played, and of the two halves of a `split` the
+second keeps `in` and the first starts where the second ends (`in` 20,
+`duration` 3, `speed` -2 split at 1 s: the first half has `in` 24, the
+second `in` 20). Either way each half shows the frames it showed before.
+In a transition a clip played backwards plays on into the source above its
+stretch before its start, and below its `in` after its end. Animation keys
+are in timeline seconds too and are not affected by `speed`. A clip with a
+speed other than `1` is never copied from its source (see
+[Stream copy](#stream-copy)).
+
+Reading backwards, each decoder keeps up to 256 MB of decoded frames (about
+80 of 1080p, 20 of 4K), decoded forward from the keyframe before them; a
+source with keyframes further apart is decoded again for each such window,
+so a clip played backwards renders a few times slower than forwards. Its
+sound is decoded in chunks of 65 536 samples.
 
 ### Images
 
@@ -1172,8 +1217,9 @@ to the clip that has its middle, with its times kept inside that clip, and
 is marked `partial`. Frames a clip plays into a neighbour's transition add
 nothing, so no word is listed twice. Muted clips, freeze frames
 (`speed: 0`), clips of an asset without sound and clips playing a muted
-composition are not heard: their words are left out and listed as
-`unheard`. The picture and sound of one
+composition are not heard, and the words of a clip played backwards
+(negative `speed`) cannot be made out: their words are left out and listed
+as `unheard`, with the reason `muted`, `frozen`, `no sound` or `reversed`. The picture and sound of one
 recording on two tracks say each word once.
 
 `--range START:END` and `--clip ID` narrow it; `--find PHRASE`
@@ -1325,7 +1371,7 @@ When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
 would show a source's frames unchanged are copied instead of re-encoded. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
 no crop, rounding, turn, shadow, color correction, effect, chroma key, blend
-mode other than `normal`, change of speed or transition in progress, and
+mode other than `normal`, change of speed (including playing backwards) or transition in progress, and
 nothing drawn over it nor an adjustment clip above it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output, in the output's
 color: BT.709, limited range, SDR (see [Source color](#source-color)).

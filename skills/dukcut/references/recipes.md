@@ -263,6 +263,33 @@ and fade the first one's sound with `gain_db` keys
 (`[{"t": 4, "v": 0}, {"t": 5, "v": -60}]`), not `fade_out`, which would
 also darken its picture.
 
+## Play it backwards, or rewind
+
+A negative `speed` plays a clip backwards. Flip the sign to reverse a clip
+in place: it plays the same stretch of source, from its end down to `in`.
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"jump","fields":{"speed":-1}}'
+```
+
+A rewind, the picture running back over what was just seen, is the
+forward clip followed by the same stretch at a faster negative speed, here
+3 s played back in 1 s, picking up speed, with the sound muted:
+
+```json
+{"id": "run", "asset": "skate", "start": 0, "in": 20, "duration": 3},
+{"id": "rewind", "asset": "skate", "start": 3, "in": 20, "duration": 1, "mute": true,
+ "speed": [{"t": 0, "v": -1.5}, {"t": 0.5, "v": -3.5}]}
+```
+
+The speeds must add up to the 3 s: check with
+`dukcut describe project.json --clip rewind`, which shows the stretch and
+`played backwards from … to …`. A ramp cannot change direction, so
+"slow down, stop, rewind" is two clips: one ramping down to `0.1`, then one
+ramping from `-0.1`. Reversed speech is unintelligible: `dukcut words`
+lists the clip as `unheard`, and music under it usually works better than
+its own sound.
+
 ## Music under speech
 
 Music on an `audio` track, well below the voice, fading out at the end:

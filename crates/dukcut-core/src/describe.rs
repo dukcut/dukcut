@@ -138,12 +138,15 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
         Source::Media(media) => {
             let length =
                 timeline.fps.frame_time(clip.end_frame) - timeline.fps.frame_time(clip.start_frame);
-            format!(
-                "{} {:.3}-{:.3}",
-                media.asset,
+            let (from, to) = (
                 media.source_in.as_secs_f64(),
-                (media.source_in + clip.source_span(length)).as_secs_f64()
-            )
+                (media.source_in + clip.source_span(length)).as_secs_f64(),
+            );
+            // In the order it plays them.
+            match clip.reversed() {
+                true => format!("{} {to:.3}-{from:.3} reversed", media.asset),
+                false => format!("{} {from:.3}-{to:.3}", media.asset),
+            }
         }
         Source::Text { text, .. } => {
             let line: String = text
@@ -622,6 +625,36 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
     match &clip.source {
         Source::Media(media) if media.still => {
             writeln!(out, "source    {} (still image)", media.asset).unwrap()
+        }
+        Source::Media(media) if clip.reversed() => {
+            let source_out = media.source_in + clip.source_span(length);
+            let after = Time((media.source_duration - source_out).0.max(0));
+            let (from, to, total) = (
+                media.source_in.as_secs_f64(),
+                source_out.as_secs_f64(),
+                media.source_duration.as_secs_f64(),
+            );
+            writeln!(
+                out,
+                "source    {} {from:.3}-{to:.3} of {total:.3}s, played backwards from {to:.3} to {from:.3}",
+                media.asset
+            )
+            .unwrap();
+            // Its start goes on into the source above that stretch, its end
+            // into the source below `in`.
+            let (at_start, at_end) = clip.spare(fps);
+            let pace = match clip.speed.fixed() {
+                Some(speed) => format!("at speed {speed}"),
+                None => "along the speed ramp".to_string(),
+            };
+            writeln!(
+                out,
+                "handles   {:.3}s after it at the clip's start, {from:.3}s before it at its end; {pace} that is {:.3}s and {:.3}s of timeline",
+                after.as_secs_f64(),
+                at_start.unwrap_or(0.0),
+                at_end.unwrap_or(0.0)
+            )
+            .unwrap();
         }
         Source::Media(media) => {
             let source_out = media.source_in + clip.source_span(length);

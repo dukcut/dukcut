@@ -169,9 +169,12 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         .flat_map(|track| &track.clips)
         .filter(|clip| frames.start < clip.end_frame && clip.start_frame < frames.end)
         .filter(|clip| clip.plays_audio() && clip.pitch == Pitch::Keep)
+        // Backwards or forwards, what matters is how fast.
         .filter(|clip| {
             let speeds = clip.speed.values();
-            speeds.iter().any(|speed| !(0.5..=2.0).contains(speed))
+            speeds
+                .iter()
+                .any(|speed| !(0.5..=2.0).contains(&speed.abs()))
         })
     {
         findings.push(Finding {
@@ -188,12 +191,12 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
                         format!(
                             "{} to {}",
                             speeds.iter().copied().fold(f64::INFINITY, f64::min),
-                            speeds.iter().copied().fold(0.0, f64::max)
+                            speeds.iter().copied().fold(f64::NEG_INFINITY, f64::max)
                         )
                     }
                 }
             ),
-            hint: "keep the speed between 0.5 and 2, set pitch to shift, or mute the clip".into(),
+            hint: "keep the speed between 0.5 and 2 (-0.5 and -2 backwards), set pitch to shift, or mute the clip".into(),
         });
     }
 

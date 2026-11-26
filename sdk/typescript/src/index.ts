@@ -290,8 +290,8 @@ export interface WordsResult {
   words: SpokenWord[];
   /** The words grouped for reading, each line led by its clip (`outer/inner` inside a composition). */
   lines: { start: number; end: number; clip: string; text: string }[];
-  /** Clips with a transcript that are not heard: muted, frozen, or of an asset without sound. */
-  unheard: { clip: string; via: string[]; reason: "muted" | "frozen" | "no sound"; words: number }[];
+  /** Clips with a transcript that are not heard: muted, frozen, played backwards, or of an asset without sound. */
+  unheard: { clip: string; via: string[]; reason: "muted" | "frozen" | "reversed" | "no sound"; words: number }[];
 }
 
 export interface WordMatch {

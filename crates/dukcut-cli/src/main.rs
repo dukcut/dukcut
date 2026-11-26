@@ -1195,6 +1195,10 @@ fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard], find:
         };
         match entry.reason {
             "frozen" => println!("  unheard  {clip}  a freeze frame says nothing"),
+            "reversed" => println!(
+                "  unheard  {clip}  played backwards: {} words not heard",
+                entry.words
+            ),
             reason => println!(
                 "  unheard  {clip}  {reason}: {} words not heard",
                 entry.words

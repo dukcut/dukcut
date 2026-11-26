@@ -765,9 +765,12 @@ pub struct Clip {
     /// speed. `duration` stays the clip's length on the timeline, so it reads
     /// `duration × speed` seconds of the asset from `in`. `0` holds the
     /// frame at `in` for the whole clip, silently (a freeze frame).
-    /// Otherwise between 0.1 and 10. Can be animated for a speed ramp, with
-    /// every keyframe between 0.1 and 10: the clip then reads as much of the
-    /// asset as the speeds along it add up to.
+    /// Otherwise between 0.1 and 10, or between -10 and -0.1 to play
+    /// backwards: `-1` plays the same stretch of the asset, `in` to
+    /// `in + duration × 1`, from its end back to `in`. Can be animated for
+    /// a speed ramp, with every keyframe between 0.1 and 10 or every one
+    /// between -10 and -0.1: the clip then reads as much of the asset as
+    /// the speeds along it add up to.
     #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
     pub speed: Animated<f64>,
     /// How the sound of a sped-up or slowed-down clip follows `speed`.
@@ -856,10 +859,33 @@ impl Clip {
         self.start + self.duration
     }
 
-    /// Seconds of the asset that the first `seconds` of the clip play;
-    /// negative before its start.
+    /// Seconds of the asset that the first `seconds` of the clip play,
+    /// whichever way it plays them; negative before its start.
     pub fn source_seconds(&self, seconds: f64) -> f64 {
-        self.speed.integral(seconds)
+        match self.speed.reverses() {
+            true => -self.speed.integral(seconds),
+            false => self.speed.integral(seconds),
+        }
+    }
+
+    /// Whether the clip plays its asset backwards: its speed is negative.
+    pub fn reversed(&self) -> bool {
+        self.speed.reverses()
+    }
+
+    /// The `in` of what is left of the clip when `head` seconds are taken
+    /// off its start and `tail` off its end (negative lengthens it), so
+    /// that it shows the same frames where it still plays. Forwards, `in`
+    /// follows the head; played backwards, the clip ends on `in`, so it
+    /// follows the tail.
+    pub fn in_after_trim(&self, head: f64, tail: f64) -> f64 {
+        match self.reversed() {
+            true => {
+                self.source_in + self.source_seconds(self.duration)
+                    - self.source_seconds(self.duration - tail)
+            }
+            false => self.source_in + self.source_seconds(head),
+        }
     }
 
     /// Moves every animation key by `seconds`, keeping animations in place
@@ -1625,6 +1651,30 @@ impl Animated<f64> {
             area + (t - last.t) * last.v
         };
         upto(seconds) - upto(0.0)
+    }
+
+    /// Whether a speed plays its source backwards: its values are below 0.
+    pub fn reverses(&self) -> bool {
+        match self {
+            Animated::Fixed(value) => *value < 0.0,
+            Animated::Keys(keys) => keys.iter().any(|key| key.v < 0.0),
+        }
+    }
+
+    /// The same animation with every value made positive: for a speed,
+    /// how fast it goes through its source whichever way it goes.
+    pub fn magnitude(&self) -> Self {
+        match self {
+            Animated::Fixed(value) => Animated::Fixed(value.abs()),
+            Animated::Keys(keys) => Animated::Keys(
+                keys.iter()
+                    .map(|key| Key {
+                        v: key.v.abs(),
+                        ..key.clone()
+                    })
+                    .collect(),
+            ),
+        }
     }
 
     /// The seconds from the start of the clip at which [`Self::integral`]

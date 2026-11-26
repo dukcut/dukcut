@@ -12,7 +12,7 @@ use dukcut_core::project::{
     ShapeKind, Text, Transition,
 };
 use dukcut_core::{Clip, Fit, FrameRate, Playing, Source, Timeline};
-use dukcut_media::{AudioReader, VideoReader, alpha_plane};
+use dukcut_media::{AudioReader, ReverseAudioReader, VideoReader, alpha_plane};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, caption, shape, text};
@@ -612,9 +612,12 @@ impl<'a> Compositor<'a> {
                     &media.path,
                     busy,
                 )?;
-                let picture = reader
-                    .frame_at(clip.source_time(frame, fps))
-                    .with_context(|| format!("clip {}", clip.id))?;
+                let time = clip.source_time(frame, fps);
+                let picture = match clip.reversed() {
+                    true => reader.frame_at_backward(time),
+                    false => reader.frame_at(time),
+                }
+                .with_context(|| format!("clip {}", clip.id))?;
                 let strides = [0, 1, 2].map(|p| picture.stride(p));
                 let whole = Yuv420 {
                     width: picture.width(),
@@ -1690,7 +1693,9 @@ impl Crossfade {
 enum Sound<'a> {
     /// The source as it is, read from wherever the clip was joined.
     Plain(AudioReader),
-    /// The source at another speed.
+    /// The source backwards at normal speed.
+    Reverse(ReverseAudioReader),
+    /// The source at another speed, or backwards at another speed.
     Sped(Box<Sped>),
     /// The mix of the composition the clip plays.
     Nested(Box<Mixer<'a>>),
@@ -1819,16 +1824,39 @@ impl<'a> Mixer<'a> {
                                 rate,
                                 clip.source_time(frame, fps),
                             )?),
+                            // Backwards at normal speed: sample n after the
+                            // clip's start is the one n + 1 below the top of
+                            // its stretch of source, as at speed 1 it is n
+                            // above `in`.
+                            (Source::Media(media), true) if clip.speed.fixed() == Some(-1.0) => {
+                                let length = fps.frame_time(clip.end_frame)
+                                    - fps.frame_time(clip.start_frame);
+                                let top = (media.source_in + length).sample_index(rate);
+                                let into = time.sample_index(rate)
+                                    - fps.frame_time(clip.start_frame).sample_index(rate);
+                                Sound::Reverse(ReverseAudioReader::open(
+                                    &media.path,
+                                    rate,
+                                    top - into,
+                                )?)
+                            }
                             // Always from the clip's first sample, so that it
                             // sounds the same wherever the mix starts.
                             (Source::Media(media), true) => {
                                 let first = clip.shown().start;
+                                let elapsed =
+                                    fps.frame_time(first) - fps.frame_time(clip.start_frame);
                                 let mut sped = Sped::open(
                                     &media.path,
                                     rate,
-                                    clip.source_time(first, fps),
-                                    Pace::new(&clip.speed, clip.local_seconds(first, fps), rate),
+                                    clip.source_position(elapsed, fps),
+                                    Pace::new(
+                                        &clip.speed.magnitude(),
+                                        clip.local_seconds(first, fps),
+                                        rate,
+                                    ),
                                     clip.pitch,
+                                    clip.reversed(),
                                 )?;
                                 let into = time.sample_index(rate)
                                     - fps.frame_time(first).sample_index(rate);
@@ -1846,6 +1874,7 @@ impl<'a> Mixer<'a> {
                 let (_, sound, own) = &mut voices[voice];
                 let read = match sound {
                     Sound::Plain(reader) => reader.read(&mut self.scratch),
+                    Sound::Reverse(reader) => reader.read(&mut self.scratch).map(|()| samples),
                     Sound::Sped(sped) => sped.read(&mut self.scratch).map(|()| samples),
                     Sound::Nested(mixer) => {
                         let inside = clip.nested(frame).map_or(frame, |(_, inside)| inside);

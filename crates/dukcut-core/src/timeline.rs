@@ -301,8 +301,8 @@ pub struct Clip {
     pub gain_db: Animated<f64>,
     /// Channels, filters, EQ, gate, compressor and pan of its sound.
     pub audio: ClipAudio,
-    /// Source seconds played per timeline second; 0 holds one frame.
-    /// Keyframes make a speed ramp.
+    /// Source seconds played per timeline second; 0 holds one frame and
+    /// below 0 plays backwards. Keyframes make a speed ramp.
     pub speed: Animated<f64>,
     pub pitch: Pitch,
     /// How it comes in from the clip that ends where it starts.
@@ -350,7 +350,8 @@ pub struct Media {
     /// Id of the asset.
     pub asset: String,
     pub path: PathBuf,
-    /// Source time shown at the clip's first frame.
+    /// The clip's `in`: the source time shown at its first frame, or, when
+    /// it plays backwards, where the stretch it plays ends, at its last.
     pub source_in: Time,
     /// Total length of the asset.
     pub source_duration: Time,
@@ -432,23 +433,55 @@ impl Clip {
     /// clip's start times `speed` (along a ramp, the speeds added up over
     /// that time), to the nearest flick. A still stays on
     /// its one picture.
+    ///
+    /// Played backwards, the clip mirrors that: it plays the same stretch
+    /// of source, `in` to `in` plus its length times `|speed|`, from its
+    /// end down, and `frame` shows the source time reached at the frame's
+    /// end. At `-1` its frames are those of the clip at `1` in reverse
+    /// order.
     pub fn source_time(&self, frame: i64, fps: FrameRate) -> Time {
+        let elapsed = |frame: i64| fps.frame_time(frame) - fps.frame_time(self.start_frame);
+        match self.reversed() {
+            false => self.source_position(elapsed(frame), fps),
+            true => self.source_position(elapsed(frame + 1), fps),
+        }
+    }
+
+    /// Where in its source the clip is `elapsed` after its start: `in` plus
+    /// the source played, or, played backwards, the top of its stretch of
+    /// source less what has been played. A still stays on its one picture.
+    pub fn source_position(&self, elapsed: Time, fps: FrameRate) -> Time {
         match self.media() {
-            Some(media) if !media.still => {
-                media.source_in
-                    + self.source_span(fps.frame_time(frame) - fps.frame_time(self.start_frame))
-            }
+            Some(media) if !media.still => match self.reversed() {
+                false => media.source_in + self.source_span(elapsed),
+                true => {
+                    let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
+                    media.source_in + self.source_span(length) - self.source_span(elapsed)
+                }
+            },
             _ => Time::ZERO,
         }
     }
 
-    /// How much source the clip plays from its start to `elapsed` after it.
+    /// How much source the clip plays from its start to `elapsed` after it,
+    /// whichever way it plays it; negative before its start.
     pub fn source_span(&self, elapsed: Time) -> Time {
         match self.speed.fixed() {
-            Some(1.0) => elapsed,
-            Some(speed) => Time((elapsed.0 as f64 * speed).round() as i64),
-            None => Time::from_secs_f64(self.speed.integral(elapsed.as_secs_f64())),
+            Some(1.0 | -1.0) => elapsed,
+            Some(speed) => Time((elapsed.0 as f64 * speed.abs()).round() as i64),
+            None => {
+                let played = self.speed.integral(elapsed.as_secs_f64());
+                Time::from_secs_f64(match self.reversed() {
+                    true => -played,
+                    false => played,
+                })
+            }
         }
+    }
+
+    /// Whether the clip plays its source backwards: its speed is negative.
+    pub fn reversed(&self) -> bool {
+        self.speed.reverses()
     }
 
     /// Every frame the clip is seen or heard in, transitions included.
@@ -470,19 +503,29 @@ impl Clip {
         match self.media() {
             Some(media) if !media.still && !self.is_frozen() => {
                 let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
-                let out = media.source_in + self.source_span(length);
-                let before = media.source_in.as_secs_f64();
-                match self.speed.fixed() {
-                    Some(speed) => (
-                        Some(before / speed),
-                        Some((media.source_duration - out).as_secs_f64().max(0.0) / speed),
-                    ),
+                let played = self.source_span(length);
+                let out = media.source_in + played;
+                let below = media.source_in.as_secs_f64();
+                let above = (media.source_duration - out).as_secs_f64().max(0.0);
+                // Played backwards, the clip's start is the top of its
+                // stretch of source and its end is `in`.
+                let (at_start, at_end) = match self.reversed() {
+                    true => (above, below),
+                    false => (below, above),
+                };
+                let pace = self.speed.magnitude();
+                match pace.fixed() {
+                    Some(speed) => (Some(at_start / speed), Some(at_end / speed)),
                     // A ramp goes on at its first speed before its first
                     // key and at its last after the last one.
                     None => {
-                        let whole = (media.source_duration - media.source_in).as_secs_f64();
-                        let end = self.speed.seconds_for(whole) - length.as_secs_f64();
-                        (Some(-self.speed.seconds_for(-before)), Some(end.max(0.0)))
+                        // All the source from where the clip starts on.
+                        let whole = match self.reversed() {
+                            true => out.as_secs_f64(),
+                            false => (media.source_duration - media.source_in).as_secs_f64(),
+                        };
+                        let end = pace.seconds_for(whole) - length.as_secs_f64();
+                        (Some(-pace.seconds_for(-at_start)), Some(end.max(0.0)))
                     }
                 }
             }
@@ -951,22 +994,31 @@ fn resolve_tracks<'p>(
                     "between 0 and 1",
                 );
             }
+            let forward: fn(f64) -> bool = |v| (0.1..=10.0).contains(&v);
+            let backward: fn(f64) -> bool = |v| (-10.0..=-0.1).contains(&v);
             let speed_ok = match clip.speed.fixed() {
-                Some(speed) => speed == 0.0 || (0.1..=10.0).contains(&speed),
-                None => all(clip.speed.values(), |v| (0.1..=10.0).contains(&v)),
+                Some(speed) => speed == 0.0 || forward(speed) || backward(speed),
+                None => all(clip.speed.values(), forward) || all(clip.speed.values(), backward),
             };
             if clip.speed.problem().is_some() {
                 animated("speed", clip.speed.problem(), true, "");
             } else if !speed_ok {
+                let values = clip.speed.values();
+                let one_way = values.iter().all(|&v| forward(v) || backward(v));
                 let (found, hint) = match clip.speed.fixed() {
                     Some(speed) => (
                         format!(
-                            "speed is {speed}, must be 0 (a freeze frame) or between 0.1 and 10"
+                            "speed is {speed}, must be 0 (a freeze frame), between 0.1 and 10, or between -10 and -0.1 (backwards)"
                         ),
-                        "2 plays twice as fast, 0.5 at half speed; use keyframes for a speed ramp",
+                        "2 plays twice as fast, 0.5 at half speed, -1 backwards; use keyframes for a speed ramp",
+                    ),
+                    // Each key is fine on its own: the ramp changes direction.
+                    None if one_way => (
+                        "a speed ramp cannot change direction: its keyframes must all be between 0.1 and 10 or all between -10 and -0.1".to_string(),
+                        "to rewind, follow the clip with one of the same asset at a negative speed whose stretch ends where this one stops: in + duration × |speed|",
                     ),
                     None => (
-                        "every speed keyframe must be between 0.1 and 10".to_string(),
+                        "every speed keyframe must be between 0.1 and 10, or every one between -10 and -0.1".to_string(),
                         "to end a ramp on a still picture, follow the clip with one at speed 0",
                     ),
                 };
@@ -1843,14 +1895,23 @@ fn resolve_tracks<'p>(
                 let fix = match clip.speed.fixed() {
                     _ if left <= 0.0 => format!("set in below {available:.3}"),
                     Some(1.0) => format!("set duration to at most {left:.3}"),
+                    Some(speed) if speed < 0.0 => format!(
+                        "set duration to at most {:.3}, or speed to at least {:.3}",
+                        left / -speed,
+                        -left / clip.duration
+                    ),
                     Some(speed) => format!(
                         "set duration to at most {:.3}, or speed to at most {:.3}",
                         left / speed,
                         left / clip.duration
                     ),
                     None => format!(
-                        "set duration to at most {:.3}, or lower the speeds",
-                        clip.speed.seconds_for(left)
+                        "set duration to at most {:.3}, or {} the speeds",
+                        clip.speed.magnitude().seconds_for(left),
+                        match clip.reversed() {
+                            true => "slow",
+                            false => "lower",
+                        }
                     ),
                 };
                 let pace = match clip.speed.fixed() {
@@ -1858,12 +1919,17 @@ fn resolve_tracks<'p>(
                     Some(speed) => format!(" at speed {speed}"),
                     None => " along its speed ramp".to_string(),
                 };
+                // Backwards, the clip starts from the far end of what it reads.
+                let reads = match clip.reversed() {
+                    true => format!("plays asset {asset_id} backwards from {reads_to:.3}s"),
+                    false => format!("reads asset {asset_id} up to {reads_to:.3}s"),
+                };
                 env.issues.push(
                     Issue::new(
                         "source_overrun",
                         format!("{path}/duration"),
                         format!(
-                            "clip {} reads asset {asset_id} up to {reads_to:.3}s{pace} but it lasts {available:.3}s",
+                            "clip {} {reads}{pace} but it lasts {available:.3}s",
                             clip.id,
                         ),
                     )
@@ -2471,6 +2537,16 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
             true => format!(", or make the {name} at most {:.3}s", seconds(most)),
             false => String::new(),
         };
+        // A clip played backwards goes on into the source above the
+        // stretch it plays before its start, and below its in after its end.
+        let source_before = match clip.reversed() {
+            true => "above the stretch it plays backwards",
+            false => "before its in",
+        };
+        let source_after = match previous.reversed() {
+            true => "below its in, as it plays backwards",
+            false => "after its end",
+        };
         if entering.before > spare_in {
             let missing = seconds(entering.before) - have_before.unwrap_or(0.0);
             issues.push(
@@ -2478,7 +2554,7 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
                     "transition_handles",
                     format!("{path}/duration"),
                     format!(
-                        "the {name} into clip {} needs {:.3}s of its source before its in, which has {:.3}s",
+                        "the {name} into clip {} needs {:.3}s of its source {source_before}, which has {:.3}s",
                         clip.id,
                         seconds(entering.before),
                         have_before.unwrap_or(0.0)
@@ -2497,7 +2573,7 @@ fn transition_issues(track_path: &str, clips: &mut [(usize, Clip)], fps: FrameRa
                     "transition_handles",
                     format!("{path}/duration"),
                     format!(
-                        "the {name} out of clip {} needs {:.3}s of its source after its end, which has {:.3}s",
+                        "the {name} out of clip {} needs {:.3}s of its source {source_after}, which has {:.3}s",
                         previous.id,
                         seconds(entering.after),
                         have_after.unwrap_or(0.0)
@@ -3671,7 +3747,7 @@ mod tests {
         let found = codes(check(
             r#"[{"id": "v1", "kind": "video", "clips": [
                     {"id": "over", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": 2},
-                    {"id": "neg", "asset": "a", "start": 5, "duration": 1, "speed": -1},
+                    {"id": "neg", "asset": "a", "start": 5, "duration": 1, "speed": -0.05},
                     {"id": "tiny", "asset": "a", "start": 6, "duration": 1, "speed": 0.05},
                     {"id": "words", "text": {"content": "x"}, "start": 7, "duration": 1, "speed": 2},
                     {"id": "ok", "asset": "a", "start": 8, "in": 2, "duration": 4, "speed": 2}]}]"#,
@@ -3694,6 +3770,172 @@ mod tests {
         assert_eq!(
             issues[0].hint.as_deref(),
             Some("set duration to at most 4.000, or speed to at most 1.600")
+        );
+    }
+
+    #[test]
+    fn a_reversed_clip_plays_the_same_stretch_of_source_from_its_end() {
+        let timeline = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "back", "asset": "a", "start": 0, "in": 1, "duration": 2, "speed": -1},
+                    {"id": "fast", "asset": "a", "start": 2, "in": 1, "duration": 2, "speed": -2},
+                    {"id": "ramp", "asset": "a", "start": 4, "in": 1, "duration": 2,
+                     "speed": [{"t": 0, "v": -1}, {"t": 2, "v": -3}]}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "ahead", "asset": "a", "start": 0, "in": 1, "duration": 2, "speed": 1},
+                    {"id": "fast_ahead", "asset": "a", "start": 2, "in": 1, "duration": 2, "speed": 2}]}]"#,
+        )
+        .unwrap();
+        let fps = timeline.fps;
+        let [back, fast, ramp] = &timeline.tracks[0].clips[..] else {
+            panic!()
+        };
+        let [ahead, fast_ahead] = &timeline.tracks[1].clips[..] else {
+            panic!()
+        };
+        assert!(back.reversed() && fast.reversed() && ramp.reversed() && !ahead.reversed());
+        // Flipping the sign shows the same frames in reverse order.
+        for n in 0..60 {
+            assert_eq!(back.source_time(n, fps), ahead.source_time(59 - n, fps));
+            assert_eq!(
+                fast.source_time(60 + n, fps),
+                fast_ahead.source_time(60 + 59 - n, fps)
+            );
+        }
+        // 1 to 3 s from 3 s down: the last frame shows the one at `in`.
+        assert_eq!(back.source_time(0, fps), fps.frame_time(89));
+        assert_eq!(back.source_time(59, fps), Time::from_secs_f64(1.0));
+        assert_eq!(fast.source_time(60, fps), fps.frame_time(148));
+        // The ramp plays 1 + 2 = 4 s of source in 2 s: 1 to 5 s, from the top.
+        assert_eq!(
+            ramp.source_span(Time::from_secs_f64(2.0)),
+            Time::from_secs_f64(4.0)
+        );
+        assert_eq!(
+            ramp.source_position(Time::ZERO, fps),
+            Time::from_secs_f64(5.0)
+        );
+        // After 1 s it has played 1.5 s; frame n shows where it is at its end.
+        assert_eq!(
+            ramp.source_position(Time::from_secs_f64(1.0), fps),
+            Time::from_secs_f64(3.5)
+        );
+        assert_eq!(ramp.source_time(120 + 29, fps), Time::from_secs_f64(3.5));
+        assert_eq!(ramp.source_time(120 + 59, fps), Time::from_secs_f64(1.0));
+        // Before its start it plays on above its stretch, after its end
+        // below `in`: 5 s above and 1 s below at speed 2, 2.5 s and 0.5 s.
+        assert_eq!(back.source_time(-1, fps), fps.frame_time(90));
+        assert_eq!(fast.spare(fps), (Some(2.5), Some(0.5)));
+        assert_eq!(back.spare(fps), (Some(7.0), Some(1.0)));
+        assert_eq!(ahead.spare(fps), (Some(1.0), Some(7.0)));
+        // The ramp starts at 1× and ends at 3×.
+        let (start, end) = ramp.spare(fps);
+        assert!((start.unwrap() - 5.0).abs() < 1e-6 && (end.unwrap() - 1.0 / 3.0).abs() < 1e-6);
+
+        // `describe` names the stretch, the way it plays it and its handles.
+        let text = crate::describe::clip(&timeline, "fast").unwrap();
+        assert!(
+            text.contains(
+                "source    a 1.000-5.000 of 10.000s, played backwards from 5.000 to 1.000\n\
+                 handles   5.000s after it at the clip's start, 1.000s before it at its end; \
+                 at speed -2 that is 2.500s and 0.500s of timeline\n"
+            ),
+            "{text}"
+        );
+        let overview = crate::describe::overview(&timeline, None);
+        assert!(
+            overview.contains("back  0.000-2.000  a 3.000-1.000 reversed speed -1"),
+            "{overview}"
+        );
+
+        // Backwards, too, it cannot read past the asset's end.
+        let issues = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c1", "asset": "a", "start": 0, "in": 2, "duration": 5, "speed": -2}]}]"#,
+        )
+        .unwrap_err();
+        assert_eq!(issues[0].code, "source_overrun");
+        assert_eq!(
+            issues[0].message,
+            "clip c1 plays asset a backwards from 12.000s at speed -2 but it lasts 10.000s"
+        );
+        assert_eq!(
+            issues[0].hint.as_deref(),
+            Some("set duration to at most 4.000, or speed to at least -1.600")
+        );
+        // Speeds between -0.1 and 0.1, and ramps that change direction.
+        let found = check(
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "slow", "asset": "a", "start": 0, "duration": 1, "speed": -0.05},
+                    {"id": "turn", "asset": "a", "start": 1, "duration": 1,
+                     "speed": [{"t": 0, "v": 1}, {"t": 1, "v": -1}]},
+                    {"id": "ok", "asset": "a", "start": 2, "in": 5, "duration": 1,
+                     "speed": [{"t": 0, "v": -0.1}, {"t": 1, "v": -10}]}]}]"#,
+        )
+        .unwrap_err();
+        let found: Vec<_> = found
+            .iter()
+            .map(|issue| (issue.path.as_str(), issue.message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "/tracks/0/clips/0/speed",
+                    "clip slow: speed is -0.05, must be 0 (a freeze frame), between 0.1 and 10, or between -10 and -0.1 (backwards)"
+                ),
+                (
+                    "/tracks/0/clips/1/speed",
+                    "clip turn: a speed ramp cannot change direction: its keyframes must all be between 0.1 and 10 or all between -10 and -0.1"
+                )
+            ]
+        );
+        // A composition still plays at its own pace, either way.
+        let found = codes(check_with(
+            r#"{"card": {"tracks": [{"id": "inner", "kind": "video", "clips": [
+                    {"id": "x", "asset": "a", "start": 0, "duration": 2}]}]}}"#,
+            r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "start": 0, "duration": 2, "speed": -1}]}]"#,
+        ));
+        assert_eq!(
+            found,
+            [("invalid_value", "/tracks/0/clips/0/speed".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_transition_needs_source_on_the_side_a_reversed_clip_plays_into() {
+        // 0.4 s is 12 frames: 6 each side of the cut.
+        let messages = |b: &str, c: &str| -> Vec<String> {
+            check(&format!(
+                r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "a", "asset": "a", "start": 0, "in": 1, "duration": 2}},
+                    {{"id": "b", "asset": "a", "start": 2, "duration": 2, "speed": -1, {b},
+                      "transition": {{"kind": "dissolve", "duration": 0.4}}}},
+                    {{"id": "c", "asset": "a", "start": 4, "in": 5, "duration": 1, {c}
+                      "transition": {{"kind": "dissolve", "duration": 0.4}}}}]}}]"#
+            ))
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|issue| issue.message)
+            .collect()
+        };
+        // 3 to 5 s backwards: 5 s above it and 3 s below.
+        assert!(messages(r#""in": 3"#, "").is_empty());
+        // Ending at 10 s, it has nothing above to come in with; starting
+        // at 0 s, nothing below to go out with.
+        assert_eq!(
+            messages(r#""in": 8"#, ""),
+            [
+                "the dissolve into clip b needs 0.200s of its source above the stretch it plays backwards, which has 0.000s"
+            ]
+        );
+        assert_eq!(
+            messages(r#""in": 0"#, ""),
+            [
+                "the dissolve out of clip b needs 0.200s of its source below its in, as it plays backwards, which has 0.000s"
+            ]
         );
     }
 

@@ -12,7 +12,7 @@ pub mod testing;
 mod video;
 mod writer;
 
-pub use audio::AudioReader;
+pub use audio::{AudioReader, ReverseAudioReader};
 pub use copy::{CopySource, PacketInfo, ParameterSets};
 pub use ffmpeg_next::Packet;
 pub use ffmpeg_next::frame::Video as VideoFrame;

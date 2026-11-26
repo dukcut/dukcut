@@ -129,7 +129,8 @@ cut first and add music, titles and logos afterwards.
 - [references/recipes.md](references/recipes.md): removing silences,
   cutting by what is said, removing filler words, subtitles (also after
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), picture in picture, dissolves, vertical video,
-  cleaning up a voice recording, a microphone on one channel,
+  cleaning up a voice recording, a microphone on one channel, playing a
+  clip backwards and rewinds,
   color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
@@ -152,8 +153,11 @@ project format and of the edit operations.
   filtered with `effects` (sharpen, vignette, blur), or over everything
   beneath an adjustment clip. `chroma_key` removes one color (a green or
   blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
-  `soft_light`, `darken`, `lighten`, `add` and `difference`. Slow motion repeats frames; nothing
-  is interpolated.
+  `soft_light`, `darken`, `lighten`, `add` and `difference`.
+- `speed` plays a clip faster, slower, frozen (`0`) or backwards (`-1`;
+  the same stretch, `in` to `in + duration × |speed|`, from its end down
+  to `in`), fixed or as a ramp that keeps one direction. Slow motion
+  repeats frames; nothing is interpolated.
 - Text has one font per clip; `words` give parts of it their own color,
   size or box, and with times (`dukcut subtitles --words`) a `karaoke`
   style highlights, pops in or builds up the words as they are said.

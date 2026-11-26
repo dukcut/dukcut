@@ -348,18 +348,33 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 ))
                 .hint("use remove_clip to delete it"));
             }
-            let source_head = target.source_seconds(*head);
-            if target.source_in + source_head < -EPSILON {
-                return Err(EditError::new(format!(
-                    "clip {clip} has only {:.3}s of source before its start",
-                    target.source_in
-                ))
-                .hint(format!(
-                    "use head of at least {:.3}",
-                    target.speed.seconds_for(-target.source_in)
-                )));
+            let source_in = target.in_after_trim(*head, *tail);
+            if source_in < -EPSILON {
+                // Played backwards, the clip ends on its `in`.
+                let pace = target.speed.magnitude();
+                return Err(match target.reversed() {
+                    false => EditError::new(format!(
+                        "clip {clip} has only {:.3}s of source before its start",
+                        target.source_in
+                    ))
+                    .hint(format!(
+                        "use head of at least {:.3}",
+                        pace.seconds_for(-target.source_in)
+                    )),
+                    true => EditError::new(format!(
+                        "clip {clip} plays backwards and has only {:.3}s of source after its end",
+                        target.source_in
+                    ))
+                    .hint(format!(
+                        "use tail of at least {:.3}",
+                        target.duration
+                            - pace.seconds_for(
+                                target.source_seconds(target.duration) + target.source_in
+                            )
+                    )),
+                });
             }
-            target.source_in = tidy((target.source_in + source_head).max(0.0));
+            target.source_in = tidy(source_in.max(0.0));
             target.duration = tidy(duration);
             // Animations stay where they were on the timeline, and a fade
             // does not survive losing the edge it was on.
@@ -403,10 +418,16 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<(), EditError> {
                 )));
             }
             let mut second = first.clone();
+            let whole = first.clone();
             first.duration = tidy(at - first.start);
             second.id = new_id;
             second.start = tidy(*at);
-            second.source_in = tidy(second.source_in + first.source_seconds(first.duration));
+            // Forwards the second half starts where the first one's source
+            // ends; backwards the first half ends where the second's begins.
+            second.source_in = tidy(whole.in_after_trim(first.duration, 0.0));
+            if whole.reversed() {
+                first.source_in = tidy(whole.in_after_trim(0.0, whole.duration - first.duration));
+            }
             second.duration = tidy(second.duration - first.duration);
             // Each half keeps the fade on its outer edge and its share of the animation.
             second.shift_keys(-first.duration);
@@ -705,7 +726,10 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 // The cut falls inside the clip: keep both sides.
                 let mut rest = clip.clone();
                 rest.start = tidy(from);
-                rest.source_in = tidy(clip.source_in + clip.source_seconds(to - start));
+                rest.source_in = tidy(clip.in_after_trim(to - start, 0.0));
+                if clip.reversed() {
+                    clip.source_in = tidy(clip.in_after_trim(0.0, end - from));
+                }
                 rest.duration = tidy(end - to);
                 rest.shift_keys(-(to - start));
                 rest.keep_words();
@@ -718,12 +742,15 @@ fn cut(project: &mut Project, from: f64, to: f64) {
                 clip.fade_in = clip.fade_in.min(clip.duration);
                 split_off.push((index, clip.id.clone(), rest));
             } else if start < from {
+                if clip.reversed() {
+                    clip.source_in = tidy(clip.in_after_trim(0.0, end - from));
+                }
                 clip.duration = tidy(from - start);
                 clip.keep_words();
                 clip.fade_out = 0.0;
                 clip.fade_in = clip.fade_in.min(clip.duration);
             } else {
-                clip.source_in = tidy(clip.source_in + clip.source_seconds(to - start));
+                clip.source_in = tidy(clip.in_after_trim(to - start, 0.0));
                 clip.duration = tidy(end - to);
                 clip.start = tidy(from);
                 clip.shift_keys(-(to - start));
@@ -1417,6 +1444,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layout(&p, "v1")[0], "a 1 10 8");
+    }
+
+    #[test]
+    fn edits_of_a_reversed_clip_keep_its_frames_where_they_were() {
+        // b plays 20 to 26 s of x backwards: it ends on its in.
+        let reversed = |ops: &str| {
+            let mut p = project();
+            edit(
+                &mut p,
+                r#"[{"op": "set", "clip": "b", "fields": {"speed": -1}}]"#,
+            )
+            .unwrap();
+            edit(&mut p, ops).map(|()| layout(&p, "v1")[1..].to_vec())
+        };
+        // Its head plays the top of the stretch, so trimming it keeps in;
+        // its tail plays the bottom, so trimming that moves in.
+        assert_eq!(
+            reversed(r#"[{"op": "trim", "clip": "b", "head": 1}]"#).unwrap(),
+            ["b 5 20 5", "c 10 40 2"]
+        );
+        assert_eq!(
+            reversed(r#"[{"op": "trim", "clip": "b", "tail": 1}]"#).unwrap(),
+            ["b 4 21 5", "c 10 40 2"]
+        );
+        // The first half plays 26 down to 23 s, the second 23 down to 20 s.
+        assert_eq!(
+            reversed(r#"[{"op": "split", "clip": "b", "at": 7}]"#).unwrap(),
+            ["b 4 23 3", "b_2 7 20 3", "c 10 40 2"]
+        );
+        assert_eq!(
+            reversed(r#"[{"op": "cut", "start": 5, "end": 6}]"#).unwrap(),
+            ["b 4 25 1", "b_2 5 20 4", "c 9 40 2"]
+        );
+        assert_eq!(
+            reversed(
+                r#"[{"op": "set", "clip": "b", "fields": {"speed": -2}}, {"op": "split", "clip": "b", "at": 7}]"#
+            )
+            .unwrap(),
+            ["b 4 26 3", "b_2 7 20 3", "c 10 40 2"]
+        );
+        // Lengthening its tail reads below in, which has 20 s.
+        let error = reversed(r#"[{"op": "trim", "clip": "b", "tail": -21}]"#).unwrap_err();
+        assert_eq!(
+            error.message,
+            "clip b plays backwards and has only 20.000s of source after its end"
+        );
+        assert_eq!(error.hint.as_deref(), Some("use tail of at least -20.000"));
+
+        // Along a ramp from 1× to 3× backwards over 2 s, 16 s of source,
+        // 20 to 36 s. Without its first second, it plays from 34.5 s; the
+        // half from 5 to 7 s on the timeline plays down to 29 s.
+        let ramp = reversed(
+            r#"[{"op": "set", "clip": "b", "fields": {"speed": [{"t": 0, "v": -1}, {"t": 2, "v": -3}]}},
+                {"op": "trim", "clip": "b", "head": 1},
+                {"op": "split", "clip": "b", "at": 7}]"#,
+        )
+        .unwrap();
+        assert_eq!(ramp, ["b 5 29 2", "b_2 7 20 3", "c 10 40 2"]);
     }
 
     /// The project with dissolves into b and c, after `ops`; each clip of

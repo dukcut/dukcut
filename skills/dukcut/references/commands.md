@@ -50,8 +50,9 @@ composition it plays), `--find PHRASE` (repeatable; case and punctuation
 do not matter; matches across cuts). Words are those of each clip's own
 source range (through `in`, `speed` and ramps), at timeline times; a word
 an edit cut through goes to the clip holding its middle and is marked
-`partial`. Muted clips, freeze frames and muted compositions say nothing
-and are listed as `unheard`. Lines inside a composition name `outer/inner`
+`partial`. Muted clips, freeze frames, clips played backwards and muted
+compositions say nothing and are listed as `unheard` (reason `muted`,
+`frozen`, `reversed` or `no sound`). Lines inside a composition name `outer/inner`
 clips. With `--json`: `words` (each with `text`, `start`, `end`, `clip`,
 `track`, `asset`, `source_start`, `source_end`, and when they apply `via`,
 `probability`, `estimated`, `partial`), `lines` and `unheard`; with `--find`,
@@ -116,7 +117,9 @@ Each is written `{"op": "<name>", ...fields}`. Examples:
 `trim` with `head` keeps the rest of the clip where it was on the timeline
 unless `ripple` is set. Edits keep keyframe animations in place on the
 timeline. On a clip with a `speed`, `trim` and `split` times are timeline
-seconds and `in` moves by the source they play, along a speed ramp too. An edit that leaves a gap
+seconds and `in` moves by the source they play, along a speed ramp too.
+A clip played backwards ends on its `in`: `tail` moves it, `head` does not,
+and the second half of a `split` keeps it. An edit that leaves a gap
 before a clip with a `transition` drops the transition (the answer shows
 `~ c2 transition {...} -> default`); `split` joins its halves with a plain
 cut.
@@ -152,7 +155,7 @@ at one stretch, such as an animation.
 | `clipping` | The mixed sound exceeds full scale; lower a `gain_db` or set `output.limiter` |
 | `silence` | A long stretch without sound |
 | `text_clipped` | Text extends past the edge of the picture |
-| `stretched_audio` | A clip keeps its pitch at a speed below 0.5 or above 2, which sounds choppy; set `pitch` to `shift` or `mute` it |
+| `stretched_audio` | A clip keeps its pitch at a speed below 0.5 or above 2 (either way: `-4` counts as 4), which sounds choppy; set `pitch` to `shift` or `mute` it |
 | `text_near_edge` | Text sits closer to the edge than 2.5% |
 | `nothing_beneath` | A clip with a `blend` mode, or an adjustment clip, has nothing but the background beneath it; move it above the clips it should work on |
 

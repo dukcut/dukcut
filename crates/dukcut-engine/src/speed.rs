@@ -8,12 +8,15 @@
 //! - [`Pitch::Shift`] resamples with a windowed sinc, low-passed when sped
 //!   up so nothing folds back: the pitch moves with the speed.
 //!
-//! Along a speed ramp both follow the [`Pace`]: where in the source each
-//! output sample falls.
 //! - [`Pitch::Keep`] stretches in time with WSOLA (waveform-similarity
 //!   overlap-add): 20 ms pieces of the source, taken at the speed's pace
 //!   and nudged by up to 5 ms to where they line up best with what was
 //!   already played, are cross-faded at their own pitch.
+//!
+//! Along a speed ramp both follow the [`Pace`]: where in the source each
+//! output sample falls. Played backwards, the source is read backwards in
+//! chunks and both work on it as on a source of its own, played forwards
+//! at the speed's size.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -22,7 +25,7 @@ use anyhow::Result;
 use dukcut_core::Time;
 use dukcut_core::project::{Animated, Pitch};
 use dukcut_core::time::FLICKS_PER_SECOND;
-use dukcut_media::AudioReader;
+use dukcut_media::{AudioReader, ReverseAudioReader};
 
 /// Zero crossings of the resampling kernel on each side.
 const CROSSINGS: f64 = 12.0;
@@ -75,11 +78,31 @@ impl Pace {
     }
 }
 
+/// Where the samples of an [`Input`] come from.
+enum Feed {
+    Forward(AudioReader),
+    /// The source backwards: each sample is the one before the last.
+    Backward(ReverseAudioReader),
+}
+
+impl Feed {
+    /// Fills `out` and returns how many sample frames were written; fewer
+    /// than asked for at the end of the source.
+    fn read(&mut self, out: &mut [f32]) -> Result<usize> {
+        match self {
+            Feed::Forward(reader) => reader.read(out),
+            // Backwards, the source runs into silence and never ends.
+            Feed::Backward(reader) => reader.read(out).map(|()| out.len() / 2),
+        }
+    }
+}
+
 /// Source samples around the clip's audio, as interleaved stereo. Index 0
-/// is the sample at the clip's `in`; earlier ones are read too, and after
-/// the end of the source every sample is silent.
+/// is the sample where the clip starts in its source; earlier ones are read
+/// too, and after the end of the source every sample is silent. Played
+/// backwards, indices go down the source from there.
 struct Input {
-    reader: AudioReader,
+    reader: Feed,
     data: Vec<f32>,
     /// Index of the first sample in `data`.
     base: i64,
@@ -154,12 +177,31 @@ pub(crate) struct Sped {
 
 impl Sped {
     /// The sound of a clip that plays `path` from `source_in` at `pace`,
-    /// at `rate` Hz.
-    pub fn open(path: &Path, rate: u32, source_in: Time, pace: Pace, pitch: Pitch) -> Result<Self> {
+    /// at `rate` Hz; `backwards` down from `source_in`, with `pace` the
+    /// size of its speed.
+    pub fn open(
+        path: &Path,
+        rate: u32,
+        source_in: Time,
+        pace: Pace,
+        pitch: Pitch,
+        backwards: bool,
+    ) -> Result<Self> {
         let position = source_in.0 as i128 * rate as i128;
-        let first = position.div_euclid(FLICKS_PER_SECOND as i128) as i64;
-        let offset =
+        let mut first = position.div_euclid(FLICKS_PER_SECOND as i128) as i64;
+        let mut offset =
             position.rem_euclid(FLICKS_PER_SECOND as i128) as f64 / FLICKS_PER_SECOND as f64;
+        if backwards {
+            // Output sample n takes the source where the clip is at the end
+            // of it, as a frame does: `source_in` less the pace up to n + 1,
+            // about the speed at the start plus the pace up to n. Index j of
+            // the reversed source is sample `first - j`, and `offset` is
+            // where output sample 0 falls, between j = 0 and 1.
+            let below = offset - pace.speed(0);
+            let up = below.ceil();
+            first += up as i64;
+            offset = up - below;
+        }
         let process = match pitch {
             Pitch::Shift => {
                 let kernel = (0..=(CROSSINGS as usize + 1) * OVERSAMPLE)
@@ -190,15 +232,22 @@ impl Sped {
             Process::Resample { half, .. } => half + 2,
             Process::Stretch(wsola) => (wsola.hop + wsola.reach + 2) as i64,
         };
-        // The exact time of sample `first - margin`, so the reader starts on it.
-        let start = first - margin;
-        let start_time = Time(
-            (start as i128 * FLICKS_PER_SECOND as i128 + rate as i128 - 1).div_euclid(rate as i128)
-                as i64,
-        );
+        let reader = match backwards {
+            // Index -margin is sample `first + margin`.
+            true => Feed::Backward(ReverseAudioReader::open(path, rate, first + margin + 1)?),
+            false => {
+                // The exact time of sample `first - margin`, so the reader starts on it.
+                let start = first - margin;
+                let start_time = Time(
+                    (start as i128 * FLICKS_PER_SECOND as i128 + rate as i128 - 1)
+                        .div_euclid(rate as i128) as i64,
+                );
+                Feed::Forward(AudioReader::open(path, rate, start_time)?)
+            }
+        };
         Ok(Sped {
             input: Input {
-                reader: AudioReader::open(path, rate, start_time)?,
+                reader,
                 data: Vec::new(),
                 base: -margin,
                 ended: false,

@@ -286,7 +286,7 @@ export interface Clip extends Placement {
   in?: number;
   /** Seconds. */
   duration: number;
-  /** Source seconds played per timeline second: 2 is twice as fast, 0.5 half speed, 0 a freeze frame of `in`. Default 1; otherwise 0.1 to 10. Keyframes (0.1 to 10) make a speed ramp. */
+  /** Source seconds played per timeline second: 2 is twice as fast, 0.5 half speed, 0 a freeze frame of `in`, -1 backwards (the same stretch, `in` to `in + duration × |speed|`, from its end down to `in`). Default 1; otherwise 0.1 to 10 or -10 to -0.1. Keyframes (all 0.1 to 10, or all -10 to -0.1) make a speed ramp. */
   speed?: Animated<number>;
   /** `keep` (default) stretches the sound and keeps its pitch; `shift` resamples it, so pitch follows speed. */
   pitch?: "keep" | "shift";

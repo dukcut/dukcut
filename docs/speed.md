@@ -12,58 +12,108 @@ speed, anything from `0.1` to `10`. `duration` stays the clip's length on
 the timeline, so this clip plays 6 seconds of the asset, from 20 to 26, and
 `in + duration × speed` cannot run past its end.
 
-## Repeated or blended frames
+## Repeated, blended or flowed frames
 
 Output frame `n` of a clip shows the source frame on screen at
 `in + n / fps × speed` seconds. Slow motion repeats frames and fast motion
-skips them, unless the clip blends them:
+skips them. `frames` says what to do instead where source and output
+frames do not line up one to one:
 
 ```json
-{"id": "drop", "asset": "skate", "start": 10, "in": 4, "duration": 4, "speed": 0.25, "frames": "blend"}
+{"id": "drop", "asset": "skate", "start": 10, "in": 4, "duration": 4, "speed": 0.25, "frames": "flow"}
 ```
 
-`"frames": "blend"` makes each picture from the source frames around the
-moment it shows, in the working color space, on every plane including
-transparency:
+- `nearest` (the default) shows the source frame on screen: slow motion
+  stutters, each frame held for several.
+- `blend` mixes the source frames around the moment: a cross-fade, cheap
+  and never wrong, but something that moves far between two frames shows
+  twice, faded, rather than once halfway.
+- `flow` follows the motion between the two frames around the moment and
+  draws the picture in between: a moving thing shows once, part of the way
+  along. It is the choice for slowing action down (`0.5` to `0.1`), and
+  for 24 fps footage on a 30 or 60 fps timeline.
 
-- A moment between two source frames shows both, weighted by how close
-  each is: at `0.25` the pictures are 100/0, 75/25, 50/50 and 25/75 mixes of
-  each frame and the next. A moment on a source frame (within 1.4 µs)
-  shows it untouched, so a clip at speed `1` from a source of the output's
-  frame rate, starting on one of its frames, is exactly what it is without
-  blending.
+Both `blend` and `flow` work in the working color space on every plane:
+
+- A moment on a source frame (within 1.4 µs) shows it untouched, so a clip
+  at speed `1` from a source of the output's frame rate, starting on one of
+  its frames, is exactly what it is with `nearest`.
+- A moment between two source frames: with `blend`, both, weighted by how
+  close each is (at `0.25`, 100/0, 75/25, 50/50 and 25/75 mixes of each
+  frame and the next); with `flow`, the picture a quarter, half and three
+  quarters of the way along the motion between them.
 - A frame that spans several source frames, faster than `1` or from a
-  source with more frames per second than the output, is their average: it
-  looks at as many evenly spaced moments across the source it covers (from
-  what it shows up to what the next frame shows) as that holds source
-  frames, rounded, at most 8, each mixed as above. At `2`, or 60 fps footage
-  on a 30 fps timeline, each picture is the mean of two frames; at `10`,
-  eight moments spread over ten frames. Up to 1.5 frames per frame it is a
-  single mix, so 30 fps footage on a 24 fps timeline gets no averaging.
+  source with more frames per second than the output, is their average,
+  the same with `flow` as with `blend`: it looks at as many evenly spaced
+  moments across the source it covers (from what it shows up to what the
+  next frame shows) as that holds source frames, rounded, at most 8, each
+  mixed as above. At `2`, or 60 fps footage on a 30 fps timeline, each
+  picture is the mean of two frames; at `10`, eight moments spread over ten
+  frames. Up to 1.5 frames per frame it is a single moment, so 30 fps
+  footage on a 24 fps timeline gets no averaging.
 - The same goes for ramps, clips played backwards (whose frame covers the
-  source from what it shows up to what the frame before it showed) and
+  source from what it shows up to what the frame before it showed; the
+  moment between two frames is the same picture forwards and backwards) and
   frame-rate conversion at any speed: 24 fps footage on a 30 fps timeline
-  is mixed on four frames out of five.
+  is drawn between frames on four frames out of five.
 
-With transparency, colors are weighted by opacity, so a clear pixel lends
-no color. `frames` applies to clips that play video; it changes nothing on
-images and freeze frames, and a composition's clips set it for
-themselves. Everything else that applies to the clip's picture (crop,
-grade, effects, chroma key, mask, blend mode, transitions) applies to the
-mixed picture. A blended picture depends only on the clip and the frame,
+With transparency, `blend` weights colors by opacity, so a clear pixel
+lends no color; `flow` cross-fades such a source the same way, without
+following its motion. `frames` applies to clips that play video; it
+changes nothing on images and freeze frames, and a composition's clips set
+it for themselves. Everything else that applies to the clip's picture
+(crop, grade, effects, chroma key, mask, blend mode, transitions) applies
+to the mixed picture. A picture depends only on the clip and the frame,
 never on what was decoded before, so ranges and pieces render it the same.
-Blending reads the frames it needs as it plays on (backwards, from the
-frames kept for reading backwards), so it decodes no more than `nearest`
-does. Mixing two 1080p frames takes about 2 ms on one core, averaging
-several about 10 ms, and both several times that for a source with
-transparency; 10 s of 1080p at `0.25` rendered in about 3.2 s instead of
-2.8 s on six cores.
+Both read the frames they need as they play on (backwards, from the frames
+kept for reading backwards), so they decode no more than `nearest` does.
+Mixing two 1080p frames takes about 2 ms on one core, averaging several
+about 10 ms, and both several times that for a source with transparency.
 
-Blending is a cross-fade of whole frames, not motion-compensated
-interpolation: something that moves far between two frames shows twice,
-faded, rather than halfway. That is the smoother choice for slow motion down
-to about `0.25` and for frame-rate conversion, but there is no optical-flow
-mode; for smooth slow motion of fast action, shoot at a higher frame rate.
+### How `flow` works, and where it fails
+
+For each pair of source frames, `flow` finds where every 8×8 block of
+each frame went in the other: block matching on the luma, coarse to fine
+over halved copies of the frames down to about 32 by 16 pixels: every
+shift up to 16 pixels each way on copies an eighth the size and smaller
+(128 pixels of the frame and more), up to 8 (and every other one up to 16)
+at a quarter, 4 at half size, and at full size steps from what the coarser
+copy found; then refined to a quarter pixel. Both ways. Vectors the two directions agree on and
+that match well are trusted. For each moment it then lets every trusted
+block land where it is at that moment, picks for each block of the picture
+the vector that matches best in both frames, and samples both frames along
+it, mixed by how close the moment is to each. Where one frame shows
+something the other covers, only the frame that shows it is used; where
+nothing matches, the two frames are cross-faded as `blend` does; when too
+little matches anywhere (a cut inside the source), the whole picture is
+`blend`'s. Where nothing moves, the result is exactly `blend`'s, and
+pixels the same in both frames while the picture pans (a HUD, a logo, a
+score) stay where they are.
+
+Finding the motion takes about 200 ms per pair of 1080p frames on one
+core, drawing each moment 30 to 60 ms more; it is found once for each pair
+of source frames, so at `0.25` four output frames share it. Renders use
+every core. Expect a few seconds of 1080p slow motion to take several
+times as long as `blend`; `--range` a stretch to look at first.
+
+It can go wrong:
+
+- Very large motion: something that moves more than about its own size,
+  or more than a few tenths of the picture's width, between two frames may
+  not be found and is cross-faded or drawn in the wrong place.
+- Small, fast things: an object only a few blocks across that moves far
+  may be lost against the background around it and fade in and out.
+- Repeating patterns (fences, grilles, text in a grid) match at the wrong
+  place; still ones stay still, but a moving one may be drawn shifted.
+- Motion blur already in the footage, smoke, fire, water, reflections and
+  transparency do not move as solid things do: they may smear or fade.
+- At the edges of moving things, a pixel or two of what lies behind may
+  show on one side, or a short smear trail a fast one; a thin still line
+  over a fast pan may leave a faint sliver beside it.
+- When two things pass each other, the one moving with most of the picture
+  is taken to be behind.
+
+When it does, use `blend` for that clip, or shoot at a higher frame rate.
 
 ## Freeze frames
 
@@ -148,7 +198,8 @@ In a transition a clip played backwards plays on into the source above its
 stretch before its start, and below its `in` after its end. Animation keys
 are in timeline seconds too and are not affected by `speed`. A clip with a
 speed other than `1` is never copied from its source, and one with
-`"frames": "blend"` only where its frames fall exactly on the source's (see
+`"frames": "blend"` or `"flow"` only where its frames fall exactly on the
+source's (see
 [Stream copy](rendering.md#stream-copy)).
 
 ## Performance

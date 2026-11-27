@@ -1,5 +1,6 @@
-//! The pictures of a clip with `frames: blend`: mixes of the source frames
-//! around and across the stretch of source each output frame covers.
+//! The pictures of a clip with `frames: blend` or `flow`: mixes of the
+//! source frames around and across the stretch of source each output frame
+//! covers.
 //!
 //! An output frame covers source time `from..to` (see
 //! [`Clip::source_frame_span`](dukcut_core::Clip::source_frame_span)).
@@ -10,14 +11,20 @@
 //! source with fewer frames per second, that is one moment: the mix of
 //! the two frames around `from`, or the frame on screen as it is when
 //! `from` falls on it. Faster, it is an average of the frames the stretch
-//! spans. Everything here depends only on the stretch and the source's
-//! frame times, never on what was decoded before.
+//! spans. With `flow`, the one moment between two frames is drawn by
+//! following the motion between them ([`dukcut_render::flow`]) instead of
+//! mixing them where they are; an average of several frames is the same.
+//! Everything here depends only on the stretch and the source's frame
+//! times, never on what was decoded before: the motion kept between output
+//! frames is only reused for the same two source frames, and finding it
+//! again would give the same.
 
 use anyhow::Result;
 use dukcut_core::Time;
 use dukcut_media::{Around, VideoReader, alpha_plane};
 use dukcut_render::Yuv420;
 use dukcut_render::cpu::{Mix, mix_pair};
+use dukcut_render::flow::{self, Moment, Motion};
 use dukcut_render::look::Picture;
 
 /// Absorbs timestamp rounding when comparing frame times (about 1.4 µs),
@@ -74,15 +81,47 @@ pub(crate) fn view(picture: &dukcut_media::VideoFrame) -> Yuv420<'_> {
     }
 }
 
+/// The motion between the two source frames a clip with `frames: flow`
+/// last drew a moment between, kept for the next output frames between
+/// the same two (four of them at a quarter speed).
+#[derive(Default)]
+pub(crate) struct Flow {
+    /// When the two frames start.
+    pair: Option<(Time, Time)>,
+    motion: Motion,
+    moment: Moment,
+}
+
+impl Flow {
+    /// Draws the moment `weights` describes between `first`, which starts
+    /// at `at`, and `second`, which starts at `next`, into `out`.
+    fn between(
+        &mut self,
+        (at, first): (Time, &Yuv420<'_>),
+        (next, second): (Time, &Yuv420<'_>),
+        weights: (u32, u32),
+        out: &mut Picture,
+    ) {
+        if self.pair != Some((at, next)) {
+            self.motion.estimate(first, second);
+            self.pair = Some((at, next));
+        }
+        flow::between(first, second, &self.motion, weights, &mut self.moment, out);
+    }
+}
+
 /// Mixes the picture of an output frame covering `from..to` of the
 /// source `reader` reads into `out`, reading forwards or, for a clip
-/// played backwards, backwards. `false` when it is a single source frame
-/// as it is: the one on screen at `from`, for the caller to show itself.
+/// played backwards, backwards; with `flow`, a moment between two source
+/// frames follows the motion between them. `false` when it is a single
+/// source frame as it is: the one on screen at `from`, for the caller to
+/// show itself.
 pub(crate) fn blend(
     reader: &mut VideoReader,
     backward: bool,
     (from, to): (Time, Time),
     mix: &mut Mix,
+    flow: Option<&mut Flow>,
     out: &mut Picture,
 ) -> Result<bool> {
     let mut moments = moments(from, to, reader.frame_duration());
@@ -100,10 +139,16 @@ pub(crate) fn blend(
         let toward = toward_next(time, at, next.map(|(at, _)| at), share);
         if alone {
             // Slow motion: two frames, or one as it is.
-            let Some((_, next)) = next.filter(|_| toward > 0) else {
+            let Some((next_at, next)) = next.filter(|_| toward > 0) else {
                 return Ok(false);
             };
-            mix_pair(&view(frame), &view(next), (share - toward, toward), out);
+            let weights = (share - toward, toward);
+            match flow {
+                Some(flow) => {
+                    flow.between((at, &view(frame)), (next_at, &view(next)), weights, out)
+                }
+                None => mix_pair(&view(frame), &view(next), weights, out),
+            }
             return Ok(true);
         }
         if !started {
@@ -206,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blended_picture_is_the_same_whatever_was_drawn_before_it() {
+    fn a_blended_or_flowed_picture_is_the_same_whatever_was_drawn_before_it() {
         let dir = std::env::temp_dir().join(format!("dukcut-blend-order-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fps = dukcut_core::FrameRate::new(30, 1);
@@ -235,40 +280,43 @@ mod tests {
                 .unwrap();
         }
         writer.finish().unwrap();
-        let project = dir.join("project.json");
-        std::fs::write(
-            &project,
-            r#"{"version": 1, "output": {"width": 64, "height": 36, "fps": 30},
-                "assets": {"a": {"path": "a.mp4"}},
-                "tracks": [{"id": "v", "kind": "video", "clips": [
-                    {"id": "slow", "asset": "a", "start": 0, "in": 0.11, "duration": 1, "speed": 0.3, "frames": "blend"},
-                    {"id": "back", "asset": "a", "start": 1, "in": 0.5, "duration": 1, "speed": -0.4, "frames": "blend",
-                     "transition": {"kind": "dissolve", "duration": 0.4}},
-                    {"id": "fast", "asset": "a", "start": 2, "in": 0.2, "duration": 0.5, "speed": 2.5, "frames": "blend"},
-                    {"id": "rewind", "asset": "a", "start": 2.5, "in": 0.1, "duration": 0.5, "speed": -3, "frames": "blend"},
-                    {"id": "ramp", "asset": "a", "start": 3, "in": 0.3, "duration": 1, "frames": "blend",
-                     "speed": [{"t": 0, "v": 0.2}, {"t": 1, "v": 2}]}]}]}"#,
-        )
-        .unwrap();
-        let timeline = crate::load(&project).unwrap();
-        assert_eq!(timeline.frames, 120);
-        let all = draw_run(&timeline, 0..120);
-        // Some pictures are mixes: they differ from both frames around them.
-        assert_ne!(all[1], all[0]);
-        // Each frame drawn alone, and runs that start anywhere, as pieces
-        // and ranges do.
-        for frame in 0..120 {
-            assert!(
-                draw_run(&timeline, frame..frame + 1)[0] == all[frame as usize],
-                "frame {frame} drawn alone"
-            );
-        }
-        for start in [5, 29, 31, 44, 61, 77, 88, 100] {
-            let run = draw_run(&timeline, start..120);
-            assert!(
-                run[..] == all[start as usize..],
-                "frames drawn from {start} on"
-            );
+        for frames in ["blend", "flow"] {
+            let project = dir.join(format!("{frames}.json"));
+            std::fs::write(
+                &project,
+                r#"{"version": 1, "output": {"width": 64, "height": 36, "fps": 30},
+                    "assets": {"a": {"path": "a.mp4"}},
+                    "tracks": [{"id": "v", "kind": "video", "clips": [
+                        {"id": "slow", "asset": "a", "start": 0, "in": 0.11, "duration": 1, "speed": 0.3, "frames": "blend"},
+                        {"id": "back", "asset": "a", "start": 1, "in": 0.5, "duration": 1, "speed": -0.4, "frames": "blend",
+                         "transition": {"kind": "dissolve", "duration": 0.4}},
+                        {"id": "fast", "asset": "a", "start": 2, "in": 0.2, "duration": 0.5, "speed": 2.5, "frames": "blend"},
+                        {"id": "rewind", "asset": "a", "start": 2.5, "in": 0.1, "duration": 0.5, "speed": -3, "frames": "blend"},
+                        {"id": "ramp", "asset": "a", "start": 3, "in": 0.3, "duration": 1, "frames": "blend",
+                         "speed": [{"t": 0, "v": 0.2}, {"t": 1, "v": 2}]}]}]}"#
+                    .replace("blend", frames),
+            )
+            .unwrap();
+            let timeline = crate::load(&project).unwrap();
+            assert_eq!(timeline.frames, 120);
+            let all = draw_run(&timeline, 0..120);
+            // Some pictures are mixes: they differ from both frames around them.
+            assert_ne!(all[1], all[0]);
+            // Each frame drawn alone, and runs that start anywhere, as pieces
+            // and ranges do.
+            for frame in 0..120 {
+                assert!(
+                    draw_run(&timeline, frame..frame + 1)[0] == all[frame as usize],
+                    "{frames}: frame {frame} drawn alone"
+                );
+            }
+            for start in [5, 29, 31, 44, 61, 77, 88, 100] {
+                let run = draw_run(&timeline, start..120);
+                assert!(
+                    run[..] == all[start as usize..],
+                    "{frames}: frames drawn from {start} on"
+                );
+            }
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

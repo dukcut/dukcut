@@ -7,6 +7,7 @@
 //! (a ripple trim, a cut) are found in the cache unchanged.
 
 use std::collections::hash_map::DefaultHasher;
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -14,8 +15,9 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use dukcut_core::caption::{self, Timing};
-use dukcut_core::project::BlendMode;
+use dukcut_core::project::{BlendMode, Frames};
 use dukcut_core::{Clip, Playing, Source, Timeline, Track};
+use dukcut_render::flow;
 
 use crate::plan::CopySegment;
 
@@ -115,7 +117,11 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
                     false => String::new(),
                 };
                 if clip.blends_frames() {
-                    speed.push_str(" frames blend");
+                    match clip.frames {
+                        // With the version of the motion it follows.
+                        Frames::Flow => write!(speed, " frames flow {}", flow::VERSION)?,
+                        _ => speed.push_str(" frames blend"),
+                    }
                 }
                 format!(
                     "{} {:?} {} {:?}{speed}",
@@ -636,6 +642,18 @@ mod tests {
         // A freeze frame has nothing to blend.
         assert_eq!(
             media_keys(r#", "speed": 0, "frames": "blend""#),
+            media_keys(r#", "speed": 0"#)
+        );
+        // Following the motion is another picture again, made by a
+        // version of the estimator.
+        let slow_flow = media_keys(r#", "speed": 0.5, "frames": "flow""#);
+        assert!(
+            slow_flow
+                .iter()
+                .all(|key| !slow.contains(key) && !slow_blended.contains(key))
+        );
+        assert_eq!(
+            media_keys(r#", "speed": 0, "frames": "flow""#),
             media_keys(r#", "speed": 0"#)
         );
     }

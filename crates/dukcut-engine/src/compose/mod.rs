@@ -95,10 +95,13 @@ struct Scratch {
     /// What is beneath an adjustment clip, moved by its scale, position
     /// and rotation.
     moved: adjust::Moved,
-    /// Source frames being mixed, for a clip with `frames: blend`, and
-    /// their mix.
+    /// Source frames being mixed, for a clip with `frames: blend` or
+    /// `flow`, and their mix.
     mix: cpu::Mix,
     tween: Picture,
+    /// The motion between source frames, by track and clip, for clips
+    /// with `frames: flow`.
+    flows: HashMap<(usize, usize), crate::interpolate::Flow>,
 }
 
 /// What a frame is drawn on: the picture, and when the clips of a

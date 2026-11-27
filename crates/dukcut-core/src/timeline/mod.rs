@@ -581,9 +581,10 @@ impl Clip {
     }
 
     /// Whether the clip mixes source frames into its pictures: it plays
-    /// moving video with `frames` set to `blend` and is no freeze frame.
+    /// moving video with `frames` set to `blend` or `flow` and is no
+    /// freeze frame.
     pub fn blends_frames(&self) -> bool {
-        self.frames == Frames::Blend
+        self.frames != Frames::Nearest
             && !self.is_frozen()
             && self
                 .media()

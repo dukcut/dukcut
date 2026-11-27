@@ -1,6 +1,7 @@
-//! Golden output of the CPU compositor: every public function in `cpu` and
-//! `look` is driven over a seeded spread of cases, and a hash of every output buffer
-//! (stride padding included) is compared with the hashes in `golden.txt`.
+//! Golden output of the CPU compositor: every public function in `cpu`,
+//! `look` and `flow` is driven over a seeded spread of cases, and a hash of
+//! every output buffer (stride padding included) is compared with the
+//! hashes in `golden.txt`.
 //!
 //! The hashes were recorded from the compositor as it was before it was
 //! optimised; any change to them is a change of output. To record them
@@ -11,6 +12,7 @@ use std::fmt::Write as _;
 
 use dukcut_render::Yuv420;
 use dukcut_render::cpu::{self, Rect, Shadow, Yuv420Mut};
+use dukcut_render::flow::{self, Moment, Motion, Pyramid};
 use dukcut_render::look;
 
 /// SplitMix64: small, seedable, and the same everywhere.
@@ -776,6 +778,155 @@ fn mix_pair_case(seed: u64) -> u64 {
     hash
 }
 
+/// A picture with detail at a few scales, as footage has, moved by
+/// `shift`, with a square of its own at `square` over it.
+fn footage(
+    width: u32,
+    height: u32,
+    seed: u64,
+    shift: (i64, i64),
+    square: Option<(i64, i64, i64)>,
+) -> Picture {
+    let cell = |x: i64, y: i64, size: i64, salt: u64| {
+        let mut rng = Rng::new(
+            seed ^ salt ^ ((x.div_euclid(size) as u64) << 20) ^ (y.div_euclid(size) as u64) << 40,
+        );
+        rng.next() as u32 & 0xff
+    };
+    let luma = |x: i64, y: i64| -> u8 {
+        if let Some((sx, sy, size)) = square
+            && (0..size).contains(&(x - sx))
+            && (0..size).contains(&(y - sy))
+        {
+            return (20 + cell(x - sx, y - sy, 2, 9) * 3 / 4) as u8;
+        }
+        let (x, y) = (x - shift.0, y - shift.1);
+        (16 + cell(x, y, 16, 1) / 3 + cell(x, y, 4, 2) / 4 + cell(x, y, 1, 3) / 16) as u8
+    };
+    let [(w, h), (cw, ch), _] = sizes(width, height);
+    let plane = |pw: usize, ph: usize, scale: i64, f: &dyn Fn(i64, i64) -> u8| -> Vec<u8> {
+        (0..pw * ph)
+            .map(|i| f((i % pw) as i64 * scale, (i / pw) as i64 * scale))
+            .collect()
+    };
+    Picture {
+        width,
+        height,
+        planes: [
+            plane(w, h, 1, &luma),
+            plane(cw, ch, 2, &|x, y| luma(x, y) / 2 + 40),
+            plane(cw, ch, 2, &|x, y| 200 - luma(x, y) / 2),
+        ],
+        strides: [w as u32, cw as u32, cw as u32],
+        alpha: None,
+    }
+}
+
+fn hash_field(hash: &mut u64, field: &flow::Field) {
+    let (cols, rows) = field.grid();
+    for row in 0..rows {
+        for col in 0..cols {
+            let v = field.vector(col, row);
+            fnv(hash, &v[0].to_le_bytes());
+            fnv(hash, &v[1].to_le_bytes());
+            fnv(hash, &field.cost(col, row).to_le_bytes());
+            fnv(hash, &[field.is_reliable(col, row) as u8]);
+        }
+    }
+}
+
+/// `flow`: pyramids, the motion between two pictures both ways (a pan,
+/// a square moving over it, unrelated pictures, random noise, pictures
+/// with transparency), the motion at a moment and the picture drawn there.
+fn flow_case(seed: u64) -> u64 {
+    let mut rng = Rng::new(seed);
+    let (w, h) = match rng.int(0, 9) {
+        0 => (rng.int(1, 20) as u32, rng.int(1, 20) as u32),
+        _ => (rng.int(16, 220) as u32, rng.int(16, 130) as u32),
+    };
+    let shift = (rng.int(-20, 20), rng.int(-12, 12));
+    let size = rng.int(8, 40);
+    let start = (rng.int(-10, w as i64), rng.int(-10, h as i64));
+    let moved = (start.0 + rng.int(-30, 30), start.1 + rng.int(-20, 20));
+    let (a, b) = match rng.int(0, 5) {
+        // Unrelated.
+        0 => (
+            footage(w, h, seed, (0, 0), None),
+            footage(w, h, seed + 1, (0, 0), None),
+        ),
+        1 => {
+            let alpha = rng.chance(0.3);
+            (
+                Picture::random(&mut rng, w, h, alpha),
+                Picture::random(&mut rng, w, h, false),
+            )
+        }
+        _ => (
+            footage(w, h, seed, (0, 0), Some((start.0, start.1, size))),
+            footage(w, h, seed, shift, Some((moved.0, moved.1, size))),
+        ),
+    };
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    let mut pyramid = Pyramid::default();
+    pyramid.build(&a.layer());
+    for level in pyramid.levels() {
+        fnv(&mut hash, &level.data);
+    }
+    let mut motion = Motion::default();
+    motion.estimate(&a.layer(), &b.layer());
+    fnv(&mut hash, &[motion.is_usable() as u8]);
+    let background = motion.background();
+    fnv(&mut hash, &background[0].to_le_bytes());
+    fnv(&mut hash, &background[1].to_le_bytes());
+    hash_field(&mut hash, &motion.forward);
+    hash_field(&mut hash, &motion.backward);
+    if motion.forward.grid().0 > 0 {
+        let v = motion.forward.at(
+            rng.int(0, w as i64 - 1) as u32,
+            rng.int(0, h as i64 - 1) as u32,
+        );
+        fnv(&mut hash, &v[0].to_le_bytes());
+        fnv(&mut hash, &v[1].to_le_bytes());
+    }
+    let first = rng.int(0, 4096) as u32;
+    let weights = (first, rng.int((first == 0) as i64, 4096) as u32);
+    let mut moment = Moment::default();
+    let mut out = look::Picture::default();
+    flow::between(
+        &a.layer(),
+        &b.layer(),
+        &motion,
+        weights,
+        &mut moment,
+        &mut out,
+    );
+    for plane in &out.planes {
+        fnv(&mut hash, plane);
+    }
+    if let Some(alpha) = &out.alpha {
+        fnv(&mut hash, alpha);
+    }
+    let (cols, rows) = moment.grid();
+    for row in 0..rows {
+        for col in 0..cols {
+            let (v, shows) = moment.block(col, row);
+            fnv(&mut hash, &v[0].to_le_bytes());
+            fnv(&mut hash, &v[1].to_le_bytes());
+            fnv(&mut hash, &[shows as u8]);
+        }
+    }
+    if cols > 0 {
+        let (x, y) = (
+            rng.int(0, w as i64 - 1) as u32,
+            rng.int(0, h as i64 - 1) as u32,
+        );
+        let v = moment.vector_at(&a.layer(), &b.layer(), x, y);
+        fnv(&mut hash, &v[0].to_le_bytes());
+        fnv(&mut hash, &v[1].to_le_bytes());
+    }
+    hash
+}
+
 fn results() -> String {
     let mut text = String::new();
     let mut colors = 0xCBF2_9CE4_8422_2325;
@@ -819,6 +970,9 @@ fn results() -> String {
     }
     for n in 0..200 {
         writeln!(text, "mix_pair {n} {:016x}", mix_pair_case(11_000_000 + n)).unwrap();
+    }
+    for n in 0..60 {
+        writeln!(text, "flow {n} {:016x}", flow_case(12_000_000 + n)).unwrap();
     }
     text
 }

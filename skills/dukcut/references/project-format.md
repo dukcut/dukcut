@@ -102,7 +102,7 @@ exactly like the full render.
 | `duration` | How long the clip plays, on the timeline |
 | `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently; `-1` plays it backwards (`-10` to `-0.1`). Default `1`. Assets only. Can be animated (a speed ramp, keys all from `0.1` to `10` or all from `-10` to `-0.1`) |
 | `pitch` | How the sound follows `speed`: `keep` (default) keeps its pitch, `shift` lets it rise and fall like a tape |
-| `frames` | How pictures are made where source and output frames do not line up (slow or fast motion, ramps, a source of another frame rate): `nearest` (default) repeats or skips source frames, `blend` mixes them. Assets only. See [Speed](#speed) |
+| `frames` | How pictures are made where source and output frames do not line up (slow or fast motion, ramps, a source of another frame rate): `nearest` (default) repeats or skips source frames, `blend` mixes them, `flow` draws the moments between them by following the motion. Assets only. See [Speed](#speed) |
 | `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets and compositions only. Can be animated |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
 | `mask` | Shows only the part of the clip inside a shape (see [Masks](#masks)) |
@@ -139,10 +139,16 @@ that spans several source frames (faster than `1`, or 60 fps footage on a
 30 fps timeline) is their average, of at most 8. A moment on a source frame
 shows it untouched, so at speed `1` on a source of the output's rate nothing
 changes. 24 fps footage on a 30 fps timeline is converted the same way. It
-is a cross-fade, not motion-compensated interpolation: moving things look
-doubled between frames rather than moved, which is the smoother choice for
-slow motion and frame-rate conversion but softer than the source; there is
-no optical-flow mode. `"speed": 0` holds the frame at `in` (a freeze frame) and is
+is a cross-fade: moving things look doubled between frames rather than
+moved. `"frames": "flow"` instead finds the motion between the two source
+frames (block matching, both ways) and draws the moment in between, so a
+moving thing shows once, part of the way along; everything else is as with
+`blend` (frames on source frames untouched, fast motion averaged, a source
+with transparency or two unrelated frames cross-faded). It is the one for
+slowing action to `0.5`-`0.1`; it costs about 200 ms per pair of 1080p
+source frames on one core, and fails on very large motion, small fast
+things, repeating patterns, motion blur, smoke and water (smears or fades
+there: use `blend` for that clip). `"speed": 0` holds the frame at `in` (a freeze frame) and is
 silent. Sound with `pitch` `keep` is time-stretched: fine between `0.5` and
 `2`, choppy beyond (`check` reports `stretched_audio`); use `shift` or `mute`
 there. `trim`, `split` and `cut` work in timeline seconds and move `in` by the

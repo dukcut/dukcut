@@ -2,7 +2,7 @@
 //! with its crop, corners, mask, key, color correction and blend mode.
 
 use anyhow::{Context, Result};
-use dukcut_core::project::{Animated, BlendMode, ChromaKey};
+use dukcut_core::project::{Animated, BlendMode, ChromaKey, Frames};
 use dukcut_core::timeline::{Nested, look_range};
 use dukcut_core::{Clip, Fit, Media, Source};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
@@ -100,7 +100,7 @@ impl<'a> Compositor<'a> {
     }
 
     /// Draws a clip of a video or a picture: its source frame for this
-    /// frame, or a mix of several with `frames: blend`.
+    /// frame, or a mix of several with `frames: blend` or `flow`.
     fn draw_media(
         &mut self,
         at: ClipAt<'a>,
@@ -129,11 +129,24 @@ impl<'a> Compositor<'a> {
         )?;
         if clip.blends_frames() {
             let mut tween = std::mem::take(&mut self.scratch.tween);
+            // The motion is kept by clip; only clips next to this one on
+            // its track, in a transition with it, can still need theirs.
+            let flow = match clip.frames == Frames::Flow {
+                true => {
+                    let flows = &mut self.scratch.flows;
+                    flows.retain(|&(track, index), _| {
+                        track != at.track || index.abs_diff(at.index) <= 1
+                    });
+                    Some(flows.entry((at.track, at.index)).or_default())
+                }
+                false => None,
+            };
             let mixed = interpolate::blend(
                 reader,
                 clip.reversed(),
                 clip.source_frame_span(frame, fps),
                 &mut self.scratch.mix,
+                flow,
                 &mut tween,
             )
             .with_context(|| format!("clip {}", clip.id));

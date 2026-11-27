@@ -3,6 +3,7 @@
 
 pub mod caption;
 pub mod cpu;
+pub mod flow;
 pub mod gradient;
 pub mod look;
 pub mod shape;

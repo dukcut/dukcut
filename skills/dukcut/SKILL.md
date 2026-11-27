@@ -246,9 +246,11 @@ every command's `--json` answer.
   to `in`), fixed or as a ramp that keeps one direction. Slow motion
   repeats frames unless the clip has `"frames": "blend"`, which mixes the
   source frames around each moment (and averages them when faster, or
-  converts 24 or 60 fps footage to the output's rate). Blending is a
-  cross-fade, not optical flow: there is no motion-compensated
-  interpolation.
+  converts 24 or 60 fps footage to the output's rate), or `"frames":
+  "flow"`, which draws the moment by following the motion between them
+  (motion-compensated slow motion: a moving thing shows once, not twice
+  faded; slower to render, and it smears on smoke, water, repeating
+  patterns and very large motion, where `blend` is safer).
 - Text has one font per clip; `words` give parts of it their own color,
   size or box, and with times (`dukcut subtitles --words`) a `karaoke`
   style highlights, pops in or builds up the words as they are said.

@@ -9,6 +9,7 @@
 use std::time::Instant;
 
 use dukcut_render::cpu::{self, Rect, Shadow, Yuv420Mut};
+use dukcut_render::flow::{self, Moment, Motion};
 use dukcut_render::look::{self, Glow, Look, Spin, Split, Streak, Zoom};
 use dukcut_render::{Compositor, Placement, Yuv420};
 
@@ -52,6 +53,42 @@ impl Picture {
         }
     }
 
+    /// Footage-like detail at several scales, panned by `shift`, with a
+    /// square of its own moving twice as far over it.
+    fn scene(width: u32, height: u32, shift: (i64, i64)) -> Self {
+        let noise = |x: i64, y: i64, cell: i64, seed: u64| {
+            let mut z = ((x.div_euclid(cell) as u64) << 32 ^ y.div_euclid(cell) as u64)
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ seed;
+            z = (z ^ (z >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            (z >> 56) as u32
+        };
+        let luma = |x: i64, y: i64| -> u8 {
+            let (sx, sy) = (x - 2 * shift.0 - 800, y - 2 * shift.1 - 400);
+            if (0..160).contains(&sx) && (0..160).contains(&sy) {
+                return (40 + noise(sx, sy, 3, 7) * 3 / 4) as u8;
+            }
+            let (x, y) = (x - shift.0, y - shift.1);
+            (16 + noise(x, y, 64, 1) / 3 + noise(x, y, 16, 2) / 4 + noise(x, y, 4, 3) / 6) as u8
+        };
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        let plane = |w: u32, h: u32, scale: i64, f: &dyn Fn(i64, i64) -> u8| -> Vec<u8> {
+            (0..w * h)
+                .map(|i| f((i % w) as i64 * scale, (i / w) as i64 * scale))
+                .collect()
+        };
+        Picture {
+            width,
+            height,
+            planes: [
+                plane(width, height, 1, &luma),
+                plane(cw, ch, 2, &|x, y| luma(x, y) / 2 + 64),
+                plane(cw, ch, 2, &|x, y| 192 - luma(x, y) / 2),
+            ],
+            alpha: None,
+        }
+    }
+
     fn layer(&self) -> Yuv420<'_> {
         let (w, cw) = (self.width, self.width.div_ceil(2));
         Yuv420 {
@@ -71,6 +108,12 @@ enum Op {
     Shadow(usize, Rect, f32, Shadow),
     /// `look::apply` of a picture.
     Look(usize, Look<'static>),
+    /// The motion between two 1080p frames, both ways.
+    Estimate,
+    /// A moment between them, the motion found.
+    Between,
+    /// The motion at that moment alone.
+    Moment,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -294,6 +337,18 @@ fn main() -> anyhow::Result<()> {
         ),
     ];
     let mut looked = look::Picture::default();
+    let (before, after) = (
+        Picture::scene(width, height, (0, 0)),
+        Picture::scene(width, height, (24, -10)),
+    );
+    let mut motion = Motion::default();
+    motion.estimate(&before.layer(), &after.layer());
+    let mut found = Motion::default();
+    let mut moment = Moment::default();
+    let mut cases = cases;
+    cases.push(("flow_estimate", Op::Estimate));
+    cases.push(("flow_between", Op::Between));
+    cases.push(("flow_moment", Op::Moment));
 
     // One thread runs as the engine's piece renderer does: inside a pool of
     // its own. More are called from outside the pool, like a lone render.
@@ -318,9 +373,26 @@ fn main() -> anyhow::Result<()> {
             continue;
         }
         let mut run = || {
-            if let Op::Look(p, changes) = op {
-                look::apply(&pictures[*p].layer(), changes, &mut looked);
-                return;
+            match op {
+                Op::Look(p, changes) => {
+                    look::apply(&pictures[*p].layer(), changes, &mut looked);
+                    return;
+                }
+                Op::Estimate => {
+                    found.estimate(&before.layer(), &after.layer());
+                    return;
+                }
+                Op::Between => {
+                    let (a, b) = (before.layer(), after.layer());
+                    flow::between(&a, &b, &motion, (2048, 2048), &mut moment, &mut looked);
+                    return;
+                }
+                Op::Moment => {
+                    let (a, b) = (before.layer(), after.layer());
+                    moment.find(&a, &b, &motion, (2048, 2048));
+                    return;
+                }
+                _ => {}
             }
             let mut target = Yuv420Mut {
                 width,
@@ -348,7 +420,9 @@ fn main() -> anyhow::Result<()> {
                         shadow,
                     )
                 }
-                Op::Look(..) => unreachable!("applied above"),
+                Op::Look(..) | Op::Estimate | Op::Between | Op::Moment => {
+                    unreachable!("done above")
+                }
             }
         };
         // Small cases repeat within a sample so the clock can see them.

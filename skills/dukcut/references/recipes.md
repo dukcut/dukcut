@@ -355,7 +355,8 @@ also darken its picture.
 
 `speed` below `1` slows a clip down; `"frames": "blend"` makes the frames in
 between by mixing the two source frames around each moment instead of
-showing each one several times, which stutters:
+showing each one several times, which stutters (`"flow"` follows the motion
+instead, below):
 
 ```sh
 dukcut edit project.json '{"op":"set","clip":"jump","fields":{"speed":0.25,"frames":"blend","pitch":"shift"}}'
@@ -373,6 +374,26 @@ slowed by its own factor needs no blending at all. The same setting turns
 into smooth motion, and averages the frames a sped-up clip skips (a speed
 ramp with `blend` gets motion blur in its fast part). A clip at speed `1`
 from a source of the output's rate is unchanged by it and still copied.
+
+## Smooth slow motion on a kill
+
+For action (a headshot, a jump, a car crash) slowed far, `"frames": "flow"`
+draws each in-between picture by following the motion, so the target falls
+once instead of twice faded. Ramp into it and out again: split just before
+the moment, then give the second half a speed ramp down to `0.25` and back.
+
+```sh
+dukcut edit project.json '{"op":"split","clip":"fight","at":12.0,"new_id":"kill"}'
+dukcut edit project.json '{"op":"set","clip":"kill","fields":{"frames":"flow","pitch":"shift","speed":[{"t":0,"v":1,"ease":"in_out"},{"t":0.4,"v":0.25,"ease":"hold"},{"t":1.6,"v":0.25,"ease":"in_out"},{"t":2.2,"v":1}]}}'
+dukcut sheet project.json --range 12-15 --count 12
+```
+
+Look at the sheet before rendering it all: where `flow` fails (a fast
+object much smaller than the picture lost against the background, smoke,
+water, a moving fence) the frame smears or the thing fades; set that clip
+back to `"blend"`. A still HUD stays put; its edges may wobble by a pixel
+over fast motion. `flow` costs about 0.2 s per pair of 1080p source frames
+per core, so preview with `--range`.
 
 ## Play it backwards, or rewind
 

@@ -376,6 +376,12 @@ pub enum Frames {
     /// motion, a source with more frames per second) is their average,
     /// of at most 8. A time on a source frame shows that frame as it is.
     Blend,
+    /// Between two source frames, a picture made by following the motion
+    /// between them, so a moving thing shows once, part of the way along,
+    /// instead of twice, faded; where the motion cannot be followed, the
+    /// mix `blend` shows. Fast motion averages frames as `blend` does, and
+    /// a time on a source frame shows that frame as it is.
+    Flow,
 }
 
 impl Frames {
@@ -383,6 +389,7 @@ impl Frames {
         match self {
             Frames::Nearest => "nearest",
             Frames::Blend => "blend",
+            Frames::Flow => "flow",
         }
     }
 }

@@ -1400,6 +1400,18 @@ fn a_frame_spans_the_source_up_to_the_next_one_whichever_way_the_clip_plays() {
             ("invalid_value", "/tracks/1/clips/0/frames".to_string()),
         ]
     );
+    // `flow` is refused in the same places, the same way.
+    let flowing = codes(check_with(
+        r#"{"card": {"tracks": [{"id": "inner", "kind": "video", "clips": [
+                    {"id": "x", "asset": "a", "start": 0, "duration": 2}]}]}}"#,
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "start": 0, "duration": 2, "frames": "flow"},
+                    {"id": "t", "text": {"content": "x"}, "start": 2, "duration": 1, "frames": "flow"},
+                    {"id": "n", "asset": "a", "start": 3, "duration": 1, "frames": "flow"}]},
+                {"id": "fx", "kind": "video", "clips": [
+                    {"id": "adj", "adjustment": {}, "start": 0, "duration": 1, "frames": "flow"}]}]"#,
+    ));
+    assert_eq!(flowing, found);
     let bad: Result<crate::Project, _> = crate::Project::parse(
         r#"{"version": 1, "output": {"width": 64, "height": 64, "fps": 30}, "assets": {},
                 "tracks": [{"id": "v", "kind": "video", "clips": [
@@ -1411,6 +1423,18 @@ fn a_frame_spans_the_source_up_to_the_next_one_whichever_way_the_clip_plays() {
     let overview = crate::describe::overview(&timeline, None);
     assert!(
         overview.contains("slow  1.000-2.000  a 1.000-1.250 speed 0.25 frames blend"),
+        "{overview}"
+    );
+    let flowing = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "slow", "asset": "a", "start": 1, "in": 1, "duration": 1, "speed": 0.25, "frames": "flow"}]}]"#,
+    )
+    .unwrap();
+    let clip = &flowing.tracks[0].clips[0];
+    assert!(clip.blends_frames() && clip.frames == Frames::Flow);
+    let overview = crate::describe::overview(&flowing, None);
+    assert!(
+        overview.contains("slow  1.000-2.000  a 1.000-1.250 speed 0.25 frames flow"),
         "{overview}"
     );
 }

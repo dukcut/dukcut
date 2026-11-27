@@ -87,7 +87,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         elapsed: started.elapsed(),
     };
     // Assembling a file from pieces relies on how MP4 stores H.264; other
-    // codecs are encoded in one go (see the README).
+    // codecs are encoded in one go (see docs/rendering.md).
     let mp4 = output
         .extension()
         .and_then(|e| e.to_str())

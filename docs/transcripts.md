@@ -1,0 +1,188 @@
+# Transcripts
+
+Edit speech like text: write down what is said, find a quote or every "um"
+at its time on the edited timeline, cut it out, and caption the result.
+
+A transcript is what is said in one media file, word by word, in that
+file's own time. dukcut keeps it in a JSON file of its own beside the
+media, and an asset names it with `transcript`. Then `dukcut words` reads
+what is said *on the timeline*, through every cut, `in`, speed, ramp and
+composition, so an agent can find a quote, cut a topic or drop filler words
+by their timeline times, and `dukcut subtitles` can caption the edited
+video.
+
+```bash
+dukcut transcribe media/talk.mp4                        # speech recognition (needs the whisper feature)
+dukcut transcribe media/talk.mp4 --import talk.srt      # or convert one made elsewhere
+dukcut edit project.json '{"op":"set_asset","id":"talk","fields":{"transcript":"media/talk.mp4.transcript.json"}}'
+dukcut words project.json                               # what is said, line by line, at timeline times
+dukcut words project.json --find "pricing" --find "um"  # where, with the clip that says it
+dukcut subtitles project.json                           # captions from the words on the timeline
+```
+
+## Making a transcript
+
+`transcribe` writes `<media>.transcript.json` next to the media (`-o` for
+another place):
+
+```
+$ dukcut transcribe jfk.wav --model ggml-tiny.en.bin
+transcript  jfk.wav.transcript.json  2 segments, 22 words to 10.740s, language en
+origin      whisper.cpp ggml-tiny.en.bin
+     0.000  And so my fellow Americans ask not what your country can do for you
+     7.960  ask what you can do for your country.
+```
+
+With `--import FILE` it converts instead of listening: whisper.cpp's JSON
+(`whisper-cli -oj`, or `-ojf` for word times, whose sub-word tokens are
+joined into words), OpenAI Whisper's JSON (the API's `verbose_json` with
+word timestamps, or the `whisper` command's `--word_timestamps True
+--output_format json`; faster-whisper and WhisperX write the same shape),
+`.srt` and `.vtt`. Subtitles and segment-only JSON have no word times, so
+their words are **estimated**: each gets a share of its cue as long as its
+text, is marked `"estimated": true`, and the answer says how many. Cutting
+on an estimated word is a guess; look at the result.
+
+## Speech recognition
+
+A build with the `whisper` feature (see [Build](building.md#build)) recognizes speech
+itself with whisper.cpp. dukcut does not download models; get one from
+[huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp):
+
+```bash
+curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin   # English, 148 MB
+dukcut transcribe talk.mp4 --model ggml-base.en.bin     # or set DUKCUT_WHISPER_MODEL
+```
+
+`ggml-tiny.en.bin` (75 MB) is faster and rougher; `ggml-base.bin`,
+`ggml-small.bin` and up understand other languages too. Options:
+`--language es` (detected by default; English for `.en` models),
+`--threads N` (up to 8 by default), `--translate` (write English instead).
+The sound is decoded to 16 kHz mono with dukcut's own reader, so any file
+it can play works. Word times come from whisper's token alignment (DTW
+for the official model files, recognized by name), then each word's edges
+are pulled out of the silence around it; they are good to a few
+hundredths of a second on clear speech, coarser with noise or music
+underneath. Leave a little air when cutting.
+
+## The format
+
+```json
+{
+  "version": 1,
+  "language": "en",
+  "origin": "whisper.cpp ggml-tiny.en.bin",
+  "segments": [
+    {"start": 0.0, "end": 7.96, "text": "And so my fellow Americans ask not",
+     "words": [{"text": "And", "start": 0.33, "end": 0.76, "probability": 0.667},
+               {"text": "so", "start": 0.76, "end": 1.06, "probability": 0.972}]}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Always `1` |
+| `language` | As the recognizer names it, usually a code such as `en`; optional |
+| `origin` | What made it; optional |
+| `segments` | Stretches of speech in order: `start`, `end` (seconds in the media file), `text` and `words` |
+| `word.text` | The word with the punctuation that follows it (`Americans,`) |
+| `word.start`, `word.end` | Seconds in the media file |
+| `word.probability` | How sure the recognizer was, `0` to `1`, when it says |
+| `word.estimated` | `true` when the times were guessed from the segment's |
+
+`dukcut schema --transcript` prints its JSON Schema. A transcript an asset
+names is read when the project is: a missing file is `transcript_unreadable`
+and a malformed one `invalid_transcript`, each at
+`/assets/<id>/transcript`. It never changes what is rendered, so it does not
+affect the cache or stream copy.
+
+## Words on the timeline
+
+```
+$ dukcut words project.json
+    0.500  c1  Hello everyone, um welcome to the show.
+    4.100  c2  Today we talk about pricing.
+    5.300  c2  Uh, pricing matters.
+$ dukcut words project.json --find um --find pricing
+    2.000-2.300  c1  um
+    4.800-5.100  c2  pricing.
+    5.500-5.700  c2  pricing
+3 matches
+```
+
+Each line starts at its first word's timeline time and names the clip
+saying it (`outer/inner` inside a composition); a line breaks at a pause,
+at the end of a sentence and where the clip changes. A clip says the words
+of its own source range, from `in` as far as its `speed` (or speed ramp)
+takes it, between its first and last frame; a word cut by an edit belongs
+to the clip that has its middle, with its times kept inside that clip, and
+is marked `partial`. Frames a clip plays into a neighbour's transition add
+nothing, so no word is listed twice. Muted clips, freeze frames
+(`speed: 0`), clips of an asset without sound and clips playing a muted
+composition are not heard, and the words of a clip played backwards
+(negative `speed`) cannot be made out: their words are left out and listed
+as `unheard`, with the reason `muted`, `frozen`, `no sound` or `reversed`. The picture and sound of one
+recording on two tracks say each word once.
+
+`--range START:END` and `--clip ID` narrow it; `--find PHRASE`
+(repeatable) matches words in a row, ignoring case and punctuation, even
+across a cut. `--json` gives every word with its timeline `start`/`end`,
+`clip`, `track`, `asset`, `source_start`/`source_end`, `probability`,
+`estimated` and `partial`, grouped `lines`, and `unheard` clips; with
+`--find`, `matches` each with `start`, `end`, `clips`, `text`, its `words`,
+and `previous_end`/`next_start`, the edges of the pauses around it.
+
+## Cutting by words
+
+Timeline times from `words` go straight into edits. To remove many
+stretches, such as every filler word, use one `cut_ranges`: every range is
+given in times from before the edit, overlapping ranges are joined, and
+the latest is cut first so the earlier ones stay where they were:
+
+```bash
+dukcut edit project.json '{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5],[41.2,41.6]]}'
+```
+
+An array of `cut` operations does the same only when ordered from the
+last range to the first; in any other order each cut moves the times of
+those after it. Afterwards, `dukcut words` shows the new timeline;
+`dukcut subtitles project.json` (no file) captions it from there, which an
+`.srt` of the source no longer matches. Subtitles from a transcript break
+at a pause of `--pause 0.8` seconds, after a sentence, and at
+`--max-chars 42`; `--max-words 3` makes short captions.
+
+### Word-by-word captions
+
+`--words` gives each subtitle its words, with when each is said in
+seconds from the clip's start, as [captions word by word](text-and-captions.md#captions-word-by-word),
+styled by `--style`: `karaoke` (default; the word being said in yellow),
+`pop` (words pop in one by one as they are said, the one being said a
+little larger), `pill` (a box behind the word being said) or `plain`
+(times only, to style by hand). `--active-color '#rrggbb'` sets the color
+of the word being said. Short cues suit this: `--max-words 3`.
+
+```bash
+dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07
+```
+
+```json
+{"id": "subs_2", "start": 2.0, "duration": 1.1, "position": [0, 0.8],
+ "text": {"size": 0.07, "words": [{"text": "welcome", "start": 0.0, "end": 0.5},
+                                  {"text": "to", "start": 0.5, "end": 0.7},
+                                  {"text": "the", "start": 0.7, "end": 0.8}],
+          "karaoke": {"entrance": "pop", "active_scale": 1.1}}}
+```
+
+The words are the text, so `content` is left out. Words that overlap in the
+transcript end where the next starts. Words with estimated times (imported
+from `.srt` or segment-only JSON) still work; the answer notes how many there
+are (`notes` in `--json`), since their highlighting is a guess. An `.srt` or
+`.vtt` file given to `subtitles` has no word times, so `--words` needs a
+transcript (`transcribe --import` estimates them) or the timeline.
+
+<!-- nav -->
+
+---
+
+[← Markers and notes](markers-and-notes.md) · [Contents](README.md) · [Beats →](beats.md)

@@ -1,0 +1,103 @@
+# Building from source
+
+For contributors, and for systems without a prebuilt release (musl systems
+such as Alpine, 32-bit systems, Windows outside WSL). Also how releases are
+made.
+
+## Build
+
+Requires Rust (stable) and, on Debian/Ubuntu:
+
+```bash
+apt-get install -y pkg-config clang libclang-dev nasm mesa-vulkan-drivers \
+  libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
+```
+
+```bash
+cargo build --release
+cargo test
+```
+
+Speech recognition for `dukcut transcribe` is an optional feature: it
+builds [whisper.cpp](https://github.com/ggml-org/whisper.cpp) from source
+through the `whisper-rs` crate, which needs `cmake` and a C++ compiler
+(`apt-get install -y cmake g++`). Without it, `transcribe` still converts
+transcripts made elsewhere (see [Transcripts](transcripts.md)).
+
+```bash
+cargo build --release --features whisper
+```
+
+A build that does not depend on the system's FFmpeg, like the released one:
+
+```bash
+scripts/build-ffmpeg.sh ~/ffmpeg-static     # static FFmpeg and x264
+PKG_CONFIG_PATH=~/ffmpeg-static/lib/pkgconfig \
+  cargo build --release -p dukcut-cli --features static-ffmpeg
+```
+
+On macOS, `brew install pkgconf nasm` provides the tools that script needs
+(nasm only on Intel). The static link there also needs
+`RUSTFLAGS='-C link-arg=-Wl,-dead_strip_dylibs'`, so the binary does not ask
+for the frameworks `ffmpeg-sys-next` names but nothing uses, such as QTKit,
+which recent macOS no longer has. If the link stops at a framework the SDK
+lacks, see the "Set up linking" step of the release workflow.
+
+## Running the checks
+
+What CI runs, in order; all of it must pass:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+scripts/smoke-test.sh target/debug/dukcut
+shellcheck install.sh skills/install.sh scripts/*.sh
+```
+
+The TypeScript SDK's tests need a built binary:
+
+```bash
+cd sdk/typescript && bun install --frozen-lockfile
+DUKCUT_BIN=$PWD/../../target/debug/dukcut bun test
+```
+
+## Releases
+
+Set the new `version` in `Cargo.toml` (`[workspace.package]`), merge it to
+`main`, then tag that commit:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The [Release workflow](../.github/workflows/release.yml) builds dukcut against
+static FFmpeg and x264 for each system in the [table of supported systems](installation.md#install): on
+Linux in a glibc 2.28 (manylinux_2_28) container, on GitHub's x86_64 and arm64
+runners; on macOS on an Apple silicon and an Intel runner, for macOS 11
+(`MACOSX_DEPLOYMENT_TARGET=11.0`), checking that the binary links nothing
+outside macOS itself. It renders a test project with each binary on several
+distributions and macOS versions, then publishes the release with the four
+archives and their checksums, and installs it with `install.sh` on each kind
+of runner as a last check. If any build or check fails, nothing is published.
+A tag with a suffix (`v0.2.0-rc.1`) makes a prerelease, which `install.sh`
+only takes when named. Running the workflow by hand from the Actions tab
+builds and checks without publishing. It builds with the `dist` profile,
+which is `release` without line tables or symbols.
+
+The released binaries are GPL, unlike the source: see [License](../README.md#license).
+They are built without the `whisper` feature, so their `transcribe` only
+converts transcripts (`--import`); build from source with `--features
+whisper` for speech recognition.
+
+## Compositor benchmark
+
+```bash
+cargo run --release -p dukcut-render --example bench
+```
+
+<!-- nav -->
+
+---
+
+[← Commands](commands.md) · [Contents](README.md)

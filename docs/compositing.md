@@ -1,0 +1,164 @@
+# Compositing
+
+How a clip's picture sits over what is beneath it: show only part of it with
+a mask, give it a shadow, remove a green screen, blend it like a light leak,
+or change everything below it at once with an adjustment clip.
+
+## Masks
+
+```json
+{"id": "face", "asset": "interview", "start": 0, "duration": 8,
+ "mask": {"kind": "ellipse", "size": [0.5, 0.9], "feather": 0.05}}
+```
+
+| Field | Meaning |
+|---|---|
+| `mask.kind` | `rect` (default), `ellipse` or `path` |
+| `mask.size` | Width and height as fractions of the clip's picture, default `[1, 1]`. Can be animated |
+| `mask.position` | Center offset from the picture's center: `[1, 1]` is its bottom-right corner. Can be animated |
+| `mask.radius` | Corner rounding of a `rect`, as a fraction of the picture's height. Can be animated |
+| `mask.feather` | Width of a soft edge, as a fraction of the picture's height. Sharp when `0`. Can be animated |
+| `mask.path`, `mask.view`, `mask.fill_rule` | The outline of a `path` mask, as for a [shape](images-and-shapes.md#shapes). It keeps its proportions inside `size` |
+| `mask.invert` | `true` shows what is outside the shape instead: the shape cuts a hole |
+
+A mask shows only the part of what a clip draws that lies inside a shape.
+It is set in the picture's own proportions (after `crop`), so it moves,
+scales and turns with the clip, and it works on text and shapes too. The
+soft edge is centered on the shape's edge. The clip's `shadow` follows the
+mask, and `grade` and `effects` apply to what is left. `size`, `position`,
+`radius` and `feather` can be animated: an iris that opens, a spotlight
+that follows someone. A masked clip is never copied from its source.
+
+## Shadows
+
+```json
+{"id": "sticker", "asset": "badge", "start": 0, "duration": 4, "scale": 0.3, "rotation": -8,
+ "shadow": {"color": "#000000", "opacity": 0.5, "offset": [0, 0.01], "blur": 0.01}}
+```
+
+| Field | Meaning |
+|---|---|
+| `shadow.color` | `"#rrggbb"`, default black |
+| `shadow.opacity` | `0` to `1`, default `0.5` |
+| `shadow.offset` | `[right, down]` as fractions of the canvas height, default `[0, 0.01]` |
+| `shadow.blur` | How soft its edge is, as a fraction of the canvas height, like the blur radius of a CSS shadow. Default `0.01`; `0` is sharp |
+
+Any clip can cast a shadow. Its shape is what the clip draws: the letters
+of text (and their box or contour), a shape, a picture with its rounded
+corners and transparency. `{}` gives the defaults. The offset and blur
+grow with `scale`, like `radius`, and the shadow fades with the clip's
+opacity. It turns with the clip but keeps falling in the same direction,
+as if lit from one side.
+
+## Chroma key
+
+```json
+{"id": "host", "asset": "greenscreen", "start": 0, "duration": 12,
+ "chroma_key": {"color": "#00b140", "tolerance": 0.15, "softness": 0.1, "spill": 0.5}}
+```
+
+| Field | Meaning |
+|---|---|
+| `chroma_key.color` | The screen's color, `"#rrggbb"`. Default `#00b140`, chroma key green; `#0047bb` is a usual blue |
+| `chroma_key.tolerance` | How far a color's chroma may be from the key's and still be removed entirely, `0` to `1`, default `0.15`. Can be animated |
+| `chroma_key.softness` | How much farther colors fade from transparent back to opaque: the soft edge of the matte, `0` (hard) to `1`, default `0.1`. Can be animated |
+| `chroma_key.spill` | How much of the screen's color cast to take out of what is kept, `0` (none) to `1`, default `0.5`. Can be animated |
+
+A chroma key makes the parts of a clip's picture whose color is close to
+`color` transparent, so a person filmed in front of a green screen stands
+over whatever the tracks below show. Closeness is the distance between
+chroma (Cb and Cr, each spanning `1` from one end of its range to the
+other), which leaves brightness out: the screen's shadows and bright spots
+go with it, while gray, black and white are far from any screen color.
+Each pixel's chroma is read between the half-size chroma samples, so the
+matte is as sharp as the luma and its edge is smooth. `spill` then removes
+the part of each kept color that leans toward the key's: the green a
+screen casts on hair and skin. Colors that lean away from it, such as
+skin tones, are untouched, and so is brightness.
+
+The key applies first, to the picture after `crop`: `mask`, rounded
+corners, `grade`, `effects`, the shadow and the `blend` mode all follow
+the outline it leaves. It works on clips that play an asset or a
+composition (a composition keyed as one picture); on text, shapes and
+adjustment clips it is an `invalid_value`, and a gray `color`, which no
+chroma tells apart, is one too. `{}` gives the defaults. A keyed clip is
+never copied from its source.
+
+## Blend modes
+
+```json
+{"id": "leak", "asset": "light_leak", "start": 0, "duration": 5, "blend": "screen", "opacity": 0.8}
+```
+
+`blend` says how a clip's picture combines with what is beneath it. Each
+mode works on full-range R'G'B' from `0` to `1`, component by component,
+with the picture as the source `s` and what is beneath as the backdrop `b`,
+as in the W3C compositing spec and most editors:
+
+| `blend` | Result | Use |
+|---|---|---|
+| `normal` | `s` | The picture covers what is beneath it (default) |
+| `multiply` | `s × b` | Darkens: white disappears, shadows and textures stay |
+| `screen` | `1 − (1 − s)(1 − b)` | Lightens: black disappears; light leaks, flares, glows |
+| `overlay` | `2sb` where `b ≤ 0.5`, else `1 − 2(1 − s)(1 − b)` | More contrast, the backdrop's lights and darks kept |
+| `soft_light` | The W3C soft light | A gentler overlay |
+| `darken` / `lighten` | `min(s, b)` / `max(s, b)` | |
+| `add` | `min(1, s + b)` | Linear dodge: brighter than `screen` |
+| `difference` | `abs(s − b)` | |
+
+The result is then mixed in by the picture's own transparency (a key, a
+mask, rounded corners, text's letters) times `opacity` and fades, so
+`"opacity": 0.5` goes halfway from what was beneath to the blended
+result. The clip's shadow is drawn as usual, beneath it; only the picture
+itself blends. The compositor works on 4:2:0 Y'CbCr, so each 2×2 block of
+pixels goes to R'G'B' and back with its shared chroma: every pixel keeps
+its own brightness and the block gets the mean of their colors.
+
+A clip that plays a composition can blend the whole of it. Inside a
+composition a clip blends only with the composition's own clips, and
+where none is beneath it, it shows as it is; the composition is then
+always drawn by itself. Over nothing but `output.background`, `check`
+reports `nothing_beneath`. Text and shapes can blend too. A blended clip is
+never copied from its source, nor is a clip beneath one while it plays.
+
+## Adjustment clips
+
+```json
+{"id": "look", "adjustment": {}, "start": 0, "duration": 60,
+ "grade": {"contrast": 1.1, "saturation": 0.85, "lut": {"path": "looks/film.cube", "intensity": 0.6}},
+ "effects": {"vignette": 0.25}}
+```
+
+An adjustment clip draws nothing of its own: its `grade` and `effects`
+(curves and LUTs included) apply to everything the tracks beneath it show,
+for as long as it lasts, as one picture: a look over the whole video, a
+blurred background behind a title, a graded corner. Clips on tracks above
+it are left alone. `{}` is all there is to `adjustment`; the other fields
+say what it does:
+
+- `mask` limits it to a shape, in the proportions of the canvas: a
+  `position` of `[-0.5, 0]` and a `size` of `[0.5, 1]` is the left half.
+  It can be animated and feathered like any mask.
+- `opacity`, `fade_in` and `fade_out` mix the changed picture with the
+  unchanged one, so a look can fade in.
+- `effects.blur` is measured on the canvas, and a picture with no
+  transparency keeps its edges, so a blurred adjustment does not darken
+  the frame's borders.
+
+It has no picture to place, so `scale`, `position`, `rotation`, `crop`,
+`radius`, `shadow`, `speed`, `chroma_key` and `blend` are `invalid_value`,
+as are `asset`, `text`, `shape` or `composition` beside it
+(`invalid_clip`); on an `audio` track it is a `missing_stream`. It can come
+in or go out with a `dissolve`, `dip` or `wipe`, which work on the picture
+it changes, but not with a `slide` or `push`. Inside a composition it
+changes only that composition's picture, and the colors of what its clips
+drew there, not how much of the canvas they cover; the composition is then
+always drawn by itself. An adjustment clip that changes nothing (a neutral
+`grade` and no `effects`) costs nothing. While one plays, nothing beneath
+it is copied from its source.
+
+<!-- nav -->
+
+---
+
+[← Color and effects](color-and-effects.md) · [Contents](README.md) · [Animation →](animation.md)

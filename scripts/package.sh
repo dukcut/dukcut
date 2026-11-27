@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packages a release build as dist/ARCHIVE.tar.gz, holding ARCHIVE/dukcut, the
-# README and the licenses, with its checksum in dist/ARCHIVE.tar.gz.sha256.
+# README, docs and licenses, with its checksum in dist/ARCHIVE.tar.gz.sha256.
 #
 #   scripts/package.sh BINARY FFMPEG_PREFIX ARCHIVE
 #
@@ -17,6 +17,7 @@ archive=$3
 
 mkdir -p "dist/$archive"
 cp "$binary" README.md "dist/$archive/"
+cp -R docs "dist/$archive/docs"
 cp -R "$prefix/share/licenses" "dist/$archive/licenses"
 cp LICENSE "dist/$archive/licenses/dukcut-LICENSE"
 case $(uname -s) in

@@ -16,6 +16,7 @@ mod check;
 mod clip;
 mod color;
 mod look;
+mod shake;
 mod shape;
 mod text;
 mod transition;
@@ -31,6 +32,7 @@ pub use look::{
     BlendMode, ChromaKey, Curves, DirectionalBlur, Effects, Glow, Grade, Lut, RgbSplit, SpinBlur,
     ZoomBlur, is_identity_curve,
 };
+pub use shake::{Jolt, Shake, shake_range};
 pub use shape::{FillRule, Mask, MaskKind, Shape, ShapeKind};
 pub use text::{Align, Entrance, Karaoke, Text, Word, joined};
 pub use transition::{Direction, Transition};

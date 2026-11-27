@@ -416,6 +416,8 @@ fn resolved_clip(
         position: clip.position.clone(),
         opacity: clip.opacity.clone(),
         rotation: clip.rotation.clone(),
+        // A shake that never moves anything costs nothing.
+        shake: clip.shake.clone().filter(|shake| !shake.is_still()),
         mask: clip.mask.clone(),
         shadow: clip.shadow.clone(),
         grade: clip.grade.clone(),

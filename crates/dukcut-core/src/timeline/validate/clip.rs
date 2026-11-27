@@ -1,7 +1,7 @@
 //! Checks of one clip's own settings, whatever it plays.
 
 use super::{ClipAt, look_hint, look_range};
-use crate::project::{self, Animated, Blend, BlendMode, ChromaKey, Frames, MaskKind};
+use crate::project::{self, Animated, Blend, BlendMode, ChromaKey, Frames, MaskKind, shake_range};
 use crate::timeline::{Clip, Issue};
 use crate::{FrameRate, MediaInfo};
 
@@ -178,6 +178,46 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
         );
     }
     issues.extend(looked);
+    issues.extend(shake_issues(clip, at));
+    issues
+}
+
+/// Problems with the clip's shake.
+fn shake_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
+    let Some(shake) = &clip.shake else {
+        return Vec::new();
+    };
+    let mut issues = Vec::new();
+    for (name, value) in shake.values() {
+        let (low, high, range) = shake_range(name);
+        let in_range = (value.values().iter()).all(|v| v.is_finite() && (low..=high).contains(v));
+        let issue = animated_issue(
+            at,
+            &format!("shake/{name}"),
+            value.problem(),
+            in_range,
+            range,
+        );
+        issues.extend(issue.map(|issue| match issue.code {
+            "invalid_value" => issue.hint(match name {
+                "amount" => "a fraction of the canvas height: 0.01 is a tremble, 0.03 a hard hit",
+                "rotation" => "degrees each way: 1 is a slight roll, 5 a violent one",
+                _ => "a fraction of the size: 0.03 zooms between 0.97 and 1.03 times",
+            }),
+            _ => issue,
+        }));
+    }
+    let (low, high, range) = shake_range("frequency");
+    if !(shake.frequency.is_finite() && (low..=high).contains(&shake.frequency)) {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "shake/frequency",
+                format!("shake frequency is {}, must be {range}", shake.frequency),
+            )
+            .hint("about how many times a second it changes direction: 3 is a handheld sway, 12 a shake, 25 a rattle"),
+        );
+    }
     issues
 }
 

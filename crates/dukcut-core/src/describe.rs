@@ -260,6 +260,9 @@ fn animations(clip: &Clip) -> Vec<String> {
     if let Some(crop) = &clip.crop {
         found.push(("crop".into(), keys(crop, numbers)));
     }
+    for (name, value) in clip.shake.iter().flat_map(|shake| shake.values()) {
+        found.push((format!("shake {name}"), keys(value, numbers)));
+    }
     let color = match &clip.source {
         Source::Text { text, .. } => Some(&text.color),
         Source::Shape(shape) => Some(&shape.color),
@@ -357,6 +360,18 @@ fn settings(clip: &Clip) -> String {
         }
         if clip.rotation != Animated::Fixed(0.0) {
             write!(out, " rotation {}", shown(&clip.rotation)).unwrap();
+        }
+        if let Some(shake) = &clip.shake {
+            write!(out, " shake {}", shown(&shake.amount)).unwrap();
+            for (name, value) in &shake.values()[1..] {
+                if **value != Animated::Fixed(0.0) {
+                    write!(out, " {name} {}", shown(*value)).unwrap();
+                }
+            }
+            write!(out, " at {}Hz", shake.frequency).unwrap();
+            if shake.seed != 0 {
+                write!(out, " seed {}", shake.seed).unwrap();
+            }
         }
         if let Some(mask) = &clip.mask {
             let kind = format!("{:?}", mask.kind).to_lowercase();

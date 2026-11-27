@@ -496,6 +496,45 @@ fn edits_keep_the_keys_of_every_effect_in_place() {
 }
 
 #[test]
+fn trimming_splitting_and_cutting_keep_a_shake_in_place() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"shake": {"amount": [{"t": 0, "v": 0.04}, {"t": 6, "v": 0}],
+                "rotation": 2, "seed": 5}}}]"#,
+    )
+    .unwrap();
+    let whole = p.clip_mut("b").unwrap().shake.clone().unwrap();
+    // b starts at 4: after the trim at 5, split at 7 and a cut of 8..8.5,
+    // the pieces start 1, 3 and 4.5 seconds into the clip as it was.
+    edit(
+        &mut p,
+        r#"[{"op": "trim", "clip": "b", "head": 1},
+            {"op": "split", "clip": "b", "at": 7},
+            {"op": "cut", "start": 8, "end": 8.5}]"#,
+    )
+    .unwrap();
+    for (id, into) in [("b", 1.0), ("b_2", 3.0), ("b_2_2", 4.5)] {
+        let shake = p.clip_mut(id).unwrap().shake.clone().unwrap();
+        assert_eq!(shake.phase, into, "{id}");
+        for n in 0..30 {
+            let t = n as f64 / 30.0;
+            let (a, b) = (shake.at(t), whole.at(t + into));
+            let off = (a.offset[0] - b.offset[0]).abs() + (a.rotation - b.rotation).abs();
+            assert!(off < 1e-12, "{id} frame {n}: {a:?} {b:?}");
+        }
+    }
+    // Moving a clip takes its shake along.
+    let before = p.clip_mut("b_2").unwrap().shake.clone();
+    edit(
+        &mut p,
+        r#"[{"op": "move_clip", "clip": "b_2", "start": 20}]"#,
+    )
+    .unwrap();
+    assert_eq!(p.clip_mut("b_2").unwrap().shake, before);
+}
+
+#[test]
 fn edits_keep_grade_and_effect_animations_in_place() {
     let mut p = project();
     edit(

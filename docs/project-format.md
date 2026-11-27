@@ -73,6 +73,7 @@ Every clip plays exactly one thing:
 | `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated. On an adjustment clip it moves everything beneath it |
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
 | `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated. On an adjustment clip it turns everything beneath it about the canvas center |
+| `clip.shake` | Jitters the picture like a shaken camera: `{"amount": 0.02, "frequency": 12, "rotation": 0, "scale": 0, "seed": 0}`, `{}` being those defaults; `amount`, `rotation` and `scale` can be animated. On an adjustment clip it shakes everything beneath it (see [Shake](animation.md#shake)) |
 | `clip.shadow` | A soft shadow under the clip (see [Shadows](compositing.md#shadows)) |
 | `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](color-and-effects.md)) |
 | `clip.effects` | Lens distortion, RGB split, sharpen, glow, vignette, and blurs: out of focus, directional, zoom and spin (see [Color and effects](color-and-effects.md#effects)) |

@@ -196,6 +196,11 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
         if let Some(key) = &clip.chroma_key {
             filters.push_str(&format!(" {key:?}"));
         }
+        // Where in its noise each frame is follows from the shake's phase
+        // and how far into the clip the piece starts.
+        if let Some(shake) = &clip.shake {
+            filters.push_str(&format!(" {shake:?}"));
+        }
         // What is beneath a blended clip is in the key before it.
         if clip.blend != BlendMode::Normal {
             filters.push_str(&format!(" blend {}", clip.blend.name()));
@@ -233,6 +238,7 @@ fn looks_steady(clip: &Clip) -> bool {
         && clip.position.fixed().is_some()
         && clip.opacity.fixed().is_some()
         && clip.rotation.fixed().is_some()
+        && clip.shake.is_none()
         && clip.speed.fixed().is_some()
         && clip.looks_fixed()
         && clip.grade.is_fixed()
@@ -455,6 +461,19 @@ mod tests {
             r#", "opacity": [{"t": 0, "v": 0, "ease": "in"}, {"t": 1, "v": 1, "ease": "hold"}, {"t": 2, "v": 0.5, "ease": "out"}, {"t": 3, "v": 1}], "position": [{"t": 0, "v": [-1, 0], "ease": "in_out_back"}, {"t": 4, "v": [0, 0.2]}], "scale": [{"t": 0, "v": 0.5}, {"t": 4, "v": 1, "ease": "linear"}]"#,
         );
         assert!(other.iter().all(|key| !found.contains(key)));
+    }
+
+    #[test]
+    fn a_shake_is_part_of_the_key_unless_it_never_moves() {
+        let plain = keys("");
+        assert_eq!(keys(r#", "shake": {"amount": 0}"#), plain);
+        let shaking = keys(r#", "shake": {}"#);
+        assert!(shaking.iter().all(|key| !plain.contains(key)));
+        // Each piece is at its own place in the noise.
+        assert_ne!(shaking[0], shaking[1]);
+        assert_eq!(keys(r#", "shake": {}"#), shaking);
+        let other = keys(r#", "shake": {"seed": 1}"#);
+        assert!(other.iter().all(|key| !shaking.contains(key)));
     }
 
     #[test]

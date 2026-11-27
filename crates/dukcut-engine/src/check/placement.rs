@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use anyhow::Result;
 use dukcut_core::project::{Animated, CheckRule};
+use dukcut_core::timeline::Pose;
 use dukcut_core::{Clip, Source, Timeline};
 use dukcut_render::text::Sprite;
 
@@ -82,10 +83,26 @@ pub(super) fn text_edges<'s, 't>(
 /// at its worst moment, as a fraction of the canvas: left, right, top,
 /// bottom.
 fn insets(clip: &Clip, sprite: &Sprite, canvas: (u32, u32)) -> [f32; 4] {
-    let largest = clip.scale.swept().into_iter().fold(0.0, f64::max) as f32;
-    let angles = turns(&clip.rotation);
+    let shaken = shaken(clip, canvas);
+    let largest = (clip.scale.swept().into_iter().fold(0.0, f64::max) * shaken.scale) as f32;
+    let angles: Vec<f32> = turns(&clip.rotation)
+        .into_iter()
+        .flat_map(|angle| {
+            let turn = shaken.rotation.to_radians() as f32;
+            [angle - turn, angle, angle + turn]
+        })
+        .collect();
     let mut insets = [f32::INFINITY; 4];
-    for position in clip.position.swept() {
+    let positions = clip.position.swept().into_iter().flat_map(|[x, y]| {
+        let [dx, dy] = shaken.position;
+        [
+            [x - dx, y - dy],
+            [x + dx, y - dy],
+            [x - dx, y + dy],
+            [x + dx, y + dy],
+        ]
+    });
+    for position in positions {
         for angle in &angles {
             let rect = sprite_rect(sprite, largest, position.map(|v| v as f32), canvas);
             // A turned box is judged by the upright box around it.
@@ -108,6 +125,29 @@ fn insets(clip: &Clip, sprite: &Sprite, canvas: (u32, u32)) -> [f32; 4] {
         }
     }
     insets
+}
+
+/// The farthest a clip's shake takes its picture from where it would be:
+/// how far its center moves each way, in position units, the degrees it
+/// turns and what its size is multiplied by. Nothing for a clip without one.
+fn shaken(clip: &Clip, canvas: (u32, u32)) -> Pose {
+    let Some(peaks) = clip.shake.as_ref().map(|shake| shake.peaks()) else {
+        return Pose {
+            scale: 1.0,
+            position: [0.0, 0.0],
+            rotation: 0.0,
+        };
+    };
+    // Position units are half the canvas each way; the shake's are its height.
+    let (width, height) = (canvas.0 as f64, canvas.1 as f64);
+    Pose {
+        scale: peaks.scale,
+        position: [
+            2.0 * peaks.offset[0] * height / width,
+            2.0 * peaks.offset[1],
+        ],
+        rotation: peaks.rotation,
+    }
 }
 
 /// Text within the title-safe margin, or, on a vertical video, under the
@@ -232,7 +272,8 @@ pub(super) fn enlarged(
                 Source::Composition(_) => canvas,
                 _ => continue,
             };
-            let largest = clip.scale.swept().into_iter().fold(0.0, f64::max);
+            let largest =
+                clip.scale.swept().into_iter().fold(0.0, f64::max) * shaken(clip, canvas).scale;
             let crops = match &clip.crop {
                 Some(crop) => crop.swept(),
                 None => vec![[0.0, 0.0, 1.0, 1.0]],

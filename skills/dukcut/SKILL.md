@@ -199,7 +199,7 @@ cut first and add music, titles and logos afterwards.
 - [references/project-format.md](references/project-format.md): every field;
   text (with styled and timed words for captions), images, shapes (boxes, polygons, stars, lines, arrows, SVG paths, gradients), masks, fades,
   color correction and effects, chroma key, blend modes, adjustment clips,
-  keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
+  camera shake, keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
   markers and notes,
   mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
@@ -211,7 +211,7 @@ cut first and add music, titles and logos afterwards.
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
-  color looks, a look over the whole video, glow, an RGB split hit on the beat, a zoom blur punch, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
+  color looks, a look over the whole video, glow, an RGB split hit on the beat, an impact shake on a beat, a zoom blur punch, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
 project format and of the edit operations; `dukcut schema --answers`, of
@@ -235,7 +235,10 @@ every command's `--json` answer.
   vignette, and out-of-focus, directional, zoom and spin blurs), or over everything
   beneath an adjustment clip, whose `scale`, `position` and `rotation`
   also zoom, move and turn everything beneath it as one picture (a
-  punch-in). `chroma_key` removes one color (a green or
+  punch-in). `shake` jitters a clip's picture, or on an adjustment clip
+  everything beneath it, with smooth noise (`amount` a fraction of the
+  canvas height, animatable for a hit that dies away; pair it with a
+  `scale` a little above 1 so no bare edge shows). `chroma_key` removes one color (a green or
   blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
   `soft_light`, `darken`, `lighten`, `add` and `difference`.
 - `speed` plays a clip faster, slower, frozen (`0`) or backwards (`-1`;

@@ -82,7 +82,7 @@ dukcut render project.json -o out.mp4
 - [Images and shapes](docs/images-and-shapes.md): images, SVG, shapes, arrows, gradients
 - [Color and effects](docs/color-and-effects.md): color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin)
 - [Compositing](docs/compositing.md): masks, shadows, chroma key, blend modes, adjustment clips
-- [Animation](docs/animation.md): keyframes and eases
+- [Animation](docs/animation.md): keyframes, eases and camera shake
 - [Transitions](docs/transitions.md): dissolve, dip, wipe, slide, push
 - [Speed](docs/speed.md): slow and fast motion, freeze frames, reverse, speed ramps
 - [Compositions](docs/compositions.md): reusable blocks of clips

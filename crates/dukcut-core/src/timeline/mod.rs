@@ -14,7 +14,7 @@ use crate::transcript::Transcript;
 
 use crate::project::{
     self, Animated, BlendMode, ChromaKey, ClipAudio, Effects, Frames, Grade, Mask, Pitch, Shadow,
-    Shape, Text, TrackAudio, Transition,
+    Shake, Shape, Text, TrackAudio, Transition,
 };
 use crate::{Fit, FrameRate, Time, TrackKind};
 
@@ -313,6 +313,8 @@ pub struct Clip {
     pub opacity: Animated<f64>,
     /// Degrees clockwise about the picture's center.
     pub rotation: Animated<f64>,
+    /// How its picture jitters; `None` when it never moves it.
+    pub shake: Option<Shake>,
     /// The shape the picture is cut to.
     pub mask: Option<Mask>,
     pub shadow: Option<Shadow>,
@@ -344,6 +346,19 @@ pub struct Clip {
     pub lead_out: i64,
     /// No part in what is rendered.
     pub note: Option<String>,
+}
+
+/// Where a clip's picture is at one moment: its `scale`, `position` and
+/// `rotation` there, with its shake.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    /// Size multiplier after `fit`; below 0 where an ease overshoots it.
+    pub scale: f64,
+    /// Center offset from the canvas center: `[1, 1]` is the bottom-right
+    /// corner.
+    pub position: [f64; 2],
+    /// Degrees clockwise.
+    pub rotation: f64,
 }
 
 /// What a clip plays.
@@ -448,7 +463,32 @@ impl Clip {
         self.is_adjustment()
             && (self.scale != Animated::Fixed(1.0)
                 || self.position != Animated::Fixed([0.0, 0.0])
-                || self.rotation != Animated::Fixed(0.0))
+                || self.rotation != Animated::Fixed(0.0)
+                || self.shake.is_some())
+    }
+
+    /// Where the clip's picture is `seconds` after its start, on a canvas
+    /// of `size`: at any moment, between frames too. A shake adds to
+    /// `position` and `rotation` and multiplies `scale`.
+    pub fn pose_at(&self, seconds: f64, size: (u32, u32)) -> Pose {
+        let mut pose = Pose {
+            scale: self.scale.at(seconds).unwrap_or(1.0),
+            position: self.position.at(seconds).unwrap_or([0.0, 0.0]),
+            rotation: self.rotation.at(seconds).unwrap_or(0.0),
+        };
+        let Some(jolt) = self.shake.as_ref().map(|shake| shake.at(seconds)) else {
+            return pose;
+        };
+        if jolt != crate::project::Jolt::NONE {
+            // Position units are half the canvas each way; the jolt's are
+            // the canvas height.
+            let (width, height) = (size.0 as f64, size.1 as f64);
+            pose.position[0] += 2.0 * jolt.offset[0] * height / width;
+            pose.position[1] += 2.0 * jolt.offset[1];
+            pose.rotation += jolt.rotation;
+            pose.scale *= jolt.scale;
+        }
+        pose
     }
 
     /// Whether what the clip shows depends on what is beneath it, beyond
@@ -671,6 +711,7 @@ impl Clip {
             && self.position.fixed().is_some()
             && self.opacity.fixed().is_some()
             && self.rotation.fixed().is_some()
+            && self.shake.is_none()
             && self.gain_db.fixed().is_some()
             && self.audio.pan.fixed().is_some()
             && self.speed.fixed().is_some()

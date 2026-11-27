@@ -354,9 +354,30 @@ export interface ChromaKey {
 }
 
 /**
+ * Jitters a clip's picture like a shaken camera (on an adjustment clip,
+ * everything beneath it) about where `position`, `rotation` and `scale` put
+ * it: smooth noise, the same for the same moment of the clip. `{}` is a
+ * typical shake. What a moved picture leaves bare shows what is beneath.
+ */
+export interface Shake {
+  /** The most it moves each way, 0 to 0.5 of the canvas height; about a third of that on average. Default 0.02. */
+  amount?: Animated<number>;
+  /** About how many times a second it changes direction, 0.1 to 60. Default 12. Cannot be animated. */
+  frequency?: number;
+  /** The most it turns each way, in degrees, 0 to 45. Default 0. */
+  rotation?: Animated<number>;
+  /** The most it grows or shrinks, 0 to 0.5 of its size: 0.05 zooms between 0.95 and 1.05 times. Default 0. */
+  scale?: Animated<number>;
+  /** Another integer gives another shake of the same character. Default 0. */
+  seed?: number;
+  /** Seconds into the shake at the clip's start; trimming its head and splitting set it so the shake stays in place. Default 0. */
+  phase?: number;
+}
+
+/**
  * Marks an adjustment clip, `{}`: it draws nothing and applies its `scale`,
- * `position`, `rotation`, `grade` and `effects` to what the tracks beneath
- * it show, inside its `mask`, mixed by its `opacity` and fades.
+ * `position`, `rotation`, `shake`, `grade` and `effects` to what the tracks
+ * beneath it show, inside its `mask`, mixed by its `opacity` and fades.
  */
 export interface Adjustment {}
 
@@ -389,6 +410,8 @@ export interface Placement {
   opacity?: Animated<number>;
   /** Degrees clockwise about the clip's center. */
   rotation?: Animated<number>;
+  /** Jitters the picture like a shaken camera, about where it is placed. */
+  shake?: Shake;
   mask?: Mask;
   shadow?: Shadow;
   grade?: Grade;

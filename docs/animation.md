@@ -10,8 +10,9 @@ motion between them.
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
 included, the points of `grade.curves` not; in `effects`, `lens`, `sharpen`,
 `vignette`, `blur` and every number of `rgb_split`, `glow`, `directional_blur`,
-`zoom_blur` and `spin_blur`, their `center` included) and the `tolerance`, `softness`
-and `spill` of a `chroma_key` accept keyframes instead of a single value. `t` is in seconds from
+`zoom_blur` and `spin_blur`, their `center` included), the `tolerance`, `softness`
+and `spill` of a `chroma_key`, and the `amount`, `rotation` and `scale` of a
+[`shake`](#shake) accept keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
 key (the default is `linear`).
 
@@ -66,13 +67,71 @@ moves is; a fixed gradient is drawn once. An animated
 even pixels: for a slow, smooth push-in animate `scale` and `position`
 instead. Keyframes on `speed` make a [speed ramp](speed.md).
 
+## Shake
+
+```json
+"shake": {"amount": [{"t": 0, "v": 0.02, "ease": "out"}, {"t": 0.3, "v": 0}], "rotation": 1}
+```
+
+`shake` jitters a clip's picture like a handheld or hit camera: smooth
+noise, not a new random place on every frame. On footage, an image, text,
+a shape or a composition it moves the clip's own picture; on an
+[adjustment clip](compositing.md#adjustment-clips) it moves everything
+beneath it, the usual way to shake the whole frame on a beat. `{}` is a
+typical shake.
+
+| Field | Meaning |
+|---|---|
+| `amount` | The most the picture moves each way, across and down alike, as a fraction of the canvas height (like `shadow.offset`; in `position` units that is twice as much down, and twice the height over the width across): `0.02` is about 22 pixels at 1080p. It moves about a third of that on average. `0` to `0.5`, default `0.02`. Can be animated |
+| `frequency` | How fast it moves: about how many times a second it changes direction, as After Effects' `wiggle`. `3` is a handheld sway, `12` a shake, `25` a rattle. `0.1` to `60`, default `12`. Fixed, it cannot be animated |
+| `rotation` | The most it turns each way, in degrees. `0` to `45`, default `0`. Can be animated |
+| `scale` | The most it grows or shrinks, as a fraction of its size: `0.05` zooms between 0.95 and 1.05 times. `0` to `0.5`, default `0`. Can be animated |
+| `seed` | An integer; another one gives another shake of the same character. Default `0` |
+| `phase` | Seconds into the shake at the clip's start, default `0`. Edits set it (see below); there is seldom a reason to write it |
+
+The jolt adds to the clip's `position` and `rotation` and multiplies its
+`scale`, about wherever they put it, with every ease of theirs. Across,
+down, the turn and the zoom move independently of each other, and none of
+them ever goes past its peak. The motion is a function of time alone,
+seconds from the clip's start, like its keyframes: `speed` does not change
+it, and every frame shows the same jolt however it is rendered (a range,
+in parallel pieces, from the cache). A shake whose peaks are all `0`, keys
+included, is no shake: it costs nothing and changes nothing.
+
+A moved picture uncovers what is beneath it at its edges, the background
+if nothing is. To keep the frame full, scale the clip up to at least
+`1 + 2 × amount` (for a picture that fills the frame; `amount` is its
+peak), plus about `0.03` for each degree of the shake's `rotation` on a
+16:9 or 9:16 frame, plus the shake's own `scale`: `"scale": 1.06` covers a
+shake of `0.02`, `1.08` one of `0.02` that also turns by `0.5`°. An
+adjustment clip is no different: pair its `shake` with a `scale` of its
+own. Nothing scales up for you.
+
+For an impact, start an adjustment clip on the beat and ease the amount to
+nothing over a fraction of a second:
+
+```json
+{"id": "hit", "adjustment": {}, "start": 8.3, "duration": 0.3, "scale": 1.06,
+ "shake": {"amount": [{"t": 0, "v": 0.02, "ease": "out"}, {"t": 0.3, "v": 0}], "frequency": 14}}
+```
+
+`{"op": "move_clip", "clip": "hit", "start": "@beat_12"}` puts it on a beat
+marker (see [Beats](beats.md)).
+
+`describe --clip` lists a shake's keys with the other animations, and
+`dukcut check` judges shaking text where the shake can take it, as it does
+animated text.
+
 ## Animation and edits
 
 Edits keep animations in place on the timeline: trimming or splitting a
 clip shifts its keyframes to match, and the times of a caption's `words`
 with them. Keys may lie before a clip's start or after its end, so a split
 inside an eased move keeps both keys in each half and each half shows
-exactly the values it showed before, whatever the ease. `dukcut describe
+exactly the values it showed before, whatever the ease. A `shake` moves
+the same way: an edit that takes time off a clip's start adds it to the
+shake's `phase`, so each half of a split, or what is left after trimming
+the head, shakes exactly as it did; moving a clip takes its shake along. `dukcut describe
 project.json --clip ID` lists each animated setting's keys and eases.
 
 A caption's timed `words` are not keyframes but change the picture over

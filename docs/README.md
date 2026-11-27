@@ -20,7 +20,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | [Images and shapes](images-and-shapes.md) | Still images and SVG, shapes, arrows, icons, gradients |
 | [Color and effects](color-and-effects.md) | Color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin) |
 | [Compositing](compositing.md) | Masks, shadows, chroma key, blend modes, adjustment clips |
-| [Animation](animation.md) | Keyframes and eases |
+| [Animation](animation.md) | Keyframes, eases and camera shake |
 | [Transitions](transitions.md) | Dissolves, dips, wipes, slides and pushes |
 | [Speed](speed.md) | Slow motion, fast motion, freeze frames, reverse, speed ramps |
 | [Compositions](compositions.md) | Reusable blocks of clips, such as a lower third |

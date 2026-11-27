@@ -62,19 +62,16 @@ impl<'a> Compositor<'a> {
             return None;
         }
         let local = clip.local_seconds(frame, fps);
+        let pose = clip.pose_at(local, size);
         // An ease that overshoots can take the scale to 0 and below: nothing
         // shows, or for an adjustment clip, nothing of what is beneath it.
-        let scale = clip.scale.at(local).unwrap_or(1.0).max(0.0) as f32;
+        let scale = pose.scale.max(0.0) as f32;
         if scale <= 0.0 && !clip.is_adjustment() {
             return None;
         }
-        let position = clip
-            .position
-            .at(local)
-            .unwrap_or([0.0, 0.0])
-            .map(|v| v as f32);
+        let position = pose.position.map(|v| v as f32);
         // Whole turns look like none and take the faster unturned path.
-        let angle = (clip.rotation.at(local).unwrap_or(0.0) % 360.0).to_radians() as f32;
+        let angle = (pose.rotation % 360.0).to_radians() as f32;
         // Shadow lengths are set at scale 1, like `radius`.
         let shadow = clip.shadow.as_ref().map(|shadow| {
             let unit = size.1 as f32 * scale;

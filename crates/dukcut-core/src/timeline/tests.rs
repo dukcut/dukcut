@@ -1770,3 +1770,71 @@ fn rejects_an_empty_project_and_unknown_fields() {
     .to_string();
     assert!(error.contains("unknown field `frames`"), "{error}");
 }
+
+#[test]
+fn a_shake_is_checked_kept_where_it_moves_and_added_to_the_pose() {
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "hit", "shape": {"size": [1, 1]}, "start": 0, "duration": 1,
+                     "position": [0.1, 0], "rotation": 10,
+                     "shake": {"amount": [{"t": 0, "v": 0.02}, {"t": 0.25, "v": 0, "ease": "out"}],
+                               "rotation": [{"t": 0, "v": 1}, {"t": 0.25, "v": 0}]}},
+                    {"id": "calm", "shape": {"size": [1, 1]}, "start": 1, "duration": 1,
+                     "shake": {"amount": 0}}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "all", "adjustment": {}, "start": 0, "duration": 1, "shake": {}}]},
+                {"id": "m", "kind": "audio", "clips": [
+                    {"id": "song", "asset": "music", "start": 0, "duration": 2, "shake": {}}]}]"#,
+    )
+    .expect("like other picture settings, a shake is ignored on an audio track");
+    let (hit, calm) = (&timeline.tracks[0].clips[0], &timeline.tracks[0].clips[1]);
+    let all = &timeline.tracks[1].clips[0];
+    assert!(hit.shake.is_some() && !hit.is_steady());
+    assert!(
+        calm.shake.is_none() && calm.is_steady(),
+        "a still shake is none"
+    );
+    assert!(all.moves_beneath());
+    // While it shakes, the jolt adds to the pose; once it has died away,
+    // the pose is the clip's own.
+    let size = (1920, 1080);
+    let shaken = hit.pose_at(0.05, size);
+    let jolt = hit.shake.as_ref().unwrap().at(0.05);
+    assert!((shaken.position[0] - (0.1 + 2.0 * jolt.offset[0] * 1080.0 / 1920.0)).abs() < 1e-12);
+    assert!((shaken.position[1] - 2.0 * jolt.offset[1]).abs() < 1e-12);
+    assert!((shaken.rotation - 10.0 - jolt.rotation).abs() < 1e-12 && shaken.rotation != 10.0);
+    assert_eq!(
+        hit.pose_at(0.5, size),
+        Pose {
+            scale: 1.0,
+            position: [0.1, 0.0],
+            rotation: 10.0
+        }
+    );
+    // Off at the edge of every range, with a hint.
+    let issues = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 1,
+                     "shake": {"amount": 0.6, "rotation": -1, "scale": [{"t": 1, "v": 0}, {"t": 0, "v": 0.1}],
+                               "frequency": 0}}]}]"#,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/clips/0/shake/amount"),
+            ("invalid_value", "/tracks/0/clips/0/shake/rotation"),
+            ("invalid_animation", "/tracks/0/clips/0/shake/scale"),
+            ("invalid_value", "/tracks/0/clips/0/shake/frequency"),
+        ]
+    );
+    assert!(issues.iter().all(|issue| issue.hint.is_some()));
+    assert_eq!(
+        issues[0].message,
+        "clip a: shake amount must be between 0 and 0.5"
+    );
+}

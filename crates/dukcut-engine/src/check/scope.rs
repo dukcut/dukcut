@@ -27,7 +27,7 @@ impl Shown<'_> {
 /// The clips that touch `within`, each with the output frames it covers
 /// there: the timeline's own, `offset` frames from its start, and those of
 /// the compositions that clips show where and as they are. A composition
-/// that is moved, scaled, turned or cropped puts its clips somewhere only
+/// that is moved, scaled, turned, shaken or cropped puts its clips somewhere only
 /// a look at the picture can tell, and so does an adjustment clip above
 /// them that moves what is beneath it: while it plays, they are left out.
 pub(super) fn placed<'t>(
@@ -62,6 +62,7 @@ pub(super) fn placed<'t>(
                     let as_it_is = clip.scale == Animated::Fixed(1.0)
                         && clip.position == Animated::Fixed([0.0, 0.0])
                         && clip.rotation == Animated::Fixed(0.0)
+                        && clip.shake.is_none()
                         && clip.crop.is_none();
                     if as_it_is {
                         let start = offset + clip.start_frame - nested.first;

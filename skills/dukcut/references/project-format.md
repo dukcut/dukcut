@@ -111,6 +111,7 @@ exactly like the full render.
 | `position` | Center offset from the canvas center. Can be animated |
 | `opacity` | `0` to `1`, default `1`. Can be animated |
 | `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
+| `shake` | Jitters the picture like a shaken camera, about where `position`, `rotation` and `scale` put it; on an adjustment clip, everything beneath it. `{}` is a typical shake. See [Shake](#shake) |
 | `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
 | `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves, `.cube` LUT. See [Color and effects](#color-and-effects) |
 | `effects` | Lens, RGB split, sharpen, glow, vignette, and blurs (out of focus, directional, zoom, spin). See [Color and effects](#color-and-effects) |
@@ -566,6 +567,8 @@ alone.
   Where it no longer reaches, `output.background` shows (inside a
   composition: transparent). Moved first, then graded, so a `vignette`
   stays on the frame while the picture zooms.
+- `shake` jitters everything beneath it on top of those (see [Shake](#shake));
+  pair it with a `scale` a little above 1 to keep the bare edges out.
 - `mask` limits it to a shape in the canvas's proportions (`"size": [0.5, 1],
   "position": [-0.5, 0]` is the left half); `opacity` and fades mix it in.
   The mask stays put; the moved picture shows inside it, the unmoved one
@@ -668,8 +671,9 @@ intro, an end card) or to move, fade or filter several clips together.
 `gradient.angle` and its stops' `color` and `opacity`, the `size`,
 `position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and `effects` (every number of
-`rgb_split`, `glow` and the blurs, their `center` included), and the
-`tolerance`, `softness` and `spill` of a `chroma_key` take either one value or a list of keyframes:
+`rgb_split`, `glow` and the blurs, their `center` included), the
+`tolerance`, `softness` and `spill` of a `chroma_key`, and the `amount`,
+`rotation` and `scale` of a `shake` take either one value or a list of keyframes:
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out_cubic"}, {"t": 0.8, "v": [0, 0]}],
@@ -710,6 +714,36 @@ included, the points of `grade.curves` not) and `effects` (every number of
   smooth push-in animate `scale` and `position` instead.
 - Keys on `speed` make a speed ramp (see Speed).
 - Edits shift keyframes, and a caption's word times, to keep them in place.
+
+### Shake
+
+```json
+"shake": {"amount": [{"t": 0, "v": 0.02, "ease": "out"}, {"t": 0.3, "v": 0}], "frequency": 12, "rotation": 1, "scale": 0, "seed": 0}
+```
+
+Smooth noise that jitters the clip's picture (on an adjustment clip,
+everything beneath it), the same for the same moment of the clip however
+it is rendered. It adds to `position` and `rotation` and multiplies
+`scale`.
+
+| Field | Meaning |
+|---|---|
+| `amount` | Peak move each way, across and down, as a fraction of the canvas height (`0.02` ≈ 22 px at 1080p; about a third of it on average). `0` to `0.5`, default `0.02`. Animatable |
+| `frequency` | About how many times a second it changes direction: `3` handheld, `12` shake, `25` rattle. `0.1` to `60`, default `12`. Not animatable |
+| `rotation` | Peak turn each way, degrees. `0` to `45`, default `0`. Animatable |
+| `scale` | Peak zoom each way, a fraction of the size (`0.05`: 0.95 to 1.05 times). `0` to `0.5`, default `0`. Animatable |
+| `seed` | Integer; another gives another shake of the same character. Default `0` |
+| `phase` | Seconds into the shake at the clip's start. Set by trims and splits so the shake stays in place; leave it alone |
+
+- Time is seconds from the clip's start, like keys; `speed` does not
+  change it. Split halves and trimmed clips shake exactly as before.
+- A shaken picture bares its edges (the background shows): give a
+  full-frame clip a `scale` of at least `1 + 2 × amount`, plus about `0.03`
+  per degree of shake `rotation` and the shake's own `scale`
+  (`"scale": 1.06` for an `amount` of `0.02`). Nothing is scaled for you.
+- Peaks all `0`, keys included, is no shake: no cost, nothing changes.
+- A shaking clip is never stream-copied. `check` judges shaking text where
+  the shake can take it.
 
 For a plain fade use `fade_in` / `fade_out` rather than opacity keyframes:
 they also fade the sound and are kept correct by edits.

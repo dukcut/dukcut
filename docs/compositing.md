@@ -148,6 +148,10 @@ say what it does:
   picture is moved first and then given the `grade` and `effects`, so a
   vignette stays on the frame while the picture zooms under it, and a blur
   is measured on the canvas.
+- `shake` jitters everything beneath it the same way, on top of `scale`,
+  `position` and `rotation` (see [Shake](animation.md#shake)): an impact on
+  a beat. Pair it with a `scale` a little above 1 so the bare edges stay
+  out of the frame.
 - `mask` limits it to a shape, in the proportions of the canvas: a
   `position` of `[-0.5, 0]` and a `size` of `[0.5, 1]` is the left half.
   It can be animated and feathered like any mask.

@@ -6,9 +6,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, Marker, Mask, Shape, Text,
-    Transition, black, fixed_one, fixed_origin, fixed_zero, is_black, is_default, is_fixed_one,
-    is_fixed_origin, is_fixed_zero, is_zero,
+    Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, Marker, Mask, Shake, Shape,
+    Text, Transition, black, fixed_one, fixed_origin, fixed_zero, is_black, is_default,
+    is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
 };
 
 /// Something placed on the timeline: a stretch of an asset, a piece of
@@ -30,7 +30,7 @@ pub struct Clip {
     pub shape: Option<Shape>,
     /// Id of the composition to play: its clips, drawn and heard as one
     /// unit that this clip's `scale`, `position`, `opacity`, `rotation`,
-    /// `grade`, `effects`, fades, transition, `gain_db` and `audio` apply
+    /// `shake`, `grade`, `effects`, fades, transition, `gain_db` and `audio` apply
     /// to as a whole. A clip has exactly one of `asset`, `text`, `shape`,
     /// `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,8 +40,8 @@ pub struct Clip {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
     /// Makes the clip an adjustment clip: it draws nothing of its own and
-    /// applies its `scale`, `position`, `rotation`, `grade` and `effects`
-    /// to everything drawn beneath it, inside its `mask`, mixed in by its
+    /// applies its `scale`, `position`, `rotation`, `shake`, `grade` and
+    /// `effects` to everything drawn beneath it, inside its `mask`, mixed in by its
     /// `opacity` and fades. A clip has
     /// exactly one of `asset`, `text`, `shape`, `composition` and
     /// `adjustment`.
@@ -100,6 +100,11 @@ pub struct Clip {
     /// Turns the picture about its own center, in degrees clockwise. Can be animated.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub rotation: Animated<f64>,
+    /// Jitters the picture like a shaken camera, about where `position`,
+    /// `rotation` and `scale` put it; on an adjustment clip, everything
+    /// beneath it. `{}` is a typical shake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shake: Option<Shake>,
     /// Shows only the part of what the clip draws that lies inside a
     /// shape, which can move and change size. It applies before `grade` and `effects`, and the shadow
     /// follows it.
@@ -239,6 +244,9 @@ impl Clip {
         if let Some(crop) = &mut self.crop {
             crop.shift(seconds);
         }
+        if let Some(shake) = &mut self.shake {
+            shake.shift(seconds);
+        }
         if let Some(text) = &mut self.text {
             text.color.shift(seconds);
             text.shift_words(seconds);
@@ -283,8 +291,8 @@ impl Clip {
 }
 
 /// What an adjustment clip is: it has no settings of its own, `{}`. Its
-/// `scale`, `position`, `rotation`, `grade`, `effects`, `mask`, `opacity`
-/// and fades say what it does.
+/// `scale`, `position`, `rotation`, `shake`, `grade`, `effects`, `mask`,
+/// `opacity` and fades say what it does.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Adjustment {}

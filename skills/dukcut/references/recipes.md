@@ -697,6 +697,33 @@ beat, nothing by the end. Put each hit on its beat with `mark_beats`
 steady, subtle fringe instead. Vary `angle` from hit to hit so they do not
 all look the same; the directional blur adds a shake-like smear.
 
+## Impact shake on a beat
+
+The frame jolts on a hit and settles within a third of a second: an
+adjustment clip on the beat whose `shake.amount` eases from a peak to `0`,
+scaled up a little so the shaken frame never shows its bare edges.
+
+```json
+{"id": "hits", "kind": "video", "clips": [
+  {"id": "shake_1", "adjustment": {}, "start": 8.3, "duration": 0.3, "scale": 1.06,
+   "shake": {"amount": [{"t": 0, "v": 0.02, "ease": "out"}, {"t": 0.3, "v": 0}], "frequency": 14},
+   "effects": {"rgb_split": {"amount": [{"t": 0, "v": 0.012, "ease": "out_quad"}, {"t": 0.15, "v": 0}]}}}]}
+```
+
+Mark the beats (`{"op":"mark_beats","clip":"song","what":"beats"}`) and
+put the clip on one: `{"op":"move_clip","clip":"shake_1","start":"@beat_9"}`;
+`add_clip` the others the same way, each with its own `seed` so no two
+hits shake alike. `amount` is a fraction of the canvas height (`0.02` is
+about 22 pixels at 1080p, the most it reaches; it averages a third of
+that), and the `scale` must cover it: at least `1 + 2 × amount`, or the
+background shows at the edges. `rgb_split` is optional. For a rougher hit
+add `"rotation": [{"t": 0, "v": 1, "ease": "out"}, {"t": 0.3, "v": 0}]` to
+the shake and about `0.03` to `scale` per degree; raise `frequency` (`20`) for a rattle,
+lower it (`3`, held for the whole clip, small `amount`) for a handheld
+look. A clip of its own can shake too (a title slammed on): put `shake`
+on that clip instead. Look at the frames with
+`dukcut sheet project.json --range 8.3:8.6 --count 9`.
+
 ## Glow
 
 Neon, sunsets, headlights and white titles bloom with a `glow`: what is

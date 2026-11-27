@@ -563,6 +563,7 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         &clip.effects,
                         &clip.mask,
                         &clip.chroma_key,
+                        &clip.shake,
                         clip.blend,
                         // The sound: the clip's own processing and its track's.
                         &clip.audio,

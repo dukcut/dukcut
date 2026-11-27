@@ -1,0 +1,93 @@
+# Checking
+
+An agent can't watch or listen to a video. `dukcut check` does it for them:
+it reports likely mistakes, each with what it measured and a fix, often the
+exact edit to apply.
+
+`dukcut check` is how an agent that cannot watch or listen finds out what
+an edit got wrong. It prints one finding per line, earliest first, with the
+measured numbers and a fix (often the exact edit), then the loudness of the
+mix (an excerpt):
+
+```
+warn  upscaled  0.000-3.700  clip c1 is drawn 2.00× larger than its source (960x540), so it looks soft
+      fix: use a source of at least 1268x713 pixels, or lower scale to 0.75 or less
+warn  audio_cut_mid_word  3.450-3.700  clip c1 ends in the middle of the word "pricing," (11.750-12.200 in talk, cut at 12.000): it sounds chopped
+      fix: move the cut to the word's edge: {"op":"trim","clip":"c1","tail":-0.2,"ripple":true}
+note  jump_cut  3.700-3.700  clips c1 and c2 show one recording with 0.120s of it left out: the picture jumps
+      fix: fine if intended (a removed word); to smooth it, a short dissolve ({"op":"set","clip":"c2","fields":{"transition":{"kind":"dissolve","duration":0.1}}}) or a punch-in (scale 1.1 on c2)
+warn  abrupt_audio  3.700-3.710  the sound changes at the cut c1|c2 without a fade (the cut jumps by 0.14 in one sample within one recording): it may click
+      fix: cross the sound over with a 2-frame dissolve: {"op":"set","clip":"c2","fields":{"transition":{"kind":"dissolve","duration":0.067}}} (or move the sound to an audio track and fade it over 0.03 s)
+audio  -14.0 LUFS, peak -11.7 dBFS (-21.9 LUFS before normalization)
+```
+
+## Reading the output
+
+`warn` is probably a mistake; `note` (level `info`) is often intended and
+only worth knowing. Neither changes the exit status, which is `0` for any
+valid project. More than three findings of one code on one track are
+listed as the first two and one line for the rest (`--all` lists every
+one). `--json` gives `findings` (each `code`, `start`, `end`, `message`,
+`hint`, `level`, and `clip` (`outer/inner` inside a composition) and `track`
+when it is about one), `audio` and `ignored`.
+
+## Rules
+
+| Code | Level | What it means | Threshold | Usual fix |
+|---|---|---|---|---|
+| `gap` | warning | No clip shows a picture; only the background is visible | any frame | Extend a clip, or `cut` the range |
+| `black` | warning | The picture is black (one frame a second; dips to black and pictures fading in or out are left out) | average luma ≤ 22 | Check the clip's `in`, or trim it |
+| `short_clip` | warning | Footage (media or a composition) seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen it |
+| `upscaled` | warning | Media drawn larger than its source after `crop`, `fit` and its largest `scale`, compositions included; not SVG images or blurred clips | under 0.66 source pixels per output pixel (720p on 1080p passes) | A larger source, or less `scale` |
+| `jump_cut` | info | Two adjacent clips of one recording, framed alike, without a transition, with a little of it left out between them | 1.5 frames to 0.3 s left out | Intended (a removed word)? Otherwise a short dissolve or a punch-in |
+| `repeated_frames` | warning | The second of two adjacent clips of one recording plays again what the first just played | 1.5 frames to 0.5 s, and under half of the second clip (more is a replay on purpose) | `trim` its `head` with `ripple` |
+| `nothing_beneath` | warning | A `blend` mode or adjustment clip with only the background beneath it | any frame | Move it above the clips it should work on |
+| `text_clipped` | warning | Text extends past the edge of the picture | outside it | Move it in, or lower `size`/`max_width` |
+| `text_near_edge` | warning | Text closer to an edge than screens reliably show | under 2.5% | Move it in |
+| `unsafe_area` | warning | Text inside the title-safe margin, or on a vertical video (height ≥ 1.7 × width) under the top or bottom controls of TikTok, Reels and Shorts | 5% on every side; vertical: 7% top, 15% bottom | The `position` it gives |
+| `text_too_small` | warning | Letters too small to read on a phone, at the scale held for most of the clip | `size` × `scale` under 0.022 (24 px at 1080p) | Raise `text.size` |
+| `text_too_brief` | warning | Text not on screen long enough to read; captions with word times follow the voice and are left out | shorter than 0.3 s + 1 s per 25 characters | Lengthen it, or say less |
+| `low_contrast_text` | warning | Letters too close in brightness to the picture right around them (or inside their box), on most of the frames looked at; an `outline` of at least 0.05 that contrasts with the letters counts as readable | WCAG contrast under 3:1 on half the frames | An `outline`, a `background` box or another color |
+| `clipping` | warning | The mix exceeds full scale after the limiter | above 0 dBFS | Lower `gain_db`, or set `output.limiter` |
+| `silence` | warning | No sound at all | under −60 dBFS for 1 s | Add sound, or cut the range |
+| `stretched_audio` | warning | A clip keeps its pitch at a speed below 0.5 or above 2 (either way) | outside 0.5–2 | `pitch: shift`, or `mute` |
+| `loudness` | warning | Without `output.loudness`, the whole mix is far from what other videos play at (whole timeline only) | under −24 or over −10 LUFS | `set_output` `loudness: -14` |
+| `abrupt_audio` | warning | Sound that starts or stops at a hard cut (no fade, no transition, not continuing the same recording): a click or pop. Not where the video starts or ends | louder side ≥ −30 dBFS over 10 ms, and a level change of 20 dB or a one-sample jump over 0.05 and 4 × the waveform's step (within one recording: over 0.1 and 8 ×) | `fade_in`/`fade_out` 0.03, or a 2-frame dissolve between pictures |
+| `audio_cut_mid_word` | warning | A hard cut inside a word of the asset's transcript (words with estimated times are skipped) | more than 0.03 s inside the word | The `trim` it gives, to the nearer edge of the word |
+| `music_over_voice` | warning | While words of a transcript are said (stretches of 1 s or more), another track that does not duck under the speaking track is nearly as loud | under 10 dB below the speech; tracks under −50 dBFS are left out | `duck` it under the voice, or lower it |
+| `mono_side` | warning | A clip whose source has sound on one channel only, with `channels` as recorded and no `pan` | the other channel 40 dB lower | `audio.channels` `left` or `right` |
+| `offbeat_cut` | info | With beat markers from `mark_beats`, a cut that just misses a beat on a track whose other cuts (at least 2) are on them | 0.04 s to a quarter of the beat spacing, at most 0.25 s | `snap` |
+| `unused_asset` | info | An asset no clip plays (whole timeline only) | | `remove_asset` |
+| `unused_composition` | info | A composition no clip plays (whole timeline only) | | `remove_composition` |
+| `marker_past_end` | info | A marker after the end of the timeline (whole timeline only) | | `set_marker` or `remove_marker` |
+| `hidden_marker` | info | Markers of a clip trimmed out of view, or of the part of a composition that is not played (whole timeline only) | | Keep them, or `remove_marker` |
+
+## What it looks at
+
+Rules that look at clips follow compositions down. `black` and
+`low_contrast_text` look at small pictures of sampled frames (`--no-pictures`
+skips them, the slowest part); the sound rules measure the mix as it is
+rendered (`--no-audio` skips them). Everything else reads the project.
+`--range START:END` checks a stretch.
+
+## Picking rules and accepting findings
+
+To pick rules, `--only upscaled,short_clip` and `--skip jump_cut`. To stop
+being told about something looked at and accepted, the project says so:
+
+```json
+"check": {"ignore": ["jump_cut", "upscaled:logo", "music_over_voice:m"]}
+```
+
+An entry is a code, for every finding of it, or a code and a clip or track
+id, for those about it (a clip that plays a composition covers the clips
+inside). `{"op": "set_project", "fields": {"check": {"ignore": [...]}}}` sets
+it. The answer counts what it left out (`ok  (2 ignored by check.ignore)`,
+`"ignored"` in `--json`). An unknown code is an `invalid_value`. It changes
+nothing rendered and no cached piece.
+
+<!-- nav -->
+
+---
+
+[← Editing a project](editing.md) · [Contents](README.md) · [Markers and notes →](markers-and-notes.md)

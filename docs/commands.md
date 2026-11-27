@@ -1,0 +1,60 @@
+# Commands
+
+Every command at a glance, with a link to where it is explained.
+
+| Command | What it does | Read more |
+|---|---|---|
+| `probe FILE` | Duration and stream properties of a media file, and how its color is read | [Source color](rendering.md#source-color) |
+| `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets | [Beats](beats.md) |
+| `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
+| `validate PROJECT` | Check a project without rendering it | [Project format](project-format.md) |
+| `describe PROJECT` | The timeline, compactly; or what plays at `--at`, one `--clip`, a `--range` | [Editing](editing.md) |
+| `beats PROJECT --clip ID` | A music clip's beats at their timeline times | [Beats on the timeline](beats.md#beats-on-the-timeline) |
+| `markers PROJECT` | The markers, their notes and what plays there | [Markers and notes](markers-and-notes.md) |
+| `words PROJECT` | What is said on the timeline; `--find` searches it | [Words on the timeline](transcripts.md#words-on-the-timeline) |
+| `edit PROJECT OPS` | Apply edit operations, all or nothing (`--dry-run`, `--preview`) | [Edit operations](editing.md#edit-operations) |
+| `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts | [Cutting by words](transcripts.md#cutting-by-words) |
+| `undo PROJECT`, `redo PROJECT` | Step back and forward through changes | [Undo and history](editing.md#undo-history-and-schemas) |
+| `diff OLD NEW` | What changed between two versions of a project | [Editing](editing.md) |
+| `frame PROJECT --at T -o F.png` | Render one frame | [Editing](editing.md) |
+| `sheet PROJECT -o F.png` | A contact sheet: many labelled frames in one picture | [Editing](editing.md) |
+| `check PROJECT` | Look for likely mistakes, and measure the mix's loudness | [Checking](checking.md) |
+| `render PROJECT -o OUT` | Render to a video, a GIF or a sound file | [Rendering](rendering.md) |
+| `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |
+| `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |
+| `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
+
+`dukcut help COMMAND` lists every flag of a command.
+
+## Examples
+
+```bash
+dukcut probe clip.mp4                       # duration and stream properties
+dukcut analyze clip.mp4                     # loudness, silences, shot changes, tempo and beats
+dukcut beats project.json --clip song       # the music's beats at timeline times (see Beats)
+dukcut transcribe talk.mp4                  # what is said, word by word (see Transcripts)
+dukcut words project.json --find "um"       # where it is said on the timeline
+dukcut validate project.json                # check a project without rendering
+dukcut render project.json -o out.mp4       # render it
+dukcut render project.json -o part.mp4 --range 2.5:10
+dukcut render project.json -o hook.mp4 --range @start:@hook_end   # between two markers
+dukcut render project.json -o out.mp4 --reencode   # never copy source video
+dukcut render project.json -o out.mov --codec prores   # for an editor
+dukcut render project.json -o mix.wav       # the sound alone
+dukcut render project.json -o clip.gif --width 400 --fps 12
+dukcut update                               # the latest release (see Update)
+```
+
+## Machine-readable output
+
+Add `--json` to any command for machine-readable output. Exit status is `0` on
+success, `2` when the project or an edit is invalid (each problem is printed
+with a stable code, a JSON pointer to the offending value and a suggested fix)
+and `1` for any other failure. `dukcut schema --answers` prints the JSON
+Schema of every command's answer, keyed by command, and of the two failures.
+
+<!-- nav -->
+
+---
+
+[← Generating projects](templates-and-sdk.md) · [Contents](README.md) · [Building from source →](building.md)

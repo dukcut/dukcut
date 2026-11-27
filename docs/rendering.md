@@ -1,0 +1,158 @@
+# Rendering
+
+Rendering turns a project into a file. The output's extension picks the
+format. For H.264 in MP4 or MOV, dukcut renders in cached, parallel pieces
+and copies untouched footage from its source, so rendering again after an
+edit is fast.
+
+```bash
+dukcut render project.json -o out.mp4                            # the whole video
+dukcut render project.json -o part.mp4 --range 2.5:10            # a stretch
+dukcut render project.json -o hook.mp4 --range @start:@hook_end  # between two markers
+dukcut render project.json -o out.mov --codec prores             # for an editor
+dukcut render project.json -o mix.wav                            # the sound alone
+dukcut render project.json -o clip.gif --width 400 --fps 12
+dukcut render project.json -o out.mp4 --reencode                 # never copy source video
+```
+
+## Output formats
+
+The output's extension picks the format; `--codec` picks another video codec
+the container takes.
+
+| Extension | Video codecs (first is the default) | Sound |
+|---|---|---|
+| `.mp4` | `h264`, `hevc`, `av1` | AAC |
+| `.mov` | `h264`, `hevc`, `prores` | AAC; 24-bit PCM with ProRes |
+| `.mkv` | `h264`, `hevc`, `prores`, `vp9`, `av1` | AAC |
+| `.webm` | `vp9`, `av1` | Opus, or Vorbis |
+| `.gif` | `gif` | none |
+| `.wav`, `.flac` | none | 24-bit PCM, FLAC |
+| `.m4a`, `.mp3`, `.opus`, `.ogg` | none | AAC, MP3, Opus, Vorbis |
+
+Other extensions get H.264 and AAC in whatever container FFmpeg makes of
+them. `--crf` is on each codec's own scale (default 23 for `h264`, 28 for
+`hevc`, 33 for `vp9`, 35 for `av1`). `--preset` takes the x264 names,
+`ultrafast` … `veryslow` (default `veryfast`), mapped onto each encoder's
+speed setting. ProRes takes neither; `--profile` picks `proxy`, `lt`,
+`standard` or `hq` (default), all 4:2:2 10-bit. Pictures are tagged BT.709,
+limited range, and sources are converted to that (see
+[Source color](#source-color)).
+
+A GIF uses one 255-color palette chosen from pictures across the whole
+animation, with ordered dithering. `--width` (default 480, or the project's
+width if smaller) and `--fps` (default 15) keep it small; each GIF picture
+shows the frame on screen at its time.
+
+An audio file holds exactly the mix a video render would: clip and track
+`audio` processing, ducking, loudness and limiter included, and `--range` works the same. Nothing is drawn or
+decoded for pictures.
+
+HEVC, VP9, AV1, MP3, Opus and Vorbis need encoders that depend on how FFmpeg
+was built (libx265, libvpx, SVT-AV1 or libaom, LAME, libopus, libvorbis). The
+released binary has only x264 and FFmpeg's own encoders: H.264, ProRes, GIF,
+AAC, FLAC and PCM. Asking for anything else fails before rendering, naming
+what the build can write. A build against the system's FFmpeg usually has
+them all.
+
+Only H.264 in `.mp4`/`.mov`/`.m4v` is encoded in parallel pieces, cached in
+`.dukcut/cache` and stream-copied from sources; the codec and every encoder
+setting are part of a piece's cache key. Everything else is encoded in one
+pass.
+
+## Fast re-renders
+
+Rendering to `.mp4`, `.mov` or `.m4v` works in pieces of at most two seconds,
+each starting at a keyframe. Pieces are encoded in parallel, one per core, and
+kept in `.dukcut/cache` next to the project.
+
+A piece is identified by what it shows (sources, settings, encoder options),
+not by where it sits on the timeline. After an edit, the next render encodes
+only the pieces whose content changed; an edit that just shifts later clips
+leaves their pieces valid. A caption with timed words is identified by how
+far its words have got on each frame of the piece, not by their times:
+moving one word encodes again only the piece it is said in, and the pieces
+after its last word are the same wherever the words fall. `render` reports
+where the frames came from:
+
+```
+rendered  out.mp4  10.000s, 300 frames (30 encoded, 270 from cache) in 2.78s
+```
+
+The cache is trimmed to 2 GB after each render, least recently used first.
+`--no-cache` renders without reading or keeping it, and `--workers N` limits
+how many pieces are encoded at once.
+
+## Stream copy
+
+When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
+would show a source's frames unchanged are copied instead of re-encoded. A
+stretch qualifies when a single clip fills the canvas at full opacity, with
+no crop, rounding, turn, shadow, color correction, effect, chroma key, blend
+mode other than `normal`, change of speed (including playing backwards) or transition in progress, and
+with `"frames": "blend"` only where each output frame asks for a source frame's own time (within 1.4 µs; one
+that falls between two frames would be mixed), and
+nothing drawn over it nor an adjustment clip above it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
+with the same size and constant frame rate as the output, in the output's
+color: BT.709, limited range, SDR (see [Source color](#source-color)).
+Untagged HD video counts as that, since it is decoded as BT.709 anyway, so
+copied and re-encoded stretches look the same; untagged SD video is BT.601
+and full-range video is full range, so neither is copied.
+
+Cuts stay frame-accurate: only whole groups of pictures are copied, and the
+frames between a cut and the nearest keyframe are re-encoded, as are fades and transitions. Audio is always
+mixed and encoded. Copied video keeps the source's quality, so `--crf` and
+`--preset` only affect the re-encoded parts. `render` reports how many frames
+were copied; `--reencode` turns copying off.
+
+## Source color
+
+Everything is composited, and every output tagged, as BT.709, limited
+range, 8-bit SDR. Each source is converted into that from what its frames
+say it is, so the same color looks the same whether it comes from a PNG,
+an SD or HD file, a phone's full-range video or a 10-bit one. `dukcut
+probe` shows how a file's video will be read:
+
+```
+color     smpte170m limited, bt709 primaries, bt709 transfer, 8-bit (assumed: matrix, range, primaries, transfer)
+```
+
+What a file does not say is assumed the way players do:
+
+- RGB, palette and gray pictures (PNG, most images) are full-range R'G'B'.
+- `yuvj` pixel formats are full range; other untagged Y'CbCr is limited.
+- Untagged Y'CbCr is BT.601 up to 576 lines high (SD) and BT.709 above.
+- An untagged transfer is SDR; untagged primaries are BT.709, or BT.2020
+  for HDR.
+
+Pictures already in the working space are used as they are, at no cost.
+RGB goes through swscale with BT.709 coefficients; other 8-bit Y'CbCr gets
+its matrix and range changed in one table-driven pass; higher bit depths
+are reduced by swscale first.
+
+HDR video, PQ (SMPTE ST 2084) or HLG (ARIB STD-B67), usually from phones,
+is tone mapped to SDR. Each pixel goes to linear display light (PQ as
+absolute light, HLG through the BT.2100 OOTF for a 1000 cd/m² display), to
+BT.709 primaries, then through Hable's curve applied to its brightest
+component, normalized to the source's peak: its MaxCLL, else its mastering
+display's peak, else 1000 cd/m² (always 1000 for HLG). SDR white is 100
+cd/m². This is FFmpeg's
+`zscale=t=linear:npl=100,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709`
+and gives the same code values within 1 on PQ. On HLG FFmpeg's zimg applies
+the OOTF to each component separately rather than to luminance, so
+saturated HLG colors differ from it; dukcut's HLG matches its PQ for the
+same light. BT.2020 SDR is converted to BT.709 primaries the same way,
+without tone mapping.
+
+Limits: colors outside BT.709 are clipped per component, not mapped into
+the gamut; HDR highlights above the source's peak clip to white; an HDR
+source loses any transparency; tone mapping is several times slower than
+decoding (on six cores, about as fast as FFmpeg's filters above); other
+primaries (BT.601's) and SDR transfer curves are not converted, as players
+do not convert them either; and there is no HDR or wide-gamut output.
+
+<!-- nav -->
+
+---
+
+[← Beats](beats.md) · [Contents](README.md) · [Generating projects →](templates-and-sdk.md)

@@ -185,7 +185,8 @@ pub enum Command {
     /// Make a project from a template by filling in its `{{placeholders}}`.
     ///
     /// The template is a project file whose strings may hold placeholders;
-    /// see the README. With a list of value sets, one project is made per set.
+    /// see docs/templates-and-sdk.md. With a list of value sets, one project is
+    /// made per set.
     Template {
         template: PathBuf,
         /// JSON file with the values: an object, or a list of objects to

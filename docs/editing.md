@@ -1,0 +1,95 @@
+# Editing a project
+
+You rarely need to rewrite a project by hand. These commands let you (or an
+agent) change it one operation at a time, read only the part that matters
+and look at frames, without re-reading the project or rendering it.
+
+## The commands at a glance
+
+```bash
+# Edit: one operation or an array, applied all or nothing
+dukcut edit project.json '{"op":"trim","clip":"c3","tail":0.4,"ripple":true}'
+dukcut edit project.json '[{"op":"cut","start":12,"end":14.5}]' --preview cut.png
+dukcut undo project.json
+dukcut redo project.json
+
+# Read only the part that matters
+dukcut describe project.json                # whole timeline, compact
+dukcut describe project.json --at 12.5      # what plays at an instant
+dukcut describe project.json --at @hook_end # ... at a marker
+dukcut describe project.json --clip c3      # one clip, with its spare source
+dukcut describe project.json --range 10:20
+dukcut markers project.json                 # named moments, their notes, what plays there
+dukcut diff old.json new.json --image cmp.png
+
+# Look
+dukcut frame project.json --at 12.5 -o f.png --width 640
+dukcut sheet project.json -o sheet.png --count 12       # frames spread evenly
+dukcut sheet project.json -o cuts.png --cuts            # before/after each cut
+dukcut sheet project.json -o marks.png --markers        # one frame per marker
+
+# Lint: gaps, black pictures, flashes, soft footage, text that is too small,
+# brief, faint or near the edge, clipping, clicks, cuts inside words, music
+# over speech and more (see checking.md); also prints the loudness and
+# peak of the mix as it will be rendered
+dukcut check project.json
+```
+
+## Edit operations
+
+`edit` validates the result before saving; if anything is wrong, nothing is
+written. Its reply lists only what changed:
+
+```
+~ c1 duration 4.0 -> 3.0
+~ c2..c3 (2 clips) moved -1.000s
+ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
+```
+
+| Operation | Effect |
+|---|---|
+| `add_asset`, `remove_asset` | Register (with its `transcript`, optionally) or drop a media file |
+| `set_asset` | Set asset fields, such as `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
+| `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips |
+| `add_clip` | Add a clip to a track; an id is assigned when omitted |
+| `remove_clip` | Remove a clip; `ripple` closes the gap |
+| `move_clip` | Change a clip's `start` and/or `track` |
+| `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
+| `split` | Split a clip in two at a timeline time |
+| `set` | Set any clip fields; `null` resets one to its default |
+| `set_track` | Set track fields, such as `duck` or `audio` |
+| `set_output` | Set output fields |
+| `cut` | Delete a time range from every track of the project and close the gap |
+| `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first (see [Transcripts](transcripts.md)) |
+| `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
+| `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](compositions.md)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
+| `add_marker`, `remove_marker`, `set_marker` | Mark a moment or a stretch under an id, with a `note`, on the project, a `composition` or a `clip`; move, lengthen, rename or re-note one (see [Markers and notes](markers-and-notes.md)) |
+| `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](beats.md)) |
+| `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
+| `set_project` | Set the project's `note` or `check` |
+
+### Times can be markers
+
+Every time an operation takes (`cut`'s `start` and `end`, `cut_ranges`,
+`mark_beats`' `range`,
+`split`'s `at`, `move_clip`'s `start`, `add_marker`/`set_marker`'s `at`) can
+be a marker reference instead of a number, such as `"@hook_end"` (see
+[Markers and notes](markers-and-notes.md)). Times inside clips (`start`,
+`duration`, keyframes) stay numbers.
+
+## Undo, history and schemas
+
+`dukcut schema` prints the JSON Schema of the project format and
+`dukcut schema --ops` that of the operations. Undo history lives in `.dukcut/`
+next to the project and also captures changes made to the file by hand.
+
+## Before and after pictures
+
+Pictures carry their own labels (time and topmost clip), and `--preview` /
+`--image` put the state before an edit on the top row and after it below.
+
+<!-- nav -->
+
+---
+
+[← Sound](sound.md) · [Contents](README.md) · [Checking →](checking.md)

@@ -207,6 +207,17 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
         if let Some(shake) = &clip.shake {
             filters.push_str(&format!(" {shake:?}"));
         }
+        // Motion blur only where it can change the picture: what the clip
+        // moves, and what moves in its footage, found and smeared by
+        // versions of the estimator and the smear.
+        if let Some(blur) = &clip.motion_blur
+            && (clip.blurs_motion() || clip.blurs_footage())
+        {
+            filters.push_str(&format!(" {blur:?}"));
+            if clip.blurs_footage() {
+                write!(filters, " smear {} {}", flow::VERSION, flow::SMEAR_VERSION)?;
+            }
+        }
         // What is beneath a blended clip is in the key before it.
         if clip.blend != BlendMode::Normal {
             filters.push_str(&format!(" blend {}", clip.blend.name()));
@@ -245,6 +256,7 @@ fn looks_steady(clip: &Clip) -> bool {
         && clip.opacity.fixed().is_some()
         && clip.rotation.fixed().is_some()
         && clip.shake.is_none()
+        && clip.shutter_is_fixed()
         && clip.speed.fixed().is_some()
         && clip.looks_fixed()
         && clip.grade.is_fixed()
@@ -480,6 +492,41 @@ mod tests {
         assert_eq!(keys(r#", "shake": {}"#), shaking);
         let other = keys(r#", "shake": {"seed": 1}"#);
         assert!(other.iter().all(|key| !shaking.contains(key)));
+    }
+
+    #[test]
+    fn motion_blur_is_part_of_the_key_where_it_can_change_the_picture() {
+        // Nothing moves on a still shape: nothing to blur.
+        assert_eq!(keys(r#", "motion_blur": {}"#), keys(""));
+        let moving = r#", "position": [{"t": 0, "v": [-1, 0]}, {"t": 4, "v": [1, 0]}]"#;
+        let moved = keys(moving);
+        let blurred = keys(&format!(r#"{moving}, "motion_blur": {{}}"#));
+        assert!(blurred.iter().all(|key| !moved.contains(key)));
+        assert!(
+            keys(&format!(r#"{moving}, "motion_blur": {{"shutter": 1}}"#))
+                .iter()
+                .all(|key| !blurred.contains(key))
+        );
+        assert_eq!(
+            keys(&format!(r#"{moving}, "motion_blur": {{"shutter": 0}}"#)),
+            moved
+        );
+        // Footage that moves: its own keys, unless only what the clip
+        // moves is blurred, and it does not move.
+        let plain = media_keys("");
+        let footage = media_keys(r#", "motion_blur": {}"#);
+        assert!(footage.iter().all(|key| !plain.contains(key)));
+        assert_eq!(media_keys(r#", "motion_blur": {"footage": false}"#), plain);
+        // A freeze frame has no motion in its footage.
+        assert_eq!(
+            media_keys(r#", "speed": 0, "motion_blur": {}"#),
+            media_keys(r#", "speed": 0"#)
+        );
+        // An animated shutter makes each piece its own.
+        let animated = keys(&format!(
+            r#"{moving}, "motion_blur": {{"shutter": [{{"t": 0, "v": 0.5}}, {{"t": 4, "v": 1}}]}}"#
+        ));
+        assert_ne!(animated[0], animated[1]);
     }
 
     #[test]

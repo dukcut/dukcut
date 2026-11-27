@@ -496,6 +496,23 @@ fn edits_keep_the_keys_of_every_effect_in_place() {
 }
 
 #[test]
+fn trimming_keeps_an_animated_shutter_in_place() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"motion_blur": {"shutter": [{"t": 0, "v": 0}, {"t": 2, "v": 1}]}}}]"#,
+    )
+    .unwrap();
+    let whole = p.clip_mut("b").unwrap().motion_blur.clone().unwrap();
+    edit(&mut p, r#"[{"op": "trim", "clip": "b", "head": 1}]"#).unwrap();
+    let trimmed = p.clip_mut("b").unwrap().motion_blur.clone().unwrap();
+    for n in 0..30 {
+        let t = n as f64 / 30.0;
+        assert!((trimmed.shutter_at(t) - whole.shutter_at(t + 1.0)).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn trimming_splitting_and_cutting_keep_a_shake_in_place() {
     let mut p = project();
     edit(

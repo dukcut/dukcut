@@ -115,6 +115,65 @@ It can go wrong:
 
 When it does, use `blend` for that clip, or shoot at a higher frame rate.
 
+## Motion blur of footage
+
+Game capture, screen recordings and footage shot at a fast shutter show
+each frame sharp, so fast motion strobes. A clip's
+[`motion_blur`](animation.md#motion-blur) (or the project's
+`output.motion_blur`) adds the blur a camera would have recorded: with
+`footage` on (the default), each picture of a video is smeared along the
+motion found in it, by optical flow, as far as a shutter open for
+`shutter` of the frame would have seen it move.
+
+```json
+{"id": "clutch", "asset": "gameplay", "start": 0, "in": 42, "duration": 6, "motion_blur": {}}
+```
+
+The motion is found as `flow` finds it (see above), between the source
+frame shown and the next one; the last frame of a source goes by the
+motion from the frame before it. Each pixel moves by its block's vector,
+or between blocks that move alike by theirs interpolated; at the edges of
+moving things, and where blocks are too plain to match, by whichever
+vector around it matches the pixel best and comes back when followed there
+and back. What moves otherwise than most of the picture is taken to be in
+front. Each pixel then looks at moments spread evenly across the exposure,
+centred on the frame, one for about every pixel of the longest motion
+around it, at most 32: at each, what is in front and passes over it then,
+or what it shows itself, taken from where that was at the moment. A
+moving thing streaks beyond its outline over the background and thins out
+at its own edges; something that stays where it is while the picture pans
+under it (a HUD, a score, a logo) stays sharp, and the pan does not smear
+it nor pick up its colors.
+
+How far a thing streaks follows how much of the source each output frame
+covers: its motion from one source frame to the next, times `shutter`,
+times the source frames one output frame spans. At speed `1` with a
+`0.5` shutter, half its motion between two frames; at `0.25` a quarter of
+that, at `4` four times as much; along a ramp, what each frame covers.
+Played backwards it is the same streak, centred the same way. With `frames`:
+
+- `nearest`: the source frame shown, smeared.
+- `blend` in slow motion: each of the two frames mixed smeared along its
+  own motion, then mixed as `blend` mixes them.
+- `flow` in slow motion: the picture drawn between the two frames,
+  smeared along the motion found for that moment, from the same estimate.
+- `blend` or `flow` faster than 1.5 frames a frame: the average of the
+  frames covered already blurs the motion across the whole frame, as a
+  shutter of `1` would, in steps of a source frame; it is left as it is.
+  For a shutter-controlled streak at speed, use `nearest`.
+
+Nothing is smeared where nothing can be followed: a freeze frame, an
+image, a source with transparency, two frames too unlike each other (a cut
+inside the source, a flash), and any pixel whose motion is under a pixel
+or found unreliable, which keeps its value exactly. A clip without motion
+in its footage looks exactly as it does without `motion_blur`.
+
+It can go wrong where `flow` does (see the list above): very large or
+very small fast motion, repeating patterns, smoke and water, motion blur
+already in the footage (switch `footage` off for real camera footage).
+When two moving things cross, the one more of the picture moves with is
+taken to be behind.
+
 ## Freeze frames
 
 `"speed": 0` is a freeze frame: the frame at `in` for the whole clip, with
@@ -203,6 +262,12 @@ source's (see
 [Stream copy](rendering.md#stream-copy)).
 
 ## Performance
+
+Motion blur of footage finds the motion between each two source frames
+(about 200 ms for 1080p on one core, shared with `flow` where both apply)
+and smears each picture: about 0.7 s for a 1080p frame panning 24 pixels
+a frame at a `0.5` shutter on one core, more for longer streaks, far less
+where little moves. Renders use every core.
 
 Reading backwards, each decoder keeps up to 256 MB of decoded frames (about
 80 of 1080p, 20 of 4K), decoded forward from the keyframe before them; a

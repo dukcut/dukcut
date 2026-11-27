@@ -6,9 +6,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, Marker, Mask, Shake, Shape,
-    Text, Transition, black, fixed_one, fixed_origin, fixed_zero, is_black, is_default,
-    is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
+    Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, Marker, Mask, MotionBlur,
+    Shake, Shape, Text, Transition, black, fixed_one, fixed_origin, fixed_zero, is_black,
+    is_default, is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
 };
 
 /// Something placed on the timeline: a stretch of an asset, a piece of
@@ -105,6 +105,14 @@ pub struct Clip {
     /// beneath it. `{}` is a typical shake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shake: Option<Shake>,
+    /// Blurs what moves during each frame along the way it moves, as a
+    /// camera's open shutter would: the motion of `scale`, `position`,
+    /// `rotation` and `shake` (on an adjustment clip, of everything beneath
+    /// it), and the motion inside its footage. `{}` blurs both at a
+    /// half-frame shutter. Takes the place of `output.motion_blur`;
+    /// `{"shutter": 0}` turns that off for this clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<MotionBlur>,
     /// Shows only the part of what the clip draws that lies inside a
     /// shape, which can move and change size. It applies before `grade` and `effects`, and the shadow
     /// follows it.
@@ -246,6 +254,9 @@ impl Clip {
         }
         if let Some(shake) = &mut self.shake {
             shake.shift(seconds);
+        }
+        if let Some(blur) = &mut self.motion_blur {
+            blur.shift(seconds);
         }
         if let Some(text) = &mut self.text {
             text.color.shift(seconds);

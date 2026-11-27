@@ -263,6 +263,9 @@ fn animations(clip: &Clip) -> Vec<String> {
     for (name, value) in clip.shake.iter().flat_map(|shake| shake.values()) {
         found.push((format!("shake {name}"), keys(value, numbers)));
     }
+    if let Some(blur) = &clip.motion_blur {
+        found.push(("motion_blur shutter".into(), keys(&blur.shutter, numbers)));
+    }
     let color = match &clip.source {
         Source::Text { text, .. } => Some(&text.color),
         Source::Shape(shape) => Some(&shape.color),
@@ -371,6 +374,12 @@ fn settings(clip: &Clip) -> String {
             write!(out, " at {}Hz", shake.frequency).unwrap();
             if shake.seed != 0 {
                 write!(out, " seed {}", shake.seed).unwrap();
+            }
+        }
+        if let Some(blur) = &clip.motion_blur {
+            write!(out, " motion_blur {}", shown(&blur.shutter)).unwrap();
+            if clip.blurs_footage() {
+                out.push_str(" footage");
             }
         }
         if let Some(mask) = &clip.mask {

@@ -114,6 +114,15 @@ enum Op {
     Between,
     /// The motion at that moment alone.
     Moment,
+    /// Motion blur of a full-frame picture panning `.1` pixels during the
+    /// exposure, drawn at `.0` moments (with what each covers) and put on
+    /// the canvas, as the engine draws a moving clip.
+    Pan(usize, f32),
+    /// Motion blur of the canvas zoomed from 1 by `.1` during the exposure,
+    /// drawn at `.0` moments and averaged, as an adjustment clip does.
+    Punch(usize, f32),
+    /// The first frame smeared along the motion found, by half the way.
+    Smear,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -129,6 +138,15 @@ fn main() -> anyhow::Result<()> {
             "--gpu" => gpu = true,
             _ => filter = arg,
         }
+    }
+    // Before anything uses the global pool. One thread runs as the engine's piece renderer does: inside a pool of
+    // its own. More are called from outside the pool, like a lone render.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+    let alone = threads == 1;
+    if !alone {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build_global()?;
     }
     let (width, height) = (1920u32, 1080u32);
     let pictures = [
@@ -349,16 +367,23 @@ fn main() -> anyhow::Result<()> {
     cases.push(("flow_estimate", Op::Estimate));
     cases.push(("flow_between", Op::Between));
     cases.push(("flow_moment", Op::Moment));
+    // 40 pixels a frame at a half-frame shutter: 20 moments a pixel apart.
+    cases.push(("motion_blur_pan", Op::Pan(20, 20.0)));
+    // A zoom punch from 1 to 1.3 in 0.2 s, at its middle: 0.025 in half a
+    // frame, 28 pixels at the corners.
+    cases.push(("motion_blur_punch", Op::Punch(28, 0.025)));
+    cases.push(("motion_blur_smear", Op::Smear));
+    let mut exposure = cpu::Exposure::default();
+    let mut mix = cpu::Mix::default();
+    let mut exposed = look::Picture::default();
+    let white = Picture {
+        width,
+        height,
+        planes: [0, 1, 2].map(|p| vec![255; pictures[full].planes[p].len()]),
+        alpha: None,
+    };
+    let mut moved = Picture::new(width, height, false);
 
-    // One thread runs as the engine's piece renderer does: inside a pool of
-    // its own. More are called from outside the pool, like a lone render.
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
-    let alone = threads == 1;
-    if !alone {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build_global()?;
-    }
     let threads = if alone {
         1
     } else {
@@ -392,6 +417,36 @@ fn main() -> anyhow::Result<()> {
                     moment.find(&a, &b, &motion, (2048, 2048));
                     return;
                 }
+                Op::Smear => {
+                    let (a, b) = (before.layer(), after.layer());
+                    flow::smear(&a, (&a, &b), &motion, flow::Along::First, 128, &mut looked);
+                    return;
+                }
+                Op::Punch(count, zoom) => {
+                    mix.start(width, height, false);
+                    for i in 0..*count {
+                        let scale = 1.0 + zoom * (i as f32 + 0.5) / *count as f32;
+                        let (w, h) = (width as f32 * scale, height as f32 * scale);
+                        let rect = Rect {
+                            x: (width as f32 - w) / 2.0,
+                            y: (height as f32 - h) / 2.0,
+                            width: w,
+                            height: h,
+                        };
+                        let cw = width.div_ceil(2);
+                        let [py, pu, pv] = &mut moved.planes;
+                        let mut canvas = Yuv420Mut {
+                            width,
+                            height,
+                            planes: [py, pu, pv],
+                            strides: [width, cw, cw],
+                        };
+                        cpu::draw(&mut canvas, &pictures[full].layer(), rect, 1.0);
+                        mix.add(&moved.layer(), 1);
+                    }
+                    mix.finish(&mut looked);
+                    return;
+                }
                 _ => {}
             }
             let mut target = Yuv420Mut {
@@ -420,7 +475,34 @@ fn main() -> anyhow::Result<()> {
                         shadow,
                     )
                 }
-                Op::Look(..) | Op::Estimate | Op::Between | Op::Moment => {
+                Op::Pan(count, distance) => {
+                    exposure.start(width, height);
+                    for i in 0..*count {
+                        let (mut picture, mut cover) = exposure.moment();
+                        let rect = Rect {
+                            x: distance * ((i as f32 + 0.5) / *count as f32 - 0.5),
+                            y: 0.0,
+                            width: width as f32,
+                            height: height as f32,
+                        };
+                        cpu::draw(&mut picture, &pictures[full].layer(), rect, 1.0);
+                        cpu::draw(&mut cover, &white.layer(), rect, 1.0);
+                    }
+                    exposure.finish(&mut exposed);
+                    let whole = Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: width as f32,
+                        height: height as f32,
+                    };
+                    cpu::draw(&mut target, &exposed.layer(), whole, 1.0);
+                }
+                Op::Look(..)
+                | Op::Estimate
+                | Op::Between
+                | Op::Moment
+                | Op::Smear
+                | Op::Punch(..) => {
                     unreachable!("done above")
                 }
             }

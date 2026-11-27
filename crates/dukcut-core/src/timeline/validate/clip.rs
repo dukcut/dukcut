@@ -179,7 +179,39 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
     }
     issues.extend(looked);
     issues.extend(shake_issues(clip, at));
+    if let Some(blur) = &clip.motion_blur {
+        issues.extend(shutter_issue(blur, |code, message| {
+            at.issue(code, "motion_blur/shutter", message)
+        }));
+    }
     issues
+}
+
+/// The problem with the shutter of a motion blur, if any, as `issue` words
+/// it from a code and a message.
+pub(in crate::timeline) fn shutter_issue(
+    blur: &project::MotionBlur,
+    issue: impl Fn(&'static str, String) -> Issue,
+) -> Option<Issue> {
+    let (low, high, range) = project::SHUTTER_RANGE;
+    if let Some(problem) = blur.shutter.problem() {
+        return Some(
+            issue(
+                "invalid_animation",
+                format!("motion_blur shutter {problem}"),
+            )
+            .hint(r#"use a number, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
+        );
+    }
+    let in_range =
+        (blur.shutter.values().iter()).all(|v| v.is_finite() && (low..=high).contains(v));
+    (!in_range).then(|| {
+        issue(
+            "invalid_value",
+            format!("motion_blur shutter must be {range}"),
+        )
+        .hint("a fraction of the time between frames: 0.5 is film's 180° shutter, 1 a streak the whole way between frames, 0 no blur")
+    })
 }
 
 /// Problems with the clip's shake.

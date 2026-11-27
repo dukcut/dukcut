@@ -664,8 +664,13 @@ composition.
   {"id": "punch", "adjustment": {}, "start": 4.2, "duration": 0.8,
    "scale": [{"t": 0, "v": 1, "ease": "out_back"}, {"t": 0.15, "v": 1.25},
              {"t": 0.6, "v": 1.25, "ease": "in_out"}, {"t": 0.8, "v": 1}],
-   "effects": {"vignette": 0.3}}]}
+   "motion_blur": {}, "effects": {"vignette": 0.3}}]}
 ```
+
+`motion_blur` streaks the picture outward while it zooms and back in when
+it eases out, as a camera would, the middle staying sharp; it costs one
+draw of the frame for every pixel the corners travel in a frame, so only
+the frames that move cost more. Leave it out for a crisp cut-in.
 
 It zooms about the middle of the frame; add `"position": [x, y]` (clip
 units: `[0.5, 0]` is a quarter of the width to the right) to zoom toward a
@@ -728,8 +733,13 @@ scaled up a little so the shaken frame never shows its bare edges.
 {"id": "hits", "kind": "video", "clips": [
   {"id": "shake_1", "adjustment": {}, "start": 8.3, "duration": 0.3, "scale": 1.06,
    "shake": {"amount": [{"t": 0, "v": 0.02, "ease": "out"}, {"t": 0.3, "v": 0}], "frequency": 14},
+   "motion_blur": {"shutter": 1},
    "effects": {"rgb_split": {"amount": [{"t": 0, "v": 0.012, "ease": "out_quad"}, {"t": 0.15, "v": 0}]}}}]}
 ```
+
+`motion_blur` smears each jolt along its path, which reads as a hit rather
+than a jitter; once the amount reaches `0` the frames are exactly as
+without it.
 
 Mark the beats (`{"op":"mark_beats","clip":"song","what":"beats"}`) and
 put the clip on one: `{"op":"move_clip","clip":"shake_1","start":"@beat_9"}`;
@@ -744,6 +754,32 @@ lower it (`3`, held for the whole clip, small `amount`) for a handheld
 look. A clip of its own can shake too (a title slammed on): put `shake`
 on that clip instead. Look at the frames with
 `dukcut sheet project.json --range 8.3:8.6 --count 9`.
+
+## Motion blur on gameplay
+
+Game capture is sharp on every frame, so fast turns and flicks strobe.
+One line blurs everything that moves, in the footage and in what the edit
+moves (punch-ins, shakes, flying titles):
+
+```json
+"output": {"width": 1920, "height": 1080, "fps": 60, "motion_blur": {}}
+```
+
+Each clip of gameplay is then smeared along the motion found between its
+frames, as far as a half-frame (180°) shutter would see it go; the HUD,
+which stays put while the view pans, stays sharp. Slow-motion replays
+(`"speed": 0.25, "frames": "flow"`) streak a quarter as far, sped-up ones
+four times as far at `4`; leave `frames` at `nearest` for sped-up clips,
+since `blend`/`flow` already average their frames. For a heavier look set
+`"shutter": 1` (or up to `2`) on the project or a clip. Turn it off where
+it does not belong with `"motion_blur": {"shutter": 0}` on the clip, and
+keep the blur of what the edit moves but not of the footage (real camera
+footage, which has its own) with `{"footage": false}`.
+
+It costs: finding the motion and smearing a 1080p frame takes about a
+second on one core (renders use every core and the cache keeps finished
+pieces). Look at a few frames first with `dukcut frame project.json --at
+12.4 -o look.png`, or render a `--range`.
 
 ## Glow
 

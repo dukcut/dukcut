@@ -6,12 +6,34 @@ use dukcut_core::project::{Animated, BlendMode, ChromaKey, Frames};
 use dukcut_core::timeline::{Nested, look_range};
 use dukcut_core::{Clip, Fit, Media, Source};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
-use dukcut_render::look::{self, Curves, Grade, Look, Lut, Tone};
+use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, shape};
 
+use super::blur::{Sample, Sweep};
 use super::mask::{cut, mask_for};
 use super::{Background, Compositor, Group, Scratch, Slot, Surface, UNDER, own_colors};
 use crate::interpolate;
+
+/// The buffers a clip's picture is painted with: a plane of white for
+/// what it covers, canvases for a blend mode, and for motion blur its
+/// moments and their average.
+pub(super) struct Easel<'s> {
+    white: &'s mut Vec<u8>,
+    blending: &'s mut Blending,
+    exposure: &'s mut cpu::Exposure,
+    exposed: &'s mut Picture,
+}
+
+macro_rules! easel {
+    ($scratch:expr) => {
+        Easel {
+            white: &mut $scratch.white,
+            blending: &mut $scratch.blending,
+            exposure: &mut $scratch.exposure,
+            exposed: &mut $scratch.exposed,
+        }
+    };
+}
 
 /// One clip to draw at one frame: its track, its index on that track, the
 /// pixels it is moved by, and the clip on the same track, if any, whose
@@ -62,26 +84,18 @@ impl<'a> Compositor<'a> {
             return None;
         }
         let local = clip.local_seconds(frame, fps);
-        let pose = clip.pose_at(local, size);
+        let Sample {
+            scale,
+            position,
+            angle,
+        } = Sample::of(clip.pose_at(local, size));
         // An ease that overshoots can take the scale to 0 and below: nothing
         // shows, or for an adjustment clip, nothing of what is beneath it.
-        let scale = pose.scale.max(0.0) as f32;
-        if scale <= 0.0 && !clip.is_adjustment() {
+        // Moving, it may show at other moments of the exposure.
+        let sweep = Sweep::of(clip, local, fps.frame_time(1).as_secs_f64(), size);
+        if scale <= 0.0 && !clip.is_adjustment() && sweep.is_none() {
             return None;
         }
-        let position = pose.position.map(|v| v as f32);
-        // Whole turns look like none and take the faster unturned path.
-        let angle = (pose.rotation % 360.0).to_radians() as f32;
-        // Shadow lengths are set at scale 1, like `radius`.
-        let shadow = clip.shadow.as_ref().map(|shadow| {
-            let unit = size.1 as f32 * scale;
-            cpu::Shadow {
-                color: cpu::rgb_to_yuv709(shadow.color.0),
-                opacity: shadow.opacity as f32 * opacity,
-                offset: shadow.offset.map(|v| v as f32 * unit),
-                blur: shadow.blur as f32 * unit,
-            }
-        });
         Some(Placing {
             slot: (at.track, at.index, size.0, size.1),
             clip,
@@ -91,11 +105,12 @@ impl<'a> Compositor<'a> {
             background: self.background.clone(),
             brush: Brush {
                 shift: at.shift,
-                shadow,
+                shadow: shadow_at(clip, scale, opacity, size),
                 angle,
                 opacity,
                 blend: blend_of(clip.blend),
             },
+            sweep,
         })
     }
 
@@ -127,39 +142,50 @@ impl<'a> Compositor<'a> {
             &media.path,
             at.busy,
         )?;
-        if clip.blends_frames() {
-            let mut tween = std::mem::take(&mut self.scratch.tween);
-            // The motion is kept by clip; only clips next to this one on
-            // its track, in a transition with it, can still need theirs.
-            let flow = match clip.frames == Frames::Flow {
-                true => {
-                    let flows = &mut self.scratch.flows;
-                    flows.retain(|&(track, index), _| {
-                        track != at.track || index.abs_diff(at.index) <= 1
-                    });
-                    Some(flows.entry((at.track, at.index)).or_default())
-                }
-                false => None,
-            };
-            let mixed = interpolate::blend(
-                reader,
-                clip.reversed(),
-                clip.source_frame_span(frame, fps),
-                &mut self.scratch.mix,
-                flow,
-                &mut tween,
-            )
-            .with_context(|| format!("clip {}", clip.id));
-            if let Ok(true) = mixed {
-                placing.place(&tween.layer(), surface, cleared, &mut self.scratch);
+        // The motion between source frames is kept by clip; only clips
+        // next to this one on its track, in a transition with it, can
+        // still need theirs.
+        let shutter = footage_shutter(clip, placing.local);
+        let follow = clip.frames == Frames::Flow;
+        let flow = match (follow && clip.blends_frames()) || shutter > 0 {
+            true => {
+                let flows = &mut self.scratch.flows;
+                flows.retain(|&(track, index), _| {
+                    track != at.track || index.abs_diff(at.index) <= 1
+                });
+                Some(flows.entry((at.track, at.index)).or_default())
             }
-            self.scratch.tween = tween;
-            // Otherwise it is one source frame as it is, shown below.
-            if mixed? {
-                return Ok(());
-            }
-        }
+            false => None,
+        };
+        let mut tween = std::mem::take(&mut self.scratch.tween);
+        let mut smeared = std::mem::take(&mut self.scratch.smeared);
+        let mut making = interpolate::Making {
+            mix: &mut self.scratch.mix,
+            flow,
+            follow,
+            shutter,
+            smeared: &mut smeared,
+        };
+        let (reversed, span) = (clip.reversed(), clip.source_frame_span(frame, fps));
         let time = clip.source_time(frame, fps);
+        let made = match clip.blends_frames() {
+            true => interpolate::blend(reader, reversed, span, &mut making, &mut tween),
+            false => Ok(false),
+        }
+        .and_then(|mixed| match mixed {
+            true => Ok(true),
+            false => interpolate::smeared(reader, reversed, time, span, &mut making, &mut tween),
+        })
+        .with_context(|| format!("clip {}", clip.id));
+        if let Ok(true) = made {
+            placing.place(&tween.layer(), surface, cleared, &mut self.scratch);
+        }
+        self.scratch.tween = tween;
+        self.scratch.smeared = smeared;
+        // Otherwise it is one source frame as it is, shown below.
+        if made? {
+            return Ok(());
+        }
         let picture = match clip.reversed() {
             true => reader.frame_at_backward(time),
             false => reader.frame_at(time),
@@ -226,7 +252,6 @@ impl<'a> Compositor<'a> {
         let sprite = &self.sprites[&slot].1;
         self.background.fill_first(surface.picture, cleared);
         let mut layer = sprite.layer();
-        let mut rect = super::sprite::placed(clip, sprite, placing.scale, placing.position, size);
         let scratch = &mut self.scratch;
         if let Some(mask) = &clip.mask {
             let plane = mask_for(
@@ -245,23 +270,23 @@ impl<'a> Compositor<'a> {
         }
         // Sprites are drawn at the canvas's own scale.
         let look = look_at(clip, local, size.1 as f32);
+        let mut grown = 0;
         if !look.is_neutral() {
-            let grown = look::apply(&layer, &look, &mut scratch.looked);
-            rect = widened(rect, (sprite.width, sprite.height), grown);
+            grown = look::apply(&layer, &look, &mut scratch.looked);
             layer = scratch.looked.layer();
         }
-        placing.brush.paint(
-            surface,
-            &layer,
-            rect,
-            &mut scratch.white,
-            &mut scratch.blending,
-        );
+        let rect_at = |scale: f32, position: [f32; 2]| {
+            let rect = super::sprite::placed(clip, sprite, scale, position, size);
+            widened(rect, (sprite.width, sprite.height), grown)
+        };
+        let samples = placing.samples(rect_at);
+        placing.paint(surface, &layer, rect_at, samples, easel!(scratch));
         Ok(())
     }
 }
 
 /// How one clip's layer goes onto the canvas.
+#[derive(Clone, Copy)]
 pub(super) struct Brush {
     /// Pixels the layer is moved by.
     shift: [f32; 2],
@@ -453,6 +478,20 @@ impl Blending {
     }
 }
 
+/// The shadow `clip` casts at `scale` and `opacity` on a canvas of `size`:
+/// its lengths are set at scale 1, like `radius`.
+fn shadow_at(clip: &Clip, scale: f32, opacity: f32, size: (u32, u32)) -> Option<cpu::Shadow> {
+    clip.shadow.as_ref().map(|shadow| {
+        let unit = size.1 as f32 * scale;
+        cpu::Shadow {
+            color: cpu::rgb_to_yuv709(shadow.color.0),
+            opacity: shadow.opacity as f32 * opacity,
+            offset: shadow.offset.map(|v| v as f32 * unit),
+            blur: shadow.blur as f32 * unit,
+        }
+    })
+}
+
 /// The compositor's blend mode for a clip's.
 fn blend_of(mode: BlendMode) -> cpu::Blend {
     match mode {
@@ -465,6 +504,15 @@ fn blend_of(mode: BlendMode) -> cpu::Blend {
         BlendMode::Lighten => cpu::Blend::Lighten,
         BlendMode::Add => cpu::Blend::Add,
         BlendMode::Difference => cpu::Blend::Difference,
+    }
+}
+
+/// The shutter of the motion blur of a clip's footage `local` seconds into
+/// it, in 256ths of an output frame; 0 when it does not blur its footage.
+fn footage_shutter(clip: &Clip, local: f64) -> u32 {
+    match (clip.blurs_footage(), &clip.motion_blur) {
+        (true, Some(blur)) => (blur.shutter_at(local) * 256.0).round() as u32,
+        _ => 0,
     }
 }
 
@@ -496,14 +544,90 @@ pub(super) struct Placing<'c> {
     pub(super) position: [f32; 2],
     background: Background,
     pub(super) brush: Brush,
+    /// How it moves while the shutter of its motion blur is open, if it does.
+    pub(super) sweep: Option<Sweep>,
 }
 
 impl Placing<'_> {
+    /// The moments of the exposure to draw the clip's picture at, placed
+    /// over `rect_at` for a scale and position: `None` to draw it once, as
+    /// it is at the frame's time.
+    pub(super) fn samples(&self, rect_at: impl Fn(f32, [f32; 2]) -> Rect) -> Option<Vec<Sample>> {
+        self.sweep.as_ref()?.samples(self.clip, rect_at)
+    }
+
+    /// Paints `layer` placed over `rect_at` for the clip's scale and
+    /// position, with its brush, over what `surface` holds: drawn once,
+    /// or with `samples`, at each of those moments and averaged, by
+    /// itself, before it goes on as one picture with the clip's blend
+    /// mode. A shadow is part of that picture.
+    fn paint(
+        &self,
+        surface: &mut Surface<'_, '_>,
+        layer: &Yuv420<'_>,
+        rect_at: impl Fn(f32, [f32; 2]) -> Rect,
+        samples: Option<Vec<Sample>>,
+        easel: Easel<'_>,
+    ) {
+        let brush = &self.brush;
+        let Easel {
+            white,
+            blending,
+            exposure,
+            exposed,
+        } = easel;
+        let Some(samples) = samples else {
+            let rect = rect_at(self.scale, self.position);
+            brush.paint(surface, layer, rect, white, blending);
+            return;
+        };
+        let size = (self.slot.2, self.slot.3);
+        exposure.start(size.0, size.1);
+        for sample in samples {
+            let (mut picture, mut cover) = exposure.moment();
+            if sample.scale <= 0.0 {
+                continue;
+            }
+            let moment = Brush {
+                shadow: shadow_at(self.clip, sample.scale, brush.opacity, size),
+                angle: sample.angle,
+                blend: cpu::Blend::Normal,
+                ..*brush
+            };
+            let mut alone = Surface {
+                picture: &mut picture,
+                cover: Some(&mut cover),
+            };
+            let rect = rect_at(sample.scale, sample.position);
+            moment.paint(&mut alone, layer, rect, white, blending);
+        }
+        exposure.finish(exposed);
+        let whole = Brush {
+            shift: [0.0; 2],
+            shadow: None,
+            angle: 0.0,
+            opacity: 1.0,
+            blend: brush.blend,
+        };
+        let canvas = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: size.0 as f32,
+            height: size.1 as f32,
+        };
+        whole.paint(surface, &exposed.layer(), canvas, white, blending);
+    }
+
     /// Whether the clip shows the composition `nested` exactly as it is,
     /// so that its clips can go straight onto the canvas.
     fn untouched(&self, nested: &Nested) -> bool {
         let (clip, brush) = (self.clip, &self.brush);
-        self.scale == 1.0
+        let size = (self.slot.2, self.slot.3);
+        let still = self
+            .samples(|scale, position| placement(clip.fit, scale, position, size, size))
+            .is_none();
+        still
+            && self.scale == 1.0
             && self.position == [0.0, 0.0]
             && brush.angle == 0.0
             && brush.opacity >= 1.0
@@ -566,10 +690,10 @@ impl Placing<'_> {
             look::chroma_key(&mut scratch.keyed, &key_at(key, local));
             layer = scratch.keyed.layer();
         }
-        let mut rect = placement(clip.fit, self.scale, self.position, (width, height), size);
+        let fit = clip.fit;
         // Picture pixels per canvas pixel at scale 1, for lengths
         // that are set at scale 1 and grow with the picture.
-        let unscaled = placement(clip.fit, 1.0, self.position, (width, height), size);
+        let unscaled = placement(fit, 1.0, self.position, (width, height), size);
         let density = height as f32 / unscaled.height;
         let radius = radius_at(clip, local);
         if radius > 0.0 {
@@ -601,12 +725,18 @@ impl Placing<'_> {
             ));
         }
         let look = look_at(clip, local, size.1 as f32 * density);
+        let mut grown = 0;
         if !look.is_neutral() {
-            let grown = look::apply(&layer, &look, &mut scratch.looked);
-            rect = widened(rect, (width, height), grown);
+            grown = look::apply(&layer, &look, &mut scratch.looked);
             layer = scratch.looked.layer();
         }
-        let covers = rect == canvas
+        let rect_at = |scale: f32, position: [f32; 2]| {
+            let rect = placement(fit, scale, position, (width, height), size);
+            widened(rect, (width, height), grown)
+        };
+        let samples = self.samples(rect_at);
+        let covers = rect_at(self.scale, self.position) == canvas
+            && samples.is_none()
             && brush.shift == [0.0, 0.0]
             && brush.opacity >= 1.0
             && layer.alpha.is_none()
@@ -617,13 +747,7 @@ impl Placing<'_> {
             self.background.fill(surface.picture);
         }
         *cleared = true;
-        brush.paint(
-            surface,
-            &layer,
-            rect,
-            &mut scratch.white,
-            &mut scratch.blending,
-        );
+        self.paint(surface, &layer, rect_at, samples, easel!(scratch));
     }
 }
 

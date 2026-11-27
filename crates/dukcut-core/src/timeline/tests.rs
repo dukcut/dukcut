@@ -1862,3 +1862,104 @@ fn a_shake_is_checked_kept_where_it_moves_and_added_to_the_pose() {
         "clip a: shake amount must be between 0 and 0.5"
     );
 }
+
+/// Resolves `tracks` in a project whose output has `output` added, with
+/// a video asset `a` and a song `music`.
+fn check_with_output(output: &str, tracks: &str) -> Result<Timeline, Vec<Issue>> {
+    let json = format!(
+        r#"{{"version": 1,
+                "output": {{"width": 1920, "height": 1080, "fps": 30{output}}},
+                "assets": {{"a": {{"path": "a.mp4"}}, "music": {{"path": "music.mp3"}}}},
+                "tracks": {tracks}}}"#
+    );
+    let project: Project = serde_json::from_str(&json).unwrap();
+    resolve(&project, Path::new("/proj"), &mut |path| match path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+    {
+        "a.mp4" => Ok(media(10.0, true, true)),
+        _ => Ok(media(60.0, false, true)),
+    })
+}
+
+#[test]
+fn motion_blur_comes_from_the_clip_or_the_project_and_is_checked() {
+    let tracks = r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "plain", "asset": "a", "start": 0, "duration": 1},
+                    {"id": "own", "asset": "a", "start": 1, "duration": 1, "motion_blur": {"footage": false}},
+                    {"id": "off", "asset": "a", "start": 2, "duration": 1, "motion_blur": {"shutter": 0}},
+                    {"id": "frozen", "asset": "a", "start": 3, "duration": 1, "speed": 0},
+                    {"id": "title", "text": {"content": "Hi"}, "start": 4, "duration": 1,
+                     "position": [{"t": 0, "v": [-1, 0]}, {"t": 1, "v": [0, 0]}]},
+                    {"id": "card", "shape": {"size": [1, 1]}, "start": 5, "duration": 1}]},
+                {"id": "m", "kind": "audio", "clips": [
+                    {"id": "song", "asset": "music", "start": 0, "duration": 2}]}]"#;
+    let timeline = check_with_output(r#", "motion_blur": {"shutter": 1}"#, tracks).unwrap();
+    let clip = |id: &str| {
+        timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .find(|clip| clip.id == id)
+            .unwrap()
+    };
+    // The project's where a clip has none; a clip's own whole, its
+    // defaults included; off where its shutter is 0, and on audio tracks.
+    assert_eq!(
+        clip("plain").motion_blur.as_ref().unwrap().shutter_at(0.0),
+        1.0
+    );
+    assert!(clip("plain").blurs_footage() && !clip("plain").blurs_motion());
+    let own = clip("own").motion_blur.as_ref().unwrap();
+    assert_eq!((own.shutter_at(0.0), own.footage), (0.5, false));
+    assert!(!clip("own").blurs_footage());
+    assert!(clip("off").motion_blur.is_none());
+    assert!(
+        !clip("frozen").blurs_footage(),
+        "a freeze frame does not move"
+    );
+    assert!(clip("title").blurs_motion() && !clip("title").blurs_footage());
+    assert!(!clip("card").blurs_motion(), "a still shape goes nowhere");
+    assert!(clip("song").motion_blur.is_none());
+    // Without a project default, nothing.
+    let timeline = check(tracks).unwrap();
+    assert!(timeline.tracks[0].clips[0].motion_blur.is_none());
+    // An animated shutter makes a clip unsteady; a fixed one does not.
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "motion_blur": {}},
+                {"id": "b", "shape": {"size": [1, 1]}, "start": 1, "duration": 1,
+                 "motion_blur": {"shutter": [{"t": 0, "v": 0}, {"t": 1, "v": 1}]}}]}]"#,
+    )
+    .unwrap();
+    assert!(timeline.tracks[0].clips[0].is_steady());
+    assert!(!timeline.tracks[0].clips[1].is_steady());
+    // Off its range, on a clip and on the project, with hints.
+    let issues = check_with_output(
+        r#", "motion_blur": {"shutter": -1}"#,
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "motion_blur": {"shutter": 2.5}},
+                {"id": "b", "shape": {"size": [1, 1]}, "start": 1, "duration": 1,
+                 "motion_blur": {"shutter": [{"t": 1, "v": 0}, {"t": 0, "v": 1}]}}]}]"#,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/output/motion_blur/shutter"),
+            ("invalid_value", "/tracks/0/clips/0/motion_blur/shutter"),
+            ("invalid_animation", "/tracks/0/clips/1/motion_blur/shutter"),
+        ]
+    );
+    assert!(issues.iter().all(|issue| issue.hint.is_some()));
+    assert_eq!(
+        issues[1].message,
+        "clip a: motion_blur shutter must be between 0 and 2"
+    );
+}

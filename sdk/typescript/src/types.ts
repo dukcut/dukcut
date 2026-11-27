@@ -375,6 +375,20 @@ export interface Shake {
 }
 
 /**
+ * Blurs what moves during each frame along the way it moves, as a camera's
+ * open shutter would: what the clip moves (`scale`, `position`, `rotation`,
+ * `shake`; on an adjustment clip, everything beneath it) and, with
+ * `footage`, what moves inside a video, found by optical flow. `{}` blurs
+ * both at film's half-frame shutter.
+ */
+export interface MotionBlur {
+  /** How long the shutter is open, as a fraction of the time between frames, centred on the frame: 0 (none) to 2. Default 0.5 (a 180° shutter); 1 streaks each thing the whole way between frames. */
+  shutter?: Animated<number>;
+  /** Also blur the motion inside a video's own footage (costs a motion estimate per source frame). Default true. */
+  footage?: boolean;
+}
+
+/**
  * Marks an adjustment clip, `{}`: it draws nothing and applies its `scale`,
  * `position`, `rotation`, `shake`, `grade` and `effects` to what the tracks
  * beneath it show, inside its `mask`, mixed by its `opacity` and fades.
@@ -412,6 +426,8 @@ export interface Placement {
   rotation?: Animated<number>;
   /** Jitters the picture like a shaken camera, about where it is placed. */
   shake?: Shake;
+  /** Blurs what moves during each frame; takes the place of `output.motion_blur`, and `{ shutter: 0 }` turns that off here. */
+  motion_blur?: MotionBlur;
   mask?: Mask;
   shadow?: Shadow;
   grade?: Grade;
@@ -604,6 +620,8 @@ export interface Output {
   limiter?: Limiter;
   /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */
   loudness?: number;
+  /** Motion blur for every clip on a video track without its own `motion_blur`. Off when omitted. */
+  motion_blur?: MotionBlur;
 }
 
 /**

@@ -15,6 +15,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
+| `output.motion_blur` | Motion blur for every clip on a video track without its own `motion_blur`: `{}` turns it on for a whole montage. Off by default. See [Motion blur](#motion-blur) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
@@ -112,6 +113,7 @@ exactly like the full render.
 | `opacity` | `0` to `1`, default `1`. Can be animated |
 | `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
 | `shake` | Jitters the picture like a shaken camera, about where `position`, `rotation` and `scale` put it; on an adjustment clip, everything beneath it. `{}` is a typical shake. See [Shake](#shake) |
+| `motion_blur` | Streaks what moves during each frame, as a camera's shutter would: what the clip moves (on an adjustment clip, everything beneath it) and what moves in a video's footage. `{}` for both at a half-frame shutter; replaces `output.motion_blur`, `{"shutter": 0}` turns it off. See [Motion blur](#motion-blur) |
 | `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
 | `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves, `.cube` LUT. See [Color and effects](#color-and-effects) |
 | `effects` | Lens, RGB split, sharpen, glow, vignette, and blurs (out of focus, directional, zoom, spin). See [Color and effects](#color-and-effects) |
@@ -575,6 +577,10 @@ alone.
   stays on the frame while the picture zooms.
 - `shake` jitters everything beneath it on top of those (see [Shake](#shake));
   pair it with a `scale` a little above 1 to keep the bare edges out.
+- `motion_blur` streaks everything beneath it along the way the clip moves
+  it during each frame: a zoom punch blurs along radii (the middle stays
+  sharp), a shake along its jolts. Footage beneath is blurred only by its
+  own clips' `motion_blur`. See [Motion blur](#motion-blur).
 - `mask` limits it to a shape in the canvas's proportions (`"size": [0.5, 1],
   "position": [-0.5, 0]` is the left half); `opacity` and fades mix it in.
   The mask stays put; the moved picture shows inside it, the unmoved one
@@ -750,6 +756,45 @@ it is rendered. It adds to `position` and `rotation` and multiplies
 - Peaks all `0`, keys included, is no shake: no cost, nothing changes.
 - A shaking clip is never stream-copied. `check` judges shaking text where
   the shake can take it.
+
+### Motion blur
+
+```json
+"motion_blur": {"shutter": 0.5, "footage": true}
+```
+
+Blurs what moves during each frame along its way, as a camera's open
+shutter would. `{}` is both kinds at film's half-frame shutter.
+
+| Field | Meaning |
+|---|---|
+| `shutter` | Fraction of the time between frames the shutter is open, centred on the frame: `0` (none) to `2`. `0.5` default (180°); `1` streaks the whole way between frames; above `1` exaggerates. Animatable |
+| `footage` | Also blur what moves inside a video, by optical flow. Default `true`; `false` for real camera footage that has its own blur |
+
+- What the clip moves (`scale`, `position`, `rotation`, `shake`; on an
+  adjustment clip everything beneath it): drawn at moments of the exposure
+  and averaged, one about every pixel the farthest corner travels, at most
+  32 (beyond 32 px a frame the copies are more than a pixel apart). A clip
+  that does not move during a frame is drawn once, exactly as without it.
+  Before a clip's start and after its end its animation holds. Opacity,
+  fades, grade and effects are taken once per frame. Text, shapes, images
+  and compositions (the composition's picture as a whole) all streak.
+- Footage: each picture smeared along the motion found to the next source
+  frame, by `shutter` × the source frames one output frame covers (at
+  `0.25` speed a quarter as far, at `4` four times). Still things over a
+  pan (HUD, score) stay sharp; what moves in front streaks past its
+  outline. Nothing is smeared on a freeze frame, an image, a source with
+  transparency, across a cut inside the source, or where the motion is
+  under a pixel. With `blend`/`flow` faster than 1.5× the average of
+  frames already blurs and is kept as it is; in slow motion each frame
+  (`blend`) or the moment between them (`flow`) is smeared.
+- `output.motion_blur` applies it to every video clip without its own; a
+  clip's own replaces it whole.
+- Cost: each moment of a moving clip is a full draw (a full-frame pan of 40
+  px a frame: 20 draws, ~0.4 s per 1080p frame on one core); footage blur
+  is a motion estimate per source frame plus the smear (~0.9 s per 1080p
+  frame on one core). Renders use every core. A clip with motion blur is
+  never stream-copied while its footage is blurred.
 
 For a plain fade use `fade_in` / `fade_out` rather than opacity keyframes:
 they also fade the sound and are kept correct by edits.

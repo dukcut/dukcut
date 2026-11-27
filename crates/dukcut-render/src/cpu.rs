@@ -10,6 +10,10 @@ use rayon::prelude::*;
 
 use crate::Yuv420;
 
+mod exposure;
+
+pub use exposure::Exposure;
+
 /// A mutable 8-bit planar YUV 4:2:0 picture to composite into.
 pub struct Yuv420Mut<'a> {
     pub width: u32,

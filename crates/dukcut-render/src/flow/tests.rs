@@ -413,3 +413,165 @@ fn a_thin_still_outline_over_a_panning_background_stays_whole() {
         "{kept} of {on} pixels of the outline kept"
     );
 }
+
+/// `picture` smeared from `a` to `b` by `length`, or `None` when there was
+/// nothing to follow.
+fn smeared(a: &Owned, b: &Owned, along: Along<'_>, length: u32) -> Option<Picture> {
+    let motion = motion_of(a, b);
+    let picture = match along {
+        Along::Second => b.view(),
+        _ => a.view(),
+    };
+    let mut out = Picture::default();
+    smear(
+        &picture,
+        (&a.view(), &b.view()),
+        &motion,
+        along,
+        length,
+        &mut out,
+    )
+    .then_some(out)
+}
+
+/// `picture`'s luma averaged along `(dx, dy)` pixels centred on each
+/// pixel, finely and bilinearly: a box blur along the motion.
+fn boxed(picture: &Owned, (dx, dy): (f64, f64)) -> Owned {
+    let (w, h) = (picture.width as i64, picture.height as i64);
+    let at = |x: i64, y: i64| {
+        picture.planes[0][(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize] as f64
+    };
+    let bilinear = |x: f64, y: f64| {
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        let top = at(x0, y0) * (1.0 - fx) + at(x0 + 1, y0) * fx;
+        let bottom = at(x0, y0 + 1) * (1.0 - fx) + at(x0 + 1, y0 + 1) * fx;
+        top * (1.0 - fy) + bottom * fy
+    };
+    const FINE: usize = 64;
+    Owned::new(picture.width, picture.height, |x, y| {
+        let sum: f64 = (0..FINE)
+            .map(|k| {
+                let t = (k as f64 + 0.5) / FINE as f64 - 0.5;
+                bilinear(x as f64 + dx * t, y as f64 + dy * t)
+            })
+            .sum();
+        (sum / FINE as f64).round() as u8
+    })
+}
+
+#[test]
+fn a_pan_is_smeared_like_a_box_blur_along_it() {
+    let shift = (6, 2);
+    let a = Owned::new(WIDTH, HEIGHT, ground);
+    let b = Owned::new(WIDTH, HEIGHT, |x, y| ground(x - shift.0, y - shift.1));
+    // A shutter open the whole way from a to b: 6 by 2 pixels.
+    let found = smeared(&a, &b, Along::First, 256).unwrap();
+    let expected = boxed(&a, (shift.0 as f64, shift.1 as f64));
+    let inside = within((0, 0, WIDTH as i64, HEIGHT as i64), 12);
+    let off = error(&found, &expected, &inside);
+    let unblurred = error(&found, &a, &inside);
+    assert!(
+        off < 1.0 && unblurred > 4.0 * off,
+        "{off:.2} off the box blur, {unblurred:.2} off the picture"
+    );
+    // Half the shutter, half as far.
+    let half = smeared(&a, &b, Along::First, 128).unwrap();
+    let off = error(&half, &boxed(&a, (3.0, 1.0)), &inside);
+    assert!(off < 1.0, "{off:.2}");
+    // The second picture is smeared along the same motion, the other way.
+    let second = smeared(&a, &b, Along::Second, 256).unwrap();
+    let off = error(&second, &boxed(&b, (6.0, 2.0)), &inside);
+    assert!(off < 1.0, "{off:.2}");
+}
+
+/// How far, along row `y`, `found` differs from the background from
+/// `from` on: the first and last columns more than `by` off it.
+fn extent(found: &Picture, y: i64, by: u8) -> (i64, i64) {
+    let off: Vec<i64> = (0..WIDTH as i64)
+        .filter(|&x| found.planes[0][(y * WIDTH as i64 + x) as usize].abs_diff(ground(x, y)) > by)
+        .collect();
+    (off[0], off[off.len() - 1])
+}
+
+#[test]
+fn a_moving_square_streaks_beyond_its_outline_and_the_ground_stays_sharp() {
+    let (size, from, step) = (40, (80, 50), 12);
+    let a = scene(from, size);
+    let b = scene((from.0 + step, from.1), size);
+    // Half a frame's shutter: 6 pixels, 3 each side of where it is, so
+    // the square covers the pixel 2 beyond its edges a sixth of the time
+    // and the one 3 beyond not at all. Blocks at its edges are matched
+    // pixel by pixel, which is right for most rows and off by a few
+    // pixels for some: never further than the square moves (into what
+    // the next frame covers).
+    let found = smeared(&a, &b, Along::First, 128).unwrap();
+    let end = from.0 + size - 1;
+    let rows: Vec<(i64, i64)> = (from.1 + 2..from.1 + size - 2)
+        .map(|y| extent(&found, y, 4))
+        .collect();
+    let median = |mut values: Vec<i64>| {
+        values.sort_unstable();
+        values[values.len() / 2]
+    };
+    let lefts: Vec<i64> = rows.iter().map(|r| r.0).collect();
+    let rights: Vec<i64> = rows.iter().map(|r| r.1).collect();
+    assert!(
+        (from.0 - 3..=from.0 - 2).contains(&median(lefts.clone())),
+        "{lefts:?}"
+    );
+    assert!(
+        (end + 2..=end + 3).contains(&median(rights.clone())),
+        "{rights:?}"
+    );
+    let near = |values: &[i64], want: i64| values.iter().filter(|v| (*v - want).abs() <= 1).count();
+    assert!(near(&lefts, from.0 - 2) * 3 >= lefts.len() * 2, "{lefts:?}");
+    assert!(near(&rights, end + 3) * 3 >= rights.len() * 2, "{rights:?}");
+    assert!(
+        lefts.iter().all(|x| (from.0 - 3..=from.0 + 2).contains(x)),
+        "{lefts:?}"
+    );
+    assert!(
+        rights.iter().all(|x| (end - 1..=end + step).contains(x)),
+        "{rights:?}"
+    );
+    // Inside, each row of the square is its texture smeared 6 pixels.
+    let inside = within((from.0, from.1, size, size), 4);
+    let off = error(&found, &boxed(&a, (6.0, 0.0)), &inside);
+    assert!(off < 2.0, "{off:.2}");
+    // The ground away from the square is as it was, to the bit.
+    let far = |x: i64, y: i64| !within((from.0, from.1, size, size), -12)(x, y);
+    assert_eq!(error(&found, &a, far), 0.0);
+}
+
+#[test]
+fn a_still_overlay_stays_sharp_over_a_pan_and_unrelated_frames_are_not_smeared() {
+    // A bar that stays where it is while the ground pans under it.
+    let bar = |x: i64, y: i64| (40..200).contains(&x) && (60..76).contains(&y);
+    let frame = |shift: i64| {
+        Owned::new(WIDTH, HEIGHT, move |x, y| match bar(x, y) {
+            true => 30 + hash(x / 2, y / 2, 5) / 2,
+            false => ground(x - shift, y),
+        })
+    };
+    let (a, b) = (frame(0), frame(8));
+    let found = smeared(&a, &b, Along::First, 256).unwrap();
+    // The bar, but for a pixel at its edges, is as it was.
+    let bar_inside = within((40, 60, 160, 16), 1);
+    assert_eq!(error(&found, &a, &bar_inside), 0.0);
+    // The ground around it is smeared.
+    let ground_only = |x: i64, y: i64| {
+        !within((40, 60, 160, 16), -6)(x, y)
+            && within((0, 0, WIDTH as i64, HEIGHT as i64), 12)(x, y)
+    };
+    assert!(error(&found, &a, ground_only) > 3.0);
+    // Nothing moves: the picture as it is.
+    let still = smeared(&a, &a, Along::First, 256).unwrap();
+    assert_eq!(error(&still, &a, everywhere), 0.0);
+    assert_eq!(still.planes, a.planes);
+    // Unrelated pictures, a shutter of 0: nothing to follow.
+    let other = Owned::new(WIDTH, HEIGHT, |x, y| hash(x, y, 99));
+    assert!(smeared(&a, &other, Along::First, 256).is_none());
+    assert!(smeared(&a, &b, Along::First, 0).is_none());
+}

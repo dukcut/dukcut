@@ -6,6 +6,7 @@ use dukcut_render::Yuv420;
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Look, Picture};
 
+use super::blur::Sample;
 use super::clip::{Placing, centered, look_at};
 use super::mask::mask_for;
 use super::{Background, Compositor, Scratch, Surface, UNDER};
@@ -23,9 +24,20 @@ impl Compositor<'_> {
     ) {
         let (clip, local, slot) = (placing.clip, placing.local, placing.slot);
         self.background.fill_first(surface.picture, cleared);
-        let look = look_at(clip, local, slot.3 as f32);
-        let motion = motion_of(placing, (slot.2, slot.3));
-        if look.is_neutral() && motion.is_none() {
+        let size = (slot.2, slot.3);
+        let look = look_at(clip, local, size.1 as f32);
+        // With motion blur, everything beneath it at moments of the
+        // exposure, averaged.
+        let motions: Vec<Motion> = match placing.samples(|scale, position| {
+            centered(size.0 as f32 * scale, size.1 as f32 * scale, position, size)
+        }) {
+            Some(samples) => samples
+                .iter()
+                .map(|&sample| motion_at(sample, size))
+                .collect(),
+            None => motion_of(placing, size).into_iter().collect(),
+        };
+        if look.is_neutral() && motions.is_empty() {
             return;
         }
         let Scratch {
@@ -35,14 +47,13 @@ impl Compositor<'_> {
             moved,
             ..
         } = &mut self.scratch;
-        let mask =
-            (clip.mask.as_ref()).map(|mask| mask_for(masks, slot, mask, local, (slot.2, slot.3)));
+        let mask = (clip.mask.as_ref()).map(|mask| mask_for(masks, slot, mask, local, size));
         let opacity = placing.brush.opacity;
-        let Some(motion) = motion else {
+        if motions.is_empty() {
             adjust(surface, &look, mask, opacity, canvas, looked);
             return;
-        };
-        let (mut picture, mut cover) = moved.draw(surface, &self.background, &motion);
+        }
+        let (mut picture, mut cover) = moved.draw(surface, &self.background, &motions);
         let mut beneath = Surface {
             picture: &mut picture,
             cover: cover.as_mut(),
@@ -70,11 +81,29 @@ pub(super) fn motion_of(placing: &Placing<'_>, size: (u32, u32)) -> Option<Motio
     if scale == 1.0 && position == [0.0, 0.0] && angle == 0.0 {
         return None;
     }
+    Some(motion_at(
+        Sample {
+            scale,
+            position,
+            angle,
+        },
+        size,
+    ))
+}
+
+/// How an adjustment clip at `sample` moves the picture beneath it on a
+/// canvas of `size`.
+fn motion_at(sample: Sample, size: (u32, u32)) -> Motion {
+    let Sample {
+        scale,
+        position,
+        angle,
+    } = sample;
     let (width, height) = (size.0 as f32 * scale, size.1 as f32 * scale);
-    Some(Motion {
+    Motion {
         rect: (scale > 0.0).then(|| centered(width, height, position, size)),
         angle,
-    })
+    }
 }
 
 /// A canvas the size of the frame for what is beneath an adjustment clip
@@ -83,19 +112,57 @@ pub(super) fn motion_of(placing: &Placing<'_>, size: (u32, u32)) -> Option<Motio
 pub(super) struct Moved {
     picture: [Vec<u8>; 3],
     cover: [Vec<u8>; 3],
+    /// For motion blur, the moments of the exposure, and their mean.
+    mixes: [cpu::Mix; 2],
+    mixed: [Picture; 2],
 }
 
 impl Moved {
-    /// What `surface` holds, moved by `motion`, with the same sampling as
-    /// any clip that is scaled or turned. Where it no longer reaches, the
-    /// canvas shows `background`; inside a composition drawn apart, it
-    /// shows nothing, and what the clips cover moves along with them.
+    /// What `surface` holds, moved by `motions`, with the same sampling as
+    /// any clip that is scaled or turned: by one, or the mean of it moved
+    /// by each, for motion blur. Where it no longer reaches, the canvas
+    /// shows `background`; inside a composition drawn apart, it shows
+    /// nothing, and what the clips cover moves along with them.
     fn draw(
         &mut self,
         surface: &Surface<'_, '_>,
         background: &Background,
-        motion: &Motion,
+        motions: &[Motion],
     ) -> (Yuv420Mut<'_>, Option<Yuv420Mut<'_>>) {
+        let (width, height) = (surface.picture.width, surface.picture.height);
+        let covers = surface.cover.is_some();
+        if let [first, rest @ ..] = motions
+            && !rest.is_empty()
+        {
+            // Every moment is opaque, or over black as much as it covers:
+            // their plain mean is the exposure, picture and cover alike.
+            for mix in &mut self.mixes {
+                mix.start(width, height, false);
+            }
+            for motion in std::iter::once(first).chain(rest) {
+                self.draw_one(surface, background, motion);
+                self.mixes[0].add(&unpadded(&self.picture, (width, height)), 1);
+                if covers {
+                    self.mixes[1].add(&unpadded(&self.cover, (width, height)), 1);
+                }
+            }
+            self.mixes[0].finish(&mut self.mixed[0]);
+            std::mem::swap(&mut self.picture, &mut self.mixed[0].planes);
+            if covers {
+                self.mixes[1].finish(&mut self.mixed[1]);
+                std::mem::swap(&mut self.cover, &mut self.mixed[1].planes);
+            }
+        } else if let [motion] = motions {
+            self.draw_one(surface, background, motion);
+        }
+        let strides = [width, width.div_ceil(2), width.div_ceil(2)];
+        let picture = canvas(&mut self.picture, (width, height), strides);
+        let cover = covers.then(|| canvas(&mut self.cover, (width, height), strides));
+        (picture, cover)
+    }
+
+    /// What `surface` holds, moved by `motion`, into `picture` and `cover`.
+    fn draw_one(&mut self, surface: &Surface<'_, '_>, background: &Background, motion: &Motion) {
         let (width, height) = (surface.picture.width, surface.picture.height);
         let chroma = (width.div_ceil(2) * height.div_ceil(2)) as usize;
         let sizes = [(width * height) as usize, chroma, chroma];
@@ -107,15 +174,6 @@ impl Moved {
             self.cover[p].clear();
             if covers {
                 self.cover[p].resize(sizes[p], 0);
-            }
-        }
-        fn canvas(planes: &mut [Vec<u8>; 3], size: (u32, u32), strides: [u32; 3]) -> Yuv420Mut<'_> {
-            let [y, u, v] = planes;
-            Yuv420Mut {
-                width: size.0,
-                height: size.1,
-                planes: [y, u, v],
-                strides,
             }
         }
         let mut picture = canvas(&mut self.picture, (width, height), strides);
@@ -133,7 +191,28 @@ impl Moved {
                 draw(onto, from);
             }
         }
-        (picture, cover)
+    }
+}
+
+/// `planes` of a `size` picture, unpadded, as a canvas.
+fn canvas(planes: &mut [Vec<u8>; 3], size: (u32, u32), strides: [u32; 3]) -> Yuv420Mut<'_> {
+    let [y, u, v] = planes;
+    Yuv420Mut {
+        width: size.0,
+        height: size.1,
+        planes: [y, u, v],
+        strides,
+    }
+}
+
+/// `planes` of a `size` picture, unpadded, as a layer, opaque.
+fn unpadded(planes: &[Vec<u8>; 3], size: (u32, u32)) -> Yuv420<'_> {
+    Yuv420 {
+        width: size.0,
+        height: size.1,
+        planes: [&planes[0], &planes[1], &planes[2]],
+        strides: [size.0, size.0.div_ceil(2), size.0.div_ceil(2)],
+        alpha: None,
     }
 }
 

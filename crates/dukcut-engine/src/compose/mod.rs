@@ -6,6 +6,7 @@
 //! `transition`. [`Mixer`] is in `mixer`.
 
 mod adjust;
+mod blur;
 mod clip;
 mod mask;
 mod mixer;
@@ -100,8 +101,15 @@ struct Scratch {
     mix: cpu::Mix,
     tween: Picture,
     /// The motion between source frames, by track and clip, for clips
-    /// with `frames: flow`.
+    /// with `frames: flow` or motion blur of their footage.
     flows: HashMap<(usize, usize), crate::interpolate::Flow>,
+    /// A clip's picture drawn at moments of a frame's exposure, and their
+    /// average, for motion blur.
+    exposure: cpu::Exposure,
+    exposed: Picture,
+    /// Source frames smeared along their motion, for motion blur of
+    /// footage.
+    smeared: [Picture; 2],
 }
 
 /// What a frame is drawn on: the picture, and when the clips of a

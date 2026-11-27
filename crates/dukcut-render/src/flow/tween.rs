@@ -118,6 +118,37 @@ impl Moment {
         (self.vectors[i], self.shows[i])
     }
 
+    /// The motion at the moment as a field over the picture drawn there:
+    /// each block's vector, reliable unless nothing matched there and the
+    /// block is cross-faded. Costs and detail are not known.
+    pub(super) fn field(&self) -> Field {
+        let blocks = self.vectors.len();
+        Field {
+            width: self.width,
+            height: self.height,
+            cols: self.cols,
+            rows: self.rows,
+            vectors: self.vectors.clone(),
+            costs: vec![0; blocks],
+            details: vec![0; blocks],
+            reliable: self
+                .shows
+                .iter()
+                .map(|&shows| shows != Shows::Fade)
+                .collect(),
+        }
+    }
+
+    /// The background's motion the moment was found with.
+    pub(super) fn background(&self) -> [i32; 2] {
+        self.background
+    }
+
+    /// How much of the first picture and of the second the moment is.
+    pub(super) fn weights(&self) -> (u32, u32) {
+        self.weights
+    }
+
     /// Finds the motion at the moment `weights` describes (how much of the
     /// first picture and of the second it is, as for
     /// [`mix_pair`](crate::cpu::mix_pair)) between `a` and `b`, from

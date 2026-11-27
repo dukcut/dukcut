@@ -13,7 +13,8 @@ mod transition;
 pub(super) use audio::{audio_issues, mixing_issues};
 pub(super) use clip::{
     animation_issues, chroma_key_issue, crop_issue, curve_issues, fade_issues, inapplicable_issues,
-    mask_issues, overlap_issues, overrun_issue, shadow_issues, speed_issue, time_issues,
+    mask_issues, overlap_issues, overrun_issue, shadow_issues, shutter_issue, speed_issue,
+    time_issues,
 };
 pub(super) use drawn::{gradient_issues, shape_issues, text_issues};
 pub(super) use transition::transition_issues;

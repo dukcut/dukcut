@@ -152,6 +152,12 @@ say what it does:
   `position` and `rotation` (see [Shake](animation.md#shake)): an impact on
   a beat. Pair it with a `scale` a little above 1 so the bare edges stay
   out of the frame.
+- `motion_blur` streaks everything beneath it along the way the adjustment
+  clip moves it during each frame (see [Motion blur](animation.md#motion-blur)):
+  a zoom punch blurs out along radii from the middle, which stays sharp,
+  and a shake blurs along its jolts, then nothing once it dies away. It
+  blurs only the motion the adjustment clip gives; footage beneath it is
+  blurred by its own clips' `motion_blur`.
 - `mask` limits it to a shape, in the proportions of the canvas: a
   `position` of `[-0.5, 0]` and a `size` of `[0.5, 1]` is the left half.
   It can be animated and feathered like any mask.

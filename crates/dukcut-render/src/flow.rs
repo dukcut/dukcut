@@ -30,6 +30,9 @@
 //! Both pictures are sampled bilinearly along the vector and mixed by how
 //! close the moment is to each.
 //!
+//! [`smear`] blurs a picture along that motion, as a shutter open while
+//! it moves would (see `smear`).
+//!
 //! All arithmetic is integer and every choice keeps the first of equals in
 //! a fixed order. Rows are worked on in parallel, each from what the step
 //! before made, so the result is the same on every machine and with any
@@ -37,10 +40,12 @@
 
 mod pyramid;
 mod search;
+mod smear;
 mod tween;
 
 pub use pyramid::{Plane, Pyramid};
 pub use search::estimate;
+pub use smear::{Along, MOST_TAPS, smear};
 pub use tween::{Moment, Shows, between};
 
 use crate::Yuv420;
@@ -48,6 +53,9 @@ use crate::Yuv420;
 /// Changes whenever what [`between`] draws for the same pictures changes,
 /// so pictures cached under an older version are not reused.
 pub const VERSION: u32 = 1;
+/// Changes whenever what [`smear`] draws from the same pictures and motion
+/// changes.
+pub const SMEAR_VERSION: u32 = 1;
 /// Units of a vector per pixel: vectors are in sixteenths of a pixel, and
 /// those of a [`Field`] are a quarter pixel apart.
 pub const UNIT: i32 = 16;

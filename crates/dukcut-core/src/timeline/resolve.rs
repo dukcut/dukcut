@@ -7,8 +7,8 @@ use std::sync::Arc;
 use super::validate::{
     ClipAt, animation_issues, audio_issues, chroma_key_issue, crop_issue, curve_issues,
     fade_issues, gradient_issues, inapplicable_issues, mask_issues, mixing_issues, overlap_issues,
-    overrun_issue, shadow_issues, shape_issues, speed_issue, text_issues, time_issues,
-    transition_issues,
+    overrun_issue, shadow_issues, shape_issues, shutter_issue, speed_issue, text_issues,
+    time_issues, transition_issues,
 };
 use super::{Clip, Duck, Entering, Issue, Media, Nested, Source, Timeline, Track, pointer};
 use crate::cube::Cube;
@@ -71,6 +71,15 @@ pub fn resolve(
         ));
     }
 
+    if let Some(blur) = &output.motion_blur {
+        issues.extend(shutter_issue(blur, |code, message| {
+            Issue::new(
+                code,
+                "/output/motion_blur/shutter",
+                format!("output {message}"),
+            )
+        }));
+    }
     issues.extend(crate::marker::issues(project));
     for (index, entry) in project
         .check
@@ -384,14 +393,18 @@ fn resolve_clip<'p>(
         );
         return None;
     }
-    Some(resolved_clip(
-        clip,
-        source,
-        start_frame,
-        end_frame,
-        lut,
-        output.fps,
-    ))
+    // The project's motion blur where the clip has none of its own; no
+    // picture setting counts on an audio track.
+    let motion_blur = match kind {
+        TrackKind::Video => (clip.motion_blur.as_ref())
+            .or(output.motion_blur.as_ref())
+            .filter(|blur| !blur.is_off())
+            .cloned(),
+        TrackKind::Audio => None,
+    };
+    let mut resolved = resolved_clip(clip, source, start_frame, end_frame, lut, output.fps);
+    resolved.motion_blur = motion_blur;
+    Some(resolved)
 }
 
 /// `clip` as it plays `source` from `start_frame` to `end_frame`.
@@ -418,6 +431,7 @@ fn resolved_clip(
         rotation: clip.rotation.clone(),
         // A shake that never moves anything costs nothing.
         shake: clip.shake.clone().filter(|shake| !shake.is_still()),
+        motion_blur: None,
         mask: clip.mask.clone(),
         shadow: clip.shadow.clone(),
         grade: clip.grade.clone(),

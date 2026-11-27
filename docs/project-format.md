@@ -49,6 +49,7 @@ Every clip plays exactly one thing:
 | `output.background` | `"#rrggbb"` or a [gradient](images-and-shapes.md#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
 | `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](sound.md)) |
 | `output.limiter` | A peak limiter on the mix, off by default (see [Sound](sound.md)) |
+| `output.motion_blur` | Motion blur for every clip on a video track without a `motion_blur` of its own: `{}` blurs what moves at a half-frame shutter, in footage too. Off when omitted (see [Motion blur](animation.md#motion-blur)) |
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](sound.md)) |
@@ -74,6 +75,7 @@ Every clip plays exactly one thing:
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
 | `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated. On an adjustment clip it turns everything beneath it about the canvas center |
 | `clip.shake` | Jitters the picture like a shaken camera: `{"amount": 0.02, "frequency": 12, "rotation": 0, "scale": 0, "seed": 0}`, `{}` being those defaults; `amount`, `rotation` and `scale` can be animated. On an adjustment clip it shakes everything beneath it (see [Shake](animation.md#shake)) |
+| `clip.motion_blur` | Blurs what moves during each frame along its way, as a camera's open shutter would: what the clip moves (`scale`, `position`, `rotation`, `shake`; on an adjustment clip, everything beneath it) and, with `footage`, what moves inside a video. `{"shutter": 0.5, "footage": true}`, `{}` being those defaults; `shutter` from `0` to `2`, can be animated. Takes the place of `output.motion_blur`; `{"shutter": 0}` turns that off (see [Motion blur](animation.md#motion-blur)) |
 | `clip.shadow` | A soft shadow under the clip (see [Shadows](compositing.md#shadows)) |
 | `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](color-and-effects.md)) |
 | `clip.effects` | Lens distortion, RGB split, sharpen, glow, vignette, and blurs: out of focus, directional, zoom and spin (see [Color and effects](color-and-effects.md#effects)) |

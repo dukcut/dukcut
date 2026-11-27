@@ -11,8 +11,9 @@ motion between them.
 included, the points of `grade.curves` not; in `effects`, `lens`, `sharpen`,
 `vignette`, `blur` and every number of `rgb_split`, `glow`, `directional_blur`,
 `zoom_blur` and `spin_blur`, their `center` included), the `tolerance`, `softness`
-and `spill` of a `chroma_key`, and the `amount`, `rotation` and `scale` of a
-[`shake`](#shake) accept keyframes instead of a single value. `t` is in seconds from
+and `spill` of a `chroma_key`, the `amount`, `rotation` and `scale` of a
+[`shake`](#shake) and the `shutter` of a [`motion_blur`](#motion-blur) accept
+keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
 key (the default is `linear`).
 
@@ -120,7 +121,74 @@ marker (see [Beats](beats.md)).
 
 `describe --clip` lists a shake's keys with the other animations, and
 `dukcut check` judges shaking text where the shake can take it, as it does
-animated text.
+animated text. To streak a shake as a camera would, give the clip
+[`motion_blur`](#motion-blur).
+
+## Motion blur
+
+```json
+"motion_blur": {}
+"motion_blur": {"shutter": 1, "footage": false}
+```
+
+`motion_blur` blurs whatever moves during a frame along the way it moves,
+as a camera whose shutter stays open part of the frame would. It blurs two
+kinds of motion:
+
+- what dukcut moves: the clip's animated `scale`, `position` and
+  `rotation` and its `shake`. On an [adjustment
+  clip](compositing.md#adjustment-clips) that is everything beneath it, as
+  the adjustment clip moves it: a zoom punch or an impact shake on the beat
+  streaks the whole frame. A clip that plays a composition blurs the
+  motion of the composition's picture as a whole; the clips inside set
+  their own.
+- with `footage` (on by default), what moves inside a video, found by
+  optical flow between its source frames: see [Motion blur of
+  footage](speed.md#motion-blur-of-footage). It does nothing for pictures,
+  text, shapes, compositions and adjustment clips.
+
+| Field | Meaning |
+|---|---|
+| `shutter` | How long the shutter is open, as a fraction of the time between two frames: `0.5` (the default) is film's 180° shutter, `1` streaks each thing the whole way it moves from one frame to the next, and up to `2` overlaps the frames around it for an exaggerated streak. `0` is no blur. Can be animated: the value at each frame's time applies to that frame |
+| `footage` | Whether motion inside a video's footage is blurred too. Default `true`. It costs a motion estimate per source frame and more (see [Performance](speed.md#performance)); `false` blurs only what the clip moves |
+
+`output.motion_blur` gives every clip on a video track that has no
+`motion_blur` of its own the same setting, so one line turns it on for a
+whole montage. A clip's own `motion_blur` takes its place entirely (fields
+it leaves out take their defaults, not the project's), and
+`"motion_blur": {"shutter": 0}` turns it off for that clip. Clips on audio
+tracks ignore it, as they ignore every picture setting.
+
+The shutter is open for `shutter` of a frame's time, centred on the
+frame's time. dukcut follows the corners of the clip's picture (for an
+adjustment clip, of the canvas it moves) across that stretch, then draws
+the picture at one moment for about every pixel the farthest-travelling
+corner goes, each moment in the middle of its share of the exposure, and
+averages them, colour weighted by how much of each pixel the picture
+covers. A move, a zoom and a turn streak alike: along their path, along
+radii, along arcs; a moving title's edges fade out over the background as
+its letters pass. It draws at most 32 moments; past 32 pixels of travel
+in one frame's exposure the copies are more than a pixel apart. A picture
+that goes nowhere during the exposure (under a pixel) is drawn once, at
+the frame's time, exactly as without motion blur, so a clip that rests
+costs nothing. Before a clip's start and after its end its animation holds
+its first and last values, as keyframes do, so its first and last frames
+are blurred only by the motion within the clip. Opacity, fades, `grade`,
+`effects`, the mask and the shadow are taken once per frame, at the
+frame's time; the shadow moves with the picture and is blurred with it.
+
+Each moment is a whole draw of the picture, so a full-frame clip panning
+40 pixels a frame at the default shutter costs 20 draws: about 0.4 s a
+1080p frame on one core. A small title costs far less.
+
+```json
+{"id": "title", "text": {"content": "HEADSHOT", "size": 0.15}, "start": 2, "duration": 1.5,
+ "position": [{"t": 0, "v": [-1.5, 0], "ease": "out_cubic"}, {"t": 0.4, "v": [0, 0]}],
+ "motion_blur": {"shutter": 1}}
+```
+
+`describe --clip` shows `motion_blur` with its shutter, and `footage` where
+it blurs a video's footage.
 
 ## Animation and edits
 

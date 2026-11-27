@@ -259,13 +259,75 @@ export interface Lut {
 }
 
 /** Filters over what a clip draws, after its color correction, in this order. Every value can be animated. */
+/**
+ * Filters over a clip's picture, after its color correction, in this
+ * order: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
+ * `directional_blur`, `zoom_blur`, `spin_blur`. The defaults leave the
+ * picture as it is; an effect written as an object is on once given, with
+ * typical settings by default. Lengths are fractions of the canvas height
+ * at scale 1; angles are degrees clockwise.
+ */
 export interface Effects {
+  /** Bends the picture like a lens, -1 to 1: positive bulges (barrel, fisheye), negative pinches. Footage keeps the frame covered; text and shapes are never cut. Default 0. */
+  lens?: Animated<number>;
+  /** Red and blue pulled apart. */
+  rgb_split?: RgbSplit;
   /** Crisper detail, 0 to 4: 0.5 is gentle, 1 strong. Default 0. */
   sharpen?: Animated<number>;
+  /** Bright parts give off a soft light. */
+  glow?: Glow;
   /** Darkens toward the corners, 0 to 1: 1 turns them black. Default 0. */
   vignette?: Animated<number>;
   /** Softness as a fraction of the canvas height at scale 1, like `shadow.blur`; 0 to 0.5. Default 0. */
   blur?: Animated<number>;
+  /** Streaks along one direction, like fast motion. */
+  directional_blur?: DirectionalBlur;
+  /** Streaks outward from a point, like a fast zoom. */
+  zoom_blur?: ZoomBlur;
+  /** Whirls about a point, like a fast turn. */
+  spin_blur?: SpinBlur;
+}
+
+/** Red moved along `angle` and blue the opposite way; green stays. */
+export interface RgbSplit {
+  /** How far each moves, 0 to 0.1 of the canvas height. Default 0.005. */
+  amount?: Animated<number>;
+  /** Red's direction in degrees clockwise from pointing right. Default 0. */
+  angle?: Animated<number>;
+}
+
+/** What is brighter than `threshold`, blurred by `radius`, screened back on by `amount`. */
+export interface Glow {
+  /** Strength, 0 to 4. Default 0.6. */
+  amount?: Animated<number>;
+  /** Spread, 0 to 0.5 of the canvas height, like `blur`. Default 0.03. */
+  radius?: Animated<number>;
+  /** How bright a pixel's brightest R'G'B' component must be to glow, 0 to 1. Default 0.6. */
+  threshold?: Animated<number>;
+}
+
+/** A box blur along one direction, `amount` long, centred on each point. */
+export interface DirectionalBlur {
+  /** Streak length, 0 to 0.5 of the canvas height. Default 0.05. */
+  amount?: Animated<number>;
+  /** Direction in degrees clockwise from pointing right. Default 0. */
+  angle?: Animated<number>;
+}
+
+/** A blur along lines through `center`: each point streaks toward it. */
+export interface ZoomBlur {
+  /** How far toward the center, as a fraction of each point's distance from it, 0 to 1. Default 0.2. */
+  amount?: Animated<number>;
+  /** Offset from the picture's center, -1 to 1 each way; `[1, 1]` is the bottom-right corner. Default `[0, 0]`. */
+  center?: Animated<[number, number]>;
+}
+
+/** A blur along circles about `center`. */
+export interface SpinBlur {
+  /** Degrees of arc each point sweeps, half each way, 0 to 90. Default 8. */
+  angle?: Animated<number>;
+  /** Offset from the picture's center, -1 to 1 each way; `[1, 1]` is the bottom-right corner. Default `[0, 0]`. */
+  center?: Animated<[number, number]>;
 }
 
 /**

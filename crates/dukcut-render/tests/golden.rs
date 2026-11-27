@@ -440,7 +440,7 @@ fn fixed_cases() -> Vec<(String, Canvas)> {
 }
 
 /// Number of seeded cases for each `look` function.
-const LOOK_CASES: [(u64, &str, u64); 7] = [
+const LOOK_CASES: [(u64, &str, u64); 14] = [
     (0, "look::grade", 120),
     (1, "look::sharpen", 60),
     (2, "look::vignette", 60),
@@ -448,6 +448,13 @@ const LOOK_CASES: [(u64, &str, u64); 7] = [
     (4, "look::apply", 40),
     (5, "look::tone", 60),
     (6, "look::chroma_key", 60),
+    (7, "look::lens", 40),
+    (8, "look::rgb_split", 40),
+    (9, "look::glow", 50),
+    (10, "look::directional_blur", 50),
+    (11, "look::zoom_blur", 40),
+    (12, "look::spin_blur", 40),
+    (13, "look::apply effects", 40),
 ];
 
 /// Random curve points: none, or two to five with rising inputs.
@@ -476,6 +483,46 @@ fn grade(rng: &mut Rng) -> look::Grade {
         hue: setting(0.0, -720.0, 720.0),
         temperature: setting(0.0, -1.0, 1.0),
         tint: setting(0.0, -1.0, 1.0),
+    }
+}
+
+fn split(rng: &mut Rng) -> look::Split {
+    look::Split {
+        distance: rng.float(0.0, 12.0),
+        angle: rng.float(-360.0, 360.0),
+    }
+}
+
+fn glow(rng: &mut Rng) -> look::Glow {
+    look::Glow {
+        amount: rng.float(0.0, 4.0),
+        radius: rng.float(0.0, 40.0),
+        threshold: rng.float(0.0, 1.0),
+    }
+}
+
+fn streak(rng: &mut Rng) -> look::Streak {
+    look::Streak {
+        length: rng.float(0.0, 80.0),
+        angle: rng.float(-360.0, 360.0),
+    }
+}
+
+fn center(rng: &mut Rng) -> [f32; 2] {
+    [rng.float(-1.0, 1.0), rng.float(-1.0, 1.0)]
+}
+
+fn zoom(rng: &mut Rng) -> look::Zoom {
+    look::Zoom {
+        amount: rng.float(0.0, 1.0),
+        center: center(rng),
+    }
+}
+
+fn spin(rng: &mut Rng) -> look::Spin {
+    look::Spin {
+        angle: rng.float(0.0, 90.0),
+        center: center(rng),
     }
 }
 
@@ -517,6 +564,52 @@ fn look_case(seed: u64, kind: u64) -> u64 {
                 sharpen: rng.pick(&[0.0, 0.5, 2.0]),
                 vignette: rng.pick(&[0.0, 0.3, 1.0]),
                 blur: radius(&mut rng),
+                ..Default::default()
+            };
+            look::apply(&source.layer(), &changes, &mut picture)
+        }
+        7 => look::lens(&mut picture, rng.float(-1.0, 1.0)),
+        8 => look::rgb_split(&mut picture, &split(&mut rng)),
+        9 => look::glow(&mut picture, &glow(&mut rng)),
+        10 => look::directional_blur(&mut picture, &streak(&mut rng)),
+        11 => look::zoom_blur(&mut picture, &zoom(&mut rng)),
+        12 => look::spin_blur(&mut picture, &spin(&mut rng)),
+        13 => {
+            let maybe = |rng: &mut Rng| rng.chance(0.5);
+            let changes = look::Look {
+                lens: if maybe(&mut rng) {
+                    rng.float(-1.0, 1.0)
+                } else {
+                    0.0
+                },
+                rgb_split: if maybe(&mut rng) {
+                    split(&mut rng)
+                } else {
+                    Default::default()
+                },
+                sharpen: rng.pick(&[0.0, 0.5]),
+                glow: if maybe(&mut rng) {
+                    glow(&mut rng)
+                } else {
+                    Default::default()
+                },
+                vignette: rng.pick(&[0.0, 0.3]),
+                blur: rng.pick(&[0.0, 4.0]),
+                directional_blur: if maybe(&mut rng) {
+                    streak(&mut rng)
+                } else {
+                    Default::default()
+                },
+                zoom_blur: if maybe(&mut rng) {
+                    zoom(&mut rng)
+                } else {
+                    Default::default()
+                },
+                spin_blur: if maybe(&mut rng) {
+                    spin(&mut rng)
+                } else {
+                    Default::default()
+                },
                 ..Default::default()
             };
             look::apply(&source.layer(), &changes, &mut picture)

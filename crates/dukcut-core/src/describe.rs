@@ -272,12 +272,53 @@ fn animations(clip: &Clip) -> Vec<String> {
         found.push((format!("grade {name}"), keys(value, numbers)));
     }
     for (name, value, _) in clip.effects.values() {
+        let name = name.replace('/', " ");
         found.push((format!("effects {name}"), keys(value, numbers)));
+    }
+    for (name, center) in clip.effects.centers() {
+        let name = name.replace('/', " ");
+        found.push((format!("effects {name}"), keys(center, numbers)));
     }
     found
         .into_iter()
         .filter_map(|(name, keys)| Some(format!("{name} {}", keys?)))
         .collect()
+}
+
+/// The effects that change the picture, e.g. ` blur 0.02 glow radius 0.05`:
+/// a number's value, or an object's name and those of its settings that
+/// are not their defaults.
+fn effects(effects: &crate::project::Effects) -> String {
+    let mut out = String::new();
+    let values = effects.values();
+    let centers = effects.centers();
+    for (effect, strength) in effects.active() {
+        if values.iter().any(|(name, _, _)| *name == effect) {
+            write!(out, " {effect} {}", shown(strength)).unwrap();
+            continue;
+        }
+        out.push_str(&format!(" {effect}"));
+        let own = |name: &'static str| {
+            name.split_once('/')
+                .filter(|(of, _)| *of == effect)
+                .map(|(_, own)| own)
+        };
+        for (name, value, default) in &values {
+            if let Some(own) = own(name)
+                && value.values().iter().any(|v| v != default)
+            {
+                write!(out, " {own} {}", shown(*value)).unwrap();
+            }
+        }
+        for (name, center) in &centers {
+            if let Some(own) = own(name)
+                && **center != Animated::Fixed([0.0, 0.0])
+            {
+                write!(out, " {own} {}", shown(*center)).unwrap();
+            }
+        }
+    }
+    out
 }
 
 /// Settings that differ from the defaults, e.g. ` scale 0.3 opacity 0.9`.
@@ -347,11 +388,7 @@ fn settings(clip: &Clip) -> String {
                 write!(out, " at {}", shown(&lut.intensity)).unwrap();
             }
         }
-        for (name, value, neutral) in clip.effects.values() {
-            if value.values().iter().any(|v| *v != neutral) {
-                write!(out, " {name} {}", shown(value)).unwrap();
-            }
-        }
+        out.push_str(&effects(&clip.effects));
         if clip.blend != crate::project::BlendMode::Normal {
             write!(out, " blend {}", clip.blend.name()).unwrap();
         }

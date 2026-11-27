@@ -657,10 +657,56 @@ pub(super) fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
             temperature: within("temperature", &grade.temperature, 0.0),
             tint: within("tint", &grade.tint, 0.0),
         },
+        lens: within("lens", &effects.lens, 0.0),
+        rgb_split: effects
+            .rgb_split
+            .as_ref()
+            .map_or_else(Default::default, |split| look::Split {
+                distance: within("rgb_split/amount", &split.amount, 0.0) * unit,
+                angle: at(&split.angle, 0.0),
+            }),
         sharpen: within("sharpen", &effects.sharpen, 0.0),
+        glow: effects
+            .glow
+            .as_ref()
+            .map_or_else(Default::default, |glow| look::Glow {
+                amount: within("glow/amount", &glow.amount, 0.0),
+                radius: within("glow/radius", &glow.radius, 0.0) * unit,
+                threshold: within("glow/threshold", &glow.threshold, 1.0),
+            }),
         vignette: within("vignette", &effects.vignette, 0.0),
         blur: within("blur", &effects.blur, 0.0) * unit,
+        directional_blur: (effects.directional_blur.as_ref()).map_or_else(
+            Default::default,
+            |blur| look::Streak {
+                length: within("directional_blur/amount", &blur.amount, 0.0) * unit,
+                angle: at(&blur.angle, 0.0),
+            },
+        ),
+        zoom_blur: effects
+            .zoom_blur
+            .as_ref()
+            .map_or_else(Default::default, |blur| look::Zoom {
+                amount: within("zoom_blur/amount", &blur.amount, 0.0),
+                center: center_at(&blur.center, local),
+            }),
+        spin_blur: effects
+            .spin_blur
+            .as_ref()
+            .map_or_else(Default::default, |blur| look::Spin {
+                angle: within("spin_blur/angle", &blur.angle, 0.0),
+                center: center_at(&blur.center, local),
+            }),
     }
+}
+
+/// A zoom or spin blur's center `local` seconds into its clip, kept inside
+/// the picture.
+fn center_at(center: &Animated<[f64; 2]>, local: f64) -> [f32; 2] {
+    center
+        .at(local)
+        .unwrap_or([0.0, 0.0])
+        .map(|v| v.clamp(-1.0, 1.0) as f32)
 }
 
 /// `rect`, where a `size` picture is drawn, widened on every side to fit

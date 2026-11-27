@@ -473,6 +473,29 @@ fn trimming_and_splitting_keep_a_turn_in_place() {
 }
 
 #[test]
+fn edits_keep_the_keys_of_every_effect_in_place() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"effects": {
+                "rgb_split": {"amount": [{"t": 0, "v": 0.03}, {"t": 6, "v": 0}]},
+                "zoom_blur": {"center": [{"t": 0, "v": [0, 0]}, {"t": 6, "v": [0.6, 0]}]},
+                "lens": [{"t": 0, "v": 0}, {"t": 6, "v": 0.6}]}}},
+            {"op": "split", "clip": "b", "at": 6}]"#,
+    )
+    .unwrap();
+    // b starts at 4, so the second half starts two seconds into it.
+    let second = p.clip_mut("b_2").unwrap().clone();
+    let effects = &second.effects;
+    let split = effects.rgb_split.as_ref().unwrap();
+    let near = |found: Option<f64>, want: f64| (found.unwrap() - want).abs() < 1e-9;
+    assert!(near(split.amount.at(0.0), 0.02));
+    assert!(near(effects.lens.at(0.0), 0.2));
+    let center = effects.zoom_blur.as_ref().unwrap().center.at(0.0).unwrap();
+    assert!((center[0] - 0.2).abs() < 1e-9, "{center:?}");
+}
+
+#[test]
 fn edits_keep_grade_and_effect_animations_in_place() {
     let mut p = project();
     edit(

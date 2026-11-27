@@ -212,7 +212,7 @@ pub(super) fn enlarged(
                 continue;
             }
             // A blurred picture hides its own softness.
-            if clip.effects.blur.values().iter().any(|&blur| blur > 0.0) {
+            if clip.effects.softens() {
                 continue;
             }
             let source = match &clip.source {

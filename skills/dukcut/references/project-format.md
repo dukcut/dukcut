@@ -113,7 +113,7 @@ exactly like the full render.
 | `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
 | `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
 | `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves, `.cube` LUT. See [Color and effects](#color-and-effects) |
-| `effects` | Sharpen, vignette, blur. See [Color and effects](#color-and-effects) |
+| `effects` | Lens, RGB split, sharpen, glow, vignette, and blurs (out of focus, directional, zoom, spin). See [Color and effects](#color-and-effects) |
 | `chroma_key` | Removes a color, such as a green screen. Assets and compositions only. See [Chroma key](#chroma-key) |
 | `blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference`. See [Blend modes](#blend-modes) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
@@ -457,20 +457,41 @@ text, shapes), in this order (basic corrections, then curves, then the LUT):
 | `grade.curves` | `{"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "r": …, "g": …, "b": …}`: `[input, output]` points in `0`–`1`, inputs rising, at least two. Smooth and never overshooting; level outside the first and last point. `master` first, then each component's. Not animatable |
 | `grade.lut` | `{"path": "looks/film.cube", "intensity": 0.7}`: a `.cube` file (3D or 1D, relative to the project file) applied last, on full-range BT.709 R'G'B'. `intensity` `0`–`1`, default `1`, can be animated |
 
-`effects` come after `grade`, in this order:
+`effects` come after `grade`, always in this order, however they are
+written: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
+`directional_blur`, `zoom_blur`, `spin_blur`. Lengths are fractions of the
+canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
+(like `rotation`), centers offsets from the picture's middle (like
+`mask.position`: `[1, 1]` is the bottom-right corner).
 
 | Field | Meaning |
 |---|---|
+| `effects.lens` | `-1` to `1`, default `0`. Positive bulges the middle (barrel, fisheye; `0.3` is a punch), negative pinches it. Footage keeps the frame covered (a bulge keeps the corners, a pinch enlarges until the middles of the shorter sides stay). Text and shapes are never cut: a bulge swells the middle letters past the line, a pinch keeps the box's corners and draws the rest in |
+| `effects.rgb_split` | `{"amount": 0.005, "angle": 0}`: red moves `amount` along `angle`, blue as far the other way, green stays. `amount` `0` to `0.1` (`0.004` subtle, `0.02` a hard hit) |
 | `effects.sharpen` | Crisper detail, `0` to `4`: `0.5` gentle, `1` strong |
+| `effects.glow` | `{"amount": 0.6, "radius": 0.03, "threshold": 0.6}`: what is brighter than `threshold` (`0`–`1`, on its brightest R'G'B' component) is blurred by `radius` (`0`–`0.5`) and screened back on by `amount` (`0`–`4`). Never clips past white |
 | `effects.vignette` | Darker toward the picture's corners, `0` to `1`: `1` turns them black |
 | `effects.blur` | Out of focus, `0` to `0.5`, as a fraction of the canvas height at scale `1` like `shadow.blur`: `0.01` slight, `0.05` heavy |
+| `effects.directional_blur` | `{"amount": 0.05, "angle": 0}`: a box streak `amount` long (`0`–`0.5`) centred on each point, along `angle` (`0` across, `90` up and down) |
+| `effects.zoom_blur` | `{"amount": 0.2, "center": [0, 0]}`: each point streaks toward `center` over `amount` (`0`–`1`) of its distance to it; the center stays sharp |
+| `effects.spin_blur` | `{"angle": 8, "center": [0, 0]}`: each point sweeps an arc of `angle` degrees (`0`–`90`) about `center`, half each way |
+
+- The object effects are on as soon as they are written (`"glow": {}` is a
+  typical glow) and off when their strength (`amount`, or `angle` for
+  `spin_blur`) is `0`. Every number in them can be animated, `center`
+  included.
+- The zoom and spin blurs read each streak at up to 128 places, at most 1.5
+  pixels apart where streaks are longest: longer streaks show fine bright
+  detail as separate copies near their ends.
 
 - Every value can be animated: `"saturation": [{"t": 0, "v": 1}, {"t": 2, "v": 0}]`
   fades to black and white, `"blur": [{"t": 0, "v": 0.04}, {"t": 0.6, "v": 0}]`
   brings a title into focus.
 - Footage keeps its edges when blurred (edge pixels repeat), so a full-frame
-  blur does not darken the borders. Text, shapes, images with transparency
-  and pictures with `radius` blur their outline too.
+  blur does not darken the borders; the same holds for every effect, and on
+  adjustment clips. Text, shapes, images with transparency and pictures
+  with `radius` blur their outline too, and glow, fringes and streaks
+  reach past it.
 - `set` replaces the whole `grade` or `effects` object: send every value
   you want to keep. `null` resets it.
 - A graded or filtered clip is never stream-copied, so it renders slower.
@@ -646,7 +667,8 @@ intro, an end card) or to move, fade or filter several clips together.
 `gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's
 `gradient.angle` and its stops' `color` and `opacity`, the `size`,
 `position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
-included, the points of `grade.curves` not) and `effects`, and the
+included, the points of `grade.curves` not) and `effects` (every number of
+`rgb_split`, `glow` and the blurs, their `center` included), and the
 `tolerance`, `softness` and `spill` of a `chroma_key` take either one value or a list of keyframes:
 
 ```json
@@ -673,7 +695,8 @@ included, the points of `grade.curves` not) and `effects`, and the
   | `{"kind": "steps", "count": 4}` | Stop-motion: 4 equal jumps, the last landing on the next key |
 
 - Overshoot: a value pushed past its keys is held inside its field's range
-  (opacity, radius, crop, pan, grade except hue, effects, chroma key, LUT
+  (opacity, radius, crop, pan, grade except hue, effects except the
+  `angle` of `rgb_split` and `directional_blur`, chroma key, LUT
   intensity, mask values, gradient stop opacity, each color channel; scale
   at or below 0 shows nothing, or on an adjustment clip only the background). `position`, `rotation`, `gain_db`, `hue`
   and gradient `angle` overshoot freely.

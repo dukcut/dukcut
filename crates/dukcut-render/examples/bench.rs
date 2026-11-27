@@ -9,6 +9,7 @@
 use std::time::Instant;
 
 use dukcut_render::cpu::{self, Rect, Shadow, Yuv420Mut};
+use dukcut_render::look::{self, Glow, Look, Spin, Split, Streak, Zoom};
 use dukcut_render::{Compositor, Placement, Yuv420};
 
 struct Picture {
@@ -68,6 +69,8 @@ enum Op {
     Draw(usize, Rect, f32),
     Rotated(usize, Rect, f32, f32),
     Shadow(usize, Rect, f32, Shadow),
+    /// `look::apply` of a picture.
+    Look(usize, Look<'static>),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -175,7 +178,122 @@ fn main() -> anyhow::Result<()> {
                 },
             ),
         ),
+        // Effects at 1080p with typical settings, in pixels of the picture.
+        (
+            "look_blur",
+            Op::Look(
+                full,
+                Look {
+                    blur: 32.4,
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "look_lens",
+            Op::Look(
+                full,
+                Look {
+                    lens: 0.3,
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "look_rgb_split",
+            Op::Look(
+                full,
+                Look {
+                    rgb_split: Split {
+                        distance: 5.4,
+                        angle: 0.0,
+                    },
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "look_glow",
+            Op::Look(
+                full,
+                Look {
+                    glow: Glow {
+                        amount: 0.6,
+                        radius: 32.4,
+                        threshold: 0.6,
+                    },
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "look_directional_blur",
+            Op::Look(
+                full,
+                Look {
+                    directional_blur: Streak {
+                        length: 54.0,
+                        angle: 0.0,
+                    },
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "look_directional_blur_30",
+            Op::Look(
+                full,
+                Look {
+                    directional_blur: Streak {
+                        length: 54.0,
+                        angle: 30.0,
+                    },
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "look_zoom_blur",
+            Op::Look(
+                full,
+                Look {
+                    zoom_blur: Zoom {
+                        amount: 0.2,
+                        center: [0.0, 0.0],
+                    },
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "look_spin_blur",
+            Op::Look(
+                full,
+                Look {
+                    spin_blur: Spin {
+                        angle: 8.0,
+                        center: [0.0, 0.0],
+                    },
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "look_glow_mask",
+            Op::Look(
+                masked,
+                Look {
+                    glow: Glow {
+                        amount: 0.6,
+                        radius: 32.4,
+                        threshold: 0.6,
+                    },
+                    ..Default::default()
+                },
+            ),
+        ),
     ];
+    let mut looked = look::Picture::default();
 
     // One thread runs as the engine's piece renderer does: inside a pool of
     // its own. More are called from outside the pool, like a lone render.
@@ -200,6 +318,10 @@ fn main() -> anyhow::Result<()> {
             continue;
         }
         let mut run = || {
+            if let Op::Look(p, changes) = op {
+                look::apply(&pictures[*p].layer(), changes, &mut looked);
+                return;
+            }
             let mut target = Yuv420Mut {
                 width,
                 height,
@@ -226,6 +348,7 @@ fn main() -> anyhow::Result<()> {
                         shadow,
                     )
                 }
+                Op::Look(..) => unreachable!("applied above"),
             }
         };
         // Small cases repeat within a sample so the clock can see them.

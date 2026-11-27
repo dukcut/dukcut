@@ -654,6 +654,65 @@ stays on the frame while the picture zooms under it. Keep the zoom
 moderate on footage the size of the output: it enlarges the pixels too.
 Check the peak with `dukcut frame`.
 
+## Zoom blur punch
+
+A punch-in hits harder when the picture streaks outward for the first few
+frames: on the same adjustment clip, a `zoom_blur` that peaks with the
+zoom and is gone once it settles.
+
+```json
+{"id": "camera", "kind": "video", "clips": [
+  {"id": "punch", "adjustment": {}, "start": 16, "duration": 0.6,
+   "scale": [{"t": 0, "v": 1, "ease": "out_cubic"}, {"t": 0.12, "v": 1.3},
+             {"t": 0.45, "v": 1.3, "ease": "in_out"}, {"t": 0.6, "v": 1}],
+   "effects": {"zoom_blur": {"amount": [{"t": 0, "v": 0.35, "ease": "out_cubic"}, {"t": 0.2, "v": 0}]},
+               "lens": [{"t": 0, "v": 0.25, "ease": "out_cubic"}, {"t": 0.2, "v": 0}]}}]}
+```
+
+`zoom_blur.center` moves the burst toward a spot (`[0.4, -0.2]`: right and
+up); keep it where `position` zooms. The `lens` bulge is optional, a
+fisheye kick. To land it on the drop, mark the accents and move it there:
+`{"op":"move_clip","clip":"punch","start":"@accent_2"}` (see
+[A big cut on the drop](#a-big-cut-on-the-drop)). Look at the first
+frames with `dukcut sheet --range` before rendering: at `amount` above
+about `0.4` the streaks swallow the picture.
+
+## RGB split hit on the beat
+
+A color fringe that snaps on at a beat and fades in a few frames: an
+adjustment clip a few frames long on each hit, its `rgb_split.amount`
+falling from a peak to `0`.
+
+```json
+{"id": "hits", "kind": "video", "clips": [
+  {"id": "hit_1", "adjustment": {}, "start": 8.3, "duration": 0.2,
+   "effects": {"rgb_split": {"amount": [{"t": 0, "v": 0.02, "ease": "out_quad"}, {"t": 0.2, "v": 0}], "angle": 10},
+               "directional_blur": {"amount": [{"t": 0, "v": 0.04}, {"t": 0.1, "v": 0}]}}}]}
+```
+
+At 30 fps that is six frames: `0.02` (about 22 pixels at 1080p) on the
+beat, nothing by the end. Put each hit on its beat with `mark_beats`
+(`"what": "beats"`) and `{"op":"move_clip","clip":"hit_1","start":"@beat_9"}`;
+`add_clip` the others the same way. `0.004` held for the whole clip is a
+steady, subtle fringe instead. Vary `angle` from hit to hit so they do not
+all look the same; the directional blur adds a shake-like smear.
+
+## Glow
+
+Neon, sunsets, headlights and white titles bloom with a `glow`: what is
+brighter than `threshold` spreads by `radius` and is screened back on, so
+it never clips past white.
+
+```json
+"effects": {"glow": {"amount": 0.8, "radius": 0.04, "threshold": 0.65}}
+```
+
+On an adjustment clip it makes the whole frame bloom; on a title only the
+title glows, and the light spreads past its letters onto what is beneath.
+Lower `threshold` to make more of the picture glow (dark footage: `0.4`);
+a small `radius` (`0.01`) is a tight halo, a large one (`0.1`) a haze.
+Animate `amount` for a flash: `[{"t": 0, "v": 2}, {"t": 0.3, "v": 0.5}]`.
+
 ## Green screen
 
 Put the background on a lower track and the keyed footage above it:

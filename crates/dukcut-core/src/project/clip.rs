@@ -258,8 +258,8 @@ impl Clip {
         self.grade
             .values_mut()
             .into_iter()
-            .chain(self.effects.values_mut())
             .for_each(|(_, value)| value.shift(seconds));
+        self.effects.shift(seconds);
         if let Some(lut) = &mut self.grade.lut {
             lut.intensity.shift(seconds);
         }

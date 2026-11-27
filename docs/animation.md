@@ -8,7 +8,9 @@ motion between them.
 `gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's `gradient.angle` and the
 `color` and `opacity` of its stops, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
-included, the points of `grade.curves` not) and the `tolerance`, `softness`
+included, the points of `grade.curves` not; in `effects`, `lens`, `sharpen`,
+`vignette`, `blur` and every number of `rgb_split`, `glow`, `directional_blur`,
+`zoom_blur` and `spin_blur`, their `center` included) and the `tolerance`, `softness`
 and `spill` of a `chroma_key` accept keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
 key (the default is `linear`).
@@ -45,11 +47,13 @@ over the segment so it lands exactly.
 
 An ease that overshoots takes the value past its keys. Where a setting has
 a range, the value is held inside it (opacity, radius, crop, `pan`, the
-values of `grade` but `hue`, of `effects` and of `chroma_key`,
+values of `grade` but `hue`, of `effects` but the `angle` of a
+`rgb_split` or `directional_blur`, and of `chroma_key`,
 `lut.intensity`, a mask's values, a gradient stop's opacity, each channel
 of a color; a `scale` at 0 or below shows nothing, or on an adjustment clip
 only the background); `position`, `rotation`,
-`gain_db`, `grade.hue` and a gradient's `angle` move freely. A `speed` ramp takes only eases that stay
+`gain_db`, `grade.hue`, the `angle` of an `rgb_split` or `directional_blur`
+and a gradient's `angle` move freely. A `speed` ramp takes only eases that stay
 between its keys (`validate` names the others): back, elastic, a spring
 with bounce and a bezier with `y1` or `y2` outside 0 to 1 are refused there.
 

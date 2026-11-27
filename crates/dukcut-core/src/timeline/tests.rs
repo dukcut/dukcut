@@ -615,6 +615,118 @@ fn rotation_shadow_and_outline_are_validated() {
 }
 
 #[test]
+fn new_effects_resolve_and_are_validated() {
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "all", "asset": "a", "start": 0, "duration": 1,
+                 "effects": {"lens": 0.3, "rgb_split": {}, "glow": {"radius": 0.05},
+                             "directional_blur": {"angle": 90}, "zoom_blur": {"center": [0.5, -0.5]},
+                             "spin_blur": {"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 20}]}}},
+                {"id": "off", "asset": "a", "start": 1, "duration": 1,
+                 "effects": {"glow": {"amount": 0}, "zoom_blur": {"amount": 0}}}]}]"#,
+    )
+    .unwrap();
+    let (all, off) = (&timeline.tracks[0].clips[0], &timeline.tracks[0].clips[1]);
+    let effects = &all.effects;
+    let glow = effects.glow.as_ref().unwrap();
+    assert_eq!(
+        (&glow.amount, &glow.radius, &glow.threshold),
+        (
+            &Animated::Fixed(0.6),
+            &Animated::Fixed(0.05),
+            &Animated::Fixed(0.6)
+        ),
+        "an effect's own defaults fill in"
+    );
+    assert_eq!(
+        effects.rgb_split.as_ref().unwrap().amount,
+        Animated::Fixed(0.005)
+    );
+    assert!(!effects.is_neutral() && effects.softens() && !all.is_steady());
+    assert!(off.effects.is_neutral(), "a strength of 0 is off");
+    let names: Vec<&str> = effects.active().iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        names,
+        [
+            "lens",
+            "rgb_split",
+            "glow",
+            "directional_blur",
+            "zoom_blur",
+            "spin_blur"
+        ],
+        "in the order they apply"
+    );
+
+    let issues = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "c", "asset": "a", "start": 0, "duration": 1,
+                 "effects": {"lens": 1.5, "rgb_split": {"amount": 0.2, "angle": 1000},
+                             "glow": {"amount": 5, "radius": -0.1, "threshold": 2},
+                             "directional_blur": {"amount": 0.6},
+                             "zoom_blur": {"amount": 1.2, "center": [2, 0]},
+                             "spin_blur": {"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 100}],
+                                           "center": [{"t": 1, "v": [0, 0]}, {"t": 0, "v": [0, 0]}]}}}]}]"#,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    let at = |field: &str| format!("/tracks/0/clips/0/effects/{field}");
+    let want: Vec<(&str, String)> = [
+        ("invalid_value", "lens"),
+        ("invalid_value", "rgb_split/amount"),
+        ("invalid_value", "glow/amount"),
+        ("invalid_value", "glow/radius"),
+        ("invalid_value", "glow/threshold"),
+        ("invalid_value", "directional_blur/amount"),
+        ("invalid_value", "zoom_blur/amount"),
+        ("invalid_value", "spin_blur/angle"),
+        ("invalid_value", "zoom_blur/center"),
+        ("invalid_animation", "spin_blur/center"),
+    ]
+    .into_iter()
+    .map(|(code, field)| (code, at(field)))
+    .collect();
+    let want: Vec<(&str, &str)> = want.iter().map(|(c, p)| (*c, p.as_str())).collect();
+    assert_eq!(found, want, "any angle of direction is fine");
+    assert_eq!(
+        issues[0].message,
+        "clip c: effects lens must be between -1 and 1"
+    );
+    assert_eq!(
+        issues[0].hint.as_deref(),
+        Some("0.3 is a fisheye punch, -0.3 a pinch")
+    );
+    assert!(issues[8].hint.is_some(), "{:?}", issues[8]);
+    assert!(
+        serde_json::from_str::<Project>(
+            r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                "tracks": [{"id": "v", "kind": "video", "clips": [
+                    {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1,
+                     "effects": {"glow": {"size": 1}}}]}]}"#
+        )
+        .is_err(),
+        "unknown effect fields are rejected"
+    );
+}
+
+#[test]
+fn new_effects_keep_old_keys_and_leave_out_their_defaults() {
+    let effects: crate::project::Effects = serde_json::from_str(r#"{"vignette": 0.5}"#).unwrap();
+    assert_eq!(
+        format!("{effects:?}"),
+        "Effects { sharpen: Fixed(0.0), vignette: Fixed(0.5), blur: Fixed(0.0) }",
+        "piece keys made before the new effects stay valid"
+    );
+    let written = r#"{"lens":-0.2,"rgb_split":{},"glow":{"threshold":0.8},"blur":0.01,"zoom_blur":{"center":[0.0,0.5]},"spin_blur":{"angle":4.0}}"#;
+    let effects: crate::project::Effects = serde_json::from_str(written).unwrap();
+    assert_eq!(serde_json::to_string(&effects).unwrap(), written);
+    assert!(format!("{effects:?}").contains("zoom_blur: ZoomBlur"));
+}
+
+#[test]
 fn grade_and_effects_resolve_and_are_validated() {
     let timeline = check(
         r#"[{"id": "v1", "kind": "video", "clips": [

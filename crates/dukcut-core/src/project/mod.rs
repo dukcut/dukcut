@@ -27,7 +27,10 @@ pub use audio::{
 pub use check::{CheckRule, CheckSettings, check_ignore_entry};
 pub use clip::{Adjustment, Clip, Fit, Frames, Pitch, Shadow};
 pub use color::{Background, Color, ColorStop, Gradient, GradientKind, GradientStop};
-pub use look::{BlendMode, ChromaKey, Curves, Effects, Grade, Lut, is_identity_curve};
+pub use look::{
+    BlendMode, ChromaKey, Curves, DirectionalBlur, Effects, Glow, Grade, Lut, RgbSplit, SpinBlur,
+    ZoomBlur, is_identity_curve,
+};
 pub use shape::{FillRule, Mask, MaskKind, Shape, ShapeKind};
 pub use text::{Align, Entrance, Karaoke, Text, Word, joined};
 pub use transition::{Direction, Transition};

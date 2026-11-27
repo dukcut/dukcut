@@ -75,7 +75,7 @@ Every clip plays exactly one thing:
 | `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated. On an adjustment clip it turns everything beneath it about the canvas center |
 | `clip.shadow` | A soft shadow under the clip (see [Shadows](compositing.md#shadows)) |
 | `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](color-and-effects.md)) |
-| `clip.effects` | Sharpen, vignette and blur (see [Color and effects](color-and-effects.md)) |
+| `clip.effects` | Lens distortion, RGB split, sharpen, glow, vignette, and blurs: out of focus, directional, zoom and spin (see [Color and effects](color-and-effects.md#effects)) |
 | `clip.chroma_key` | Makes a color of the picture transparent: a green or blue screen (see [Chroma key](compositing.md#chroma-key)) |
 | `clip.blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference` (see [Blend modes](compositing.md#blend-modes)) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |

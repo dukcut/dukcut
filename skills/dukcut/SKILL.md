@@ -211,7 +211,7 @@ cut first and add music, titles and logos afterwards.
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
-  color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
+  color looks, a look over the whole video, glow, an RGB split hit on the beat, a zoom blur punch, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
 project format and of the edit operations; `dukcut schema --answers`, of
@@ -231,7 +231,8 @@ every command's `--json` answer.
   speech; leave a little air when cutting.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
-  filtered with `effects` (sharpen, vignette, blur), or over everything
+  filtered with `effects` (lens bulge or pinch, RGB split, sharpen, glow,
+  vignette, and out-of-focus, directional, zoom and spin blurs), or over everything
   beneath an adjustment clip, whose `scale`, `position` and `rotation`
   also zoom, move and turn everything beneath it as one picture (a
   punch-in). `chroma_key` removes one color (a green or

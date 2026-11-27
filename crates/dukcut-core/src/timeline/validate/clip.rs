@@ -1,6 +1,6 @@
 //! Checks of one clip's own settings, whatever it plays.
 
-use super::{ClipAt, look_range};
+use super::{ClipAt, look_hint, look_range};
 use crate::project::{self, Animated, Blend, BlendMode, ChromaKey, Frames, MaskKind};
 use crate::timeline::{Clip, Issue};
 use crate::{FrameRate, MediaInfo};
@@ -114,6 +114,8 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
     if let Some(shape) = &clip.shape {
         animated("shape/color", shape.color.problem(), true, "");
     }
+    // With hints, so not through `animated`.
+    let mut looked = Vec::new();
     let looks = clip
         .grade
         .values()
@@ -122,18 +124,41 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
         .chain(
             clip.effects
                 .values()
+                .into_iter()
                 .map(|(name, value, _)| ("effects", name, value)),
         );
     for (group, name, value) in looks {
         let (low, high, range) = look_range(name);
-        animated(
-            &format!("{group}/{name}"),
-            value.problem(),
-            value
-                .values()
-                .into_iter()
-                .all(|v| v.is_finite() && (low..=high).contains(&v)),
-            range,
+        let in_range = value
+            .values()
+            .into_iter()
+            .all(|v| v.is_finite() && (low..=high).contains(&v));
+        let path = format!("{group}/{name}");
+        let issue = animated_issue(at, &path, value.problem(), in_range, range);
+        looked.extend(issue.map(|issue| match (issue.code, look_hint(name)) {
+            ("invalid_value", Some(hint)) => issue.hint(hint),
+            _ => issue,
+        }));
+    }
+    for (name, center) in clip.effects.centers() {
+        let inside = center.values().iter().all(|point| {
+            point
+                .iter()
+                .all(|v| v.is_finite() && (-1.0..=1.0).contains(v))
+        });
+        looked.extend(
+            animated_issue(
+                at,
+                &format!("effects/{name}"),
+                center.problem(),
+                inside,
+                "between -1 and 1 each way",
+            )
+            .map(|issue| match issue.code {
+                "invalid_value" => issue
+                    .hint("[0, 0] is the middle of the picture, [1, 1] its bottom-right corner"),
+                _ => issue,
+            }),
         );
     }
     if let Some(lut) = &clip.grade.lut {
@@ -152,6 +177,7 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
             "between 0 and 1",
         );
     }
+    issues.extend(looked);
     issues
 }
 

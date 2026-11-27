@@ -126,7 +126,10 @@ fn upscaled_reports_media_drawn_larger_than_its_source() {
             {"id": "sharp", "asset": "big", "start": 1, "duration": 1, "scale": 1.5},
             {"id": "close", "asset": "edge", "start": 2, "duration": 1},
             {"id": "blurred", "asset": "small", "start": 3, "duration": 1, "effects": {"blur": 0.02}},
-            {"id": "zoomed", "composition": "group", "start": 4, "duration": 1, "scale": 3}]}"#,
+            {"id": "zoomed", "composition": "group", "start": 4, "duration": 1, "scale": 3},
+            {"id": "streaked", "asset": "small", "start": 5, "duration": 1,
+             "effects": {"directional_blur": {}, "zoom_blur": {"amount": 0}}},
+            {"id": "split", "asset": "small", "start": 6, "duration": 1, "effects": {"rgb_split": {}}}]}"#,
         r#", "compositions": {"group": {"tracks": [{"id": "g1", "kind": "video", "clips": [
                {"id": "inner", "asset": "full", "start": 0, "duration": 1}]}]}}"#,
     );
@@ -137,6 +140,8 @@ fn upscaled_reports_media_drawn_larger_than_its_source() {
             ("upscaled", "soft".into(), 0.0, 1.0),
             // Inside a composition enlarged three times.
             ("upscaled", "zoomed/inner".into(), 4.0, 5.0),
+            // Streaks hide softness as a blur does; colour fringes do not.
+            ("upscaled", "split".into(), 6.0, 7.0),
         ]
     );
     assert!(

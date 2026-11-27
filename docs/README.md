@@ -18,7 +18,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | [Project format](project-format.md) | The shape of a project and every field |
 | [Text and captions](text-and-captions.md) | Titles, styled words, captions that follow the voice word by word |
 | [Images and shapes](images-and-shapes.md) | Still images and SVG, shapes, arrows, icons, gradients |
-| [Color and effects](color-and-effects.md) | Color correction, curves, LUTs, sharpen, vignette, blur |
+| [Color and effects](color-and-effects.md) | Color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin) |
 | [Compositing](compositing.md) | Masks, shadows, chroma key, blend modes, adjustment clips |
 | [Animation](animation.md) | Keyframes and eases |
 | [Transitions](transitions.md) | Dissolves, dips, wipes, slides and pushes |

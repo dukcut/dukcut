@@ -539,10 +539,18 @@ Draws nothing itself; its `grade` and `effects` apply to everything the
 tracks beneath it show, for as long as it lasts. Tracks above it are left
 alone.
 
+- `scale`, `position` and `rotation` (animatable, any ease) move everything
+  beneath it as one picture, like a clip that fills the canvas: scaled
+  about the middle, moved in clip `position` units, turned clockwise.
+  Where it no longer reaches, `output.background` shows (inside a
+  composition: transparent). Moved first, then graded, so a `vignette`
+  stays on the frame while the picture zooms.
 - `mask` limits it to a shape in the canvas's proportions (`"size": [0.5, 1],
   "position": [-0.5, 0]` is the left half); `opacity` and fades mix it in.
-- Not allowed (`invalid_value`): `scale`, `position`, `rotation`, `crop`,
-  `radius`, `shadow`, `speed`, `chroma_key`, `blend`; nor an `asset`,
+  The mask stays put; the moved picture shows inside it, the unmoved one
+  outside.
+- Not allowed (`invalid_value`): `crop`, `radius`, `shadow`, `speed`,
+  `chroma_key`, `blend`; nor an `asset`,
   `text`, `shape` or `composition` beside it (`invalid_clip`), nor an
   `audio` track (`missing_stream`).
 - Transitions: `dissolve`, `dip` and `wipe` work; `slide` and `push` do
@@ -667,7 +675,7 @@ included, the points of `grade.curves` not) and `effects`, and the
 - Overshoot: a value pushed past its keys is held inside its field's range
   (opacity, radius, crop, pan, grade except hue, effects, chroma key, LUT
   intensity, mask values, gradient stop opacity, each color channel; scale
-  at or below 0 shows nothing). `position`, `rotation`, `gain_db`, `hue`
+  at or below 0 shows nothing, or on an adjustment clip only the background). `position`, `rotation`, `gain_db`, `hue`
   and gradient `angle` overshoot freely.
 - `speed` refuses overshooting eases (back, elastic, spring with bounce,
   bezier with y outside 0..1); `out_bounce`, `{"kind": "spring", "bounce": 0}`,

@@ -28,7 +28,8 @@ impl Shown<'_> {
 /// there: the timeline's own, `offset` frames from its start, and those of
 /// the compositions that clips show where and as they are. A composition
 /// that is moved, scaled, turned or cropped puts its clips somewhere only
-/// a look at the picture can tell.
+/// a look at the picture can tell, and so does an adjustment clip above
+/// them that moves what is beneath it: while it plays, they are left out.
 pub(super) fn placed<'t>(
     timeline: &'t Timeline,
     offset: i64,
@@ -36,38 +37,65 @@ pub(super) fn placed<'t>(
     prefix: &str,
     found: &mut Vec<Shown<'t>>,
 ) {
-    for track in &timeline.tracks {
+    for (t, track) in timeline.tracks.iter().enumerate() {
+        let moved: Vec<Range<i64>> = timeline.tracks[t + 1..]
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter(|clip| clip.moves_beneath())
+            .map(|clip| {
+                let shown = clip.shown();
+                shown.start + offset..shown.end + offset
+            })
+            .collect();
         for clip in &track.clips {
             let shown = (clip.start_frame + offset).max(within.start)
                 ..(clip.end_frame + offset).min(within.end);
-            if shown.start >= shown.end {
-                continue;
-            }
-            found.push(Shown {
-                clip,
-                track,
-                frames: shown.clone(),
-                offset,
-                prefix: prefix.to_string(),
-            });
-            if let Source::Composition(nested) = &clip.source {
-                let as_it_is = clip.scale == Animated::Fixed(1.0)
-                    && clip.position == Animated::Fixed([0.0, 0.0])
-                    && clip.rotation == Animated::Fixed(0.0)
-                    && clip.crop.is_none();
-                if as_it_is {
-                    let start = offset + clip.start_frame - nested.first;
-                    placed(
-                        &nested.timeline,
-                        start,
-                        shown,
-                        &format!("{prefix}{}/", clip.id),
-                        found,
-                    );
+            for shown in unmoved(shown, &moved) {
+                found.push(Shown {
+                    clip,
+                    track,
+                    frames: shown.clone(),
+                    offset,
+                    prefix: prefix.to_string(),
+                });
+                if let Source::Composition(nested) = &clip.source {
+                    let as_it_is = clip.scale == Animated::Fixed(1.0)
+                        && clip.position == Animated::Fixed([0.0, 0.0])
+                        && clip.rotation == Animated::Fixed(0.0)
+                        && clip.crop.is_none();
+                    if as_it_is {
+                        let start = offset + clip.start_frame - nested.first;
+                        placed(
+                            &nested.timeline,
+                            start,
+                            shown,
+                            &format!("{prefix}{}/", clip.id),
+                            found,
+                        );
+                    }
                 }
             }
         }
     }
+}
+
+/// The parts of `frames` outside every range of `moved`, none of them empty.
+fn unmoved(frames: Range<i64>, moved: &[Range<i64>]) -> Vec<Range<i64>> {
+    let mut left = vec![frames];
+    for cut in moved {
+        left = left
+            .into_iter()
+            .flat_map(|range| {
+                [
+                    range.start..range.end.min(cut.start),
+                    range.start.max(cut.end)..range.end,
+                ]
+            })
+            .collect();
+        left.retain(|range| range.start < range.end);
+    }
+    left.retain(|range| range.start < range.end);
+    left
 }
 
 /// A timeline the project plays: its own, or a composition where a clip

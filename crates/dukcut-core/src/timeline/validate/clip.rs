@@ -473,16 +473,14 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
         );
     }
     if adjusting {
-        // It changes the canvas where it is: there is no picture
-        // of its own to place, turn or key.
+        // It changes the canvas where it is: there is no picture of its
+        // own to crop, round or key. Scale, position and rotation move
+        // the whole picture beneath it.
         for (name, set) in [
             ("crop", clip.crop.is_some()),
             ("radius", clip.radius != Animated::Fixed(0.0)),
             ("speed", clip.speed != Animated::Fixed(1.0)),
             ("frames", clip.frames != Frames::Nearest),
-            ("scale", clip.scale != Animated::Fixed(1.0)),
-            ("position", clip.position != Animated::Fixed([0.0, 0.0])),
-            ("rotation", clip.rotation != Animated::Fixed(0.0)),
             ("shadow", clip.shadow.is_some()),
             ("chroma_key", clip.chroma_key.is_some()),
             ("blend", clip.blend != BlendMode::Normal),
@@ -494,7 +492,7 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
                         name,
                         format!("{name} does not apply to an adjustment clip"),
                     )
-                    .hint("an adjustment clip changes the whole canvas in place: limit it with mask, mix it with opacity"),
+                    .hint("an adjustment clip changes the whole canvas in place: move it with scale, position and rotation, limit it with mask, mix it with opacity"),
                 );
             }
         }

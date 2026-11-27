@@ -631,6 +631,29 @@ look in one place with `set` on `film`. Several adjustment clips one after
 another give each scene its own look; a `dissolve` between two of them
 crosses from one look to the next.
 
+## Punch-in zoom over everything
+
+An adjustment clip with `scale` zooms everything on the tracks beneath it
+as one picture, cuts and all, while titles on tracks above it stay put: a
+punch-in on a hit, or a slow push over several clips without making a
+composition.
+
+```json
+{"id": "camera", "kind": "video", "clips": [
+  {"id": "punch", "adjustment": {}, "start": 4.2, "duration": 0.8,
+   "scale": [{"t": 0, "v": 1, "ease": "out_back"}, {"t": 0.15, "v": 1.25},
+             {"t": 0.6, "v": 1.25, "ease": "in_out"}, {"t": 0.8, "v": 1}],
+   "effects": {"vignette": 0.3}}]}
+```
+
+It zooms about the middle of the frame; add `"position": [x, y]` (clip
+units: `[0.5, 0]` is a quarter of the width to the right) to zoom toward a
+spot, and `rotation` for a tilt. Below a `scale` of 1, or once moved or
+turned, the bare part of the frame shows `output.background`. The vignette
+stays on the frame while the picture zooms under it. Keep the zoom
+moderate on footage the size of the output: it enlarges the pixels too.
+Check the peak with `dukcut frame`.
+
 ## Green screen
 
 Put the background on a lower track and the keyed footage above it:

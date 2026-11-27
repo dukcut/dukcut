@@ -47,7 +47,8 @@ An ease that overshoots takes the value past its keys. Where a setting has
 a range, the value is held inside it (opacity, radius, crop, `pan`, the
 values of `grade` but `hue`, of `effects` and of `chroma_key`,
 `lut.intensity`, a mask's values, a gradient stop's opacity, each channel
-of a color; a `scale` at 0 or below shows nothing); `position`, `rotation`,
+of a color; a `scale` at 0 or below shows nothing, or on an adjustment clip
+only the background); `position`, `rotation`,
 `gain_db`, `grade.hue` and a gradient's `angle` move freely. A `speed` ramp takes only eases that stay
 between its keys (`validate` names the others): back, elastic, a spring
 with bounce and a bezier with `y1` or `y2` outside 0 to 1 are refused there.

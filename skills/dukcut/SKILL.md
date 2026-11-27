@@ -232,7 +232,9 @@ every command's `--json` answer.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
   filtered with `effects` (sharpen, vignette, blur), or over everything
-  beneath an adjustment clip. `chroma_key` removes one color (a green or
+  beneath an adjustment clip, whose `scale`, `position` and `rotation`
+  also zoom, move and turn everything beneath it as one picture (a
+  punch-in). `chroma_key` removes one color (a green or
   blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
   `soft_light`, `darken`, `lighten`, `add` and `difference`.
 - `speed` plays a clip faster, slower, frozen (`0`) or backwards (`-1`;

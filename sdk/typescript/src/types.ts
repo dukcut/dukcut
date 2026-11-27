@@ -292,9 +292,9 @@ export interface ChromaKey {
 }
 
 /**
- * Marks an adjustment clip, `{}`: it draws nothing and applies its `grade`
- * and `effects` to what the tracks beneath it show, inside its `mask`,
- * mixed by its `opacity` and fades.
+ * Marks an adjustment clip, `{}`: it draws nothing and applies its `scale`,
+ * `position`, `rotation`, `grade` and `effects` to what the tracks beneath
+ * it show, inside its `mask`, mixed by its `opacity` and fades.
  */
 export interface Adjustment {}
 

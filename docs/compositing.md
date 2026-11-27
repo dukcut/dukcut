@@ -136,26 +136,45 @@ blurred background behind a title, a graded corner. Clips on tracks above
 it are left alone. `{}` is all there is to `adjustment`; the other fields
 say what it does:
 
+- `scale`, `position` and `rotation` move everything beneath it as one
+  picture, as they would a clip that fills the canvas: `scale` about the
+  middle of the canvas (`1.2` is 20% larger), then `position` in the same
+  units (`[0.5, 0]` moves it right by a quarter of the width), then
+  `rotation` in degrees clockwise about its middle. They can be animated
+  with any ease, overshooting ones included, which makes a punch-in zoom
+  or a camera move over many clips. Where the moved picture no longer
+  reaches, the canvas shows `output.background`: the picture beneath is
+  replaced by its moved self, never drawn over the unmoved one. The
+  picture is moved first and then given the `grade` and `effects`, so a
+  vignette stays on the frame while the picture zooms under it, and a blur
+  is measured on the canvas.
 - `mask` limits it to a shape, in the proportions of the canvas: a
   `position` of `[-0.5, 0]` and a `size` of `[0.5, 1]` is the left half.
   It can be animated and feathered like any mask.
 - `opacity`, `fade_in` and `fade_out` mix the changed picture with the
-  unchanged one, so a look can fade in.
+  unchanged one, so a look can fade in. The mask does not move with the
+  picture; a moved picture shows only inside it, the unmoved one outside.
 - `effects.blur` is measured on the canvas, and a picture with no
   transparency keeps its edges, so a blurred adjustment does not darken
   the frame's borders.
 
-It has no picture to place, so `scale`, `position`, `rotation`, `crop`,
-`radius`, `shadow`, `speed`, `chroma_key` and `blend` are `invalid_value`,
+It has no picture of its own, so `crop`, `radius`, `shadow`, `speed`,
+`chroma_key` and `blend` are `invalid_value`,
 as are `asset`, `text`, `shape` or `composition` beside it
 (`invalid_clip`); on an `audio` track it is a `missing_stream`. It can come
 in or go out with a `dissolve`, `dip` or `wipe`, which work on the picture
 it changes, but not with a `slide` or `push`. Inside a composition it
-changes only that composition's picture, and the colors of what its clips
-drew there, not how much of the canvas they cover; the composition is then
-always drawn by itself. An adjustment clip that changes nothing (a neutral
-`grade` and no `effects`) costs nothing. While one plays, nothing beneath
-it is copied from its source.
+changes only that composition's picture: the colors of what its clips drew
+there, and when it moves them, where they are. What they cover moves with
+them, so where the moved picture no longer reaches, the composition is
+transparent and what is beneath its clip shows through. The composition is
+then always drawn by itself. An adjustment clip that changes nothing (a
+neutral `grade`, no `effects`, `scale` 1, `position` `[0, 0]` and a
+`rotation` of whole turns) costs nothing. While one plays, nothing beneath
+it is copied from its source, even when it only moves the picture. While
+one moves the picture, `check` leaves the clips beneath it out of the rules
+about where text sits on the canvas (`text_clipped`, `text_near_edge`,
+`unsafe_area`, `low_contrast_text`).
 
 <!-- nav -->
 

@@ -442,6 +442,15 @@ impl Clip {
         matches!(self.source, Source::Adjustment)
     }
 
+    /// Whether the clip is an adjustment clip that scales, moves or turns
+    /// what is beneath it at some point.
+    pub fn moves_beneath(&self) -> bool {
+        self.is_adjustment()
+            && (self.scale != Animated::Fixed(1.0)
+                || self.position != Animated::Fixed([0.0, 0.0])
+                || self.rotation != Animated::Fixed(0.0))
+    }
+
     /// Whether what the clip shows depends on what is beneath it, beyond
     /// covering it: an adjustment clip, or a picture with a blend mode.
     pub fn uses_backdrop(&self) -> bool {

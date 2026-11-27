@@ -64,8 +64,8 @@ export class TrackBuilder {
     return this.clip({ composition, ...options });
   }
 
-  /** An adjustment clip: its `grade` and `effects` change what the tracks beneath it show, inside its `mask`, mixed by its `opacity` and fades. */
-  adjustment(options: Timing & Pick<Placement, "id" | "opacity" | "mask" | "grade" | "effects" | "fade_in" | "fade_out" | "transition">): this {
+  /** An adjustment clip: its `scale`, `position`, `rotation`, `grade` and `effects` change what the tracks beneath it show, inside its `mask`, mixed by its `opacity` and fades. */
+  adjustment(options: Timing & Pick<Placement, "id" | "scale" | "position" | "rotation" | "opacity" | "mask" | "grade" | "effects" | "fade_in" | "fade_out" | "transition">): this {
     return this.clip({ adjustment: {}, ...options });
   }
 

@@ -815,7 +815,6 @@ fn blends_keys_and_adjustments_resolve_and_are_validated() {
             ("invalid_value", "/tracks/0/clips/1/chroma_key"),
             ("invalid_clip", "/tracks/0/clips/2"),
             ("invalid_value", "/tracks/0/clips/3/crop"),
-            ("invalid_value", "/tracks/0/clips/3/scale"),
             ("invalid_value", "/tracks/0/clips/3/shadow"),
             ("invalid_value", "/tracks/0/clips/3/blend"),
             ("missing_stream", "/tracks/1/clips/0/adjustment"),
@@ -826,6 +825,29 @@ fn blends_keys_and_adjustments_resolve_and_are_validated() {
     assert_eq!(
         issues[3].message,
         "clip b: chroma_key applies only to clips that play an asset or a composition"
+    );
+    // Scale, position and rotation move what is beneath it, animated
+    // like on any clip, and are held to the same ranges.
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "e", "shape": {"size": [1, 1]}, "start": 0, "duration": 2}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "zoom", "adjustment": {}, "start": 0, "duration": 2,
+                     "scale": [{"t": 0, "v": 1, "ease": "out_back"}, {"t": 1, "v": 1.5}],
+                     "position": [0.1, -0.2], "rotation": [{"t": 0, "v": 0}, {"t": 2, "v": 90}]}]}]"#,
+    )
+    .unwrap();
+    let zoom = &timeline.tracks[1].clips[0];
+    assert!(zoom.is_adjustment() && !zoom.is_steady());
+    assert_eq!(zoom.position, Animated::Fixed([0.1, -0.2]));
+    let issues = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "zoom", "adjustment": {}, "start": 0, "duration": 1, "scale": 0}]}]"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (issues[0].code, issues[0].path.as_str()),
+        ("invalid_value", "/tracks/0/clips/0/scale")
     );
     // Once the rest is fixed, the slide is what is wrong.
     let issues = check(

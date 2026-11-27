@@ -69,10 +69,10 @@ Every clip plays exactly one thing:
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
 | `clip.mask` | Shows only the part of the clip inside a shape (see [Masks](compositing.md#masks)) |
 | `clip.radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`; a large value makes a square picture round. Can be animated |
-| `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
-| `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated |
+| `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated. On an [adjustment clip](compositing.md#adjustment-clips) it scales everything beneath it |
+| `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated. On an adjustment clip it moves everything beneath it |
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
-| `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated |
+| `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated. On an adjustment clip it turns everything beneath it about the canvas center |
 | `clip.shadow` | A soft shadow under the clip (see [Shadows](compositing.md#shadows)) |
 | `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](color-and-effects.md)) |
 | `clip.effects` | Sharpen, vignette and blur (see [Color and effects](color-and-effects.md)) |

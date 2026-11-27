@@ -39,7 +39,8 @@ combines those two pictures. A blended clip therefore blends with the
 tracks below, not with the other clip, except in a `slide`, where the
 incoming clip is drawn over the outgoing one and blends with both. An
 adjustment clip in a `dissolve`, `dip` or `wipe` changes what the tracks
-below show as it would on its own; it cannot `slide` or `push`. Animations keep their own clock: before a
+below show as it would on its own, its `scale`, `position` and `rotation`
+included; it cannot `slide` or `push`. Animations keep their own clock: before a
 clip's start its time is negative, and a value holds before the first key
 and after the last. A clip with a transition cannot also have a `fade_in`,
 nor can the clip before it have a `fade_out`.

@@ -6,7 +6,7 @@ use dukcut_core::project::{Animated, BlendMode, ChromaKey};
 use dukcut_core::timeline::{Nested, look_range};
 use dukcut_core::{Clip, Fit, Media, Source};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
-use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
+use dukcut_render::look::{self, Curves, Grade, Look, Lut, Tone};
 use dukcut_render::{Yuv420, shape};
 
 use super::mask::{cut, mask_for};
@@ -62,9 +62,10 @@ impl<'a> Compositor<'a> {
             return None;
         }
         let local = clip.local_seconds(frame, fps);
-        // An ease that overshoots can take the scale to 0 and below: nothing shows.
+        // An ease that overshoots can take the scale to 0 and below: nothing
+        // shows, or for an adjustment clip, nothing of what is beneath it.
         let scale = clip.scale.at(local).unwrap_or(1.0).max(0.0) as f32;
-        if scale <= 0.0 {
+        if scale <= 0.0 && !clip.is_adjustment() {
             return None;
         }
         let position = clip
@@ -248,41 +249,16 @@ impl<'a> Compositor<'a> {
         );
         Ok(())
     }
-
-    /// Applies an adjustment clip to what the canvas holds: its picture is
-    /// the canvas, at scale 1.
-    fn draw_adjustment(
-        &mut self,
-        placing: &Placing<'_>,
-        surface: &mut Surface<'_, '_>,
-        cleared: &mut bool,
-    ) {
-        let (clip, local, slot) = (placing.clip, placing.local, placing.slot);
-        self.background.fill_first(surface.picture, cleared);
-        let look = look_at(clip, local, slot.3 as f32);
-        if look.is_neutral() {
-            return;
-        }
-        let Scratch {
-            masks,
-            canvas,
-            looked,
-            ..
-        } = &mut self.scratch;
-        let mask =
-            (clip.mask.as_ref()).map(|mask| mask_for(masks, slot, mask, local, (slot.2, slot.3)));
-        adjust(surface, &look, mask, placing.brush.opacity, canvas, looked);
-    }
 }
 
 /// How one clip's layer goes onto the canvas.
-struct Brush {
+pub(super) struct Brush {
     /// Pixels the layer is moved by.
     shift: [f32; 2],
     shadow: Option<cpu::Shadow>,
     /// Radians clockwise.
-    angle: f32,
-    opacity: f32,
+    pub(super) angle: f32,
+    pub(super) opacity: f32,
     /// How the layer combines with what is beneath it.
     blend: cpu::Blend,
 }
@@ -500,106 +476,16 @@ fn key_at(key: &ChromaKey, local: f64) -> look::ChromaKey {
     }
 }
 
-/// What an adjustment clip does: `look` applied to everything `surface`
-/// holds, mixed back in through `mask` (one value per pixel of the
-/// canvas) and by `opacity`. Inside a composition drawn apart, it changes
-/// the colors of what its clips drew, not how much of the canvas they
-/// cover. `canvas` and `looked` are scratch.
-fn adjust(
-    surface: &mut Surface<'_, '_>,
-    look: &Look<'_>,
-    mask: Option<&[u8]>,
-    opacity: f32,
-    canvas: &mut Picture,
-    looked: &mut Picture,
-) {
-    let picture = &*surface.picture;
-    let (width, height) = (picture.width, picture.height);
-    canvas.copy_from(&Yuv420 {
-        width,
-        height,
-        planes: [
-            &*picture.planes[0],
-            &*picture.planes[1],
-            &*picture.planes[2],
-        ],
-        strides: picture.strides,
-        alpha: None,
-    });
-    let (w, h) = (width as usize, height as usize);
-    let (cw, ch) = canvas.chroma_size();
-    let sizes = [(w, h), (cw, ch), (cw, ch)];
-    // The cover of each plane's samples, row by row.
-    let covered = |cover: &Yuv420Mut<'_>, p: usize, row: usize| -> Vec<u8> {
-        let plane = p.min(1);
-        cover.planes[plane][row * cover.strides[plane] as usize..][..sizes[p].0].to_vec()
-    };
-    if let Some(cover) = surface.cover.as_deref() {
-        // Its own colors, and how much of each pixel the clips cover, so
-        // that a blur does not spread the black beneath them.
-        for (p, plane) in canvas.planes.iter_mut().enumerate() {
-            let under = UNDER[p] as i32;
-            for (row, line) in plane.chunks_mut(sizes[p].0).take(sizes[p].1).enumerate() {
-                for (value, cover) in line.iter_mut().zip(covered(cover, p, row)) {
-                    if cover != 0 && cover != 255 {
-                        let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
-                        let own = under + (over + over.signum() * cover / 2) / cover;
-                        *value = own.clamp(0, 255) as u8;
-                    }
-                }
-            }
-        }
-        canvas.alpha = Some((0..h).flat_map(|row| covered(cover, 0, row)).collect());
-    }
-    let grown = look::apply(&canvas.layer(), look, looked) as usize;
-    let (lw, lcw) = (looked.width as usize, looked.width.div_ceil(2) as usize);
-    if let Some(cover) = surface.cover.as_deref() {
-        // Back over black, as much as the clips covered each pixel.
-        for (p, plane) in looked.planes.iter_mut().enumerate() {
-            let (stride, inset) = match p {
-                0 => (lw, grown),
-                _ => (lcw, grown / 2),
-            };
-            let under = UNDER[p] as i32;
-            for row in 0..sizes[p].1 {
-                let line = &mut plane[(row + inset) * stride + inset..][..sizes[p].0];
-                for (value, cover) in line.iter_mut().zip(covered(cover, p, row)) {
-                    let over = (*value as i32 - under) * cover as i32;
-                    *value = (under + (over + over.signum() * 127) / 255).clamp(0, 255) as u8;
-                }
-            }
-        }
-    }
-    let at = |p: usize| match p {
-        0 => &looked.planes[0][grown * lw + grown..],
-        _ => &looked.planes[p][grown / 2 * lcw + grown / 2..],
-    };
-    let layer = Yuv420 {
-        width,
-        height,
-        planes: [at(0), at(1), at(2)],
-        strides: [lw as u32, lcw as u32, lcw as u32],
-        alpha: mask.map(|mask| (mask, width)),
-    };
-    let whole = Rect {
-        x: 0.0,
-        y: 0.0,
-        width: width as f32,
-        height: height as f32,
-    };
-    cpu::draw(surface.picture, &layer, whole, opacity);
-}
-
 /// Where and how one clip's picture goes onto the canvas.
-struct Placing<'c> {
-    slot: Slot,
-    clip: &'c Clip,
+pub(super) struct Placing<'c> {
+    pub(super) slot: Slot,
+    pub(super) clip: &'c Clip,
     /// Seconds into the clip.
-    local: f64,
-    scale: f32,
-    position: [f32; 2],
+    pub(super) local: f64,
+    pub(super) scale: f32,
+    pub(super) position: [f32; 2],
     background: Background,
-    brush: Brush,
+    pub(super) brush: Brush,
 }
 
 impl Placing<'_> {
@@ -733,7 +619,7 @@ impl Placing<'_> {
 
 /// A clip's color correction and effects `local` seconds into it, for a
 /// picture with `unit` pixels per canvas height at scale 1.
-fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
+pub(super) fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
     let grade = &clip.grade;
     let effects = &clip.effects;
     // Kept within each setting's range, which an overshooting ease can leave.

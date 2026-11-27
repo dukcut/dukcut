@@ -2,8 +2,10 @@
 //!
 //! [`Compositor`] goes through the tracks of a frame here; how one clip goes
 //! onto the canvas is in `clip`, its mask in `mask`, text and shapes in
-//! `sprite`, and transitions in `transition`. [`Mixer`] is in `mixer`.
+//! `sprite`, adjustment clips in `adjust`, and transitions in
+//! `transition`. [`Mixer`] is in `mixer`.
 
+mod adjust;
 mod clip;
 mod mask;
 mod mixer;
@@ -90,6 +92,9 @@ struct Scratch {
     blending: Blending,
     /// What the canvas holds, for an adjustment clip to change.
     canvas: Picture,
+    /// What is beneath an adjustment clip, moved by its scale, position
+    /// and rotation.
+    moved: adjust::Moved,
     /// Source frames being mixed, for a clip with `frames: blend`, and
     /// their mix.
     mix: cpu::Mix,
@@ -205,7 +210,7 @@ impl<'a> Compositor<'a> {
                     entering,
                     step,
                 }) => {
-                    if !from.1.shows_picture() && !to.1.shows_picture() {
+                    if !from.1.changes_picture() && !to.1.changes_picture() {
                         continue;
                     }
                     // Each clip keeps the other's decoder for itself.

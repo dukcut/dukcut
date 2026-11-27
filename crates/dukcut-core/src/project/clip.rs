@@ -40,8 +40,9 @@ pub struct Clip {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
     /// Makes the clip an adjustment clip: it draws nothing of its own and
-    /// applies its `grade` and `effects` to everything drawn beneath it,
-    /// inside its `mask`, mixed in by its `opacity` and fades. A clip has
+    /// applies its `scale`, `position`, `rotation`, `grade` and `effects`
+    /// to everything drawn beneath it, inside its `mask`, mixed in by its
+    /// `opacity` and fades. A clip has
     /// exactly one of `asset`, `text`, `shape`, `composition` and
     /// `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -282,7 +283,8 @@ impl Clip {
 }
 
 /// What an adjustment clip is: it has no settings of its own, `{}`. Its
-/// `grade`, `effects`, `mask`, `opacity` and fades say what it does.
+/// `scale`, `position`, `rotation`, `grade`, `effects`, `mask`, `opacity`
+/// and fades say what it does.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Adjustment {}

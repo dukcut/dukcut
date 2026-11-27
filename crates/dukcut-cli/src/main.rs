@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Parser;
 use cli::{Cli, Command};
-use commands::{check, edit, info, render, rhythm, stills, template, words};
+use commands::{check, edit, info, render, rhythm, stills, template, update, words};
 use common::{Invalid, report};
 
 /// Exit status when the project or the requested edit is at fault, so callers
@@ -117,5 +117,6 @@ fn run(cli: &Cli) -> Result<()> {
             transcript,
             answers,
         } => info::schema_command(*ops, *transcript, *answers),
+        Command::Update { tag } => update::update_command(tag.as_deref(), as_json),
     }
 }

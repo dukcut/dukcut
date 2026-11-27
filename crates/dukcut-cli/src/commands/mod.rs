@@ -7,4 +7,5 @@ pub mod render;
 pub mod rhythm;
 pub mod stills;
 pub mod template;
+pub mod update;
 pub mod words;

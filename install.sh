@@ -8,6 +8,10 @@
 #   --version TAG   or DUKCUT_VERSION: a release tag, the latest release by default
 #   --dir DIR       or DUKCUT_INSTALL_DIR: where to put dukcut, ~/.local/bin by default
 #
+# Run again to update: it replaces dukcut in DIR, and does nothing when that
+# is already the release asked for. `dukcut update` runs this script, built
+# into the binary, with --dir set to where that dukcut is.
+#
 # While the repository is private, pass a GitHub token that can read it:
 #   GITHUB_TOKEN=$(gh auth token) sh install.sh
 set -eu
@@ -100,11 +104,31 @@ archive=dukcut-$target
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# Stops here, before downloading, when the dukcut in $dir is release $1.
+stop_if_installed() {
+  [ -n "$1" ] && [ -x "$dir/dukcut" ] || return 0
+  [ "$("$dir/dukcut" --version 2>/dev/null)" = "dukcut ${1#v}" ] || return 0
+  echo "dukcut ${1#v} is already installed in $dir/dukcut"
+  exit 0
+}
+
 if [ -z "$token" ]; then
   # Public repository: plain release download links.
   case $version in
-    latest) base=https://github.com/$repo/releases/latest/download ;;
-    *) base=https://github.com/$repo/releases/download/$version ;;
+    latest)
+      base=https://github.com/$repo/releases/latest/download
+      # The latest release's page redirects to its tag's; if it cannot be
+      # read, the download below says why.
+      tag=$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' \
+        "https://github.com/$repo/releases/latest" 2>/dev/null) || tag=
+      case $tag in
+        */releases/tag/*) stop_if_installed "${tag##*/}" ;;
+      esac
+      ;;
+    *)
+      base=https://github.com/$repo/releases/download/$version
+      stop_if_installed "$version"
+      ;;
   esac
   for file in "$archive.tar.gz" "$archive.tar.gz.sha256"; do
     curl -fsSL --retry 3 -o "$work/$file" "$base/$file" ||
@@ -120,6 +144,8 @@ else
   release=$(curl -fsSL --retry 3 -H "Authorization: Bearer $token" \
     -H "Accept: application/vnd.github+json" "$release_url") ||
     fail "could not read $release_url (no such release, or the token cannot read $repo)"
+  stop_if_installed "$(printf '%s\n' "$release" | tr ',' '\n' |
+    sed -n 's/^[{ ]*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
   for file in "$archive.tar.gz" "$archive.tar.gz.sha256"; do
     # Each asset's API url comes just before its name in the release JSON.
     url=$(printf '%s\n' "$release" | tr ',' '\n' | awk -v name="\"$file\"" '

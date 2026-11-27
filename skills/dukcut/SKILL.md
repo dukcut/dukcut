@@ -11,7 +11,8 @@ rendering, and render at the end.
 
 Check it is installed with `dukcut --version`. If it is not, say so and point
 to the build steps in the dukcut repository; do not fall back to raw ffmpeg
-without asking.
+without asking. If it does not know a command or flag described here, it is
+older than this skill: suggest `dukcut update`.
 
 ## Rules
 

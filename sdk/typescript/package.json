@@ -1,6 +1,6 @@
 {
   "name": "dukcut",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Build dukcut video projects in TypeScript and drive the dukcut command",
   "license": "MIT",
   "type": "module",

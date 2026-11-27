@@ -473,6 +473,85 @@ fn trimming_and_splitting_keep_a_turn_in_place() {
 }
 
 #[test]
+fn edits_keep_the_keys_of_every_effect_in_place() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"effects": {
+                "rgb_split": {"amount": [{"t": 0, "v": 0.03}, {"t": 6, "v": 0}]},
+                "zoom_blur": {"center": [{"t": 0, "v": [0, 0]}, {"t": 6, "v": [0.6, 0]}]},
+                "lens": [{"t": 0, "v": 0}, {"t": 6, "v": 0.6}]}}},
+            {"op": "split", "clip": "b", "at": 6}]"#,
+    )
+    .unwrap();
+    // b starts at 4, so the second half starts two seconds into it.
+    let second = p.clip_mut("b_2").unwrap().clone();
+    let effects = &second.effects;
+    let split = effects.rgb_split.as_ref().unwrap();
+    let near = |found: Option<f64>, want: f64| (found.unwrap() - want).abs() < 1e-9;
+    assert!(near(split.amount.at(0.0), 0.02));
+    assert!(near(effects.lens.at(0.0), 0.2));
+    let center = effects.zoom_blur.as_ref().unwrap().center.at(0.0).unwrap();
+    assert!((center[0] - 0.2).abs() < 1e-9, "{center:?}");
+}
+
+#[test]
+fn trimming_keeps_an_animated_shutter_in_place() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"motion_blur": {"shutter": [{"t": 0, "v": 0}, {"t": 2, "v": 1}]}}}]"#,
+    )
+    .unwrap();
+    let whole = p.clip_mut("b").unwrap().motion_blur.clone().unwrap();
+    edit(&mut p, r#"[{"op": "trim", "clip": "b", "head": 1}]"#).unwrap();
+    let trimmed = p.clip_mut("b").unwrap().motion_blur.clone().unwrap();
+    for n in 0..30 {
+        let t = n as f64 / 30.0;
+        assert!((trimmed.shutter_at(t) - whole.shutter_at(t + 1.0)).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn trimming_splitting_and_cutting_keep_a_shake_in_place() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"shake": {"amount": [{"t": 0, "v": 0.04}, {"t": 6, "v": 0}],
+                "rotation": 2, "seed": 5}}}]"#,
+    )
+    .unwrap();
+    let whole = p.clip_mut("b").unwrap().shake.clone().unwrap();
+    // b starts at 4: after the trim at 5, split at 7 and a cut of 8..8.5,
+    // the pieces start 1, 3 and 4.5 seconds into the clip as it was.
+    edit(
+        &mut p,
+        r#"[{"op": "trim", "clip": "b", "head": 1},
+            {"op": "split", "clip": "b", "at": 7},
+            {"op": "cut", "start": 8, "end": 8.5}]"#,
+    )
+    .unwrap();
+    for (id, into) in [("b", 1.0), ("b_2", 3.0), ("b_2_2", 4.5)] {
+        let shake = p.clip_mut(id).unwrap().shake.clone().unwrap();
+        assert_eq!(shake.phase, into, "{id}");
+        for n in 0..30 {
+            let t = n as f64 / 30.0;
+            let (a, b) = (shake.at(t), whole.at(t + into));
+            let off = (a.offset[0] - b.offset[0]).abs() + (a.rotation - b.rotation).abs();
+            assert!(off < 1e-12, "{id} frame {n}: {a:?} {b:?}");
+        }
+    }
+    // Moving a clip takes its shake along.
+    let before = p.clip_mut("b_2").unwrap().shake.clone();
+    edit(
+        &mut p,
+        r#"[{"op": "move_clip", "clip": "b_2", "start": 20}]"#,
+    )
+    .unwrap();
+    assert_eq!(p.clip_mut("b_2").unwrap().shake, before);
+}
+
+#[test]
 fn edits_keep_grade_and_effect_animations_in_place() {
     let mut p = project();
     edit(
@@ -762,6 +841,56 @@ fn edits_keep_a_transition_only_while_a_clip_ends_where_its_clip_starts() {
         ),
         ["a 0 -", "c 10 -"]
     );
+}
+
+#[test]
+fn edits_keep_and_drop_montage_transitions_like_any_other() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"transition": {"kind": "whip", "duration": 0.3, "direction": "up"}}},
+            {"op": "set", "clip": "c", "fields": {"transition": {"kind": "spin", "duration": 0.3, "angle": -90}}}]"#,
+    )
+    .unwrap();
+    let kinds = |p: &Project| -> Vec<String> {
+        let track = p.tracks.iter().find(|t| t.id == "v1").unwrap();
+        track
+            .clips
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} {}",
+                    c.id,
+                    c.transition.as_ref().map_or("-", |t| t.name())
+                )
+            })
+            .collect()
+    };
+    assert_eq!(kinds(&p), ["a -", "b whip", "c spin"]);
+    let mut rippled = p.clone();
+    edit(
+        &mut rippled,
+        r#"[{"op": "trim", "clip": "b", "head": 1, "ripple": true}]"#,
+    )
+    .unwrap();
+    assert_eq!(kinds(&rippled), ["a -", "b whip", "c spin"]);
+    // Its fields stay as they were.
+    let track = rippled.tracks.iter().find(|t| t.id == "v1").unwrap();
+    let c = track.clips.iter().find(|c| c.id == "c").unwrap();
+    assert_eq!(
+        c.transition,
+        Some(crate::project::Transition::Spin {
+            duration: 0.3,
+            angle: -90.0,
+            shutter: 1.5
+        })
+    );
+    edit(
+        &mut p,
+        r#"[{"op": "move_clip", "clip": "b", "start": 4.5}]"#,
+    )
+    .unwrap();
+    assert_eq!(kinds(&p), ["a -", "b -", "c -"]);
 }
 
 /// The project with a title over a: a band (1-3) on v2 and words (1.5-3) on v3.

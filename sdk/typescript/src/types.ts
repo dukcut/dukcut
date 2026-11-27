@@ -259,13 +259,75 @@ export interface Lut {
 }
 
 /** Filters over what a clip draws, after its color correction, in this order. Every value can be animated. */
+/**
+ * Filters over a clip's picture, after its color correction, in this
+ * order: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
+ * `directional_blur`, `zoom_blur`, `spin_blur`. The defaults leave the
+ * picture as it is; an effect written as an object is on once given, with
+ * typical settings by default. Lengths are fractions of the canvas height
+ * at scale 1; angles are degrees clockwise.
+ */
 export interface Effects {
+  /** Bends the picture like a lens, -1 to 1: positive bulges (barrel, fisheye), negative pinches. Footage keeps the frame covered; text and shapes are never cut. Default 0. */
+  lens?: Animated<number>;
+  /** Red and blue pulled apart. */
+  rgb_split?: RgbSplit;
   /** Crisper detail, 0 to 4: 0.5 is gentle, 1 strong. Default 0. */
   sharpen?: Animated<number>;
+  /** Bright parts give off a soft light. */
+  glow?: Glow;
   /** Darkens toward the corners, 0 to 1: 1 turns them black. Default 0. */
   vignette?: Animated<number>;
   /** Softness as a fraction of the canvas height at scale 1, like `shadow.blur`; 0 to 0.5. Default 0. */
   blur?: Animated<number>;
+  /** Streaks along one direction, like fast motion. */
+  directional_blur?: DirectionalBlur;
+  /** Streaks outward from a point, like a fast zoom. */
+  zoom_blur?: ZoomBlur;
+  /** Whirls about a point, like a fast turn. */
+  spin_blur?: SpinBlur;
+}
+
+/** Red moved along `angle` and blue the opposite way; green stays. */
+export interface RgbSplit {
+  /** How far each moves, 0 to 0.1 of the canvas height. Default 0.005. */
+  amount?: Animated<number>;
+  /** Red's direction in degrees clockwise from pointing right. Default 0. */
+  angle?: Animated<number>;
+}
+
+/** What is brighter than `threshold`, blurred by `radius`, screened back on by `amount`. */
+export interface Glow {
+  /** Strength, 0 to 4. Default 0.6. */
+  amount?: Animated<number>;
+  /** Spread, 0 to 0.5 of the canvas height, like `blur`. Default 0.03. */
+  radius?: Animated<number>;
+  /** How bright a pixel's brightest R'G'B' component must be to glow, 0 to 1. Default 0.6. */
+  threshold?: Animated<number>;
+}
+
+/** A box blur along one direction, `amount` long, centred on each point. */
+export interface DirectionalBlur {
+  /** Streak length, 0 to 0.5 of the canvas height. Default 0.05. */
+  amount?: Animated<number>;
+  /** Direction in degrees clockwise from pointing right. Default 0. */
+  angle?: Animated<number>;
+}
+
+/** A blur along lines through `center`: each point streaks toward it. */
+export interface ZoomBlur {
+  /** How far toward the center, as a fraction of each point's distance from it, 0 to 1. Default 0.2. */
+  amount?: Animated<number>;
+  /** Offset from the picture's center, -1 to 1 each way; `[1, 1]` is the bottom-right corner. Default `[0, 0]`. */
+  center?: Animated<[number, number]>;
+}
+
+/** A blur along circles about `center`. */
+export interface SpinBlur {
+  /** Degrees of arc each point sweeps, half each way, 0 to 90. Default 8. */
+  angle?: Animated<number>;
+  /** Offset from the picture's center, -1 to 1 each way; `[1, 1]` is the bottom-right corner. Default `[0, 0]`. */
+  center?: Animated<[number, number]>;
 }
 
 /**
@@ -292,9 +354,44 @@ export interface ChromaKey {
 }
 
 /**
- * Marks an adjustment clip, `{}`: it draws nothing and applies its `grade`
- * and `effects` to what the tracks beneath it show, inside its `mask`,
- * mixed by its `opacity` and fades.
+ * Jitters a clip's picture like a shaken camera (on an adjustment clip,
+ * everything beneath it) about where `position`, `rotation` and `scale` put
+ * it: smooth noise, the same for the same moment of the clip. `{}` is a
+ * typical shake. What a moved picture leaves bare shows what is beneath.
+ */
+export interface Shake {
+  /** The most it moves each way, 0 to 0.5 of the canvas height; about a third of that on average. Default 0.02. */
+  amount?: Animated<number>;
+  /** About how many times a second it changes direction, 0.1 to 60. Default 12. Cannot be animated. */
+  frequency?: number;
+  /** The most it turns each way, in degrees, 0 to 45. Default 0. */
+  rotation?: Animated<number>;
+  /** The most it grows or shrinks, 0 to 0.5 of its size: 0.05 zooms between 0.95 and 1.05 times. Default 0. */
+  scale?: Animated<number>;
+  /** Another integer gives another shake of the same character. Default 0. */
+  seed?: number;
+  /** Seconds into the shake at the clip's start; trimming its head and splitting set it so the shake stays in place. Default 0. */
+  phase?: number;
+}
+
+/**
+ * Blurs what moves during each frame along the way it moves, as a camera's
+ * open shutter would: what the clip moves (`scale`, `position`, `rotation`,
+ * `shake`; on an adjustment clip, everything beneath it) and, with
+ * `footage`, what moves inside a video, found by optical flow. `{}` blurs
+ * both at film's half-frame shutter.
+ */
+export interface MotionBlur {
+  /** How long the shutter is open, as a fraction of the time between frames, centred on the frame: 0 (none) to 2. Default 0.5 (a 180° shutter); 1 streaks each thing the whole way between frames. */
+  shutter?: Animated<number>;
+  /** Also blur the motion inside a video's own footage (costs a motion estimate per source frame). Default true. */
+  footage?: boolean;
+}
+
+/**
+ * Marks an adjustment clip, `{}`: it draws nothing and applies its `scale`,
+ * `position`, `rotation`, `shake`, `grade` and `effects` to what the tracks
+ * beneath it show, inside its `mask`, mixed by its `opacity` and fades.
  */
 export interface Adjustment {}
 
@@ -314,7 +411,21 @@ export type Transition =
   /** The new picture slides in over the old one. */
   | { kind: "slide"; duration: number; direction?: Direction }
   /** The new picture pushes the old one out. */
-  | { kind: "push"; duration: number; direction?: Direction };
+  | { kind: "push"; duration: number; direction?: Direction }
+  /**
+   * The old picture zooms in (or `out`) ever faster, blurred along its
+   * motion; the new one takes over mid-zoom and slows to rest. `shutter`:
+   * how much of a frame the move is blurred over, 0 to 2, default 1.5.
+   */
+  | { kind: "zoom"; duration: number; zoom?: "in" | "out"; shutter?: number }
+  /** A whip pan in `direction`, streaked by its motion. `shutter` as for `zoom`. */
+  | { kind: "whip"; duration: number; direction?: Direction; shutter?: number }
+  /**
+   * Both pictures turn about the center by `angle` degrees in all (default
+   * 360, negative for counter-clockwise, at most 1440 either way), blurred
+   * along the turn. `shutter` as for `zoom`.
+   */
+  | { kind: "spin"; duration: number; angle?: number; shutter?: number };
 
 /** What every clip can set, whatever it shows. */
 export interface Placement {
@@ -327,6 +438,10 @@ export interface Placement {
   opacity?: Animated<number>;
   /** Degrees clockwise about the clip's center. */
   rotation?: Animated<number>;
+  /** Jitters the picture like a shaken camera, about where it is placed. */
+  shake?: Shake;
+  /** Blurs what moves during each frame; takes the place of `output.motion_blur`, and `{ shutter: 0 }` turns that off here. */
+  motion_blur?: MotionBlur;
   mask?: Mask;
   shadow?: Shadow;
   grade?: Grade;
@@ -366,8 +481,8 @@ export interface Clip extends Placement {
   speed?: Animated<number>;
   /** `keep` (default) stretches the sound and keeps its pitch; `shift` resamples it, so pitch follows speed. */
   pitch?: "keep" | "shift";
-  /** How pictures are made where source and output frames do not line up one to one (slow or fast motion, a source of another frame rate): `nearest` (default) shows the source frame on screen, repeating or skipping frames; `blend` mixes the two frames around each moment, and averages the frames an output frame spans (at most 8) when faster. Assets only; no effect on images and freeze frames. */
-  frames?: "nearest" | "blend";
+  /** How pictures are made where source and output frames do not line up one to one (slow or fast motion, a source of another frame rate): `nearest` (default) shows the source frame on screen, repeating or skipping frames; `blend` mixes the two frames around each moment, and averages the frames an output frame spans (at most 8) when faster; `flow` follows the motion between the two frames around each moment, so a moving thing shows once, part of the way along, and averages as `blend` when faster. Assets only; no effect on images and freeze frames. */
+  frames?: "nearest" | "blend" | "flow";
   /** Part of the picture of the asset or composition to show: `[x, y, width, height]` fractions. */
   crop?: Animated<[number, number, number, number]>;
   fit?: "contain" | "cover" | "stretch";
@@ -519,6 +634,8 @@ export interface Output {
   limiter?: Limiter;
   /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */
   loudness?: number;
+  /** Motion blur for every clip on a video track without its own `motion_blur`. Off when omitted. */
+  motion_blur?: MotionBlur;
 }
 
 /**

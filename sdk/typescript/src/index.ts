@@ -50,9 +50,9 @@ export class TrackBuilder {
 
   /** Text: `content`, or `""` with `words` to show the words themselves (a caption whose `words` carry times). */
   text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
-    const { id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, note, ...style } = options;
+    const { id, start, duration, scale, position, opacity, rotation, shake, motion_blur, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, note, ...style } = options;
     const text = content === "" && style.words?.length ? style : { content, ...style };
-    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, note, text }));
+    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, shake, motion_blur, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, note, text }));
   }
 
   shape(shape: Shape, options: Timing & Placement): this {
@@ -64,8 +64,8 @@ export class TrackBuilder {
     return this.clip({ composition, ...options });
   }
 
-  /** An adjustment clip: its `grade` and `effects` change what the tracks beneath it show, inside its `mask`, mixed by its `opacity` and fades. */
-  adjustment(options: Timing & Pick<Placement, "id" | "opacity" | "mask" | "grade" | "effects" | "fade_in" | "fade_out" | "transition">): this {
+  /** An adjustment clip: its `scale`, `position`, `rotation`, `shake`, `grade` and `effects` change what the tracks beneath it show, inside its `mask`, mixed by its `opacity` and fades; `motion_blur` blurs the motion it gives them. */
+  adjustment(options: Timing & Pick<Placement, "id" | "scale" | "position" | "rotation" | "shake" | "motion_blur" | "opacity" | "mask" | "grade" | "effects" | "fade_in" | "fade_out" | "transition">): this {
     return this.clip({ adjustment: {}, ...options });
   }
 

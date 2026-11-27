@@ -3,7 +3,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Animated, Color, fixed_one, fixed_zero, is_fixed_one, is_fixed_zero};
+use super::{
+    Animated, Color, fixed_one, fixed_origin, fixed_zero, is_fixed_one, is_fixed_origin,
+    is_fixed_zero,
+};
 
 /// How a picture combines with what is beneath it. Every mode works on
 /// R'G'B' from 0 to 1, each component on its own, with the picture as
@@ -325,15 +328,33 @@ impl Grade {
 }
 
 /// Filters over a clip's picture, applied after its color correction in
-/// the order they are listed. Every value can be animated, and the defaults
-/// leave the picture as it is.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// the order they are listed: `lens`, `rgb_split`, `sharpen`, `glow`,
+/// `vignette`, `blur`, `directional_blur`, `zoom_blur`, `spin_blur`. Every
+/// number can be animated, and the defaults leave the picture as it is:
+/// an effect written as an object is off until it is given, and its own
+/// defaults make a typical one.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Effects {
+    /// Bends the picture like a lens, from -1 to 1: positive bulges the
+    /// middle out (barrel, a fisheye), negative pinches it in
+    /// (pincushion). Footage keeps the frame covered: a bulge keeps the
+    /// corners where they are, a pinch enlarges the picture until the
+    /// middles of its shorter sides stay where they are. Text, shapes and
+    /// other pictures with transparency are never cut: a bulge grows past
+    /// their box, a pinch keeps its corners and draws the rest in.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub lens: Animated<f64>,
+    /// Pulls red and blue apart, as a cheap lens does at its edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rgb_split: Option<RgbSplit>,
     /// Makes fine detail crisper, from 0 to 4: `0.5` is gentle, `1` strong.
     /// Works on the picture's own pixels, before it is scaled.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub sharpen: Animated<f64>,
+    /// Makes the bright parts give off a soft light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<Glow>,
     /// Darkens the picture toward its corners, from 0 to 1: `1` turns them
     /// black.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
@@ -345,39 +366,271 @@ pub struct Effects {
     /// soften their outline too.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub blur: Animated<f64>,
+    /// Streaks the picture along one direction, like fast motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directional_blur: Option<DirectionalBlur>,
+    /// Streaks the picture outward from a point, like a fast zoom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom_blur: Option<ZoomBlur>,
+    /// Whirls the picture about a point, like a fast turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spin_blur: Option<SpinBlur>,
 }
 
 impl Default for Effects {
     fn default() -> Self {
         Effects {
+            lens: fixed_zero(),
+            rgb_split: None,
             sharpen: fixed_zero(),
+            glow: None,
             vignette: fixed_zero(),
             blur: fixed_zero(),
+            directional_blur: None,
+            zoom_blur: None,
+            spin_blur: None,
         }
     }
 }
 
+// Written by hand so that the effects added after the first three show
+// only when set: piece keys made before they existed stay valid.
+impl std::fmt::Debug for Effects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Effects");
+        out.field("sharpen", &self.sharpen)
+            .field("vignette", &self.vignette)
+            .field("blur", &self.blur);
+        if !is_fixed_zero(&self.lens) {
+            out.field("lens", &self.lens);
+        }
+        if let Some(split) = &self.rgb_split {
+            out.field("rgb_split", split);
+        }
+        if let Some(glow) = &self.glow {
+            out.field("glow", glow);
+        }
+        if let Some(blur) = &self.directional_blur {
+            out.field("directional_blur", blur);
+        }
+        if let Some(blur) = &self.zoom_blur {
+            out.field("zoom_blur", blur);
+        }
+        if let Some(blur) = &self.spin_blur {
+            out.field("spin_blur", blur);
+        }
+        out.finish()
+    }
+}
+
+/// Red and blue moved apart: red along `angle`, blue the opposite way,
+/// green where it was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RgbSplit {
+    /// How far each moves, from 0 to 0.1, as a fraction of the canvas
+    /// height at scale 1. Default 0.005.
+    #[serde(default = "default_split", skip_serializing_if = "is_default_split")]
+    pub amount: Animated<f64>,
+    /// The direction red moves, in degrees clockwise from pointing right.
+    /// Default 0.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub angle: Animated<f64>,
+}
+
+/// Light bleeding from the bright parts of the picture: what is brighter
+/// than `threshold`, blurred by `radius` and screened back on by `amount`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Glow {
+    /// How strong the light is, from 0 to 4. Default 0.6.
+    #[serde(
+        default = "default_glow_amount",
+        skip_serializing_if = "is_default_glow_amount"
+    )]
+    pub amount: Animated<f64>,
+    /// How far it spreads, from 0 to 0.5, as a fraction of the canvas
+    /// height at scale 1, like `blur`. Default 0.03.
+    #[serde(
+        default = "default_glow_radius",
+        skip_serializing_if = "is_default_glow_radius"
+    )]
+    pub radius: Animated<f64>,
+    /// How bright a pixel's brightest R'G'B' component must be to give off
+    /// light, from 0 to 1. Default 0.6.
+    #[serde(
+        default = "default_glow_threshold",
+        skip_serializing_if = "is_default_glow_threshold"
+    )]
+    pub threshold: Animated<f64>,
+}
+
+/// A blur along one direction: each point streaks over `amount`, half
+/// each way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DirectionalBlur {
+    /// The length of the streak, from 0 to 0.5, as a fraction of the
+    /// canvas height at scale 1. Default 0.05.
+    #[serde(default = "default_streak", skip_serializing_if = "is_default_streak")]
+    pub amount: Animated<f64>,
+    /// Its direction, in degrees clockwise from pointing right: `0` and
+    /// `180` streak across, `90` up and down. Default 0.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub angle: Animated<f64>,
+}
+
+/// A blur along lines through `center`: each point streaks toward it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoomBlur {
+    /// How far toward the center each point streaks, as a fraction of its
+    /// distance from it, from 0 to 1. Default 0.2.
+    #[serde(default = "default_zoom", skip_serializing_if = "is_default_zoom")]
+    pub amount: Animated<f64>,
+    /// Offset from the picture's center, from -1 to 1 each way, as
+    /// `mask.position`: `[1, 1]` is its bottom-right corner. Default
+    /// `[0, 0]`.
+    #[serde(default = "fixed_origin", skip_serializing_if = "is_fixed_origin")]
+    pub center: Animated<[f64; 2]>,
+}
+
+/// A blur along circles about `center`: each point sweeps an arc.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpinBlur {
+    /// Degrees of arc each point sweeps, half each way, from 0 to 90.
+    /// Default 8.
+    #[serde(default = "default_spin", skip_serializing_if = "is_default_spin")]
+    pub angle: Animated<f64>,
+    /// Offset from the picture's center, from -1 to 1 each way, as
+    /// `mask.position`: `[1, 1]` is its bottom-right corner. Default
+    /// `[0, 0]`.
+    #[serde(default = "fixed_origin", skip_serializing_if = "is_fixed_origin")]
+    pub center: Animated<[f64; 2]>,
+}
+
+macro_rules! default_value {
+    ($default:ident, $is_default:ident, $value:expr) => {
+        fn $default() -> Animated<f64> {
+            Animated::Fixed($value)
+        }
+
+        fn $is_default(value: &Animated<f64>) -> bool {
+            *value == $default()
+        }
+    };
+}
+
+default_value!(default_split, is_default_split, 0.005);
+default_value!(default_glow_amount, is_default_glow_amount, 0.6);
+default_value!(default_glow_radius, is_default_glow_radius, 0.03);
+default_value!(default_glow_threshold, is_default_glow_threshold, 0.6);
+default_value!(default_streak, is_default_streak, 0.05);
+default_value!(default_zoom, is_default_zoom, 0.2);
+default_value!(default_spin, is_default_spin, 8.0);
+
 impl Effects {
-    /// Each effect by name, with the value that leaves the picture as it is.
-    pub fn values(&self) -> [(&'static str, &Animated<f64>, f64); 3] {
-        [
-            ("sharpen", &self.sharpen, 0.0),
-            ("vignette", &self.vignette, 0.0),
-            ("blur", &self.blur, 0.0),
-        ]
+    /// Each number by name (`glow/radius` for one inside an effect that is
+    /// set), with its default: for the effects that are numbers, the value
+    /// that leaves the picture as it is.
+    pub fn values(&self) -> Vec<(&'static str, &Animated<f64>, f64)> {
+        let mut values = vec![("lens", &self.lens, 0.0)];
+        if let Some(split) = &self.rgb_split {
+            values.push(("rgb_split/amount", &split.amount, 0.005));
+            values.push(("rgb_split/angle", &split.angle, 0.0));
+        }
+        values.push(("sharpen", &self.sharpen, 0.0));
+        if let Some(glow) = &self.glow {
+            values.push(("glow/amount", &glow.amount, 0.6));
+            values.push(("glow/radius", &glow.radius, 0.03));
+            values.push(("glow/threshold", &glow.threshold, 0.6));
+        }
+        values.push(("vignette", &self.vignette, 0.0));
+        values.push(("blur", &self.blur, 0.0));
+        if let Some(blur) = &self.directional_blur {
+            values.push(("directional_blur/amount", &blur.amount, 0.05));
+            values.push(("directional_blur/angle", &blur.angle, 0.0));
+        }
+        if let Some(blur) = &self.zoom_blur {
+            values.push(("zoom_blur/amount", &blur.amount, 0.2));
+        }
+        if let Some(blur) = &self.spin_blur {
+            values.push(("spin_blur/angle", &blur.angle, 8.0));
+        }
+        values
     }
 
-    pub(super) fn values_mut(&mut self) -> [(&'static str, &mut Animated<f64>); 3] {
-        [
-            ("sharpen", &mut self.sharpen),
-            ("vignette", &mut self.vignette),
-            ("blur", &mut self.blur),
-        ]
+    pub(super) fn values_mut(&mut self) -> Vec<(&'static str, &mut Animated<f64>)> {
+        let mut values = vec![("lens", &mut self.lens)];
+        if let Some(split) = &mut self.rgb_split {
+            values.push(("rgb_split/amount", &mut split.amount));
+            values.push(("rgb_split/angle", &mut split.angle));
+        }
+        values.push(("sharpen", &mut self.sharpen));
+        if let Some(glow) = &mut self.glow {
+            values.push(("glow/amount", &mut glow.amount));
+            values.push(("glow/radius", &mut glow.radius));
+            values.push(("glow/threshold", &mut glow.threshold));
+        }
+        values.push(("vignette", &mut self.vignette));
+        values.push(("blur", &mut self.blur));
+        if let Some(blur) = &mut self.directional_blur {
+            values.push(("directional_blur/amount", &mut blur.amount));
+            values.push(("directional_blur/angle", &mut blur.angle));
+        }
+        if let Some(blur) = &mut self.zoom_blur {
+            values.push(("zoom_blur/amount", &mut blur.amount));
+        }
+        if let Some(blur) = &mut self.spin_blur {
+            values.push(("spin_blur/angle", &mut blur.angle));
+        }
+        values
+    }
+
+    /// The centers of the zoom and spin blurs that are set, by name.
+    pub fn centers(&self) -> Vec<(&'static str, &Animated<[f64; 2]>)> {
+        let zoom = self
+            .zoom_blur
+            .iter()
+            .map(|b| ("zoom_blur/center", &b.center));
+        let spin = self
+            .spin_blur
+            .iter()
+            .map(|b| ("spin_blur/center", &b.center));
+        zoom.chain(spin).collect()
+    }
+
+    pub(super) fn centers_mut(&mut self) -> Vec<&mut Animated<[f64; 2]>> {
+        let zoom = self.zoom_blur.iter_mut().map(|b| &mut b.center);
+        let spin = self.spin_blur.iter_mut().map(|b| &mut b.center);
+        zoom.chain(spin).collect()
+    }
+
+    /// Each effect that is set and does something at some moment, by
+    /// name, with how strong it is: the number that turns it off at 0.
+    pub fn active(&self) -> Vec<(&'static str, &Animated<f64>)> {
+        let mut found = vec![("lens", &self.lens)];
+        found.extend(self.rgb_split.iter().map(|s| ("rgb_split", &s.amount)));
+        found.push(("sharpen", &self.sharpen));
+        found.extend(self.glow.iter().map(|g| ("glow", &g.amount)));
+        found.push(("vignette", &self.vignette));
+        found.push(("blur", &self.blur));
+        found.extend((self.directional_blur.iter()).map(|b| ("directional_blur", &b.amount)));
+        found.extend(self.zoom_blur.iter().map(|b| ("zoom_blur", &b.amount)));
+        found.extend(self.spin_blur.iter().map(|b| ("spin_blur", &b.angle)));
+        found.retain(|(_, value)| value.values().iter().any(|v| *v != 0.0));
+        found
     }
 
     /// Whether it never changes the picture.
     pub fn is_neutral(&self) -> bool {
-        all_neutral(&self.values())
+        self.active().is_empty()
+    }
+
+    /// Whether any blur softens the picture at some moment.
+    pub fn softens(&self) -> bool {
+        self.active().iter().any(|(name, _)| name.ends_with("blur"))
     }
 
     /// Whether no effect is animated.
@@ -385,6 +638,20 @@ impl Effects {
         self.values()
             .iter()
             .all(|(_, value, _)| value.fixed().is_some())
+            && self
+                .centers()
+                .iter()
+                .all(|(_, value)| value.fixed().is_some())
+    }
+
+    /// Moves every keyframe `seconds` later.
+    pub(super) fn shift(&mut self, seconds: f64) {
+        for (_, value) in self.values_mut() {
+            value.shift(seconds);
+        }
+        for center in self.centers_mut() {
+            center.shift(seconds);
+        }
     }
 }
 

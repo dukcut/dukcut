@@ -615,6 +615,118 @@ fn rotation_shadow_and_outline_are_validated() {
 }
 
 #[test]
+fn new_effects_resolve_and_are_validated() {
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "all", "asset": "a", "start": 0, "duration": 1,
+                 "effects": {"lens": 0.3, "rgb_split": {}, "glow": {"radius": 0.05},
+                             "directional_blur": {"angle": 90}, "zoom_blur": {"center": [0.5, -0.5]},
+                             "spin_blur": {"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 20}]}}},
+                {"id": "off", "asset": "a", "start": 1, "duration": 1,
+                 "effects": {"glow": {"amount": 0}, "zoom_blur": {"amount": 0}}}]}]"#,
+    )
+    .unwrap();
+    let (all, off) = (&timeline.tracks[0].clips[0], &timeline.tracks[0].clips[1]);
+    let effects = &all.effects;
+    let glow = effects.glow.as_ref().unwrap();
+    assert_eq!(
+        (&glow.amount, &glow.radius, &glow.threshold),
+        (
+            &Animated::Fixed(0.6),
+            &Animated::Fixed(0.05),
+            &Animated::Fixed(0.6)
+        ),
+        "an effect's own defaults fill in"
+    );
+    assert_eq!(
+        effects.rgb_split.as_ref().unwrap().amount,
+        Animated::Fixed(0.005)
+    );
+    assert!(!effects.is_neutral() && effects.softens() && !all.is_steady());
+    assert!(off.effects.is_neutral(), "a strength of 0 is off");
+    let names: Vec<&str> = effects.active().iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        names,
+        [
+            "lens",
+            "rgb_split",
+            "glow",
+            "directional_blur",
+            "zoom_blur",
+            "spin_blur"
+        ],
+        "in the order they apply"
+    );
+
+    let issues = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "c", "asset": "a", "start": 0, "duration": 1,
+                 "effects": {"lens": 1.5, "rgb_split": {"amount": 0.2, "angle": 1000},
+                             "glow": {"amount": 5, "radius": -0.1, "threshold": 2},
+                             "directional_blur": {"amount": 0.6},
+                             "zoom_blur": {"amount": 1.2, "center": [2, 0]},
+                             "spin_blur": {"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 100}],
+                                           "center": [{"t": 1, "v": [0, 0]}, {"t": 0, "v": [0, 0]}]}}}]}]"#,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    let at = |field: &str| format!("/tracks/0/clips/0/effects/{field}");
+    let want: Vec<(&str, String)> = [
+        ("invalid_value", "lens"),
+        ("invalid_value", "rgb_split/amount"),
+        ("invalid_value", "glow/amount"),
+        ("invalid_value", "glow/radius"),
+        ("invalid_value", "glow/threshold"),
+        ("invalid_value", "directional_blur/amount"),
+        ("invalid_value", "zoom_blur/amount"),
+        ("invalid_value", "spin_blur/angle"),
+        ("invalid_value", "zoom_blur/center"),
+        ("invalid_animation", "spin_blur/center"),
+    ]
+    .into_iter()
+    .map(|(code, field)| (code, at(field)))
+    .collect();
+    let want: Vec<(&str, &str)> = want.iter().map(|(c, p)| (*c, p.as_str())).collect();
+    assert_eq!(found, want, "any angle of direction is fine");
+    assert_eq!(
+        issues[0].message,
+        "clip c: effects lens must be between -1 and 1"
+    );
+    assert_eq!(
+        issues[0].hint.as_deref(),
+        Some("0.3 is a fisheye punch, -0.3 a pinch")
+    );
+    assert!(issues[8].hint.is_some(), "{:?}", issues[8]);
+    assert!(
+        serde_json::from_str::<Project>(
+            r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+                "tracks": [{"id": "v", "kind": "video", "clips": [
+                    {"id": "c", "shape": {"size": [1, 1]}, "start": 0, "duration": 1,
+                     "effects": {"glow": {"size": 1}}}]}]}"#
+        )
+        .is_err(),
+        "unknown effect fields are rejected"
+    );
+}
+
+#[test]
+fn new_effects_keep_old_keys_and_leave_out_their_defaults() {
+    let effects: crate::project::Effects = serde_json::from_str(r#"{"vignette": 0.5}"#).unwrap();
+    assert_eq!(
+        format!("{effects:?}"),
+        "Effects { sharpen: Fixed(0.0), vignette: Fixed(0.5), blur: Fixed(0.0) }",
+        "piece keys made before the new effects stay valid"
+    );
+    let written = r#"{"lens":-0.2,"rgb_split":{},"glow":{"threshold":0.8},"blur":0.01,"zoom_blur":{"center":[0.0,0.5]},"spin_blur":{"angle":4.0}}"#;
+    let effects: crate::project::Effects = serde_json::from_str(written).unwrap();
+    assert_eq!(serde_json::to_string(&effects).unwrap(), written);
+    assert!(format!("{effects:?}").contains("zoom_blur: ZoomBlur"));
+}
+
+#[test]
 fn grade_and_effects_resolve_and_are_validated() {
     let timeline = check(
         r#"[{"id": "v1", "kind": "video", "clips": [
@@ -815,7 +927,6 @@ fn blends_keys_and_adjustments_resolve_and_are_validated() {
             ("invalid_value", "/tracks/0/clips/1/chroma_key"),
             ("invalid_clip", "/tracks/0/clips/2"),
             ("invalid_value", "/tracks/0/clips/3/crop"),
-            ("invalid_value", "/tracks/0/clips/3/scale"),
             ("invalid_value", "/tracks/0/clips/3/shadow"),
             ("invalid_value", "/tracks/0/clips/3/blend"),
             ("missing_stream", "/tracks/1/clips/0/adjustment"),
@@ -826,6 +937,29 @@ fn blends_keys_and_adjustments_resolve_and_are_validated() {
     assert_eq!(
         issues[3].message,
         "clip b: chroma_key applies only to clips that play an asset or a composition"
+    );
+    // Scale, position and rotation move what is beneath it, animated
+    // like on any clip, and are held to the same ranges.
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "e", "shape": {"size": [1, 1]}, "start": 0, "duration": 2}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "zoom", "adjustment": {}, "start": 0, "duration": 2,
+                     "scale": [{"t": 0, "v": 1, "ease": "out_back"}, {"t": 1, "v": 1.5}],
+                     "position": [0.1, -0.2], "rotation": [{"t": 0, "v": 0}, {"t": 2, "v": 90}]}]}]"#,
+    )
+    .unwrap();
+    let zoom = &timeline.tracks[1].clips[0];
+    assert!(zoom.is_adjustment() && !zoom.is_steady());
+    assert_eq!(zoom.position, Animated::Fixed([0.1, -0.2]));
+    let issues = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "zoom", "adjustment": {}, "start": 0, "duration": 1, "scale": 0}]}]"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (issues[0].code, issues[0].path.as_str()),
+        ("invalid_value", "/tracks/0/clips/0/scale")
     );
     // Once the rest is fixed, the slide is what is wrong.
     let issues = check(
@@ -1266,6 +1400,18 @@ fn a_frame_spans_the_source_up_to_the_next_one_whichever_way_the_clip_plays() {
             ("invalid_value", "/tracks/1/clips/0/frames".to_string()),
         ]
     );
+    // `flow` is refused in the same places, the same way.
+    let flowing = codes(check_with(
+        r#"{"card": {"tracks": [{"id": "inner", "kind": "video", "clips": [
+                    {"id": "x", "asset": "a", "start": 0, "duration": 2}]}]}}"#,
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "c", "composition": "card", "start": 0, "duration": 2, "frames": "flow"},
+                    {"id": "t", "text": {"content": "x"}, "start": 2, "duration": 1, "frames": "flow"},
+                    {"id": "n", "asset": "a", "start": 3, "duration": 1, "frames": "flow"}]},
+                {"id": "fx", "kind": "video", "clips": [
+                    {"id": "adj", "adjustment": {}, "start": 0, "duration": 1, "frames": "flow"}]}]"#,
+    ));
+    assert_eq!(flowing, found);
     let bad: Result<crate::Project, _> = crate::Project::parse(
         r#"{"version": 1, "output": {"width": 64, "height": 64, "fps": 30}, "assets": {},
                 "tracks": [{"id": "v", "kind": "video", "clips": [
@@ -1277,6 +1423,18 @@ fn a_frame_spans_the_source_up_to_the_next_one_whichever_way_the_clip_plays() {
     let overview = crate::describe::overview(&timeline, None);
     assert!(
         overview.contains("slow  1.000-2.000  a 1.000-1.250 speed 0.25 frames blend"),
+        "{overview}"
+    );
+    let flowing = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "slow", "asset": "a", "start": 1, "in": 1, "duration": 1, "speed": 0.25, "frames": "flow"}]}]"#,
+    )
+    .unwrap();
+    let clip = &flowing.tracks[0].clips[0];
+    assert!(clip.blends_frames() && clip.frames == Frames::Flow);
+    let overview = crate::describe::overview(&flowing, None);
+    assert!(
+        overview.contains("slow  1.000-2.000  a 1.000-1.250 speed 0.25 frames flow"),
         "{overview}"
     );
 }
@@ -1448,6 +1606,90 @@ fn transitions_are_validated_with_what_to_do_about_them() {
                     {"id": "b", "shape": {"size": [1, 1]}, "start": 1, "duration": 1, "transition": {"kind": "dissolve", "duration": 1}}]}]"#,
         )
         .unwrap();
+}
+
+#[test]
+fn montage_transitions_are_checked_and_take_any_clip() {
+    let shapes = |transition: &str| {
+        format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "a", "shape": {{"size": [1, 1]}}, "start": 0, "duration": 2}},
+                    {{"id": "b", "shape": {{"size": [1, 1]}}, "start": 2, "duration": 2, "transition": {transition}}}]}}]"#
+        )
+    };
+    for fine in [
+        r#"{"kind": "zoom", "duration": 0.3}"#,
+        r#"{"kind": "zoom", "duration": 0.3, "zoom": "out", "shutter": 2}"#,
+        r#"{"kind": "whip", "duration": 0.3, "direction": "down", "shutter": 0}"#,
+        r#"{"kind": "spin", "duration": 0.3, "angle": -1440}"#,
+    ] {
+        check(&shapes(fine)).unwrap_or_else(|issues| panic!("{fine}: {issues:?}"));
+    }
+    for (wrong, path, hint) in [
+        (
+            r#"{"kind": "whip", "duration": 0.3, "shutter": 2.5}"#,
+            "shutter",
+            "1.5 (the default)",
+        ),
+        (
+            r#"{"kind": "zoom", "duration": 0.3, "shutter": -1}"#,
+            "shutter",
+            "0 does not blur",
+        ),
+        (
+            r#"{"kind": "spin", "duration": 0.3, "angle": 0}"#,
+            "angle",
+            "-360 the other way",
+        ),
+        (
+            r#"{"kind": "spin", "duration": 0.3, "angle": 2000}"#,
+            "angle",
+            "a whole turn",
+        ),
+    ] {
+        let issues = check(&shapes(wrong)).unwrap_err();
+        assert_eq!(issues.len(), 1, "{wrong}: {issues:?}");
+        assert_eq!(issues[0].code, "invalid_value");
+        assert_eq!(
+            issues[0].path,
+            format!("/tracks/0/clips/1/transition/{path}")
+        );
+        assert!(
+            issues[0].hint.as_deref().unwrap().contains(hint),
+            "{issues:?}"
+        );
+    }
+    // Like every kind, not with a fade, and only after a clip that ends
+    // where it starts.
+    let found = codes(check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 2, "fade_out": 0.5},
+                {"id": "b", "shape": {"size": [1, 1]}, "start": 2, "duration": 2, "transition": {"kind": "whip", "duration": 0.3}},
+                {"id": "c", "shape": {"size": [1, 1]}, "start": 5, "duration": 1, "transition": {"kind": "spin", "duration": 0.3}}]}]"#,
+    ));
+    assert_eq!(
+        found,
+        [
+            (
+                "transition_and_fade",
+                "/tracks/0/clips/0/fade_out".to_string()
+            ),
+            (
+                "transition_without_previous",
+                "/tracks/0/clips/2/transition".to_string()
+            ),
+        ]
+    );
+    // They move the whole picture an adjustment clip makes, as a dissolve
+    // mixes it: unlike slide and push, adjustment clips may use them.
+    check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 4}]},
+            {"id": "v2", "kind": "video", "clips": [
+                {"id": "x", "adjustment": {}, "start": 0, "duration": 2, "grade": {"brightness": 0.2}},
+                {"id": "y", "adjustment": {}, "start": 2, "duration": 2, "transition": {"kind": "zoom", "duration": 0.4}}]}]"#,
+    )
+    .unwrap();
 }
 
 /// Like `check`, with extra output fields.
@@ -1635,4 +1877,173 @@ fn rejects_an_empty_project_and_unknown_fields() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("unknown field `frames`"), "{error}");
+}
+
+#[test]
+fn a_shake_is_checked_kept_where_it_moves_and_added_to_the_pose() {
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "hit", "shape": {"size": [1, 1]}, "start": 0, "duration": 1,
+                     "position": [0.1, 0], "rotation": 10,
+                     "shake": {"amount": [{"t": 0, "v": 0.02}, {"t": 0.25, "v": 0, "ease": "out"}],
+                               "rotation": [{"t": 0, "v": 1}, {"t": 0.25, "v": 0}]}},
+                    {"id": "calm", "shape": {"size": [1, 1]}, "start": 1, "duration": 1,
+                     "shake": {"amount": 0}}]},
+                {"id": "v2", "kind": "video", "clips": [
+                    {"id": "all", "adjustment": {}, "start": 0, "duration": 1, "shake": {}}]},
+                {"id": "m", "kind": "audio", "clips": [
+                    {"id": "song", "asset": "music", "start": 0, "duration": 2, "shake": {}}]}]"#,
+    )
+    .expect("like other picture settings, a shake is ignored on an audio track");
+    let (hit, calm) = (&timeline.tracks[0].clips[0], &timeline.tracks[0].clips[1]);
+    let all = &timeline.tracks[1].clips[0];
+    assert!(hit.shake.is_some() && !hit.is_steady());
+    assert!(
+        calm.shake.is_none() && calm.is_steady(),
+        "a still shake is none"
+    );
+    assert!(all.moves_beneath());
+    // While it shakes, the jolt adds to the pose; once it has died away,
+    // the pose is the clip's own.
+    let size = (1920, 1080);
+    let shaken = hit.pose_at(0.05, size);
+    let jolt = hit.shake.as_ref().unwrap().at(0.05);
+    assert!((shaken.position[0] - (0.1 + 2.0 * jolt.offset[0] * 1080.0 / 1920.0)).abs() < 1e-12);
+    assert!((shaken.position[1] - 2.0 * jolt.offset[1]).abs() < 1e-12);
+    assert!((shaken.rotation - 10.0 - jolt.rotation).abs() < 1e-12 && shaken.rotation != 10.0);
+    assert_eq!(
+        hit.pose_at(0.5, size),
+        Pose {
+            scale: 1.0,
+            position: [0.1, 0.0],
+            rotation: 10.0
+        }
+    );
+    // Off at the edge of every range, with a hint.
+    let issues = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 1,
+                     "shake": {"amount": 0.6, "rotation": -1, "scale": [{"t": 1, "v": 0}, {"t": 0, "v": 0.1}],
+                               "frequency": 0}}]}]"#,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/clips/0/shake/amount"),
+            ("invalid_value", "/tracks/0/clips/0/shake/rotation"),
+            ("invalid_animation", "/tracks/0/clips/0/shake/scale"),
+            ("invalid_value", "/tracks/0/clips/0/shake/frequency"),
+        ]
+    );
+    assert!(issues.iter().all(|issue| issue.hint.is_some()));
+    assert_eq!(
+        issues[0].message,
+        "clip a: shake amount must be between 0 and 0.5"
+    );
+}
+
+/// Resolves `tracks` in a project whose output has `output` added, with
+/// a video asset `a` and a song `music`.
+fn check_with_output(output: &str, tracks: &str) -> Result<Timeline, Vec<Issue>> {
+    let json = format!(
+        r#"{{"version": 1,
+                "output": {{"width": 1920, "height": 1080, "fps": 30{output}}},
+                "assets": {{"a": {{"path": "a.mp4"}}, "music": {{"path": "music.mp3"}}}},
+                "tracks": {tracks}}}"#
+    );
+    let project: Project = serde_json::from_str(&json).unwrap();
+    resolve(&project, Path::new("/proj"), &mut |path| match path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+    {
+        "a.mp4" => Ok(media(10.0, true, true)),
+        _ => Ok(media(60.0, false, true)),
+    })
+}
+
+#[test]
+fn motion_blur_comes_from_the_clip_or_the_project_and_is_checked() {
+    let tracks = r#"[{"id": "v1", "kind": "video", "clips": [
+                    {"id": "plain", "asset": "a", "start": 0, "duration": 1},
+                    {"id": "own", "asset": "a", "start": 1, "duration": 1, "motion_blur": {"footage": false}},
+                    {"id": "off", "asset": "a", "start": 2, "duration": 1, "motion_blur": {"shutter": 0}},
+                    {"id": "frozen", "asset": "a", "start": 3, "duration": 1, "speed": 0},
+                    {"id": "title", "text": {"content": "Hi"}, "start": 4, "duration": 1,
+                     "position": [{"t": 0, "v": [-1, 0]}, {"t": 1, "v": [0, 0]}]},
+                    {"id": "card", "shape": {"size": [1, 1]}, "start": 5, "duration": 1}]},
+                {"id": "m", "kind": "audio", "clips": [
+                    {"id": "song", "asset": "music", "start": 0, "duration": 2}]}]"#;
+    let timeline = check_with_output(r#", "motion_blur": {"shutter": 1}"#, tracks).unwrap();
+    let clip = |id: &str| {
+        timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .find(|clip| clip.id == id)
+            .unwrap()
+    };
+    // The project's where a clip has none; a clip's own whole, its
+    // defaults included; off where its shutter is 0, and on audio tracks.
+    assert_eq!(
+        clip("plain").motion_blur.as_ref().unwrap().shutter_at(0.0),
+        1.0
+    );
+    assert!(clip("plain").blurs_footage() && !clip("plain").blurs_motion());
+    let own = clip("own").motion_blur.as_ref().unwrap();
+    assert_eq!((own.shutter_at(0.0), own.footage), (0.5, false));
+    assert!(!clip("own").blurs_footage());
+    assert!(clip("off").motion_blur.is_none());
+    assert!(
+        !clip("frozen").blurs_footage(),
+        "a freeze frame does not move"
+    );
+    assert!(clip("title").blurs_motion() && !clip("title").blurs_footage());
+    assert!(!clip("card").blurs_motion(), "a still shape goes nowhere");
+    assert!(clip("song").motion_blur.is_none());
+    // Without a project default, nothing.
+    let timeline = check(tracks).unwrap();
+    assert!(timeline.tracks[0].clips[0].motion_blur.is_none());
+    // An animated shutter makes a clip unsteady; a fixed one does not.
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "motion_blur": {}},
+                {"id": "b", "shape": {"size": [1, 1]}, "start": 1, "duration": 1,
+                 "motion_blur": {"shutter": [{"t": 0, "v": 0}, {"t": 1, "v": 1}]}}]}]"#,
+    )
+    .unwrap();
+    assert!(timeline.tracks[0].clips[0].is_steady());
+    assert!(!timeline.tracks[0].clips[1].is_steady());
+    // Off its range, on a clip and on the project, with hints.
+    let issues = check_with_output(
+        r#", "motion_blur": {"shutter": -1}"#,
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "motion_blur": {"shutter": 2.5}},
+                {"id": "b", "shape": {"size": [1, 1]}, "start": 1, "duration": 1,
+                 "motion_blur": {"shutter": [{"t": 1, "v": 0}, {"t": 0, "v": 1}]}}]}]"#,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/output/motion_blur/shutter"),
+            ("invalid_value", "/tracks/0/clips/0/motion_blur/shutter"),
+            ("invalid_animation", "/tracks/0/clips/1/motion_blur/shutter"),
+        ]
+    );
+    assert!(issues.iter().all(|issue| issue.hint.is_some()));
+    assert_eq!(
+        issues[1].message,
+        "clip a: motion_blur shutter must be between 0 and 2"
+    );
 }

@@ -15,6 +15,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
+| `output.motion_blur` | Motion blur for every clip on a video track without its own `motion_blur`: `{}` turns it on for a whole montage. Off by default. See [Motion blur](#motion-blur) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
@@ -102,7 +103,7 @@ exactly like the full render.
 | `duration` | How long the clip plays, on the timeline |
 | `speed` | `2` plays the asset twice as fast, `0.5` at half speed (`0.1` to `10`); `0` freezes the frame at `in`, silently; `-1` plays it backwards (`-10` to `-0.1`). Default `1`. Assets only. Can be animated (a speed ramp, keys all from `0.1` to `10` or all from `-10` to `-0.1`) |
 | `pitch` | How the sound follows `speed`: `keep` (default) keeps its pitch, `shift` lets it rise and fall like a tape |
-| `frames` | How pictures are made where source and output frames do not line up (slow or fast motion, ramps, a source of another frame rate): `nearest` (default) repeats or skips source frames, `blend` mixes them. Assets only. See [Speed](#speed) |
+| `frames` | How pictures are made where source and output frames do not line up (slow or fast motion, ramps, a source of another frame rate): `nearest` (default) repeats or skips source frames, `blend` mixes them, `flow` draws the moments between them by following the motion. Assets only. See [Speed](#speed) |
 | `crop` | Part of the asset's picture to show: `[x, y, width, height]` as fractions of it. Assets and compositions only. Can be animated |
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
 | `mask` | Shows only the part of the clip inside a shape (see [Masks](#masks)) |
@@ -111,9 +112,11 @@ exactly like the full render.
 | `position` | Center offset from the canvas center. Can be animated |
 | `opacity` | `0` to `1`, default `1`. Can be animated |
 | `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
+| `shake` | Jitters the picture like a shaken camera, about where `position`, `rotation` and `scale` put it; on an adjustment clip, everything beneath it. `{}` is a typical shake. See [Shake](#shake) |
+| `motion_blur` | Streaks what moves during each frame, as a camera's shutter would: what the clip moves (on an adjustment clip, everything beneath it) and what moves in a video's footage. `{}` for both at a half-frame shutter; replaces `output.motion_blur`, `{"shutter": 0}` turns it off. See [Motion blur](#motion-blur) |
 | `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
 | `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves, `.cube` LUT. See [Color and effects](#color-and-effects) |
-| `effects` | Sharpen, vignette, blur. See [Color and effects](#color-and-effects) |
+| `effects` | Lens, RGB split, sharpen, glow, vignette, and blurs (out of focus, directional, zoom, spin). See [Color and effects](#color-and-effects) |
 | `chroma_key` | Removes a color, such as a green screen. Assets and compositions only. See [Chroma key](#chroma-key) |
 | `blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference`. See [Blend modes](#blend-modes) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
@@ -138,10 +141,16 @@ that spans several source frames (faster than `1`, or 60 fps footage on a
 30 fps timeline) is their average, of at most 8. A moment on a source frame
 shows it untouched, so at speed `1` on a source of the output's rate nothing
 changes. 24 fps footage on a 30 fps timeline is converted the same way. It
-is a cross-fade, not motion-compensated interpolation: moving things look
-doubled between frames rather than moved, which is the smoother choice for
-slow motion and frame-rate conversion but softer than the source; there is
-no optical-flow mode. `"speed": 0` holds the frame at `in` (a freeze frame) and is
+is a cross-fade: moving things look doubled between frames rather than
+moved. `"frames": "flow"` instead finds the motion between the two source
+frames (block matching, both ways) and draws the moment in between, so a
+moving thing shows once, part of the way along; everything else is as with
+`blend` (frames on source frames untouched, fast motion averaged, a source
+with transparency or two unrelated frames cross-faded). It is the one for
+slowing action to `0.5`-`0.1`; it costs about 200 ms per pair of 1080p
+source frames on one core, and fails on very large motion, small fast
+things, repeating patterns, motion blur, smoke and water (smears or fades
+there: use `blend` for that clip). `"speed": 0` holds the frame at `in` (a freeze frame) and is
 silent. Sound with `pitch` `keep` is time-stretched: fine between `0.5` and
 `2`, choppy beyond (`check` reports `stretched_audio`); use `shift` or `mute`
 there. `trim`, `split` and `cut` work in timeline seconds and move `in` by the
@@ -457,20 +466,41 @@ text, shapes), in this order (basic corrections, then curves, then the LUT):
 | `grade.curves` | `{"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "r": …, "g": …, "b": …}`: `[input, output]` points in `0`–`1`, inputs rising, at least two. Smooth and never overshooting; level outside the first and last point. `master` first, then each component's. Not animatable |
 | `grade.lut` | `{"path": "looks/film.cube", "intensity": 0.7}`: a `.cube` file (3D or 1D, relative to the project file) applied last, on full-range BT.709 R'G'B'. `intensity` `0`–`1`, default `1`, can be animated |
 
-`effects` come after `grade`, in this order:
+`effects` come after `grade`, always in this order, however they are
+written: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
+`directional_blur`, `zoom_blur`, `spin_blur`. Lengths are fractions of the
+canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
+(like `rotation`), centers offsets from the picture's middle (like
+`mask.position`: `[1, 1]` is the bottom-right corner).
 
 | Field | Meaning |
 |---|---|
+| `effects.lens` | `-1` to `1`, default `0`. Positive bulges the middle (barrel, fisheye; `0.3` is a punch), negative pinches it. Footage keeps the frame covered (a bulge keeps the corners, a pinch enlarges until the middles of the shorter sides stay). Text and shapes are never cut: a bulge swells the middle letters past the line, a pinch keeps the box's corners and draws the rest in |
+| `effects.rgb_split` | `{"amount": 0.005, "angle": 0}`: red moves `amount` along `angle`, blue as far the other way, green stays. `amount` `0` to `0.1` (`0.004` subtle, `0.02` a hard hit) |
 | `effects.sharpen` | Crisper detail, `0` to `4`: `0.5` gentle, `1` strong |
+| `effects.glow` | `{"amount": 0.6, "radius": 0.03, "threshold": 0.6}`: what is brighter than `threshold` (`0`–`1`, on its brightest R'G'B' component) is blurred by `radius` (`0`–`0.5`) and screened back on by `amount` (`0`–`4`). Never clips past white |
 | `effects.vignette` | Darker toward the picture's corners, `0` to `1`: `1` turns them black |
 | `effects.blur` | Out of focus, `0` to `0.5`, as a fraction of the canvas height at scale `1` like `shadow.blur`: `0.01` slight, `0.05` heavy |
+| `effects.directional_blur` | `{"amount": 0.05, "angle": 0}`: a box streak `amount` long (`0`–`0.5`) centred on each point, along `angle` (`0` across, `90` up and down) |
+| `effects.zoom_blur` | `{"amount": 0.2, "center": [0, 0]}`: each point streaks toward `center` over `amount` (`0`–`1`) of its distance to it; the center stays sharp |
+| `effects.spin_blur` | `{"angle": 8, "center": [0, 0]}`: each point sweeps an arc of `angle` degrees (`0`–`90`) about `center`, half each way |
+
+- The object effects are on as soon as they are written (`"glow": {}` is a
+  typical glow) and off when their strength (`amount`, or `angle` for
+  `spin_blur`) is `0`. Every number in them can be animated, `center`
+  included.
+- The zoom and spin blurs read each streak at up to 128 places, at most 1.5
+  pixels apart where streaks are longest: longer streaks show fine bright
+  detail as separate copies near their ends.
 
 - Every value can be animated: `"saturation": [{"t": 0, "v": 1}, {"t": 2, "v": 0}]`
   fades to black and white, `"blur": [{"t": 0, "v": 0.04}, {"t": 0.6, "v": 0}]`
   brings a title into focus.
 - Footage keeps its edges when blurred (edge pixels repeat), so a full-frame
-  blur does not darken the borders. Text, shapes, images with transparency
-  and pictures with `radius` blur their outline too.
+  blur does not darken the borders; the same holds for every effect, and on
+  adjustment clips. Text, shapes, images with transparency and pictures
+  with `radius` blur their outline too, and glow, fringes and streaks
+  reach past it.
 - `set` replaces the whole `grade` or `effects` object: send every value
   you want to keep. `null` resets it.
 - A graded or filtered clip is never stream-copied, so it renders slower.
@@ -539,14 +569,29 @@ Draws nothing itself; its `grade` and `effects` apply to everything the
 tracks beneath it show, for as long as it lasts. Tracks above it are left
 alone.
 
+- `scale`, `position` and `rotation` (animatable, any ease) move everything
+  beneath it as one picture, like a clip that fills the canvas: scaled
+  about the middle, moved in clip `position` units, turned clockwise.
+  Where it no longer reaches, `output.background` shows (inside a
+  composition: transparent). Moved first, then graded, so a `vignette`
+  stays on the frame while the picture zooms.
+- `shake` jitters everything beneath it on top of those (see [Shake](#shake));
+  pair it with a `scale` a little above 1 to keep the bare edges out.
+- `motion_blur` streaks everything beneath it along the way the clip moves
+  it during each frame: a zoom punch blurs along radii (the middle stays
+  sharp), a shake along its jolts. Footage beneath is blurred only by its
+  own clips' `motion_blur`. See [Motion blur](#motion-blur).
 - `mask` limits it to a shape in the canvas's proportions (`"size": [0.5, 1],
   "position": [-0.5, 0]` is the left half); `opacity` and fades mix it in.
-- Not allowed (`invalid_value`): `scale`, `position`, `rotation`, `crop`,
-  `radius`, `shadow`, `speed`, `chroma_key`, `blend`; nor an `asset`,
+  The mask stays put; the moved picture shows inside it, the unmoved one
+  outside.
+- Not allowed (`invalid_value`): `crop`, `radius`, `shadow`, `speed`,
+  `chroma_key`, `blend`; nor an `asset`,
   `text`, `shape` or `composition` beside it (`invalid_clip`), nor an
   `audio` track (`missing_stream`).
-- Transitions: `dissolve`, `dip` and `wipe` work; `slide` and `push` do
-  not.
+- Transitions: `dissolve`, `dip`, `wipe`, `zoom`, `whip` and `spin` work
+  (the last three move what the tracks below show as it changes it);
+  `slide` and `push` do not.
 - Inside a composition it changes only that composition's picture.
 - `group` refuses adjustment clips and clips with a `blend` mode: inside
   the group they would see only its clips.
@@ -562,7 +607,25 @@ On the clip that comes in; the clip before it on the same track must end
 exactly where it starts. Kinds: `dissolve`; `dip` through `color` (default
 `"#000000"`); `wipe`, `slide` (the new picture over the old) and `push` (both
 move), each with `direction` `left` (default, comes in from the right),
-`right`, `up` or `down`.
+`right`, `up` or `down`. For fast montage cuts (0.2–0.5 s), three camera
+moves blurred by their own motion:
+
+- `zoom`: the first picture zooms in ever faster (3× by the cut), the second
+  takes over mid-zoom (at ⅓) and slows to rest. `"zoom": "out"` the other
+  way.
+- `whip`: a whip pan in `direction` (default `left`); each picture travels
+  1.5 frame widths (heights, `up`/`down`).
+- `spin`: both turn about the center by `angle` degrees in all (default 360;
+  negative is counter-clockwise; -1440 to 1440, not 0), half by the cut.
+- `shutter` (all three): how long the blur's shutter is open, as a fraction
+  of a frame, 0 to 2, default 1.5 (the frames around the cut each see a
+  little of the other picture); 0 is the bare move with a hard cut.
+- The move eases in (`(2t)³`) and out the same way, fastest at the cut;
+  first and last frames are nearly still. Streaks are smooth, never copies.
+- Mirror images of each picture fill wherever it has left the frame: the
+  background never shows. The two pictures move whole, the tracks below
+  them included. `motion_blur` (project or clip) does not add to it: it
+  blurs only what clips move themselves.
 
 - Centred on the cut: the first clip plays on past its end for half the
   duration, the second starts that much early. The timeline keeps its
@@ -577,6 +640,7 @@ move), each with `direction` `left` (default, comes in from the right),
   its animation time is negative and the first key's value holds. In a
   `slide` the incoming clip is drawn over the outgoing one, so a blend mode
   blends with both.
+- Every kind is a crossfade on an `audio` track.
 - The sound crosses over too: linear within one file, equal power between
   files, through silence for `dip`.
 - `remove_clip`, `move_clip`, `trim` without `ripple` and `cut` drop a
@@ -638,8 +702,10 @@ intro, an end card) or to move, fade or filter several clips together.
 `gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's
 `gradient.angle` and its stops' `color` and `opacity`, the `size`,
 `position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
-included, the points of `grade.curves` not) and `effects`, and the
-`tolerance`, `softness` and `spill` of a `chroma_key` take either one value or a list of keyframes:
+included, the points of `grade.curves` not) and `effects` (every number of
+`rgb_split`, `glow` and the blurs, their `center` included), the
+`tolerance`, `softness` and `spill` of a `chroma_key`, and the `amount`,
+`rotation` and `scale` of a `shake` take either one value or a list of keyframes:
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out_cubic"}, {"t": 0.8, "v": [0, 0]}],
@@ -665,9 +731,10 @@ included, the points of `grade.curves` not) and `effects`, and the
   | `{"kind": "steps", "count": 4}` | Stop-motion: 4 equal jumps, the last landing on the next key |
 
 - Overshoot: a value pushed past its keys is held inside its field's range
-  (opacity, radius, crop, pan, grade except hue, effects, chroma key, LUT
+  (opacity, radius, crop, pan, grade except hue, effects except the
+  `angle` of `rgb_split` and `directional_blur`, chroma key, LUT
   intensity, mask values, gradient stop opacity, each color channel; scale
-  at or below 0 shows nothing). `position`, `rotation`, `gain_db`, `hue`
+  at or below 0 shows nothing, or on an adjustment clip only the background). `position`, `rotation`, `gain_db`, `hue`
   and gradient `angle` overshoot freely.
 - `speed` refuses overshooting eases (back, elastic, spring with bounce,
   bezier with y outside 0..1); `out_bounce`, `{"kind": "spring", "bounce": 0}`,
@@ -679,6 +746,75 @@ included, the points of `grade.curves` not) and `effects`, and the
   smooth push-in animate `scale` and `position` instead.
 - Keys on `speed` make a speed ramp (see Speed).
 - Edits shift keyframes, and a caption's word times, to keep them in place.
+
+### Shake
+
+```json
+"shake": {"amount": [{"t": 0, "v": 0.02, "ease": "out"}, {"t": 0.3, "v": 0}], "frequency": 12, "rotation": 1, "scale": 0, "seed": 0}
+```
+
+Smooth noise that jitters the clip's picture (on an adjustment clip,
+everything beneath it), the same for the same moment of the clip however
+it is rendered. It adds to `position` and `rotation` and multiplies
+`scale`.
+
+| Field | Meaning |
+|---|---|
+| `amount` | Peak move each way, across and down, as a fraction of the canvas height (`0.02` ≈ 22 px at 1080p; about a third of it on average). `0` to `0.5`, default `0.02`. Animatable |
+| `frequency` | About how many times a second it changes direction: `3` handheld, `12` shake, `25` rattle. `0.1` to `60`, default `12`. Not animatable |
+| `rotation` | Peak turn each way, degrees. `0` to `45`, default `0`. Animatable |
+| `scale` | Peak zoom each way, a fraction of the size (`0.05`: 0.95 to 1.05 times). `0` to `0.5`, default `0`. Animatable |
+| `seed` | Integer; another gives another shake of the same character. Default `0` |
+| `phase` | Seconds into the shake at the clip's start. Set by trims and splits so the shake stays in place; leave it alone |
+
+- Time is seconds from the clip's start, like keys; `speed` does not
+  change it. Split halves and trimmed clips shake exactly as before.
+- A shaken picture bares its edges (the background shows): give a
+  full-frame clip a `scale` of at least `1 + 2 × amount`, plus about `0.03`
+  per degree of shake `rotation` and the shake's own `scale`
+  (`"scale": 1.06` for an `amount` of `0.02`). Nothing is scaled for you.
+- Peaks all `0`, keys included, is no shake: no cost, nothing changes.
+- A shaking clip is never stream-copied. `check` judges shaking text where
+  the shake can take it.
+
+### Motion blur
+
+```json
+"motion_blur": {"shutter": 0.5, "footage": true}
+```
+
+Blurs what moves during each frame along its way, as a camera's open
+shutter would. `{}` is both kinds at film's half-frame shutter.
+
+| Field | Meaning |
+|---|---|
+| `shutter` | Fraction of the time between frames the shutter is open, centred on the frame: `0` (none) to `2`. `0.5` default (180°); `1` streaks the whole way between frames; above `1` exaggerates. Animatable |
+| `footage` | Also blur what moves inside a video, by optical flow. Default `true`; `false` for real camera footage that has its own blur |
+
+- What the clip moves (`scale`, `position`, `rotation`, `shake`; on an
+  adjustment clip everything beneath it): drawn at moments of the exposure
+  and averaged, one about every pixel the farthest corner travels, at most
+  32 (beyond 32 px a frame the copies are more than a pixel apart). A clip
+  that does not move during a frame is drawn once, exactly as without it.
+  Before a clip's start and after its end its animation holds. Opacity,
+  fades, grade and effects are taken once per frame. Text, shapes, images
+  and compositions (the composition's picture as a whole) all streak.
+- Footage: each picture smeared along the motion found to the next source
+  frame, by `shutter` × the source frames one output frame covers (at
+  `0.25` speed a quarter as far, at `4` four times). Still things over a
+  pan (HUD, score) stay sharp; what moves in front streaks past its
+  outline. Nothing is smeared on a freeze frame, an image, a source with
+  transparency, across a cut inside the source, or where the motion is
+  under a pixel. With `blend`/`flow` faster than 1.5× the average of
+  frames already blurs and is kept as it is; in slow motion each frame
+  (`blend`) or the moment between them (`flow`) is smeared.
+- `output.motion_blur` applies it to every video clip without its own; a
+  clip's own replaces it whole.
+- Cost: each moment of a moving clip is a full draw (a full-frame pan of 40
+  px a frame: 20 draws, ~0.4 s per 1080p frame on one core); footage blur
+  is a motion estimate per source frame plus the smear (~0.9 s per 1080p
+  frame on one core). Renders use every core. A clip with motion blur is
+  never stream-copied while its footage is blurred.
 
 For a plain fade use `fade_in` / `fade_out` rather than opacity keyframes:
 they also fade the sound and are kept correct by edits.

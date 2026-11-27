@@ -141,7 +141,11 @@ fn roles(shown: &Shown) -> Option<Vec<Role>> {
     let Source::Text { text, .. } = &clip.source else {
         return None;
     };
-    if clip.rotation.values().iter().any(|&angle| angle != 0.0) {
+    let shaken = clip
+        .shake
+        .as_ref()
+        .is_some_and(|shake| shake.peaks().rotation > 0.0);
+    if shaken || clip.rotation.values().iter().any(|&angle| angle != 0.0) {
         return None;
     }
     let colors: Vec<[u8; 3]> = text.color.values().into_iter().map(|c| c.0).collect();
@@ -344,16 +348,14 @@ fn backdrop(
         return None;
     }
     let local = clip.local_seconds(own, fps);
-    let scale = clip.scale.at(local).unwrap_or(1.0) as f32;
+    let full = (timeline.width, timeline.height);
+    // Where it is at this frame, shaken or not.
+    let pose = clip.pose_at(local, full);
+    let scale = pose.scale as f32;
     if scale <= 0.05 {
         return None;
     }
-    let position = clip
-        .position
-        .at(local)
-        .unwrap_or([0.0, 0.0])
-        .map(|v| v as f32);
-    let full = (timeline.width, timeline.height);
+    let position = pose.position.map(|v| v as f32);
     let rect = sprite_rect(sprite, scale, position, full);
     let k = canvas.width as f32 / full.0 as f32;
     // Around the letters by half their size, or the box they sit in.

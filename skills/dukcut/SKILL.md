@@ -199,19 +199,19 @@ cut first and add music, titles and logos afterwards.
 - [references/project-format.md](references/project-format.md): every field;
   text (with styled and timed words for captions), images, shapes (boxes, polygons, stars, lines, arrows, SVG paths, gradients), masks, fades,
   color correction and effects, chroma key, blend modes, adjustment clips,
-  keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
+  camera shake, motion blur, keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
   markers and notes,
   mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
-  between them, a montage cut to the beat, a big cut on the drop, leaving notes for the next session, removing silences,
+  between them, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
-  color looks, a look over the whole video, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
+  color looks, a look over the whole video, glow, an RGB split hit on the beat, an impact shake on a beat, a zoom blur punch, motion blur on gameplay, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
 project format and of the edit operations; `dukcut schema --answers`, of
@@ -231,8 +231,20 @@ every command's `--json` answer.
   speech; leave a little air when cutting.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
-  filtered with `effects` (sharpen, vignette, blur), or over everything
-  beneath an adjustment clip. `chroma_key` removes one color (a green or
+  filtered with `effects` (lens bulge or pinch, RGB split, sharpen, glow,
+  vignette, and out-of-focus, directional, zoom and spin blurs), or over everything
+  beneath an adjustment clip, whose `scale`, `position` and `rotation`
+  also zoom, move and turn everything beneath it as one picture (a
+  punch-in). `shake` jitters a clip's picture, or on an adjustment clip
+  everything beneath it, with smooth noise (`amount` a fraction of the
+  canvas height, animatable for a hit that dies away; pair it with a
+  `scale` a little above 1 so no bare edge shows). `motion_blur` (`{}`, or
+  `output.motion_blur` for every clip) streaks what moves during a frame as
+  a camera shutter would: what a clip or adjustment clip moves, and with
+  `footage` (default on) what moves inside a video, by optical flow; a HUD
+  over a pan stays sharp. `shutter` `0.5` default, up to `2`; it costs a
+  draw per pixel of travel, and footage blur about a second per 1080p
+  frame on one core. `chroma_key` removes one color (a green or
   blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
   `soft_light`, `darken`, `lighten`, `add` and `difference`.
 - `speed` plays a clip faster, slower, frozen (`0`) or backwards (`-1`;
@@ -240,9 +252,11 @@ every command's `--json` answer.
   to `in`), fixed or as a ramp that keeps one direction. Slow motion
   repeats frames unless the clip has `"frames": "blend"`, which mixes the
   source frames around each moment (and averages them when faster, or
-  converts 24 or 60 fps footage to the output's rate). Blending is a
-  cross-fade, not optical flow: there is no motion-compensated
-  interpolation.
+  converts 24 or 60 fps footage to the output's rate), or `"frames":
+  "flow"`, which draws the moment by following the motion between them
+  (motion-compensated slow motion: a moving thing shows once, not twice
+  faded; slower to render, and it smears on smoke, water, repeating
+  patterns and very large motion, where `blend` is safer).
 - Text has one font per clip; `words` give parts of it their own color,
   size or box, and with times (`dukcut subtitles --words`) a `karaoke`
   style highlights, pops in or builds up the words as they are said.
@@ -259,8 +273,10 @@ every command's `--json` answer.
   `audio.pan`; per clip or track `highpass`, `lowpass`, `eq` bands, a
   noise `gate` and a `compressor`. The gate only quiets pauses; there is no
   spectral noise reduction, reverb or de-essing.
-- Transitions: dissolve, dip to a color, wipe, slide and push, between
-  clips that meet on one track. Nothing fancier (no 3D, no custom masks).
+- Transitions: dissolve, dip to a color, wipe, slide and push, and the
+  montage camera moves zoom, whip pan and spin (motion blurred, mirrored
+  edges so no background shows), between clips that meet on one track.
+  Nothing fancier (no 3D, no custom masks).
 - Beats are found in music with a clear pulse (within 0.5 BPM on most
   produced music); bars only when one beat in 4 (or 3) is clearly
   stronger, else none are reported.

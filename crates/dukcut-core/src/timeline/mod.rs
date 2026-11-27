@@ -13,8 +13,8 @@ use crate::cube::Cube;
 use crate::transcript::Transcript;
 
 use crate::project::{
-    self, Animated, BlendMode, ChromaKey, ClipAudio, Effects, Frames, Grade, Mask, Pitch, Shadow,
-    Shape, Text, TrackAudio, Transition,
+    self, Animated, BlendMode, ChromaKey, ClipAudio, Effects, Frames, Grade, Mask, MotionBlur,
+    Pitch, Shadow, Shake, Shape, Text, TrackAudio, Transition,
 };
 use crate::{Fit, FrameRate, Time, TrackKind};
 
@@ -313,6 +313,11 @@ pub struct Clip {
     pub opacity: Animated<f64>,
     /// Degrees clockwise about the picture's center.
     pub rotation: Animated<f64>,
+    /// How its picture jitters; `None` when it never moves it.
+    pub shake: Option<Shake>,
+    /// How what moves during a frame is blurred: the clip's own or the
+    /// project's. `None` on an audio track and where it never blurs.
+    pub motion_blur: Option<MotionBlur>,
     /// The shape the picture is cut to.
     pub mask: Option<Mask>,
     pub shadow: Option<Shadow>,
@@ -344,6 +349,19 @@ pub struct Clip {
     pub lead_out: i64,
     /// No part in what is rendered.
     pub note: Option<String>,
+}
+
+/// Where a clip's picture is at one moment: its `scale`, `position` and
+/// `rotation` there, with its shake.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    /// Size multiplier after `fit`; below 0 where an ease overshoots it.
+    pub scale: f64,
+    /// Center offset from the canvas center: `[1, 1]` is the bottom-right
+    /// corner.
+    pub position: [f64; 2],
+    /// Degrees clockwise.
+    pub rotation: f64,
 }
 
 /// What a clip plays.
@@ -442,6 +460,66 @@ impl Clip {
         matches!(self.source, Source::Adjustment)
     }
 
+    /// Whether the clip is an adjustment clip that scales, moves or turns
+    /// what is beneath it at some point.
+    pub fn moves_beneath(&self) -> bool {
+        self.is_adjustment()
+            && (self.scale != Animated::Fixed(1.0)
+                || self.position != Animated::Fixed([0.0, 0.0])
+                || self.rotation != Animated::Fixed(0.0)
+                || self.shake.is_some())
+    }
+
+    /// Whether the clip's picture can be somewhere else from one moment
+    /// to the next: its `scale`, `position` or `rotation` is animated, or
+    /// it shakes.
+    pub fn moves(&self) -> bool {
+        self.scale.fixed().is_none()
+            || self.position.fixed().is_none()
+            || self.rotation.fixed().is_none()
+            || self.shake.is_some()
+    }
+
+    /// Whether motion blur can blur the motion the clip gives its picture
+    /// (an adjustment clip, what is beneath it).
+    pub fn blurs_motion(&self) -> bool {
+        self.motion_blur.is_some() && self.moves() && self.changes_picture()
+    }
+
+    /// Whether motion blur can blur the motion inside the clip's footage:
+    /// it plays moving video, not held on one frame, with `footage` on.
+    pub fn blurs_footage(&self) -> bool {
+        self.motion_blur.as_ref().is_some_and(|blur| blur.footage)
+            && !self.is_frozen()
+            && self
+                .media()
+                .is_some_and(|media| !media.still && media.picture.is_some())
+    }
+
+    /// Where the clip's picture is `seconds` after its start, on a canvas
+    /// of `size`: at any moment, between frames too. A shake adds to
+    /// `position` and `rotation` and multiplies `scale`.
+    pub fn pose_at(&self, seconds: f64, size: (u32, u32)) -> Pose {
+        let mut pose = Pose {
+            scale: self.scale.at(seconds).unwrap_or(1.0),
+            position: self.position.at(seconds).unwrap_or([0.0, 0.0]),
+            rotation: self.rotation.at(seconds).unwrap_or(0.0),
+        };
+        let Some(jolt) = self.shake.as_ref().map(|shake| shake.at(seconds)) else {
+            return pose;
+        };
+        if jolt != crate::project::Jolt::NONE {
+            // Position units are half the canvas each way; the jolt's are
+            // the canvas height.
+            let (width, height) = (size.0 as f64, size.1 as f64);
+            pose.position[0] += 2.0 * jolt.offset[0] * height / width;
+            pose.position[1] += 2.0 * jolt.offset[1];
+            pose.rotation += jolt.rotation;
+            pose.scale *= jolt.scale;
+        }
+        pose
+    }
+
     /// Whether what the clip shows depends on what is beneath it, beyond
     /// covering it: an adjustment clip, or a picture with a blend mode.
     pub fn uses_backdrop(&self) -> bool {
@@ -532,9 +610,10 @@ impl Clip {
     }
 
     /// Whether the clip mixes source frames into its pictures: it plays
-    /// moving video with `frames` set to `blend` and is no freeze frame.
+    /// moving video with `frames` set to `blend` or `flow` and is no
+    /// freeze frame.
     pub fn blends_frames(&self) -> bool {
-        self.frames == Frames::Blend
+        self.frames != Frames::Nearest
             && !self.is_frozen()
             && self
                 .media()
@@ -662,12 +741,19 @@ impl Clip {
             && self.position.fixed().is_some()
             && self.opacity.fixed().is_some()
             && self.rotation.fixed().is_some()
+            && self.shake.is_none()
+            && self.shutter_is_fixed()
             && self.gain_db.fixed().is_some()
             && self.audio.pan.fixed().is_some()
             && self.speed.fixed().is_some()
             && self.looks_fixed()
             && self.grade.is_fixed()
             && self.effects.is_fixed()
+    }
+
+    /// Whether the shutter of its motion blur, if any, stays as it is.
+    pub fn shutter_is_fixed(&self) -> bool {
+        (self.motion_blur.as_ref()).is_none_or(|blur| blur.shutter.fixed().is_some())
     }
 
     /// Whether crop, corners, mask, chroma key and color stay as they are

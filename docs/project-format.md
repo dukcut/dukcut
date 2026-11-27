@@ -49,6 +49,7 @@ Every clip plays exactly one thing:
 | `output.background` | `"#rrggbb"` or a [gradient](images-and-shapes.md#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
 | `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](sound.md)) |
 | `output.limiter` | A peak limiter on the mix, off by default (see [Sound](sound.md)) |
+| `output.motion_blur` | Motion blur for every clip on a video track without a `motion_blur` of its own: `{}` blurs what moves at a half-frame shutter, in footage too. Off when omitted (see [Motion blur](animation.md#motion-blur)) |
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](sound.md)) |
@@ -64,18 +65,20 @@ Every clip plays exactly one thing:
 | `clip.duration` | How long the clip plays |
 | `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in`, `-1` plays it backwards (see [Speed](speed.md)). Can be animated for a speed ramp |
 | `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
-| `clip.frames` | How pictures are made where source and output frames do not line up: `nearest` (default) repeats or skips source frames, `blend` mixes them (see [Speed](speed.md)) |
+| `clip.frames` | How pictures are made where source and output frames do not line up: `nearest` (default) repeats or skips source frames, `blend` mixes them, `flow` follows the motion between them (see [Speed](speed.md)) |
 | `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half. Can be animated |
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
 | `clip.mask` | Shows only the part of the clip inside a shape (see [Masks](compositing.md#masks)) |
 | `clip.radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`; a large value makes a square picture round. Can be animated |
-| `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
-| `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated |
+| `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated. On an [adjustment clip](compositing.md#adjustment-clips) it scales everything beneath it |
+| `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated. On an adjustment clip it moves everything beneath it |
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
-| `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated |
+| `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated. On an adjustment clip it turns everything beneath it about the canvas center |
+| `clip.shake` | Jitters the picture like a shaken camera: `{"amount": 0.02, "frequency": 12, "rotation": 0, "scale": 0, "seed": 0}`, `{}` being those defaults; `amount`, `rotation` and `scale` can be animated. On an adjustment clip it shakes everything beneath it (see [Shake](animation.md#shake)) |
+| `clip.motion_blur` | Blurs what moves during each frame along its way, as a camera's open shutter would: what the clip moves (`scale`, `position`, `rotation`, `shake`; on an adjustment clip, everything beneath it) and, with `footage`, what moves inside a video. `{"shutter": 0.5, "footage": true}`, `{}` being those defaults; `shutter` from `0` to `2`, can be animated. Takes the place of `output.motion_blur`; `{"shutter": 0}` turns that off (see [Motion blur](animation.md#motion-blur)) |
 | `clip.shadow` | A soft shadow under the clip (see [Shadows](compositing.md#shadows)) |
 | `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](color-and-effects.md)) |
-| `clip.effects` | Sharpen, vignette and blur (see [Color and effects](color-and-effects.md)) |
+| `clip.effects` | Lens distortion, RGB split, sharpen, glow, vignette, and blurs: out of focus, directional, zoom and spin (see [Color and effects](color-and-effects.md#effects)) |
 | `clip.chroma_key` | Makes a color of the picture transparent: a green or blue screen (see [Chroma key](compositing.md#chroma-key)) |
 | `clip.blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference` (see [Blend modes](compositing.md#blend-modes)) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |

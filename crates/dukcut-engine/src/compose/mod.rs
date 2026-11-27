@@ -2,11 +2,15 @@
 //!
 //! [`Compositor`] goes through the tracks of a frame here; how one clip goes
 //! onto the canvas is in `clip`, its mask in `mask`, text and shapes in
-//! `sprite`, and transitions in `transition`. [`Mixer`] is in `mixer`.
+//! `sprite`, adjustment clips in `adjust`, and transitions in
+//! `transition`. [`Mixer`] is in `mixer`.
 
+mod adjust;
+mod blur;
 mod clip;
 mod mask;
 mod mixer;
+mod montage;
 mod sprite;
 mod transition;
 
@@ -57,6 +61,9 @@ pub struct Compositor<'a> {
     /// first time one is drawn, and one for what they cover.
     spare: Spare,
     spare_cover: Spare,
+    /// The planes a `zoom`, `whip` or `spin` makes, before they go onto
+    /// the canvas.
+    moved: [Vec<u8>; 3],
     /// Rendered text and shapes, by track, clip and canvas size, each
     /// with the color it was drawn in.
     sprites: HashMap<Slot, (Drawn, text::Sprite)>,
@@ -90,10 +97,23 @@ struct Scratch {
     blending: Blending,
     /// What the canvas holds, for an adjustment clip to change.
     canvas: Picture,
-    /// Source frames being mixed, for a clip with `frames: blend`, and
-    /// their mix.
+    /// What is beneath an adjustment clip, moved by its scale, position
+    /// and rotation.
+    moved: adjust::Moved,
+    /// Source frames being mixed, for a clip with `frames: blend` or
+    /// `flow`, and their mix.
     mix: cpu::Mix,
     tween: Picture,
+    /// The motion between source frames, by track and clip, for clips
+    /// with `frames: flow` or motion blur of their footage.
+    flows: HashMap<(usize, usize), crate::interpolate::Flow>,
+    /// A clip's picture drawn at moments of a frame's exposure, and their
+    /// average, for motion blur.
+    exposure: cpu::Exposure,
+    exposed: Picture,
+    /// Source frames smeared along their motion, for motion blur of
+    /// footage.
+    smeared: [Picture; 2],
 }
 
 /// What a frame is drawn on: the picture, and when the clips of a
@@ -143,6 +163,7 @@ impl<'a> Compositor<'a> {
             groups: HashMap::new(),
             spare: Spare::default(),
             spare_cover: Spare::default(),
+            moved: Default::default(),
             sprites: HashMap::new(),
             captions: HashMap::new(),
             scratch: Scratch::default(),
@@ -205,7 +226,7 @@ impl<'a> Compositor<'a> {
                     entering,
                     step,
                 }) => {
-                    if !from.1.shows_picture() && !to.1.shows_picture() {
+                    if !from.1.changes_picture() && !to.1.changes_picture() {
                         continue;
                     }
                     // Each clip keeps the other's decoder for itself.
@@ -223,10 +244,10 @@ impl<'a> Compositor<'a> {
                         busy: Some(from.0),
                         ..outgoing
                     };
-                    let progress = entering.progress(step) as f32;
                     self.draw_transition(
                         &entering.style,
-                        progress,
+                        entering.frames(),
+                        entering.progress(step),
                         outgoing,
                         incoming,
                         surface,

@@ -1,6 +1,8 @@
-//! Golden output of the CPU compositor: every public function in `cpu` and
-//! `look` is driven over a seeded spread of cases, and a hash of every output buffer
-//! (stride padding included) is compared with the hashes in `golden.txt`.
+//! Golden output of the CPU compositor: every public function in `cpu`,
+//! `look` and `flow` (motion blur's `Exposure` and `smear` among them) is
+//! driven over a seeded spread of cases, and a hash of
+//! every output buffer (stride padding included) is compared with the
+//! hashes in `golden.txt`.
 //!
 //! The hashes were recorded from the compositor as it was before it was
 //! optimised; any change to them is a change of output. To record them
@@ -11,6 +13,7 @@ use std::fmt::Write as _;
 
 use dukcut_render::Yuv420;
 use dukcut_render::cpu::{self, Rect, Shadow, Yuv420Mut};
+use dukcut_render::flow::{self, Moment, Motion, Pyramid};
 use dukcut_render::look;
 
 /// SplitMix64: small, seedable, and the same everywhere.
@@ -440,7 +443,7 @@ fn fixed_cases() -> Vec<(String, Canvas)> {
 }
 
 /// Number of seeded cases for each `look` function.
-const LOOK_CASES: [(u64, &str, u64); 7] = [
+const LOOK_CASES: [(u64, &str, u64); 14] = [
     (0, "look::grade", 120),
     (1, "look::sharpen", 60),
     (2, "look::vignette", 60),
@@ -448,6 +451,13 @@ const LOOK_CASES: [(u64, &str, u64); 7] = [
     (4, "look::apply", 40),
     (5, "look::tone", 60),
     (6, "look::chroma_key", 60),
+    (7, "look::lens", 40),
+    (8, "look::rgb_split", 40),
+    (9, "look::glow", 50),
+    (10, "look::directional_blur", 50),
+    (11, "look::zoom_blur", 40),
+    (12, "look::spin_blur", 40),
+    (13, "look::apply effects", 40),
 ];
 
 /// Random curve points: none, or two to five with rising inputs.
@@ -476,6 +486,46 @@ fn grade(rng: &mut Rng) -> look::Grade {
         hue: setting(0.0, -720.0, 720.0),
         temperature: setting(0.0, -1.0, 1.0),
         tint: setting(0.0, -1.0, 1.0),
+    }
+}
+
+fn split(rng: &mut Rng) -> look::Split {
+    look::Split {
+        distance: rng.float(0.0, 12.0),
+        angle: rng.float(-360.0, 360.0),
+    }
+}
+
+fn glow(rng: &mut Rng) -> look::Glow {
+    look::Glow {
+        amount: rng.float(0.0, 4.0),
+        radius: rng.float(0.0, 40.0),
+        threshold: rng.float(0.0, 1.0),
+    }
+}
+
+fn streak(rng: &mut Rng) -> look::Streak {
+    look::Streak {
+        length: rng.float(0.0, 80.0),
+        angle: rng.float(-360.0, 360.0),
+    }
+}
+
+fn center(rng: &mut Rng) -> [f32; 2] {
+    [rng.float(-1.0, 1.0), rng.float(-1.0, 1.0)]
+}
+
+fn zoom(rng: &mut Rng) -> look::Zoom {
+    look::Zoom {
+        amount: rng.float(0.0, 1.0),
+        center: center(rng),
+    }
+}
+
+fn spin(rng: &mut Rng) -> look::Spin {
+    look::Spin {
+        angle: rng.float(0.0, 90.0),
+        center: center(rng),
     }
 }
 
@@ -517,6 +567,52 @@ fn look_case(seed: u64, kind: u64) -> u64 {
                 sharpen: rng.pick(&[0.0, 0.5, 2.0]),
                 vignette: rng.pick(&[0.0, 0.3, 1.0]),
                 blur: radius(&mut rng),
+                ..Default::default()
+            };
+            look::apply(&source.layer(), &changes, &mut picture)
+        }
+        7 => look::lens(&mut picture, rng.float(-1.0, 1.0)),
+        8 => look::rgb_split(&mut picture, &split(&mut rng)),
+        9 => look::glow(&mut picture, &glow(&mut rng)),
+        10 => look::directional_blur(&mut picture, &streak(&mut rng)),
+        11 => look::zoom_blur(&mut picture, &zoom(&mut rng)),
+        12 => look::spin_blur(&mut picture, &spin(&mut rng)),
+        13 => {
+            let maybe = |rng: &mut Rng| rng.chance(0.5);
+            let changes = look::Look {
+                lens: if maybe(&mut rng) {
+                    rng.float(-1.0, 1.0)
+                } else {
+                    0.0
+                },
+                rgb_split: if maybe(&mut rng) {
+                    split(&mut rng)
+                } else {
+                    Default::default()
+                },
+                sharpen: rng.pick(&[0.0, 0.5]),
+                glow: if maybe(&mut rng) {
+                    glow(&mut rng)
+                } else {
+                    Default::default()
+                },
+                vignette: rng.pick(&[0.0, 0.3]),
+                blur: rng.pick(&[0.0, 4.0]),
+                directional_blur: if maybe(&mut rng) {
+                    streak(&mut rng)
+                } else {
+                    Default::default()
+                },
+                zoom_blur: if maybe(&mut rng) {
+                    zoom(&mut rng)
+                } else {
+                    Default::default()
+                },
+                spin_blur: if maybe(&mut rng) {
+                    spin(&mut rng)
+                } else {
+                    Default::default()
+                },
                 ..Default::default()
             };
             look::apply(&source.layer(), &changes, &mut picture)
@@ -683,6 +779,292 @@ fn mix_pair_case(seed: u64) -> u64 {
     hash
 }
 
+/// A picture with detail at a few scales, as footage has, moved by
+/// `shift`, with a square of its own at `square` over it.
+fn footage(
+    width: u32,
+    height: u32,
+    seed: u64,
+    shift: (i64, i64),
+    square: Option<(i64, i64, i64)>,
+) -> Picture {
+    let cell = |x: i64, y: i64, size: i64, salt: u64| {
+        let mut rng = Rng::new(
+            seed ^ salt ^ ((x.div_euclid(size) as u64) << 20) ^ (y.div_euclid(size) as u64) << 40,
+        );
+        rng.next() as u32 & 0xff
+    };
+    let luma = |x: i64, y: i64| -> u8 {
+        if let Some((sx, sy, size)) = square
+            && (0..size).contains(&(x - sx))
+            && (0..size).contains(&(y - sy))
+        {
+            return (20 + cell(x - sx, y - sy, 2, 9) * 3 / 4) as u8;
+        }
+        let (x, y) = (x - shift.0, y - shift.1);
+        (16 + cell(x, y, 16, 1) / 3 + cell(x, y, 4, 2) / 4 + cell(x, y, 1, 3) / 16) as u8
+    };
+    let [(w, h), (cw, ch), _] = sizes(width, height);
+    let plane = |pw: usize, ph: usize, scale: i64, f: &dyn Fn(i64, i64) -> u8| -> Vec<u8> {
+        (0..pw * ph)
+            .map(|i| f((i % pw) as i64 * scale, (i / pw) as i64 * scale))
+            .collect()
+    };
+    Picture {
+        width,
+        height,
+        planes: [
+            plane(w, h, 1, &luma),
+            plane(cw, ch, 2, &|x, y| luma(x, y) / 2 + 40),
+            plane(cw, ch, 2, &|x, y| 200 - luma(x, y) / 2),
+        ],
+        strides: [w as u32, cw as u32, cw as u32],
+        alpha: None,
+    }
+}
+
+fn hash_field(hash: &mut u64, field: &flow::Field) {
+    let (cols, rows) = field.grid();
+    for row in 0..rows {
+        for col in 0..cols {
+            let v = field.vector(col, row);
+            fnv(hash, &v[0].to_le_bytes());
+            fnv(hash, &v[1].to_le_bytes());
+            fnv(hash, &field.cost(col, row).to_le_bytes());
+            fnv(hash, &[field.is_reliable(col, row) as u8]);
+        }
+    }
+}
+
+/// `flow`: pyramids, the motion between two pictures both ways (a pan,
+/// a square moving over it, unrelated pictures, random noise, pictures
+/// with transparency), the motion at a moment and the picture drawn there.
+fn flow_case(seed: u64) -> u64 {
+    let mut rng = Rng::new(seed);
+    let (w, h) = match rng.int(0, 9) {
+        0 => (rng.int(1, 20) as u32, rng.int(1, 20) as u32),
+        _ => (rng.int(16, 220) as u32, rng.int(16, 130) as u32),
+    };
+    let shift = (rng.int(-20, 20), rng.int(-12, 12));
+    let size = rng.int(8, 40);
+    let start = (rng.int(-10, w as i64), rng.int(-10, h as i64));
+    let moved = (start.0 + rng.int(-30, 30), start.1 + rng.int(-20, 20));
+    let (a, b) = match rng.int(0, 5) {
+        // Unrelated.
+        0 => (
+            footage(w, h, seed, (0, 0), None),
+            footage(w, h, seed + 1, (0, 0), None),
+        ),
+        1 => {
+            let alpha = rng.chance(0.3);
+            (
+                Picture::random(&mut rng, w, h, alpha),
+                Picture::random(&mut rng, w, h, false),
+            )
+        }
+        _ => (
+            footage(w, h, seed, (0, 0), Some((start.0, start.1, size))),
+            footage(w, h, seed, shift, Some((moved.0, moved.1, size))),
+        ),
+    };
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    let mut pyramid = Pyramid::default();
+    pyramid.build(&a.layer());
+    for level in pyramid.levels() {
+        fnv(&mut hash, &level.data);
+    }
+    let mut motion = Motion::default();
+    motion.estimate(&a.layer(), &b.layer());
+    fnv(&mut hash, &[motion.is_usable() as u8]);
+    let background = motion.background();
+    fnv(&mut hash, &background[0].to_le_bytes());
+    fnv(&mut hash, &background[1].to_le_bytes());
+    hash_field(&mut hash, &motion.forward);
+    hash_field(&mut hash, &motion.backward);
+    if motion.forward.grid().0 > 0 {
+        let v = motion.forward.at(
+            rng.int(0, w as i64 - 1) as u32,
+            rng.int(0, h as i64 - 1) as u32,
+        );
+        fnv(&mut hash, &v[0].to_le_bytes());
+        fnv(&mut hash, &v[1].to_le_bytes());
+    }
+    let first = rng.int(0, 4096) as u32;
+    let weights = (first, rng.int((first == 0) as i64, 4096) as u32);
+    let mut moment = Moment::default();
+    let mut out = look::Picture::default();
+    flow::between(
+        &a.layer(),
+        &b.layer(),
+        &motion,
+        weights,
+        &mut moment,
+        &mut out,
+    );
+    for plane in &out.planes {
+        fnv(&mut hash, plane);
+    }
+    if let Some(alpha) = &out.alpha {
+        fnv(&mut hash, alpha);
+    }
+    let (cols, rows) = moment.grid();
+    for row in 0..rows {
+        for col in 0..cols {
+            let (v, shows) = moment.block(col, row);
+            fnv(&mut hash, &v[0].to_le_bytes());
+            fnv(&mut hash, &v[1].to_le_bytes());
+            fnv(&mut hash, &[shows as u8]);
+        }
+    }
+    if cols > 0 {
+        let (x, y) = (
+            rng.int(0, w as i64 - 1) as u32,
+            rng.int(0, h as i64 - 1) as u32,
+        );
+        let v = moment.vector_at(&a.layer(), &b.layer(), x, y);
+        fnv(&mut hash, &v[0].to_le_bytes());
+        fnv(&mut hash, &v[1].to_le_bytes());
+    }
+    hash
+}
+
+/// `cpu::Exposure` of a random layer drawn at one to twelve random places
+/// and turns, each moment with its outline in white, as the engine draws
+/// a moving clip; a moment may draw nothing.
+fn exposure_case(seed: u64) -> u64 {
+    let mut rng = Rng::new(seed);
+    let (cw, ch) = (dimension(&mut rng, 400), dimension(&mut rng, 300));
+    let (lw, lh) = (dimension(&mut rng, 300), dimension(&mut rng, 300));
+    let with_alpha = rng.chance(0.6);
+    let layer = Picture::random(&mut rng, lw, lh, with_alpha);
+    let white = Picture {
+        planes: [0, 1, 2].map(|p| vec![255; layer.planes[p].len()]),
+        strides: layer.strides,
+        alpha: layer.alpha.clone(),
+        ..layer
+    };
+    let mut exposure = cpu::Exposure::default();
+    exposure.start(cw, ch);
+    for _ in 0..rng.int(1, 12) {
+        let (mut picture, mut cover) = exposure.moment();
+        if rng.chance(0.1) {
+            continue;
+        }
+        // Where a moving clip is: about the canvas, partly off it.
+        let (w, h) = (
+            rng.float(0.5, 2.0 * cw as f32),
+            rng.float(0.5, 2.0 * ch as f32),
+        );
+        let rect = Rect {
+            x: rng.float(-w, cw as f32),
+            y: rng.float(-h, ch as f32),
+            width: w,
+            height: h,
+        };
+        let turn = angle(&mut rng);
+        for (onto, what) in [(&mut picture, &layer), (&mut cover, &white)] {
+            match turn == 0.0 {
+                true => cpu::draw(onto, &what.layer(), rect, 1.0),
+                false => cpu::draw_rotated(onto, &what.layer(), rect, turn, 1.0),
+            }
+        }
+    }
+    let mut out = look::Picture::default();
+    exposure.finish(&mut out);
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    for plane in &out.planes {
+        fnv(&mut hash, plane);
+    }
+    fnv(&mut hash, out.alpha.as_deref().unwrap_or_default());
+    hash
+}
+
+/// `flow::smear` of the first or second of two pictures, or of a moment
+/// between them, along the motion between them (a pan, a square moving
+/// over it, unrelated pictures, pictures with transparency), by a random
+/// share of the time between them.
+fn smear_case(seed: u64) -> u64 {
+    let mut rng = Rng::new(seed);
+    let (w, h) = match rng.int(0, 9) {
+        0 => (rng.int(1, 20) as u32, rng.int(1, 20) as u32),
+        _ => (rng.int(16, 220) as u32, rng.int(16, 130) as u32),
+    };
+    let shift = (rng.int(-20, 20), rng.int(-12, 12));
+    let size = rng.int(8, 40);
+    let start = (rng.int(-10, w as i64), rng.int(-10, h as i64));
+    let moved = (start.0 + rng.int(-30, 30), start.1 + rng.int(-20, 20));
+    let (a, b) = match rng.int(0, 5) {
+        0 => (
+            footage(w, h, seed, (0, 0), None),
+            footage(w, h, seed + 1, (0, 0), None),
+        ),
+        1 => {
+            let alpha = rng.chance(0.3);
+            (
+                Picture::random(&mut rng, w, h, alpha),
+                Picture::random(&mut rng, w, h, false),
+            )
+        }
+        _ => (
+            footage(w, h, seed, (0, 0), Some((start.0, start.1, size))),
+            footage(w, h, seed, shift, Some((moved.0, moved.1, size))),
+        ),
+    };
+    let mut motion = Motion::default();
+    motion.estimate(&a.layer(), &b.layer());
+    let length = match rng.int(0, 5) {
+        0 => 0,
+        1 => rng.int(1, 40) as u32,
+        _ => rng.int(40, 600) as u32,
+    };
+    let mut moment = Moment::default();
+    let mut tween = look::Picture::default();
+    let mut out = look::Picture::default();
+    let smeared = match rng.int(0, 2) {
+        0 => flow::smear(
+            &a.layer(),
+            (&a.layer(), &b.layer()),
+            &motion,
+            flow::Along::First,
+            length,
+            &mut out,
+        ),
+        1 => flow::smear(
+            &b.layer(),
+            (&a.layer(), &b.layer()),
+            &motion,
+            flow::Along::Second,
+            length,
+            &mut out,
+        ),
+        _ => {
+            let first = rng.int(1, 4095) as u32;
+            flow::between(
+                &a.layer(),
+                &b.layer(),
+                &motion,
+                (first, 4096 - first),
+                &mut moment,
+                &mut tween,
+            );
+            flow::smear(
+                &tween.layer(),
+                (&a.layer(), &b.layer()),
+                &motion,
+                flow::Along::Moment(&moment),
+                length,
+                &mut out,
+            )
+        }
+    };
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    fnv(&mut hash, &[smeared as u8]);
+    for plane in &out.planes {
+        fnv(&mut hash, plane);
+    }
+    hash
+}
+
 fn results() -> String {
     let mut text = String::new();
     let mut colors = 0xCBF2_9CE4_8422_2325;
@@ -726,6 +1108,15 @@ fn results() -> String {
     }
     for n in 0..200 {
         writeln!(text, "mix_pair {n} {:016x}", mix_pair_case(11_000_000 + n)).unwrap();
+    }
+    for n in 0..60 {
+        writeln!(text, "flow {n} {:016x}", flow_case(12_000_000 + n)).unwrap();
+    }
+    for n in 0..60 {
+        writeln!(text, "exposure {n} {:016x}", exposure_case(13_000_000 + n)).unwrap();
+    }
+    for n in 0..60 {
+        writeln!(text, "smear {n} {:016x}", smear_case(14_000_000 + n)).unwrap();
     }
     text
 }

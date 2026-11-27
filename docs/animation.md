@@ -8,8 +8,12 @@ motion between them.
 `gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's `gradient.angle` and the
 `color` and `opacity` of its stops, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
-included, the points of `grade.curves` not) and the `tolerance`, `softness`
-and `spill` of a `chroma_key` accept keyframes instead of a single value. `t` is in seconds from
+included, the points of `grade.curves` not; in `effects`, `lens`, `sharpen`,
+`vignette`, `blur` and every number of `rgb_split`, `glow`, `directional_blur`,
+`zoom_blur` and `spin_blur`, their `center` included), the `tolerance`, `softness`
+and `spill` of a `chroma_key`, the `amount`, `rotation` and `scale` of a
+[`shake`](#shake) and the `shutter` of a [`motion_blur`](#motion-blur) accept
+keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
 key (the default is `linear`).
 
@@ -45,10 +49,13 @@ over the segment so it lands exactly.
 
 An ease that overshoots takes the value past its keys. Where a setting has
 a range, the value is held inside it (opacity, radius, crop, `pan`, the
-values of `grade` but `hue`, of `effects` and of `chroma_key`,
+values of `grade` but `hue`, of `effects` but the `angle` of a
+`rgb_split` or `directional_blur`, and of `chroma_key`,
 `lut.intensity`, a mask's values, a gradient stop's opacity, each channel
-of a color; a `scale` at 0 or below shows nothing); `position`, `rotation`,
-`gain_db`, `grade.hue` and a gradient's `angle` move freely. A `speed` ramp takes only eases that stay
+of a color; a `scale` at 0 or below shows nothing, or on an adjustment clip
+only the background); `position`, `rotation`,
+`gain_db`, `grade.hue`, the `angle` of an `rgb_split` or `directional_blur`
+and a gradient's `angle` move freely. A `speed` ramp takes only eases that stay
 between its keys (`validate` names the others): back, elastic, a spring
 with bounce and a bezier with `y1` or `y2` outside 0 to 1 are refused there.
 
@@ -61,13 +68,138 @@ moves is; a fixed gradient is drawn once. An animated
 even pixels: for a slow, smooth push-in animate `scale` and `position`
 instead. Keyframes on `speed` make a [speed ramp](speed.md).
 
+## Shake
+
+```json
+"shake": {"amount": [{"t": 0, "v": 0.02, "ease": "out"}, {"t": 0.3, "v": 0}], "rotation": 1}
+```
+
+`shake` jitters a clip's picture like a handheld or hit camera: smooth
+noise, not a new random place on every frame. On footage, an image, text,
+a shape or a composition it moves the clip's own picture; on an
+[adjustment clip](compositing.md#adjustment-clips) it moves everything
+beneath it, the usual way to shake the whole frame on a beat. `{}` is a
+typical shake.
+
+| Field | Meaning |
+|---|---|
+| `amount` | The most the picture moves each way, across and down alike, as a fraction of the canvas height (like `shadow.offset`; in `position` units that is twice as much down, and twice the height over the width across): `0.02` is about 22 pixels at 1080p. It moves about a third of that on average. `0` to `0.5`, default `0.02`. Can be animated |
+| `frequency` | How fast it moves: about how many times a second it changes direction, as After Effects' `wiggle`. `3` is a handheld sway, `12` a shake, `25` a rattle. `0.1` to `60`, default `12`. Fixed, it cannot be animated |
+| `rotation` | The most it turns each way, in degrees. `0` to `45`, default `0`. Can be animated |
+| `scale` | The most it grows or shrinks, as a fraction of its size: `0.05` zooms between 0.95 and 1.05 times. `0` to `0.5`, default `0`. Can be animated |
+| `seed` | An integer; another one gives another shake of the same character. Default `0` |
+| `phase` | Seconds into the shake at the clip's start, default `0`. Edits set it (see below); there is seldom a reason to write it |
+
+The jolt adds to the clip's `position` and `rotation` and multiplies its
+`scale`, about wherever they put it, with every ease of theirs. Across,
+down, the turn and the zoom move independently of each other, and none of
+them ever goes past its peak. The motion is a function of time alone,
+seconds from the clip's start, like its keyframes: `speed` does not change
+it, and every frame shows the same jolt however it is rendered (a range,
+in parallel pieces, from the cache). A shake whose peaks are all `0`, keys
+included, is no shake: it costs nothing and changes nothing.
+
+A moved picture uncovers what is beneath it at its edges, the background
+if nothing is. To keep the frame full, scale the clip up to at least
+`1 + 2 × amount` (for a picture that fills the frame; `amount` is its
+peak), plus about `0.03` for each degree of the shake's `rotation` on a
+16:9 or 9:16 frame, plus the shake's own `scale`: `"scale": 1.06` covers a
+shake of `0.02`, `1.08` one of `0.02` that also turns by `0.5`°. An
+adjustment clip is no different: pair its `shake` with a `scale` of its
+own. Nothing scales up for you.
+
+For an impact, start an adjustment clip on the beat and ease the amount to
+nothing over a fraction of a second:
+
+```json
+{"id": "hit", "adjustment": {}, "start": 8.3, "duration": 0.3, "scale": 1.06,
+ "shake": {"amount": [{"t": 0, "v": 0.02, "ease": "out"}, {"t": 0.3, "v": 0}], "frequency": 14}}
+```
+
+`{"op": "move_clip", "clip": "hit", "start": "@beat_12"}` puts it on a beat
+marker (see [Beats](beats.md)).
+
+`describe --clip` lists a shake's keys with the other animations, and
+`dukcut check` judges shaking text where the shake can take it, as it does
+animated text. To streak a shake as a camera would, give the clip
+[`motion_blur`](#motion-blur).
+
+## Motion blur
+
+```json
+"motion_blur": {}
+"motion_blur": {"shutter": 1, "footage": false}
+```
+
+`motion_blur` blurs whatever moves during a frame along the way it moves,
+as a camera whose shutter stays open part of the frame would. It blurs two
+kinds of motion:
+
+- what dukcut moves: the clip's animated `scale`, `position` and
+  `rotation` and its `shake`. On an [adjustment
+  clip](compositing.md#adjustment-clips) that is everything beneath it, as
+  the adjustment clip moves it: a zoom punch or an impact shake on the beat
+  streaks the whole frame. A clip that plays a composition blurs the
+  motion of the composition's picture as a whole; the clips inside set
+  their own.
+- with `footage` (on by default), what moves inside a video, found by
+  optical flow between its source frames: see [Motion blur of
+  footage](speed.md#motion-blur-of-footage). It does nothing for pictures,
+  text, shapes, compositions and adjustment clips.
+
+| Field | Meaning |
+|---|---|
+| `shutter` | How long the shutter is open, as a fraction of the time between two frames: `0.5` (the default) is film's 180° shutter, `1` streaks each thing the whole way it moves from one frame to the next, and up to `2` overlaps the frames around it for an exaggerated streak. `0` is no blur. Can be animated: the value at each frame's time applies to that frame |
+| `footage` | Whether motion inside a video's footage is blurred too. Default `true`. It costs a motion estimate per source frame and more (see [Performance](speed.md#performance)); `false` blurs only what the clip moves |
+
+`output.motion_blur` gives every clip on a video track that has no
+`motion_blur` of its own the same setting, so one line turns it on for a
+whole montage. A clip's own `motion_blur` takes its place entirely (fields
+it leaves out take their defaults, not the project's), and
+`"motion_blur": {"shutter": 0}` turns it off for that clip. Clips on audio
+tracks ignore it, as they ignore every picture setting.
+
+The shutter is open for `shutter` of a frame's time, centred on the
+frame's time. dukcut follows the corners of the clip's picture (for an
+adjustment clip, of the canvas it moves) across that stretch, then draws
+the picture at one moment for about every pixel the farthest-travelling
+corner goes, each moment in the middle of its share of the exposure, and
+averages them, colour weighted by how much of each pixel the picture
+covers. A move, a zoom and a turn streak alike: along their path, along
+radii, along arcs; a moving title's edges fade out over the background as
+its letters pass. It draws at most 32 moments; past 32 pixels of travel
+in one frame's exposure the copies are more than a pixel apart. A picture
+that goes nowhere during the exposure (under a pixel) is drawn once, at
+the frame's time, exactly as without motion blur, so a clip that rests
+costs nothing. Before a clip's start and after its end its animation holds
+its first and last values, as keyframes do, so its first and last frames
+are blurred only by the motion within the clip. Opacity, fades, `grade`,
+`effects`, the mask and the shadow are taken once per frame, at the
+frame's time; the shadow moves with the picture and is blurred with it.
+
+Each moment is a whole draw of the picture, so a full-frame clip panning
+40 pixels a frame at the default shutter costs 20 draws: about 0.4 s a
+1080p frame on one core. A small title costs far less.
+
+```json
+{"id": "title", "text": {"content": "HEADSHOT", "size": 0.15}, "start": 2, "duration": 1.5,
+ "position": [{"t": 0, "v": [-1.5, 0], "ease": "out_cubic"}, {"t": 0.4, "v": [0, 0]}],
+ "motion_blur": {"shutter": 1}}
+```
+
+`describe --clip` shows `motion_blur` with its shutter, and `footage` where
+it blurs a video's footage.
+
 ## Animation and edits
 
 Edits keep animations in place on the timeline: trimming or splitting a
 clip shifts its keyframes to match, and the times of a caption's `words`
 with them. Keys may lie before a clip's start or after its end, so a split
 inside an eased move keeps both keys in each half and each half shows
-exactly the values it showed before, whatever the ease. `dukcut describe
+exactly the values it showed before, whatever the ease. A `shake` moves
+the same way: an edit that takes time off a clip's start adds it to the
+shake's `phase`, so each half of a split, or what is left after trimming
+the head, shakes exactly as it did; moving a clip takes its shake along. `dukcut describe
 project.json --clip ID` lists each animated setting's keys and eases.
 
 A caption's timed `words` are not keyframes but change the picture over

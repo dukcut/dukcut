@@ -7,6 +7,7 @@
 //! (a ripple trim, a cut) are found in the cache unchanged.
 
 use std::collections::hash_map::DefaultHasher;
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -14,8 +15,9 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use dukcut_core::caption::{self, Timing};
-use dukcut_core::project::BlendMode;
+use dukcut_core::project::{BlendMode, Frames};
 use dukcut_core::{Clip, Playing, Source, Timeline, Track};
+use dukcut_render::flow;
 
 use crate::plan::CopySegment;
 
@@ -115,7 +117,11 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
                     false => String::new(),
                 };
                 if clip.blends_frames() {
-                    speed.push_str(" frames blend");
+                    match clip.frames {
+                        // With the version of the motion it follows.
+                        Frames::Flow => write!(speed, " frames flow {}", flow::VERSION)?,
+                        _ => speed.push_str(" frames blend"),
+                    }
                 }
                 format!(
                     "{} {:?} {} {:?}{speed}",
@@ -196,6 +202,22 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
         if let Some(key) = &clip.chroma_key {
             filters.push_str(&format!(" {key:?}"));
         }
+        // Where in its noise each frame is follows from the shake's phase
+        // and how far into the clip the piece starts.
+        if let Some(shake) = &clip.shake {
+            filters.push_str(&format!(" {shake:?}"));
+        }
+        // Motion blur only where it can change the picture: what the clip
+        // moves, and what moves in its footage, found and smeared by
+        // versions of the estimator and the smear.
+        if let Some(blur) = &clip.motion_blur
+            && (clip.blurs_motion() || clip.blurs_footage())
+        {
+            filters.push_str(&format!(" {blur:?}"));
+            if clip.blurs_footage() {
+                write!(filters, " smear {} {}", flow::VERSION, flow::SMEAR_VERSION)?;
+            }
+        }
         // What is beneath a blended clip is in the key before it.
         if clip.blend != BlendMode::Normal {
             filters.push_str(&format!(" blend {}", clip.blend.name()));
@@ -233,6 +255,8 @@ fn looks_steady(clip: &Clip) -> bool {
         && clip.position.fixed().is_some()
         && clip.opacity.fixed().is_some()
         && clip.rotation.fixed().is_some()
+        && clip.shake.is_none()
+        && clip.shutter_is_fixed()
         && clip.speed.fixed().is_some()
         && clip.looks_fixed()
         && clip.grade.is_fixed()
@@ -458,6 +482,54 @@ mod tests {
     }
 
     #[test]
+    fn a_shake_is_part_of_the_key_unless_it_never_moves() {
+        let plain = keys("");
+        assert_eq!(keys(r#", "shake": {"amount": 0}"#), plain);
+        let shaking = keys(r#", "shake": {}"#);
+        assert!(shaking.iter().all(|key| !plain.contains(key)));
+        // Each piece is at its own place in the noise.
+        assert_ne!(shaking[0], shaking[1]);
+        assert_eq!(keys(r#", "shake": {}"#), shaking);
+        let other = keys(r#", "shake": {"seed": 1}"#);
+        assert!(other.iter().all(|key| !shaking.contains(key)));
+    }
+
+    #[test]
+    fn motion_blur_is_part_of_the_key_where_it_can_change_the_picture() {
+        // Nothing moves on a still shape: nothing to blur.
+        assert_eq!(keys(r#", "motion_blur": {}"#), keys(""));
+        let moving = r#", "position": [{"t": 0, "v": [-1, 0]}, {"t": 4, "v": [1, 0]}]"#;
+        let moved = keys(moving);
+        let blurred = keys(&format!(r#"{moving}, "motion_blur": {{}}"#));
+        assert!(blurred.iter().all(|key| !moved.contains(key)));
+        assert!(
+            keys(&format!(r#"{moving}, "motion_blur": {{"shutter": 1}}"#))
+                .iter()
+                .all(|key| !blurred.contains(key))
+        );
+        assert_eq!(
+            keys(&format!(r#"{moving}, "motion_blur": {{"shutter": 0}}"#)),
+            moved
+        );
+        // Footage that moves: its own keys, unless only what the clip
+        // moves is blurred, and it does not move.
+        let plain = media_keys("");
+        let footage = media_keys(r#", "motion_blur": {}"#);
+        assert!(footage.iter().all(|key| !plain.contains(key)));
+        assert_eq!(media_keys(r#", "motion_blur": {"footage": false}"#), plain);
+        // A freeze frame has no motion in its footage.
+        assert_eq!(
+            media_keys(r#", "speed": 0, "motion_blur": {}"#),
+            media_keys(r#", "speed": 0"#)
+        );
+        // An animated shutter makes each piece its own.
+        let animated = keys(&format!(
+            r#"{moving}, "motion_blur": {{"shutter": [{{"t": 0, "v": 0.5}}, {{"t": 4, "v": 1}}]}}"#
+        ));
+        assert_ne!(animated[0], animated[1]);
+    }
+
+    #[test]
     fn a_transcript_changes_no_key() {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
@@ -619,6 +691,18 @@ mod tests {
             media_keys(r#", "speed": 0, "frames": "blend""#),
             media_keys(r#", "speed": 0"#)
         );
+        // Following the motion is another picture again, made by a
+        // version of the estimator.
+        let slow_flow = media_keys(r#", "speed": 0.5, "frames": "flow""#);
+        assert!(
+            slow_flow
+                .iter()
+                .all(|key| !slow.contains(key) && !slow_blended.contains(key))
+        );
+        assert_eq!(
+            media_keys(r#", "speed": 0, "frames": "flow""#),
+            media_keys(r#", "speed": 0"#)
+        );
     }
 
     #[test]
@@ -691,6 +775,24 @@ mod tests {
                     .all(|key| !changed.contains(key)),
                 "{other} changes the keys inside the transition"
             );
+        }
+        // Every field of the montage kinds, their shutter included.
+        let montages: Vec<Vec<String>> = [
+            r#", "transition": {"kind": "whip", "duration": 1}"#,
+            r#", "transition": {"kind": "whip", "duration": 1, "shutter": 1}"#,
+            r#", "transition": {"kind": "whip", "duration": 1, "direction": "up"}"#,
+            r#", "transition": {"kind": "zoom", "duration": 1}"#,
+            r#", "transition": {"kind": "zoom", "duration": 1, "zoom": "out"}"#,
+            r#", "transition": {"kind": "spin", "duration": 1}"#,
+            r#", "transition": {"kind": "spin", "duration": 1, "angle": -360}"#,
+        ]
+        .iter()
+        .map(|transition| keys(&transition_pieces(transition))[2..4].to_vec())
+        .collect();
+        for (n, one) in montages.iter().enumerate() {
+            for other in &montages[n + 1..] {
+                assert!(one.iter().all(|key| !other.contains(key)), "{n}");
+            }
         }
     }
 

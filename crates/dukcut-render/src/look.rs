@@ -10,6 +10,18 @@ use rayon::prelude::*;
 
 use crate::Yuv420;
 
+mod glow;
+mod planes;
+mod streaks;
+mod warp;
+
+pub use glow::{Glow, glow};
+pub use planes::sample;
+pub use streaks::{
+    Spin, Streak, Zoom, directional_blur, directional_blur_plane, spin_blur, zoom_blur,
+};
+pub use warp::{Split, lens, rgb_split};
+
 /// Below this many samples of work, one thread does all of it.
 const PARALLEL_WORK: usize = 1 << 15;
 
@@ -241,35 +253,64 @@ pub struct Look<'a> {
     pub grade: Grade,
     /// Curves and LUT, after `grade`.
     pub tone: Tone<'a>,
+    /// Strength of [`lens`].
+    pub lens: f32,
+    /// See [`rgb_split`].
+    pub rgb_split: Split,
     /// Strength of [`sharpen`].
     pub sharpen: f32,
+    /// See [`glow`].
+    pub glow: Glow,
     /// Strength of [`vignette`].
     pub vignette: f32,
     /// Radius of [`blur`], in pixels of the picture.
     pub blur: f32,
+    /// See [`directional_blur`].
+    pub directional_blur: Streak,
+    /// See [`zoom_blur`].
+    pub zoom_blur: Zoom,
+    /// See [`spin_blur`].
+    pub spin_blur: Spin,
 }
 
 impl Look<'_> {
     pub fn is_neutral(&self) -> bool {
         self.grade.is_neutral()
             && self.tone.is_neutral()
+            && self.lens == 0.0
+            && self.rgb_split.is_neutral()
             && self.sharpen == 0.0
+            && self.glow.is_neutral()
             && self.vignette == 0.0
             && self.blur == 0.0
+            && self.directional_blur.is_neutral()
+            && self.zoom_blur.is_neutral()
+            && self.spin_blur.is_neutral()
     }
 }
 
 /// Makes `picture` a copy of `layer` changed by `look`: the color
-/// correction, the curves and the LUT, then sharpening, the vignette and
-/// the blur. Returns how many pixels the picture grew by on each side,
-/// which only a blur of a picture with transparency does.
+/// correction, the curves and the LUT, then the effects in a fixed order:
+/// the lens, the RGB split, sharpening, the glow, the vignette, the blur,
+/// the directional blur, the zoom blur and the spin blur. Returns how many
+/// pixels the picture grew by on each side, which only the effects that
+/// spread a picture with transparency past its edges do. The vignette and
+/// the centers of the zoom and spin blurs stay where they are on the
+/// picture as it was before it grew.
 pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 {
     picture.copy_from(layer);
     grade(picture, &look.grade);
     tone(picture, &look.tone);
+    let mut grown = lens(picture, look.lens);
+    grown += rgb_split(picture, &look.rgb_split);
     sharpen(picture, look.sharpen);
-    vignette(picture, look.vignette);
-    blur(picture, look.blur)
+    grown += glow(picture, &look.glow);
+    vignette_within(picture, look.vignette, grown as usize);
+    grown += blur(picture, look.blur);
+    grown += directional_blur(picture, &look.directional_blur);
+    grown += streaks::zoom_blur_within(picture, &look.zoom_blur, grown as usize);
+    grown += streaks::spin_blur_within(picture, &look.spin_blur, grown as usize);
+    grown
 }
 
 /// `v` rounded to a code value between `low` and `high`.
@@ -651,17 +692,25 @@ pub fn sharpen(picture: &mut Picture, amount: f32) {
 /// is multiplied by a factor that falls smoothly from 1 inside an ellipse
 /// matching the picture to `1 - amount` at the corners.
 pub fn vignette(picture: &mut Picture, amount: f32) {
+    vignette_within(picture, amount, 0);
+}
+
+/// [`vignette`] of the picture inside a border `inset` pixels wide, which
+/// the picture has grown by: the ellipse matches what is inside it.
+fn vignette_within(picture: &mut Picture, amount: f32, inset: usize) {
     let amount = amount.clamp(0.0, 1.0);
     let (w, h) = (picture.width as usize, picture.height as usize);
-    if amount == 0.0 || w == 0 || h == 0 {
+    if amount == 0.0 || w <= 2 * inset || h <= 2 * inset {
         return;
     }
     let (cw, ch) = picture.chroma_size();
+    let margin = inset as f32;
     // Squared distance from the middle along one side, at pixel centers
     // `step` apart: 1 at the edges.
     let squares = |count: usize, step: f32, size: usize| -> Vec<f32> {
+        let inside = (size - 2 * inset) as f32;
         (0..count)
-            .map(|n| ((n as f32 + 0.5) * step * 2.0 / size as f32 - 1.0).powi(2))
+            .map(|n| (((n as f32 + 0.5) * step - margin) * 2.0 / inside - 1.0).powi(2))
             .collect()
     };
     let factor = move |x2: f32, y2: f32| {

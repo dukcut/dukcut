@@ -1,7 +1,7 @@
 //! Checks of one clip's own settings, whatever it plays.
 
-use super::{ClipAt, look_range};
-use crate::project::{self, Animated, Blend, BlendMode, ChromaKey, Frames, MaskKind};
+use super::{ClipAt, look_hint, look_range};
+use crate::project::{self, Animated, Blend, BlendMode, ChromaKey, Frames, MaskKind, shake_range};
 use crate::timeline::{Clip, Issue};
 use crate::{FrameRate, MediaInfo};
 
@@ -114,6 +114,8 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
     if let Some(shape) = &clip.shape {
         animated("shape/color", shape.color.problem(), true, "");
     }
+    // With hints, so not through `animated`.
+    let mut looked = Vec::new();
     let looks = clip
         .grade
         .values()
@@ -122,18 +124,41 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
         .chain(
             clip.effects
                 .values()
+                .into_iter()
                 .map(|(name, value, _)| ("effects", name, value)),
         );
     for (group, name, value) in looks {
         let (low, high, range) = look_range(name);
-        animated(
-            &format!("{group}/{name}"),
-            value.problem(),
-            value
-                .values()
-                .into_iter()
-                .all(|v| v.is_finite() && (low..=high).contains(&v)),
-            range,
+        let in_range = value
+            .values()
+            .into_iter()
+            .all(|v| v.is_finite() && (low..=high).contains(&v));
+        let path = format!("{group}/{name}");
+        let issue = animated_issue(at, &path, value.problem(), in_range, range);
+        looked.extend(issue.map(|issue| match (issue.code, look_hint(name)) {
+            ("invalid_value", Some(hint)) => issue.hint(hint),
+            _ => issue,
+        }));
+    }
+    for (name, center) in clip.effects.centers() {
+        let inside = center.values().iter().all(|point| {
+            point
+                .iter()
+                .all(|v| v.is_finite() && (-1.0..=1.0).contains(v))
+        });
+        looked.extend(
+            animated_issue(
+                at,
+                &format!("effects/{name}"),
+                center.problem(),
+                inside,
+                "between -1 and 1 each way",
+            )
+            .map(|issue| match issue.code {
+                "invalid_value" => issue
+                    .hint("[0, 0] is the middle of the picture, [1, 1] its bottom-right corner"),
+                _ => issue,
+            }),
         );
     }
     if let Some(lut) = &clip.grade.lut {
@@ -150,6 +175,79 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
             value.problem(),
             all(value.values(), |v| (0.0..=1.0).contains(&v)),
             "between 0 and 1",
+        );
+    }
+    issues.extend(looked);
+    issues.extend(shake_issues(clip, at));
+    if let Some(blur) = &clip.motion_blur {
+        issues.extend(shutter_issue(blur, |code, message| {
+            at.issue(code, "motion_blur/shutter", message)
+        }));
+    }
+    issues
+}
+
+/// The problem with the shutter of a motion blur, if any, as `issue` words
+/// it from a code and a message.
+pub(in crate::timeline) fn shutter_issue(
+    blur: &project::MotionBlur,
+    issue: impl Fn(&'static str, String) -> Issue,
+) -> Option<Issue> {
+    let (low, high, range) = project::SHUTTER_RANGE;
+    if let Some(problem) = blur.shutter.problem() {
+        return Some(
+            issue(
+                "invalid_animation",
+                format!("motion_blur shutter {problem}"),
+            )
+            .hint(r#"use a number, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
+        );
+    }
+    let in_range =
+        (blur.shutter.values().iter()).all(|v| v.is_finite() && (low..=high).contains(v));
+    (!in_range).then(|| {
+        issue(
+            "invalid_value",
+            format!("motion_blur shutter must be {range}"),
+        )
+        .hint("a fraction of the time between frames: 0.5 is film's 180° shutter, 1 a streak the whole way between frames, 0 no blur")
+    })
+}
+
+/// Problems with the clip's shake.
+fn shake_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
+    let Some(shake) = &clip.shake else {
+        return Vec::new();
+    };
+    let mut issues = Vec::new();
+    for (name, value) in shake.values() {
+        let (low, high, range) = shake_range(name);
+        let in_range = (value.values().iter()).all(|v| v.is_finite() && (low..=high).contains(v));
+        let issue = animated_issue(
+            at,
+            &format!("shake/{name}"),
+            value.problem(),
+            in_range,
+            range,
+        );
+        issues.extend(issue.map(|issue| match issue.code {
+            "invalid_value" => issue.hint(match name {
+                "amount" => "a fraction of the canvas height: 0.01 is a tremble, 0.03 a hard hit",
+                "rotation" => "degrees each way: 1 is a slight roll, 5 a violent one",
+                _ => "a fraction of the size: 0.03 zooms between 0.97 and 1.03 times",
+            }),
+            _ => issue,
+        }));
+    }
+    let (low, high, range) = shake_range("frequency");
+    if !(shake.frequency.is_finite() && (low..=high).contains(&shake.frequency)) {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "shake/frequency",
+                format!("shake frequency is {}, must be {range}", shake.frequency),
+            )
+            .hint("about how many times a second it changes direction: 3 is a handheld sway, 12 a shake, 25 a rattle"),
         );
     }
     issues
@@ -473,16 +571,14 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
         );
     }
     if adjusting {
-        // It changes the canvas where it is: there is no picture
-        // of its own to place, turn or key.
+        // It changes the canvas where it is: there is no picture of its
+        // own to crop, round or key. Scale, position and rotation move
+        // the whole picture beneath it.
         for (name, set) in [
             ("crop", clip.crop.is_some()),
             ("radius", clip.radius != Animated::Fixed(0.0)),
             ("speed", clip.speed != Animated::Fixed(1.0)),
             ("frames", clip.frames != Frames::Nearest),
-            ("scale", clip.scale != Animated::Fixed(1.0)),
-            ("position", clip.position != Animated::Fixed([0.0, 0.0])),
-            ("rotation", clip.rotation != Animated::Fixed(0.0)),
             ("shadow", clip.shadow.is_some()),
             ("chroma_key", clip.chroma_key.is_some()),
             ("blend", clip.blend != BlendMode::Normal),
@@ -494,7 +590,7 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
                         name,
                         format!("{name} does not apply to an adjustment clip"),
                     )
-                    .hint("an adjustment clip changes the whole canvas in place: limit it with mask, mix it with opacity"),
+                    .hint("an adjustment clip changes the whole canvas in place: move it with scale, position and rotation, limit it with mask, mix it with opacity"),
                 );
             }
         }

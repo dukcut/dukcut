@@ -343,7 +343,8 @@ source there. If not, the edit is refused with the `trim` that makes room
 (`{"op":"trim","clip":"b","head":0.3,"ripple":true}` for instance), or use a
 shorter dissolve. Sound crosses over with it. For a dip to black between
 scenes use `"kind": "dip"`; to white add `"color": "#ffffff"`. `wipe`,
-`slide` and `push` take a `direction`.
+`slide` and `push` take a `direction`. For fast montage cuts see
+[Montage cuts on the beat](#montage-cuts-on-the-beat-whip-zoom-and-spin).
 
 The manual way still works when the overlap must be uneven: put the second
 clip on a higher track overlapping the end of the first, give it `fade_in`,
@@ -355,7 +356,8 @@ also darken its picture.
 
 `speed` below `1` slows a clip down; `"frames": "blend"` makes the frames in
 between by mixing the two source frames around each moment instead of
-showing each one several times, which stutters:
+showing each one several times, which stutters (`"flow"` follows the motion
+instead, below):
 
 ```sh
 dukcut edit project.json '{"op":"set","clip":"jump","fields":{"speed":0.25,"frames":"blend","pitch":"shift"}}'
@@ -373,6 +375,26 @@ slowed by its own factor needs no blending at all. The same setting turns
 into smooth motion, and averages the frames a sped-up clip skips (a speed
 ramp with `blend` gets motion blur in its fast part). A clip at speed `1`
 from a source of the output's rate is unchanged by it and still copied.
+
+## Smooth slow motion on a kill
+
+For action (a headshot, a jump, a car crash) slowed far, `"frames": "flow"`
+draws each in-between picture by following the motion, so the target falls
+once instead of twice faded. Ramp into it and out again: split just before
+the moment, then give the second half a speed ramp down to `0.25` and back.
+
+```sh
+dukcut edit project.json '{"op":"split","clip":"fight","at":12.0,"new_id":"kill"}'
+dukcut edit project.json '{"op":"set","clip":"kill","fields":{"frames":"flow","pitch":"shift","speed":[{"t":0,"v":1,"ease":"in_out"},{"t":0.4,"v":0.25,"ease":"hold"},{"t":1.6,"v":0.25,"ease":"in_out"},{"t":2.2,"v":1}]}}'
+dukcut sheet project.json --range 12-15 --count 12
+```
+
+Look at the sheet before rendering it all: where `flow` fails (a fast
+object much smaller than the picture lost against the background, smoke,
+water, a moving fence) the frame smears or the thing fades; set that clip
+back to `"blend"`. A still HUD stays put; its edges may wobble by a pixel
+over fast motion. `flow` costs about 0.2 s per pair of 1080p source frames
+per core, so preview with `--range`.
 
 ## Play it backwards, or rewind
 
@@ -481,6 +503,36 @@ await dukcut.edit(path, ops);
 
 Clip edges are rounded to frames when rendered; clips made from the same
 bar times stay adjacent.
+
+## Montage cuts on the beat: whip, zoom and spin
+
+Gaming and sports montages hide most cuts in a fast camera move. Snap the
+cuts to the beats first (above), then give each clip a transition of about
+0.3 s, centred on the cut, so the move peaks on the beat:
+
+```sh
+dukcut edit project.json '[
+  {"op":"set","clip":"m2","fields":{"transition":{"kind":"whip","duration":0.3,"direction":"left"}}},
+  {"op":"set","clip":"m3","fields":{"transition":{"kind":"zoom","duration":0.3}}},
+  {"op":"set","clip":"m4","fields":{"transition":{"kind":"spin","duration":0.3,"angle":-360}}},
+  {"op":"set","clip":"m5","fields":{"transition":{"kind":"whip","duration":0.3,"direction":"right"}}}]'
+dukcut sheet project.json -o m3.png --range 4.2:4.6 --count 12 --columns 4
+```
+
+- Each clip needs 0.15 s of footage beyond the cut on its side; a refused
+  edit names the `trim` that makes room. Snap first, then add the
+  transitions: a transition does not move with a later `snap` if that
+  opens a gap.
+- Vary the kind and the direction from cut to cut; alternate `left` and
+  `right` whips so the motion does not always run one way.
+- `"zoom": "out"` zooms away; a negative `angle` spins counter-clockwise;
+  `angle` 180 is a gentler half turn.
+- `"shutter": 1` blurs a little less, `2` the most; `0` gives the bare move
+  with a hard cut, a stylised look.
+- The moves already blur themselves: `motion_blur` on the project neither
+  adds to nor takes from them.
+- Edges are filled with mirror images of each picture, so nothing behind
+  the track shows; a small clip moves together with what is under it.
 
 ## A big cut on the drop
 
@@ -630,6 +682,151 @@ track under the titles' tracks, and compare with `dukcut frame`. Change the
 look in one place with `set` on `film`. Several adjustment clips one after
 another give each scene its own look; a `dissolve` between two of them
 crosses from one look to the next.
+
+## Punch-in zoom over everything
+
+An adjustment clip with `scale` zooms everything on the tracks beneath it
+as one picture, cuts and all, while titles on tracks above it stay put: a
+punch-in on a hit, or a slow push over several clips without making a
+composition.
+
+```json
+{"id": "camera", "kind": "video", "clips": [
+  {"id": "punch", "adjustment": {}, "start": 4.2, "duration": 0.8,
+   "scale": [{"t": 0, "v": 1, "ease": "out_back"}, {"t": 0.15, "v": 1.25},
+             {"t": 0.6, "v": 1.25, "ease": "in_out"}, {"t": 0.8, "v": 1}],
+   "motion_blur": {}, "effects": {"vignette": 0.3}}]}
+```
+
+`motion_blur` streaks the picture outward while it zooms and back in when
+it eases out, as a camera would, the middle staying sharp; it costs one
+draw of the frame for every pixel the corners travel in a frame, so only
+the frames that move cost more. Leave it out for a crisp cut-in.
+
+It zooms about the middle of the frame; add `"position": [x, y]` (clip
+units: `[0.5, 0]` is a quarter of the width to the right) to zoom toward a
+spot, and `rotation` for a tilt. Below a `scale` of 1, or once moved or
+turned, the bare part of the frame shows `output.background`. The vignette
+stays on the frame while the picture zooms under it. Keep the zoom
+moderate on footage the size of the output: it enlarges the pixels too.
+Check the peak with `dukcut frame`.
+
+## Zoom blur punch
+
+A punch-in hits harder when the picture streaks outward for the first few
+frames: on the same adjustment clip, a `zoom_blur` that peaks with the
+zoom and is gone once it settles.
+
+```json
+{"id": "camera", "kind": "video", "clips": [
+  {"id": "punch", "adjustment": {}, "start": 16, "duration": 0.6,
+   "scale": [{"t": 0, "v": 1, "ease": "out_cubic"}, {"t": 0.12, "v": 1.3},
+             {"t": 0.45, "v": 1.3, "ease": "in_out"}, {"t": 0.6, "v": 1}],
+   "effects": {"zoom_blur": {"amount": [{"t": 0, "v": 0.35, "ease": "out_cubic"}, {"t": 0.2, "v": 0}]},
+               "lens": [{"t": 0, "v": 0.25, "ease": "out_cubic"}, {"t": 0.2, "v": 0}]}}]}
+```
+
+`zoom_blur.center` moves the burst toward a spot (`[0.4, -0.2]`: right and
+up); keep it where `position` zooms. The `lens` bulge is optional, a
+fisheye kick. To land it on the drop, mark the accents and move it there:
+`{"op":"move_clip","clip":"punch","start":"@accent_2"}` (see
+[A big cut on the drop](#a-big-cut-on-the-drop)). Look at the first
+frames with `dukcut sheet --range` before rendering: at `amount` above
+about `0.4` the streaks swallow the picture.
+
+## RGB split hit on the beat
+
+A color fringe that snaps on at a beat and fades in a few frames: an
+adjustment clip a few frames long on each hit, its `rgb_split.amount`
+falling from a peak to `0`.
+
+```json
+{"id": "hits", "kind": "video", "clips": [
+  {"id": "hit_1", "adjustment": {}, "start": 8.3, "duration": 0.2,
+   "effects": {"rgb_split": {"amount": [{"t": 0, "v": 0.02, "ease": "out_quad"}, {"t": 0.2, "v": 0}], "angle": 10},
+               "directional_blur": {"amount": [{"t": 0, "v": 0.04}, {"t": 0.1, "v": 0}]}}}]}
+```
+
+At 30 fps that is six frames: `0.02` (about 22 pixels at 1080p) on the
+beat, nothing by the end. Put each hit on its beat with `mark_beats`
+(`"what": "beats"`) and `{"op":"move_clip","clip":"hit_1","start":"@beat_9"}`;
+`add_clip` the others the same way. `0.004` held for the whole clip is a
+steady, subtle fringe instead. Vary `angle` from hit to hit so they do not
+all look the same; the directional blur adds a shake-like smear.
+
+## Impact shake on a beat
+
+The frame jolts on a hit and settles within a third of a second: an
+adjustment clip on the beat whose `shake.amount` eases from a peak to `0`,
+scaled up a little so the shaken frame never shows its bare edges.
+
+```json
+{"id": "hits", "kind": "video", "clips": [
+  {"id": "shake_1", "adjustment": {}, "start": 8.3, "duration": 0.3, "scale": 1.06,
+   "shake": {"amount": [{"t": 0, "v": 0.02, "ease": "out"}, {"t": 0.3, "v": 0}], "frequency": 14},
+   "motion_blur": {"shutter": 1},
+   "effects": {"rgb_split": {"amount": [{"t": 0, "v": 0.012, "ease": "out_quad"}, {"t": 0.15, "v": 0}]}}}]}
+```
+
+`motion_blur` smears each jolt along its path, which reads as a hit rather
+than a jitter; once the amount reaches `0` the frames are exactly as
+without it.
+
+Mark the beats (`{"op":"mark_beats","clip":"song","what":"beats"}`) and
+put the clip on one: `{"op":"move_clip","clip":"shake_1","start":"@beat_9"}`;
+`add_clip` the others the same way, each with its own `seed` so no two
+hits shake alike. `amount` is a fraction of the canvas height (`0.02` is
+about 22 pixels at 1080p, the most it reaches; it averages a third of
+that), and the `scale` must cover it: at least `1 + 2 × amount`, or the
+background shows at the edges. `rgb_split` is optional. For a rougher hit
+add `"rotation": [{"t": 0, "v": 1, "ease": "out"}, {"t": 0.3, "v": 0}]` to
+the shake and about `0.03` to `scale` per degree; raise `frequency` (`20`) for a rattle,
+lower it (`3`, held for the whole clip, small `amount`) for a handheld
+look. A clip of its own can shake too (a title slammed on): put `shake`
+on that clip instead. Look at the frames with
+`dukcut sheet project.json --range 8.3:8.6 --count 9`.
+
+## Motion blur on gameplay
+
+Game capture is sharp on every frame, so fast turns and flicks strobe.
+One line blurs everything that moves, in the footage and in what the edit
+moves (punch-ins, shakes, flying titles):
+
+```json
+"output": {"width": 1920, "height": 1080, "fps": 60, "motion_blur": {}}
+```
+
+Each clip of gameplay is then smeared along the motion found between its
+frames, as far as a half-frame (180°) shutter would see it go; the HUD,
+which stays put while the view pans, stays sharp. Slow-motion replays
+(`"speed": 0.25, "frames": "flow"`) streak a quarter as far, sped-up ones
+four times as far at `4`; leave `frames` at `nearest` for sped-up clips,
+since `blend`/`flow` already average their frames. For a heavier look set
+`"shutter": 1` (or up to `2`) on the project or a clip. Turn it off where
+it does not belong with `"motion_blur": {"shutter": 0}` on the clip, and
+keep the blur of what the edit moves but not of the footage (real camera
+footage, which has its own) with `{"footage": false}`.
+
+It costs: finding the motion and smearing a 1080p frame takes about a
+second on one core (renders use every core and the cache keeps finished
+pieces). Look at a few frames first with `dukcut frame project.json --at
+12.4 -o look.png`, or render a `--range`.
+
+## Glow
+
+Neon, sunsets, headlights and white titles bloom with a `glow`: what is
+brighter than `threshold` spreads by `radius` and is screened back on, so
+it never clips past white.
+
+```json
+"effects": {"glow": {"amount": 0.8, "radius": 0.04, "threshold": 0.65}}
+```
+
+On an adjustment clip it makes the whole frame bloom; on a title only the
+title glows, and the light spreads past its letters onto what is beneath.
+Lower `threshold` to make more of the picture glow (dark footage: `0.4`);
+a small `radius` (`0.01`) is a tight halo, a large one (`0.1`) a haze.
+Animate `amount` for a flash: `[{"t": 0, "v": 2}, {"t": 0.3, "v": 0.5}]`.
 
 ## Green screen
 

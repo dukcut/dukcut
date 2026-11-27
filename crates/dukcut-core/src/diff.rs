@@ -563,6 +563,7 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         &clip.effects,
                         &clip.mask,
                         &clip.chroma_key,
+                        (&clip.shake, &clip.motion_blur),
                         clip.blend,
                         // The sound: the clip's own processing and its track's.
                         &clip.audio,
@@ -665,6 +666,17 @@ mod tests {
         apply(&mut wiped, &serde_json::from_str(wipe).unwrap()).unwrap();
         assert_eq!(
             changed_frames(&resolve(&edited), &resolve(&wiped)),
+            [105..135]
+        );
+        // A montage kind's shutter is part of what it shows.
+        let mut whipped = edited.clone();
+        let whip = r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "whip", "duration": 1}}}"#;
+        apply(&mut whipped, &serde_json::from_str(whip).unwrap()).unwrap();
+        let mut sharper = whipped.clone();
+        let shutter = r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "whip", "duration": 1, "shutter": 0.5}}}"#;
+        apply(&mut sharper, &serde_json::from_str(shutter).unwrap()).unwrap();
+        assert_eq!(
+            changed_frames(&resolve(&whipped), &resolve(&sharper)),
             [105..135]
         );
         // Removing the clip before it drops the transition, and says so.

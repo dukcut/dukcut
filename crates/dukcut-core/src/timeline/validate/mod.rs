@@ -13,7 +13,8 @@ mod transition;
 pub(super) use audio::{audio_issues, mixing_issues};
 pub(super) use clip::{
     animation_issues, chroma_key_issue, crop_issue, curve_issues, fade_issues, inapplicable_issues,
-    mask_issues, overlap_issues, overrun_issue, shadow_issues, speed_issue, time_issues,
+    mask_issues, overlap_issues, overrun_issue, shadow_issues, shutter_issue, speed_issue,
+    time_issues,
 };
 pub(super) use drawn::{gradient_issues, shape_issues, text_issues};
 pub(super) use transition::transition_issues;
@@ -50,8 +51,32 @@ pub fn look_range(name: &str) -> (f64, f64, &'static str) {
         "brightness" | "temperature" | "tint" => (-1.0, 1.0, "between -1 and 1"),
         "contrast" | "saturation" | "sharpen" => (0.0, 4.0, "between 0 and 4"),
         "gamma" => (0.1, 10.0, "between 0.1 and 10"),
-        "blur" => (0.0, 0.5, "between 0 and 0.5"),
-        "vignette" => (0.0, 1.0, "between 0 and 1"),
+        "blur" | "glow/radius" | "directional_blur/amount" => (0.0, 0.5, "between 0 and 0.5"),
+        "vignette" | "glow/threshold" | "zoom_blur/amount" => (0.0, 1.0, "between 0 and 1"),
+        "lens" => (-1.0, 1.0, "between -1 and 1"),
+        "rgb_split/amount" => (0.0, 0.1, "between 0 and 0.1"),
+        "glow/amount" => (0.0, 4.0, "between 0 and 4"),
+        "spin_blur/angle" => (0.0, 90.0, "between 0 and 90"),
         _ => (f64::NEG_INFINITY, f64::INFINITY, "finite"),
     }
+}
+
+/// What to suggest when an effect's number is out of range, for the
+/// effects that have a typical value worth knowing.
+pub fn look_hint(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "lens" => "0.3 is a fisheye punch, -0.3 a pinch",
+        "rgb_split/amount" => {
+            "a fraction of the canvas height: 0.004 is a subtle fringe, 0.02 a hard hit"
+        }
+        "glow/amount" => "0.6 is a soft glow, 2 a blinding one",
+        "glow/radius" => "a fraction of the canvas height, like blur: 0.03 is a soft halo",
+        "glow/threshold" => "0.6 makes the brightest parts glow, 0 all of the picture",
+        "directional_blur/amount" => "a fraction of the canvas height: 0.05 is a fast pan's streak",
+        "zoom_blur/amount" => {
+            "a fraction of each point's distance from the center: 0.2 is a punch-in"
+        }
+        "spin_blur/angle" => "degrees of arc: 8 is a quick turn, 30 a fast spin",
+        _ => return None,
+    })
 }

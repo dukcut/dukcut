@@ -260,6 +260,12 @@ fn animations(clip: &Clip) -> Vec<String> {
     if let Some(crop) = &clip.crop {
         found.push(("crop".into(), keys(crop, numbers)));
     }
+    for (name, value) in clip.shake.iter().flat_map(|shake| shake.values()) {
+        found.push((format!("shake {name}"), keys(value, numbers)));
+    }
+    if let Some(blur) = &clip.motion_blur {
+        found.push(("motion_blur shutter".into(), keys(&blur.shutter, numbers)));
+    }
     let color = match &clip.source {
         Source::Text { text, .. } => Some(&text.color),
         Source::Shape(shape) => Some(&shape.color),
@@ -272,12 +278,53 @@ fn animations(clip: &Clip) -> Vec<String> {
         found.push((format!("grade {name}"), keys(value, numbers)));
     }
     for (name, value, _) in clip.effects.values() {
+        let name = name.replace('/', " ");
         found.push((format!("effects {name}"), keys(value, numbers)));
+    }
+    for (name, center) in clip.effects.centers() {
+        let name = name.replace('/', " ");
+        found.push((format!("effects {name}"), keys(center, numbers)));
     }
     found
         .into_iter()
         .filter_map(|(name, keys)| Some(format!("{name} {}", keys?)))
         .collect()
+}
+
+/// The effects that change the picture, e.g. ` blur 0.02 glow radius 0.05`:
+/// a number's value, or an object's name and those of its settings that
+/// are not their defaults.
+fn effects(effects: &crate::project::Effects) -> String {
+    let mut out = String::new();
+    let values = effects.values();
+    let centers = effects.centers();
+    for (effect, strength) in effects.active() {
+        if values.iter().any(|(name, _, _)| *name == effect) {
+            write!(out, " {effect} {}", shown(strength)).unwrap();
+            continue;
+        }
+        out.push_str(&format!(" {effect}"));
+        let own = |name: &'static str| {
+            name.split_once('/')
+                .filter(|(of, _)| *of == effect)
+                .map(|(_, own)| own)
+        };
+        for (name, value, default) in &values {
+            if let Some(own) = own(name)
+                && value.values().iter().any(|v| v != default)
+            {
+                write!(out, " {own} {}", shown(*value)).unwrap();
+            }
+        }
+        for (name, center) in &centers {
+            if let Some(own) = own(name)
+                && **center != Animated::Fixed([0.0, 0.0])
+            {
+                write!(out, " {own} {}", shown(*center)).unwrap();
+            }
+        }
+    }
+    out
 }
 
 /// Settings that differ from the defaults, e.g. ` scale 0.3 opacity 0.9`.
@@ -317,6 +364,24 @@ fn settings(clip: &Clip) -> String {
         if clip.rotation != Animated::Fixed(0.0) {
             write!(out, " rotation {}", shown(&clip.rotation)).unwrap();
         }
+        if let Some(shake) = &clip.shake {
+            write!(out, " shake {}", shown(&shake.amount)).unwrap();
+            for (name, value) in &shake.values()[1..] {
+                if **value != Animated::Fixed(0.0) {
+                    write!(out, " {name} {}", shown(*value)).unwrap();
+                }
+            }
+            write!(out, " at {}Hz", shake.frequency).unwrap();
+            if shake.seed != 0 {
+                write!(out, " seed {}", shake.seed).unwrap();
+            }
+        }
+        if let Some(blur) = &clip.motion_blur {
+            write!(out, " motion_blur {}", shown(&blur.shutter)).unwrap();
+            if clip.blurs_footage() {
+                out.push_str(" footage");
+            }
+        }
         if let Some(mask) = &clip.mask {
             let kind = format!("{:?}", mask.kind).to_lowercase();
             let cut = if mask.invert { " inverted" } else { "" };
@@ -347,11 +412,7 @@ fn settings(clip: &Clip) -> String {
                 write!(out, " at {}", shown(&lut.intensity)).unwrap();
             }
         }
-        for (name, value, neutral) in clip.effects.values() {
-            if value.values().iter().any(|v| *v != neutral) {
-                write!(out, " {name} {}", shown(value)).unwrap();
-            }
-        }
+        out.push_str(&effects(&clip.effects));
         if clip.blend != crate::project::BlendMode::Normal {
             write!(out, " blend {}", clip.blend.name()).unwrap();
         }
@@ -387,7 +448,8 @@ fn settings(clip: &Clip) -> String {
     out
 }
 
-/// `dissolve 0.500s in`, `wipe left 0.300s in`, `dip #000000 1.000s in`.
+/// `dissolve 0.500s in`, `wipe left 0.300s in`, `dip #000000 1.000s in`,
+/// `spin -180° shutter 0.5 0.300s in`.
 fn transition(entering: &Entering) -> String {
     use crate::project::Transition;
     let style = match &entering.style {
@@ -395,11 +457,20 @@ fn transition(entering: &Entering) -> String {
         Transition::Dip { color, .. } => format!("dip {}", String::from(*color)),
         Transition::Wipe { direction, .. }
         | Transition::Slide { direction, .. }
-        | Transition::Push { direction, .. } => format!(
+        | Transition::Push { direction, .. }
+        | Transition::Whip { direction, .. } => format!(
             "{} {}",
             entering.style.name(),
             format!("{direction:?}").to_lowercase()
         ),
+        Transition::Zoom { zoom, .. } => format!("zoom {}", format!("{zoom:?}").to_lowercase()),
+        Transition::Spin { angle, .. } => format!("spin {angle}°"),
+    };
+    let style = match entering.style.shutter() {
+        Some(shutter) if shutter != crate::project::TRANSITION_SHUTTER => {
+            format!("{style} shutter {shutter}")
+        }
+        _ => style,
     };
     format!("{style} {:.3}s in", entering.style.duration())
 }
@@ -1082,4 +1153,46 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
     )
     .unwrap();
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn montage_transitions_say_their_way_and_a_shutter_that_is_not_the_default() {
+        let line = |style: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "a", "shape": {{"size": [1, 1]}}, "start": 0, "duration": 2}},
+                        {{"id": "b", "shape": {{"size": [1, 1]}}, "start": 2, "duration": 2, "transition": {style}}}]}}]}}"#
+            );
+            let project = crate::Project::parse(&json).unwrap();
+            let timeline =
+                crate::resolve(&project, std::path::Path::new("."), &mut |_| unreachable!())
+                    .unwrap();
+            transition(timeline.tracks[0].clips[1].transition.as_ref().unwrap())
+        };
+        assert_eq!(
+            line(r#"{"kind": "zoom", "duration": 0.3}"#),
+            "zoom in 0.300s in"
+        );
+        assert_eq!(
+            line(r#"{"kind": "zoom", "duration": 0.3, "zoom": "out", "shutter": 0.5}"#),
+            "zoom out shutter 0.5 0.300s in"
+        );
+        assert_eq!(
+            line(r#"{"kind": "whip", "duration": 0.4, "direction": "up"}"#),
+            "whip up 0.400s in"
+        );
+        assert_eq!(
+            line(r#"{"kind": "spin", "duration": 0.4, "angle": -180}"#),
+            "spin -180° 0.400s in"
+        );
+        assert_eq!(
+            line(r#"{"kind": "spin", "duration": 0.4}"#),
+            "spin 360° 0.400s in"
+        );
+    }
 }

@@ -16,6 +16,8 @@ mod check;
 mod clip;
 mod color;
 mod look;
+mod motion_blur;
+mod shake;
 mod shape;
 mod text;
 mod transition;
@@ -27,10 +29,17 @@ pub use audio::{
 pub use check::{CheckRule, CheckSettings, check_ignore_entry};
 pub use clip::{Adjustment, Clip, Fit, Frames, Pitch, Shadow};
 pub use color::{Background, Color, ColorStop, Gradient, GradientKind, GradientStop};
-pub use look::{BlendMode, ChromaKey, Curves, Effects, Grade, Lut, is_identity_curve};
+pub use look::{
+    BlendMode, ChromaKey, Curves, DirectionalBlur, Effects, Glow, Grade, Lut, RgbSplit, SpinBlur,
+    ZoomBlur, is_identity_curve,
+};
+pub use motion_blur::{MotionBlur, SHUTTER_RANGE};
+pub use shake::{Jolt, Shake, shake_range};
 pub use shape::{FillRule, Mask, MaskKind, Shape, ShapeKind};
 pub use text::{Align, Entrance, Karaoke, Text, Word, joined};
-pub use transition::{Direction, Transition};
+pub use transition::{
+    Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
+};
 
 pub const VERSION: u32 = 1;
 
@@ -187,6 +196,12 @@ pub struct Output {
     /// One gain applies to the whole programme, and the limiter follows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loudness: Option<f64>,
+    /// Motion blur for every clip on a video track that has none of its
+    /// own: `{}` blurs what moves at the film standard's half-frame
+    /// shutter, in footage too. A clip's own `motion_blur` takes its place,
+    /// and `{"shutter": 0}` turns it off there. Off when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<MotionBlur>,
 }
 
 fn default_sample_rate() -> u32 {

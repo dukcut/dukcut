@@ -1,0 +1,411 @@
+//! Draws one frame of a timeline, and mixes one frame's worth of its audio.
+//!
+//! [`Compositor`] goes through the tracks of a frame here; how one clip goes
+//! onto the canvas is in `clip`, its mask in `mask`, text and shapes in
+//! `sprite`, and transitions in `transition`. [`Mixer`] is in `mixer`.
+
+mod clip;
+mod mask;
+mod mixer;
+mod sprite;
+mod transition;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use dukcut_core::caption::WordsAt;
+use dukcut_core::{Playing, Timeline};
+use dukcut_media::VideoReader;
+use dukcut_render::cpu::{self, Yuv420Mut};
+use dukcut_render::look::Picture;
+use dukcut_render::{Yuv420, caption, gradient, text};
+
+use clip::{Blending, ClipAt};
+use mask::MaskAt;
+use transition::Spare;
+
+pub(crate) use clip::{crop_rect, placement};
+pub use mixer::Mixer;
+pub(crate) use sprite::{sprite_rect, text_picture};
+
+/// A clip drawn at one canvas size: track, clip, width and height.
+type Slot = (usize, usize, u32, u32);
+
+/// What a text or shape sprite was drawn for: its color, how far the
+/// words of a caption had got, and a shape's gradient.
+type Drawn = ([u8; 3], Option<WordsAt>, Option<gradient::Gradient>);
+
+/// A rounded-corner mask, with the picture width and height and the radius
+/// (as bits) it was made for.
+type Corners = ((u32, u32, u32), Vec<u8>);
+
+/// Draws frames of a timeline onto a canvas of any size.
+///
+/// Decoders stay open between calls, so drawing frames in increasing order
+/// decodes each source sequentially.
+pub struct Compositor<'a> {
+    timeline: &'a Timeline,
+    background: Background,
+    /// Decoders by track, each with the file it reads and the clip it last
+    /// read for. One per track, or two on a track with transitions.
+    pictures: Vec<Vec<(PathBuf, usize, VideoReader)>>,
+    /// The compositions being played, by track and clip.
+    groups: HashMap<(usize, usize), Box<Group<'a>>>,
+    /// A second canvas for transitions that combine two pictures, made the
+    /// first time one is drawn, and one for what they cover.
+    spare: Spare,
+    spare_cover: Spare,
+    /// Rendered text and shapes, by track, clip and canvas size, each
+    /// with the color it was drawn in.
+    sprites: HashMap<Slot, (Drawn, text::Sprite)>,
+    /// Text clips with words, laid out, by track, clip and canvas size.
+    captions: HashMap<Slot, caption::Caption>,
+    scratch: Scratch,
+    /// Threads each decoder may use; 0 for every core.
+    decoder_threads: usize,
+}
+
+/// Buffers kept from one clip and one frame to the next.
+#[derive(Default)]
+struct Scratch {
+    /// Rounded-corner masks of pictures, by track, clip and canvas size,
+    /// each with the picture size and radius it was made for.
+    corners: HashMap<Slot, Corners>,
+    /// A picture's own transparency combined with its rounded corners.
+    combined: Vec<u8>,
+    /// Masks of clips, by track, clip and canvas size, each with the size
+    /// of the picture and the settings it was made for.
+    masks: HashMap<Slot, (MaskAt, Vec<u8>)>,
+    /// A picture's transparency and corners combined with its mask.
+    masked: Vec<u8>,
+    /// A clip's picture with its color correction and effects applied.
+    looked: Picture,
+    /// A plane of nothing but 255: any layer, as the area it covers.
+    white: Vec<u8>,
+    /// A clip's picture with its chroma key applied.
+    keyed: Picture,
+    /// A picture with a blend mode, drawn by itself first.
+    blending: Blending,
+    /// What the canvas holds, for an adjustment clip to change.
+    canvas: Picture,
+    /// Source frames being mixed, for a clip with `frames: blend`, and
+    /// their mix.
+    mix: cpu::Mix,
+    tween: Picture,
+}
+
+/// What a frame is drawn on: the picture, and when the clips of a
+/// composition are drawn apart from what is under them, how much of each
+/// pixel they have covered so far. That one is a picture too, black where
+/// nothing was drawn and white where the clips hide everything; its
+/// half-size planes hold the same for the half-size color planes.
+struct Surface<'s, 'p> {
+    picture: &'s mut Yuv420Mut<'p>,
+    cover: Option<&'s mut Yuv420Mut<'p>>,
+}
+
+/// A composition one clip plays: what draws it, and the canvas it is drawn
+/// on by itself when the clip does more than show it as it is.
+struct Group<'a> {
+    compositor: Compositor<'a>,
+    picture: [Vec<u8>; 3],
+    cover: [Vec<u8>; 3],
+}
+
+/// What the canvas of a composition holds where nothing is drawn: black.
+/// Any color would do, it never shows.
+const UNDER: [u8; 3] = [16, 128, 128];
+
+/// Gives what was drawn over [`UNDER`] its own colors wherever it only
+/// partly covers a pixel, as `cover` says (unpadded planes, as made for a
+/// composition): the colors of a layer with transparency.
+fn own_colors(picture: &mut [Vec<u8>; 3], cover: &[Vec<u8>; 3]) {
+    for p in 0..3 {
+        let under = UNDER[p] as i32;
+        for (value, &cover) in picture[p].iter_mut().zip(&cover[p.min(1)]) {
+            if cover != 0 && cover != 255 {
+                let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
+                let own = under + (over + over.signum() * cover / 2) / cover;
+                *value = own.clamp(0, 255) as u8;
+            }
+        }
+    }
+}
+
+impl<'a> Compositor<'a> {
+    pub fn new(timeline: &'a Timeline) -> Self {
+        Compositor {
+            timeline,
+            background: Background::of(timeline),
+            pictures: timeline.tracks.iter().map(|_| Vec::new()).collect(),
+            groups: HashMap::new(),
+            spare: Spare::default(),
+            spare_cover: Spare::default(),
+            sprites: HashMap::new(),
+            captions: HashMap::new(),
+            scratch: Scratch::default(),
+            decoder_threads: 0,
+        }
+    }
+
+    /// Limits each decoder to `threads` threads, for when several
+    /// compositors work side by side.
+    pub fn with_decoder_threads(mut self, threads: usize) -> Self {
+        self.decoder_threads = threads;
+        self
+    }
+
+    /// Paints output frame `frame` over the whole of `canvas`.
+    pub fn draw(&mut self, frame: i64, canvas: &mut Yuv420Mut<'_>) -> Result<()> {
+        // Filling the canvas is wasted work when the first layer covers it all.
+        let mut cleared = false;
+        let mut surface = Surface {
+            picture: canvas,
+            cover: None,
+        };
+        self.draw_on(frame, &mut surface, &mut cleared, [0.0; 2])?;
+        self.background.fill_first(canvas, &mut cleared);
+        Ok(())
+    }
+
+    /// Draws the timeline's clips at `frame` over what `surface` holds,
+    /// moved by `shift` pixels. `cleared` tells whether the canvas has
+    /// been filled yet, and is set once something is drawn.
+    fn draw_on(
+        &mut self,
+        frame: i64,
+        surface: &mut Surface<'_, '_>,
+        cleared: &mut bool,
+        shift: [f32; 2],
+    ) -> Result<()> {
+        let timeline = self.timeline;
+        // A composition's decoders close once its clip is over.
+        self.groups.retain(|&(track, clip), _| {
+            timeline.tracks[track].clips[clip].shown().contains(&frame)
+        });
+        for (track_index, track) in timeline.tracks.iter().enumerate() {
+            match track.playing(frame) {
+                None => {}
+                Some(Playing::Clip(index, clip)) => {
+                    let at = ClipAt {
+                        track: track_index,
+                        index,
+                        clip,
+                        frame,
+                        shift,
+                        busy: None,
+                    };
+                    self.draw_clip(at, surface, cleared)?;
+                }
+                Some(Playing::Transition {
+                    from,
+                    to,
+                    entering,
+                    step,
+                }) => {
+                    if !from.1.shows_picture() && !to.1.shows_picture() {
+                        continue;
+                    }
+                    // Each clip keeps the other's decoder for itself.
+                    let outgoing = ClipAt {
+                        track: track_index,
+                        index: from.0,
+                        clip: from.1,
+                        frame,
+                        shift,
+                        busy: Some(to.0),
+                    };
+                    let incoming = ClipAt {
+                        index: to.0,
+                        clip: to.1,
+                        busy: Some(from.0),
+                        ..outgoing
+                    };
+                    let progress = entering.progress(step) as f32;
+                    self.draw_transition(
+                        &entering.style,
+                        progress,
+                        outgoing,
+                        incoming,
+                        surface,
+                        cleared,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The decoder for clip `clip_index` among a track's `slots` (at most
+    /// `most`), reusing one that reads the same file unless clip `busy`
+    /// needs it during this frame.
+    fn reader<'s>(
+        slots: &'s mut Vec<(PathBuf, usize, VideoReader)>,
+        most: usize,
+        threads: usize,
+        clip_index: usize,
+        path: &Path,
+        busy: Option<usize>,
+    ) -> Result<&'s mut VideoReader> {
+        let found = slots
+            .iter()
+            .position(|slot| slot.1 == clip_index)
+            .or_else(|| {
+                // The one that read the latest clip is likely furthest along.
+                (0..slots.len())
+                    .filter(|&at| slots[at].0 == path && Some(slots[at].1) != busy)
+                    .max_by_key(|&at| slots[at].1)
+            });
+        let at = match found {
+            Some(at) => at,
+            None => {
+                let reader = VideoReader::open_with_threads(path, threads)?;
+                let opened = (path.to_path_buf(), clip_index, reader);
+                match slots.len() < most {
+                    true => {
+                        slots.push(opened);
+                        slots.len() - 1
+                    }
+                    false => {
+                        let free = slots
+                            .iter()
+                            .position(|slot| Some(slot.1) != busy)
+                            .expect("one decoder is never busy");
+                        slots[free] = opened;
+                        free
+                    }
+                }
+            }
+        };
+        slots[at].1 = clip_index;
+        Ok(&mut slots[at].2)
+    }
+}
+
+impl Group<'_> {
+    /// Draws frame `inside` of the composition by itself on a canvas of
+    /// `size`, and gives it as a picture that is transparent wherever its
+    /// clips drew nothing.
+    fn draw(&mut self, inside: i64, size: (u32, u32)) -> Result<Yuv420<'_>> {
+        let (width, height) = (size.0 as usize, size.1 as usize);
+        let sizes = [
+            width * height,
+            (width / 2) * (height / 2),
+            (width / 2) * (height / 2),
+        ];
+        for p in 0..3 {
+            self.picture[p].clear();
+            self.picture[p].resize(sizes[p], UNDER[p]);
+            self.cover[p].clear();
+            self.cover[p].resize(sizes[p], 0);
+        }
+        let strides = [size.0, size.0 / 2, size.0 / 2];
+        {
+            let [y, u, v] = &mut self.picture;
+            let mut picture = Yuv420Mut {
+                width: size.0,
+                height: size.1,
+                planes: [y, u, v],
+                strides,
+            };
+            let [y, u, v] = &mut self.cover;
+            let mut cover = Yuv420Mut {
+                width: size.0,
+                height: size.1,
+                planes: [y, u, v],
+                strides,
+            };
+            let mut surface = Surface {
+                picture: &mut picture,
+                cover: Some(&mut cover),
+            };
+            self.compositor
+                .draw_on(inside, &mut surface, &mut true, [0.0; 2])?;
+        }
+        // What was drawn is blended with the black under it wherever it
+        // only partly covers a pixel; as a layer, it needs its own colors.
+        own_colors(&mut self.picture, &self.cover);
+        let [y, u, v] = &self.picture;
+        Ok(Yuv420 {
+            width: size.0,
+            height: size.1,
+            planes: [y, u, v],
+            strides,
+            alpha: Some((&self.cover[0], size.0)),
+        })
+    }
+}
+
+/// What the canvas shows where no clip covers it: one Y'CbCr color, or a
+/// gradient drawn once for each size of canvas.
+#[derive(Clone)]
+struct Background {
+    color: [u8; 3],
+    gradient: Option<Arc<Painted>>,
+}
+
+/// A background gradient, and its pictures by canvas size.
+struct Painted {
+    gradient: gradient::Gradient,
+    pictures: Mutex<HashMap<(u32, u32), Arc<text::Sprite>>>,
+}
+
+impl Background {
+    fn of(timeline: &Timeline) -> Self {
+        Background {
+            color: cpu::rgb_to_yuv709(timeline.background),
+            gradient: timeline.background_gradient.as_ref().map(|gradient| {
+                Arc::new(Painted {
+                    gradient: sprite::gradient_at(gradient, 0.0),
+                    pictures: Mutex::new(HashMap::new()),
+                })
+            }),
+        }
+    }
+
+    /// Fills the canvas with the background unless `cleared` says that
+    /// was done already, and notes that it was.
+    fn fill_first(&self, canvas: &mut Yuv420Mut<'_>, cleared: &mut bool) {
+        if !*cleared {
+            self.fill(canvas);
+            *cleared = true;
+        }
+    }
+
+    /// Fills the whole canvas with the background.
+    fn fill(&self, canvas: &mut Yuv420Mut<'_>) {
+        let Some(painted) = &self.gradient else {
+            cpu::clear(canvas, self.color);
+            return;
+        };
+        let (width, height) = (canvas.width, canvas.height);
+        let picture = painted
+            .pictures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry((width, height))
+            .or_insert_with(|| {
+                let even = |side: u32| side.max(2).div_ceil(2) * 2;
+                Arc::new(gradient::picture(
+                    &painted.gradient,
+                    even(width),
+                    even(height),
+                ))
+            })
+            .clone();
+        let layer = picture.layer();
+        for p in 0..3 {
+            let (w, h) = match p {
+                0 => (width as usize, height as usize),
+                _ => (width.div_ceil(2) as usize, height.div_ceil(2) as usize),
+            };
+            let (from, to) = (layer.strides[p] as usize, canvas.strides[p] as usize);
+            for row in 0..h {
+                canvas.planes[p][row * to..row * to + w]
+                    .copy_from_slice(&layer.planes[p][row * from..row * from + w]);
+            }
+        }
+    }
+}

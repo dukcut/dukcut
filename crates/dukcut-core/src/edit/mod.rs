@@ -1,0 +1,513 @@
+//! Semantic edits: small operations that change a project without the caller
+//! rewriting its JSON.
+
+mod clips;
+mod compositions;
+mod cuts;
+mod lookup;
+mod markers;
+mod rhythm;
+mod structure;
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use std::collections::BTreeMap;
+
+use crate::Issue;
+use crate::beats::{Pick, Rhythm};
+use crate::marker::{self, At, Span};
+use crate::project::{Clip, Project, TrackKind};
+
+/// One edit. Times are timeline seconds, or a marker reference such as
+/// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
+/// timeline the time is for as it is before the edit.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    /// Registers a media file under an id, with the transcript of what is
+    /// said in it when there is one.
+    AddAsset {
+        id: String,
+        path: String,
+        #[serde(default)]
+        transcript: Option<String>,
+    },
+    /// Sets asset fields, e.g. `{"transcript": "talk.mp4.transcript.json"}`.
+    /// `null` removes the transcript.
+    SetAsset {
+        id: String,
+        fields: Map<String, Value>,
+    },
+    /// Removes an asset no clip uses.
+    RemoveAsset { id: String },
+    /// Adds an empty track on top, or at `index` (0 is the bottom): to
+    /// the project, or to the composition named.
+    AddTrack {
+        id: String,
+        kind: TrackKind,
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        composition: Option<String>,
+    },
+    /// Removes a track and its clips.
+    RemoveTrack { id: String },
+    /// Sets track fields, e.g. `{"duck": {"under": ["voice"]}}`. `null` resets a field to its default.
+    SetTrack {
+        track: String,
+        fields: Map<String, Value>,
+    },
+    /// Adds a clip to a track. Without an id, one is assigned.
+    AddClip { track: String, clip: Box<Clip> },
+    /// Removes a clip. With `ripple`, everything after it moves earlier to close the gap.
+    RemoveClip {
+        clip: String,
+        #[serde(default)]
+        ripple: bool,
+    },
+    /// Moves a clip to a new start time and/or another track. Its markers
+    /// go with it.
+    MoveClip {
+        clip: String,
+        #[serde(default)]
+        start: Option<At>,
+        #[serde(default)]
+        track: Option<String>,
+    },
+    /// Removes `head` seconds from the clip's beginning and `tail` from its
+    /// end (negative values extend it). Both are timeline seconds: on a clip
+    /// with a `speed`, `in` moves by `head × speed`, or by what those seconds
+    /// of a speed ramp play. With `ripple`, the clip
+    /// keeps its start and everything after it moves to stay adjacent.
+    Trim {
+        clip: String,
+        #[serde(default)]
+        head: f64,
+        #[serde(default)]
+        tail: f64,
+        #[serde(default)]
+        ripple: bool,
+    },
+    /// Splits a clip in two at a timeline time. The second half gets
+    /// `new_id`, and the markers of the clip from `at` on.
+    Split {
+        clip: String,
+        at: At,
+        #[serde(default)]
+        new_id: Option<String>,
+    },
+    /// Sets clip fields, e.g. `{"opacity": 0.5, "mute": true}`. `null` resets a field to its default.
+    Set {
+        clip: String,
+        fields: Map<String, Value>,
+    },
+    /// Sets output fields, e.g. `{"width": 1080, "height": 1920}`.
+    SetOutput { fields: Map<String, Value> },
+    /// Deletes the time range `start..end` from every track of the project
+    /// and closes the gap. The project's markers after it move earlier;
+    /// one inside it moves to `start`.
+    Cut { start: At, end: At },
+    /// Deletes several time ranges, each `[start, end]` in timeline seconds
+    /// as they are before this edit (or `"@id"`, a marker that spans a
+    /// stretch), like one `cut` each. Overlapping ranges are joined, and
+    /// the latest is cut first, so no time needs working out again after
+    /// each cut.
+    CutRanges { ranges: Vec<Span> },
+    /// Adds an empty composition, to fill with `add_track` and `add_clip`.
+    AddComposition {
+        id: String,
+        #[serde(default)]
+        params: BTreeMap<String, String>,
+    },
+    /// Removes a composition no clip plays, with its tracks and clips.
+    RemoveComposition { id: String },
+    /// Sets composition fields, e.g. `{"params": {"name": "Name"}}`.
+    SetComposition {
+        composition: String,
+        fields: Map<String, Value>,
+    },
+    /// Turns clips into a group: moves them into a new composition, which
+    /// starts where the first of them did, and puts one clip that plays it
+    /// in their place. That clip gets the id `clip` (the composition's own
+    /// id when omitted) and goes on `track`, or on the topmost track the
+    /// clips were on. It draws them all at its own place in the track
+    /// order, and its settings then apply to them as one.
+    Group {
+        clips: Vec<String>,
+        composition: String,
+        #[serde(default)]
+        clip: Option<String>,
+        #[serde(default)]
+        track: Option<String>,
+    },
+    /// Marks a moment (or with `duration`, a stretch) under `id`, with an
+    /// optional note: on the project's timeline, on a composition's, or on
+    /// a clip, where it is kept in seconds of the clip's source so that it
+    /// follows that moment of the recording. `at` and `duration` are
+    /// timeline seconds either way (the composition's, for a clip in one);
+    /// on a clip they must lie within it.
+    AddMarker {
+        id: String,
+        at: At,
+        #[serde(default)]
+        duration: f64,
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(default)]
+        clip: Option<String>,
+        #[serde(default)]
+        composition: Option<String>,
+    },
+    /// Removes a marker.
+    RemoveMarker { id: String },
+    /// Moves a marker to `at`, changes its `duration`, its `note` (`""`
+    /// removes it) or its id (`rename`). Times are timeline seconds, as
+    /// for `add_marker`.
+    SetMarker {
+        id: String,
+        #[serde(default)]
+        at: Option<At>,
+        #[serde(default)]
+        duration: Option<f64>,
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(default)]
+        rename: Option<String>,
+    },
+    /// Sets project fields: `{"note": "..."}`, `{"check": {"ignore":
+    /// ["jump_cut"]}}`; `null` removes one.
+    SetProject { fields: Map<String, Value> },
+    /// Marks the beats (or bars, accents, onsets) of a clip's sound as
+    /// markers on that clip, kept in seconds of its source so they move
+    /// with it: `bar_3`, `beat_12`, `accent_2`, numbered as in the file.
+    /// By default the bars when they were told apart, otherwise every 4th
+    /// beat. Only what the clip plays (within `range`, when given) is
+    /// marked. Markers of the clip with the same prefix are replaced, so
+    /// running it again after an edit refreshes them.
+    MarkBeats {
+        clip: String,
+        /// `beats`, `bars`, `accents` or `onsets`.
+        #[serde(default)]
+        what: Option<Pick>,
+        /// Only every Nth, counted in the file (beats 1, 5, 9 … for 4).
+        #[serde(default)]
+        every: Option<u32>,
+        /// The ids' prefix, `bar`, `beat`, `accent` or `onset` by default.
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        range: Option<Span>,
+    },
+    /// Moves cuts onto the beats of the clip `of`: each cut between two
+    /// adjacent clips of `track` (or at either edge of the `clips` listed)
+    /// goes to the frame nearest the nearest beat (bar, accent or onset,
+    /// by `to`) within `within` seconds. A rolling edit: the clip before
+    /// the cut gets longer or shorter at its tail and the one after at its
+    /// head, so nothing else moves. A cut that cannot move (no beat near,
+    /// not enough source, a transition that would no longer fit, a clip
+    /// that would vanish) stays, and the notes say why.
+    Snap {
+        #[serde(default)]
+        track: Option<String>,
+        #[serde(default)]
+        clips: Vec<String>,
+        /// The clip whose sound has the beats, usually the music.
+        of: String,
+        #[serde(default)]
+        to: Pick,
+        #[serde(default)]
+        every: Option<u32>,
+        /// Furthest a cut moves, in seconds; 0.25 by default.
+        #[serde(default)]
+        within: Option<f64>,
+    },
+}
+
+/// What some edits need from outside the project: the rhythm of its media
+/// (`mark_beats`, `snap`) and whether a changed project still holds
+/// together against its media (`snap`). The engine provides it; this
+/// crate does no media I/O.
+pub trait Context {
+    /// The rhythm of the media file an asset names, `path` as the asset
+    /// writes it.
+    fn rhythm(&self, path: &str) -> Result<Rhythm, String>;
+    /// The problems of `project` against its media, as validation reports
+    /// them.
+    fn problems(&self, project: &Project) -> Vec<Issue>;
+}
+
+/// The context of [`apply`]: no media to ask about.
+struct Offline;
+
+impl Context for Offline {
+    fn rhythm(&self, _: &str) -> Result<Rhythm, String> {
+        Err("this needs the rhythm of the media, which only the dukcut command finds".into())
+    }
+
+    fn problems(&self, _: &Project) -> Vec<Issue> {
+        Vec::new()
+    }
+}
+
+/// Why an edit could not be applied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditError {
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl EditError {
+    fn new(message: impl Into<String>) -> Self {
+        EditError {
+            message: message.into(),
+            hint: None,
+        }
+    }
+
+    fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+}
+
+/// Keeps computed times free of floating-point noise such as 4.199999999.
+fn tidy(seconds: f64) -> f64 {
+    (seconds * 1e6).round() / 1e6
+}
+
+const EPSILON: f64 = 1e-9;
+
+impl From<marker::RefError> for EditError {
+    fn from(error: marker::RefError) -> Self {
+        EditError {
+            message: error.message,
+            hint: error.hint,
+        }
+    }
+}
+
+/// Applies one edit. On error the project may be partly changed; apply to a
+/// copy when that matters.
+pub fn apply(project: &mut Project, op: &Op) -> Result<(), EditError> {
+    apply_noting(project, op, &mut Vec::new())
+}
+
+/// Like [`apply`], adding to `notes` what an edit did that its changes do
+/// not show by themselves, such as a marker it moved to a cut.
+pub fn apply_noting(
+    project: &mut Project,
+    op: &Op,
+    notes: &mut Vec<String>,
+) -> Result<(), EditError> {
+    apply_in(project, op, notes, &Offline)
+}
+
+/// Like [`apply_noting`], with the media of the project at hand through
+/// `context`, as `mark_beats` and `snap` need.
+pub fn apply_in(
+    project: &mut Project,
+    op: &Op,
+    notes: &mut Vec<String>,
+    context: &dyn Context,
+) -> Result<(), EditError> {
+    apply_op(project, op, notes, context)?;
+    // Moving clips around can leave a transition with nothing before it to
+    // come in from; it is dropped (the change shows in the edit's reply).
+    // Fields set directly are left for validation to judge.
+    if matches!(
+        op,
+        Op::RemoveClip { .. }
+            | Op::MoveClip { .. }
+            | Op::Trim { .. }
+            | Op::Split { .. }
+            | Op::Cut { .. }
+            | Op::CutRanges { .. }
+            | Op::Group { .. }
+            | Op::Snap { .. }
+    ) {
+        drop_orphan_transitions(project);
+    }
+    Ok(())
+}
+
+/// Removes the transitions of clips that no clip on their track ends
+/// right before, to the output frame.
+fn drop_orphan_transitions(project: &mut Project) {
+    let fps = project.output.fps;
+    let frame = |seconds: f64| crate::Time::from_secs_f64(seconds).round_to_frame(fps);
+    for track in project.all_tracks_mut() {
+        let ends: Vec<(i64, i64)> = track
+            .clips
+            .iter()
+            .map(|clip| (frame(clip.start), frame(clip.end())))
+            .collect();
+        for clip in &mut track.clips {
+            let start = frame(clip.start);
+            let follows = ends.iter().any(|&(from, to)| to == start && from < start);
+            if !follows {
+                clip.transition = None;
+            }
+        }
+    }
+}
+
+/// The seconds `at` stands for on the timeline `scope`.
+fn seconds(project: &Project, scope: Option<&str>, at: &At) -> Result<f64, EditError> {
+    match at {
+        At::Seconds(seconds) => Ok(*seconds),
+        At::Marker(_) => Ok(marker::at_seconds(at, &marker::place(project, scope))?),
+    }
+}
+
+/// Applies `op` by the operation it names.
+fn apply_op(
+    project: &mut Project,
+    op: &Op,
+    notes: &mut Vec<String>,
+    context: &dyn Context,
+) -> Result<(), EditError> {
+    match op {
+        Op::AddAsset {
+            id,
+            path,
+            transcript,
+        } => structure::add_asset(project, id, path, transcript.as_deref())?,
+        Op::SetAsset { id, fields } => structure::set_asset(project, id, fields)?,
+        Op::RemoveAsset { id } => structure::remove_asset(project, id)?,
+        Op::AddTrack {
+            id,
+            kind,
+            index,
+            composition,
+        } => structure::add_track(project, id, *kind, *index, composition.as_deref())?,
+        Op::RemoveTrack { id } => structure::remove_track(project, id)?,
+        Op::SetTrack { track, fields } => structure::set_track(project, track, fields)?,
+        Op::AddClip { track, clip } => clips::add_clip(project, track, clip)?,
+        Op::RemoveClip { clip, ripple } => clips::remove_clip(project, clip, *ripple, notes)?,
+        Op::MoveClip { clip, start, track } => {
+            clips::move_clip(project, clip, start.as_ref(), track.as_deref())?
+        }
+        Op::Trim {
+            clip,
+            head,
+            tail,
+            ripple,
+        } => clips::trim(project, clip, *head, *tail, *ripple, notes)?,
+        Op::Split { clip, at, new_id } => clips::split(project, clip, at, new_id.as_deref())?,
+        Op::Set { clip, fields } => clips::set_clip(project, clip, fields)?,
+        Op::SetOutput { fields } => {
+            project.output = merged(&project.output, fields)
+                .map_err(|error| EditError::new(format!("output: {error}")))?;
+        }
+        Op::Cut { start, end } => cuts::cut_between(project, start, end, notes)?,
+        Op::CutRanges { ranges } => cuts::cut_ranges(project, ranges, notes)?,
+        Op::AddComposition { id, params } => compositions::add_composition(project, id, params)?,
+        Op::RemoveComposition { id } => compositions::remove_composition(project, id)?,
+        Op::SetComposition {
+            composition,
+            fields,
+        } => compositions::set_composition(project, composition, fields)?,
+        Op::Group {
+            clips,
+            composition,
+            clip,
+            track,
+        } => compositions::group(
+            project,
+            clips,
+            composition,
+            clip.as_deref(),
+            track.as_deref(),
+        )?,
+        Op::AddMarker {
+            id,
+            at,
+            duration,
+            note,
+            clip,
+            composition,
+        } => markers::add_marker(
+            project,
+            id,
+            at,
+            *duration,
+            note.as_deref(),
+            clip.as_deref(),
+            composition.as_deref(),
+        )?,
+        Op::RemoveMarker { id } => markers::remove_marker(project, id)?,
+        Op::SetMarker {
+            id,
+            at,
+            duration,
+            note,
+            rename,
+        } => markers::set_marker(
+            project,
+            id,
+            at.as_ref(),
+            *duration,
+            note.as_deref(),
+            rename.as_deref(),
+        )?,
+        Op::MarkBeats {
+            clip,
+            what,
+            every,
+            prefix,
+            range,
+        } => rhythm::mark_beats(
+            project,
+            context,
+            clip,
+            *what,
+            *every,
+            prefix.as_deref(),
+            range.as_ref(),
+            notes,
+        )?,
+        Op::Snap {
+            track,
+            clips,
+            of,
+            to,
+            every,
+            within,
+        } => rhythm::snap(
+            project,
+            context,
+            track.as_deref(),
+            clips,
+            of,
+            *to,
+            every.unwrap_or(1),
+            within.unwrap_or(0.25),
+            notes,
+        )?,
+        Op::SetProject { fields } => structure::set_project(project, fields)?,
+    }
+    Ok(())
+}
+
+/// Overlays `fields` on a value's own JSON and reads the result back, so any
+/// field can be set and unknown ones are rejected by the type itself.
+fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(
+    value: &T,
+    fields: &Map<String, Value>,
+) -> Result<T, serde_json::Error> {
+    let Value::Object(mut json) = serde_json::to_value(value)? else {
+        unreachable!("structs serialize to objects")
+    };
+    for (name, field) in fields {
+        match field {
+            Value::Null => json.remove(name),
+            field => json.insert(name.clone(), field.clone()),
+        };
+    }
+    serde_json::from_value(Value::Object(json))
+}
+
+#[cfg(test)]
+mod tests;

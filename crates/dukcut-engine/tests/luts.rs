@@ -6,9 +6,15 @@ mod common;
 
 use std::path::Path;
 
-use common::{make_clip, options, workspace};
-use dukcut_core::{FrameRate, Timeline, describe};
-use dukcut_engine::{RenderOptions, stills};
+use common::{
+    media::make_clip,
+    options,
+    picture::{assert_near, colour},
+    project::{load_with_compositions, write_with_compositions},
+    workspace,
+};
+use dukcut_core::{FrameRate, describe};
+use dukcut_engine::RenderOptions;
 use dukcut_media::{EncodeOptions, VideoReader};
 
 /// Writes a 3D `.cube` LUT of `size` entries per axis made by `f`.
@@ -25,36 +31,6 @@ fn write_cube(path: &Path, size: usize, f: impl Fn([f64; 3]) -> [f64; 3]) {
         }
     }
     std::fs::write(path, text).unwrap();
-}
-
-fn project(dir: &Path, compositions: &str, tracks: &str) -> std::path::PathBuf {
-    let json = format!(
-        r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": "#000000"}},
-            "compositions": {{{compositions}}}, "tracks": [{tracks}]}}"##
-    );
-    let path = dir.join("project.json");
-    std::fs::write(&path, json).unwrap();
-    path
-}
-
-fn load(dir: &Path, compositions: &str, tracks: &str) -> Timeline {
-    dukcut_engine::load(&project(dir, compositions, tracks)).unwrap()
-}
-
-/// The R'G'B' at the middle of output frame `frame`.
-fn colour(timeline: &Timeline, frame: i64) -> [i32; 3] {
-    stills::frame(timeline, frame, None)
-        .unwrap()
-        .pixel(160, 90)
-        .map(i32::from)
-}
-
-#[track_caller]
-fn assert_near(found: [i32; 3], expected: [i32; 3], what: &str) {
-    assert!(
-        found.iter().zip(expected).all(|(f, e)| (f - e).abs() <= 4),
-        "{what}: {found:?}, expected {expected:?}"
-    );
 }
 
 #[test]
@@ -91,7 +67,7 @@ fn luts_change_colours_by_their_table_and_intensity() {
         ),
     ]
     .join(",");
-    let timeline = load(
+    let timeline = load_with_compositions(
         &dir,
         "",
         &format!(r#"{{"id": "v", "kind": "video", "clips": [{clips}]}}"#),
@@ -127,7 +103,7 @@ fn luts_change_colours_by_their_table_and_intensity() {
 fn curves_map_levels_and_luts_work_inside_compositions() {
     let dir = workspace("lut_curves");
     write_cube(&dir.join("swap.cube"), 2, |[r, g, b]| [b, g, r]);
-    let timeline = load(
+    let timeline = load_with_compositions(
         &dir,
         r##""red": {"tracks": [{"id": "inside", "kind": "video", "clips": [
             {"id": "red_box", "shape": {"size": [1, 1], "color": "#ff0000"}, "start": 0, "duration": 2}]}]}"##,
@@ -172,7 +148,7 @@ fn a_missing_or_malformed_cube_is_a_validation_issue() {
     let dir = workspace("lut_issues");
     std::fs::write(dir.join("short.cube"), "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n").unwrap();
     std::fs::write(dir.join("words.cube"), "LUT_3D_SIZE 2\nhello\n").unwrap();
-    let path = project(
+    let path = write_with_compositions(
         &dir,
         "",
         r#"{"id": "v", "kind": "video", "clips": [

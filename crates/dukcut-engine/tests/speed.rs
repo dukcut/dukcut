@@ -6,7 +6,14 @@ mod common;
 use std::f64::consts::PI;
 use std::path::Path;
 
-use common::{RATE, make_clip, options, workspace};
+use common::{
+    RATE,
+    media::{make_clip, tone},
+    options,
+    project::load_at_fps,
+    sound::{component, pull},
+    workspace,
+};
 use dukcut_core::{FrameRate, Timeline};
 use dukcut_engine::RenderOptions;
 use dukcut_engine::check::{CheckOptions, check};
@@ -32,16 +39,6 @@ fn make_frames(path: &Path, fps: FrameRate, frames: u32) {
             .unwrap();
     }
     writer.finish().unwrap();
-}
-
-fn load(dir: &Path, fps: &str, assets: &str, tracks: &str) -> Timeline {
-    let json = format!(
-        r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": {fps}}},
-            "assets": {{{assets}}}, "tracks": [{tracks}]}}"#
-    );
-    let path = dir.join("project.json");
-    std::fs::write(&path, json).unwrap();
-    dukcut_engine::load(&path).unwrap()
 }
 
 /// Renders the timeline and returns the source frame each output frame shows.
@@ -78,7 +75,7 @@ fn sped_clips_show_the_source_frame_at_in_plus_elapsed_times_speed() {
         // Each clip starts on source frame 2; `in` is that frame's time.
         let start = fps.frame_time(2).as_secs_f64();
         let second = |n: i64| fps.frame_time(n).as_secs_f64();
-        let timeline = load(
+        let timeline = load_at_fps(
             &dir,
             &rate,
             r#""a": {"path": "a.mp4"}"#,
@@ -116,7 +113,7 @@ fn a_sped_clip_is_never_copied_from_its_source() {
     // One group of pictures, exactly as long as the clip.
     make_frames(&dir.join("a.mp4"), FrameRate::new(30, 1), 60);
     let render = |speed: f64, duration: f64| {
-        let timeline = load(
+        let timeline = load_at_fps(
             &dir,
             "30",
             r#""a": {"path": "a.mp4"}"#,
@@ -139,51 +136,6 @@ fn a_sped_clip_is_never_copied_from_its_source() {
     assert_eq!(render(0.0, 2.0).copied, 0);
 }
 
-/// A 16-bit stereo WAV file of a sine at `hz`.
-fn tone(path: &Path, seconds: f64, hz: f64) {
-    let count = (seconds * RATE as f64) as u32;
-    let data = count * 4;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&RATE.to_le_bytes());
-    bytes.extend_from_slice(&(RATE * 4).to_le_bytes());
-    bytes.extend_from_slice(&4u16.to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data.to_le_bytes());
-    for n in 0..count {
-        let t = n as f64 / RATE as f64;
-        let value = (0.5 * (2.0 * PI * hz * t).sin() * 32767.0).round() as i16;
-        bytes.extend_from_slice(&value.to_le_bytes());
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    std::fs::write(path, bytes).unwrap();
-}
-
-/// Every sample of the mix from sample `from` on.
-fn pull(timeline: &Timeline, from: i64) -> Vec<f32> {
-    let total = timeline.fps.frame_time(timeline.frames).sample_index(RATE);
-    let mut master = Master::new(timeline).unwrap();
-    master.samples(from..total).unwrap().to_vec()
-}
-
-/// Amplitude of the `hz` component of the left channel over `from..to` seconds.
-fn component(samples: &[f32], hz: f64, from: f64, to: f64) -> f64 {
-    let range = (from * RATE as f64) as usize..(to * RATE as f64) as usize;
-    let (mut re, mut im) = (0.0, 0.0);
-    for n in range.clone() {
-        let phase = 2.0 * PI * hz * n as f64 / RATE as f64;
-        re += samples[2 * n] as f64 * phase.cos();
-        im += samples[2 * n] as f64 * phase.sin();
-    }
-    2.0 * (re * re + im * im).sqrt() / range.len() as f64
-}
-
 /// The quietest stretch of `width` samples of the left channel, as RMS.
 fn quietest(samples: &[f32], from: f64, to: f64, width: usize) -> f32 {
     let left: Vec<f32> = samples.iter().step_by(2).copied().collect();
@@ -198,8 +150,8 @@ fn quietest(samples: &[f32], from: f64, to: f64, width: usize) -> f32 {
 #[test]
 fn sound_follows_the_speed_exactly_and_the_same_wherever_mixing_starts() {
     let dir = workspace("speed-sound");
-    tone(&dir.join("tone.wav"), 10.0, 600.0);
-    let timeline = load(
+    tone(&dir.join("tone.wav"), 10.0, 600.0, |_| 0.5);
+    let timeline = load_at_fps(
         &dir,
         "30",
         r#""t": {"path": "tone.wav"}"#,
@@ -218,7 +170,7 @@ fn sound_follows_the_speed_exactly_and_the_same_wherever_mixing_starts() {
     );
 
     // Keeping the pitch leaves the tone at 600 Hz; shifting it doubles it.
-    let at = |hz, from| component(&whole, hz, from + 0.1, from + 0.9);
+    let at = |hz, from| component(&whole, 0, hz, from + 0.1, from + 0.9);
     assert!((at(600.0, 0.0) - 0.5).abs() < 0.03, "{}", at(600.0, 0.0));
     assert!(at(1200.0, 0.0) < 0.02);
     assert!((at(1200.0, 1.0) - 0.5).abs() < 0.01, "{}", at(1200.0, 1.0));
@@ -264,7 +216,7 @@ fn a_freeze_frame_is_silent_and_check_warns_about_stretched_sound() {
         |n| (20 + n) as u8,
         |_| 0.5,
     );
-    let timeline = load(
+    let timeline = load_at_fps(
         &dir,
         "30",
         r#""a": {"path": "a.mp4"}"#,
@@ -300,7 +252,7 @@ fn a_speed_ramp_shows_the_source_its_speeds_add_up_to() {
     // frame falls exactly on the edge between two source frames.
     let start = 2.25 / 30.0;
     let clips = |clips: &str| {
-        load(
+        load_at_fps(
             &dir,
             "30",
             r#""a": {"path": "a.mp4"}"#,
@@ -358,8 +310,8 @@ fn a_speed_ramp_shows_the_source_its_speeds_add_up_to() {
 #[test]
 fn sound_follows_a_speed_ramp() {
     let dir = workspace("speed-ramp-sound");
-    tone(&dir.join("tone.wav"), 10.0, 600.0);
-    let timeline = load(
+    tone(&dir.join("tone.wav"), 10.0, 600.0, |_| 0.5);
+    let timeline = load_at_fps(
         &dir,
         "30",
         r#""t": {"path": "tone.wav"}"#,
@@ -373,7 +325,7 @@ fn sound_follows_a_speed_ramp() {
     );
     let whole = pull(&timeline, 0);
     assert_eq!(whole.len(), 6 * RATE as usize * 2);
-    let at = |hz, from: f64, to: f64| component(&whole, hz, from, to);
+    let at = |hz, from: f64, to: f64| component(&whole, 0, hz, from, to);
     // Shifted, the tone is at 600 Hz while the speed is 1 and 1200 Hz at 2.
     assert!((at(600.0, 0.1, 0.9) - 0.5).abs() < 0.01);
     assert!((at(1200.0, 1.1, 1.9) - 0.5).abs() < 0.01);

@@ -6,57 +6,16 @@ mod common;
 use std::f64::consts::PI;
 use std::path::Path;
 
-use common::workspace;
+use common::{
+    RATE,
+    media::{sine, wav, wav_at},
+    sound::{component, db, pull_in_chunks},
+    workspace,
+};
 use dukcut_core::{Time, Timeline};
 use dukcut_engine::RenderOptions;
 use dukcut_engine::check::{CheckOptions, inspect};
-use dukcut_engine::mix::Master;
 use dukcut_media::AudioReader;
-
-const RATE: u32 = 48_000;
-
-/// A 16-bit stereo WAV file, `seconds` long, whose left and right samples
-/// at each second are `left(t)` and `right(t)`.
-fn wav(path: &Path, seconds: f64, left: impl Fn(f64) -> f64, right: impl Fn(f64) -> f64) {
-    wav_at(path, RATE, seconds, left, right);
-}
-
-/// [`wav`] sampled at `rate` Hz.
-fn wav_at(
-    path: &Path,
-    rate: u32,
-    seconds: f64,
-    left: impl Fn(f64) -> f64,
-    right: impl Fn(f64) -> f64,
-) {
-    let count = (seconds * rate as f64) as u32;
-    let data = count * 4;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&rate.to_le_bytes());
-    bytes.extend_from_slice(&(rate * 4).to_le_bytes());
-    bytes.extend_from_slice(&4u16.to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data.to_le_bytes());
-    for n in 0..count {
-        let t = n as f64 / rate as f64;
-        for value in [left(t), right(t)] {
-            let value = (value * 32767.0).round() as i16;
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    std::fs::write(path, bytes).unwrap();
-}
-
-fn sine(hz: f64, amplitude: f64) -> impl Fn(f64) -> f64 {
-    move |t| amplitude * (2.0 * PI * hz * t).sin()
-}
 
 /// The same sound in both channels.
 fn both(path: &Path, seconds: f64, sound: impl Fn(f64) -> f64) {
@@ -83,21 +42,6 @@ fn load(dir: &Path, output: &str, compositions: &str, tracks: &str) -> Timeline 
         Ok(timeline) => timeline,
         Err(error) => panic!("{error:?}"),
     }
-}
-
-/// Every sample of the timeline's mix from sample `from` on, pulled
-/// `chunk` samples at a time.
-fn pull(timeline: &Timeline, from: i64, chunk: i64) -> Vec<f32> {
-    let total = timeline.fps.frame_time(timeline.frames).sample_index(RATE);
-    let mut master = Master::new(timeline).unwrap();
-    let mut out = Vec::new();
-    let mut at = from;
-    while at < total {
-        let end = (at + chunk).min(total);
-        out.extend_from_slice(master.samples(at..end).unwrap());
-        at = end;
-    }
-    out
 }
 
 /// Renders `frames` of the timeline to a WAV file and decodes it.
@@ -129,29 +73,12 @@ fn render(
     }
 }
 
-/// Amplitude of the `hz` component of `channel` (0 left, 1 right) over
-/// `from..to` seconds.
-fn component(samples: &[f32], channel: usize, hz: f64, from: f64, to: f64) -> f64 {
-    let range = (from * RATE as f64) as usize..(to * RATE as f64) as usize;
-    let (mut re, mut im) = (0.0, 0.0);
-    for n in range.clone() {
-        let phase = 2.0 * PI * hz * n as f64 / RATE as f64;
-        re += samples[2 * n + channel] as f64 * phase.cos();
-        im += samples[2 * n + channel] as f64 * phase.sin();
-    }
-    2.0 * (re * re + im * im).sqrt() / range.len() as f64
-}
-
 fn stretch(samples: &[f32], from: f64, to: f64) -> &[f32] {
     &samples[2 * (from * RATE as f64) as usize..2 * (to * RATE as f64) as usize]
 }
 
 fn rms(samples: &[f32]) -> f64 {
     (samples.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()
-}
-
-fn db(amplitude: f64) -> f64 {
-    20.0 * amplitude.log10()
 }
 
 fn close(found: f64, wanted: f64, tolerance: f64, what: &str) {
@@ -301,7 +228,7 @@ fn filters_and_eq_shape_the_spectrum() {
              "audio": {"eq": [{"kind": "low_shelf", "freq": 1000, "gain_db": -6},
                               {"kind": "high_shelf", "freq": 1000, "gain_db": 4}]}}]}"#,
     );
-    let samples = pull(&timeline, 0, 4096);
+    let samples = pull_in_chunks(&timeline, 0, 4096);
     let level = |hz: f64, at: f64| {
         let found = db(component(&samples, 0, hz, at + 0.2, at + 1.0) / 0.25);
         // The right side is processed alike.
@@ -355,7 +282,7 @@ fn the_compressor_lowers_a_loud_tone_as_predicted_and_leaves_a_quiet_one() {
                 {{"id": "quiet", "asset": "quiet", "start": 2, "duration": 2{compressor}}}]}}"#
         )
     };
-    let compressed = pull(
+    let compressed = pull_in_chunks(
         &load(
             &dir,
             "",
@@ -376,8 +303,8 @@ fn the_compressor_lowers_a_loud_tone_as_predicted_and_leaves_a_quiet_one() {
     let level = db(component(&compressed, 0, 600.0, 2.5, 4.0));
     close(level, -30.0 + 2.0, 0.01, "quiet tone");
     // Without makeup the quiet tone comes out exactly as it went in.
-    let plain = pull(&load(&dir, "", "", &tracks("")), 0, 4096);
-    let unmade = pull(
+    let plain = pull_in_chunks(&load(&dir, "", "", &tracks("")), 0, 4096);
+    let unmade = pull_in_chunks(
         &load(
             &dir,
             "",
@@ -421,7 +348,10 @@ fn the_gate_silences_a_noise_bed_and_lets_a_tone_through() {
         "",
         &track(r#", "audio": {"gate": {"threshold_db": -30, "range_db": -40}}"#),
     );
-    let (before, after) = (pull(&plain, 0, 4096), pull(&gated, 0, 4096));
+    let (before, after) = (
+        pull_in_chunks(&plain, 0, 4096),
+        pull_in_chunks(&gated, 0, 4096),
+    );
     let lowered =
         |from: f64, to: f64| db(rms(stretch(&after, from, to)) / rms(stretch(&before, from, to)));
     close(lowered(0.0, 0.95), -40.0, 0.01, "bed before the tone");
@@ -476,7 +406,7 @@ fn a_track_chain_works_on_the_sum_of_its_clips() {
             r#"{{"id": "t", "kind": "audio", {compressor}, "clips": [{{"id": "p", "composition": "pair", "start": 0, "duration": 2}}]}}"#
         ),
     );
-    let samples = pull(&on_track, 0, 4096);
+    let samples = pull_in_chunks(&on_track, 0, 4096);
     // The sum is 14 dB over the threshold: lowered to -16.5. Compressed one
     // by one, each would come out at -18 and together at -12.
     let level = db(component(&samples, 0, 1000.0, 1.0, 2.0));
@@ -490,7 +420,7 @@ fn a_track_chain_works_on_the_sum_of_its_clips() {
             r#"{{"id": "t", "kind": "audio", "clips": [{{"id": "p", "composition": "pair", "start": 0, "duration": 2, {compressor}}}]}}"#
         ),
     );
-    assert_eq!(pull(&on_clip, 0, 4096), samples);
+    assert_eq!(pull_in_chunks(&on_clip, 0, 4096), samples);
     // A track inside the composition has a chain of its own: a lowpass
     // far below the tone leaves the other track nearly alone.
     let inner = load(
@@ -499,7 +429,7 @@ fn a_track_chain_works_on_the_sum_of_its_clips() {
         &composition(r#", "audio": {"lowpass": 100}"#),
         r#"{"id": "t", "kind": "audio", "clips": [{"id": "p", "composition": "pair", "start": 0, "duration": 2}]}"#,
     );
-    let samples = pull(&inner, 0, 4096);
+    let samples = pull_in_chunks(&inner, 0, 4096);
     // Its far-off phase takes a hundredth or so away from the other's 0.25.
     let level = component(&samples, 0, 1000.0, 0.5, 2.0);
     close(level, 0.25, 0.005, "one track lowpassed");
@@ -541,10 +471,10 @@ fn everything(dir: &Path) -> Timeline {
 fn a_range_sounds_exactly_like_the_same_stretch_of_the_whole() {
     let dir = workspace("sound-range");
     let timeline = everything(&dir);
-    let whole = pull(&timeline, 0, 4096);
-    assert_eq!(pull(&timeline, 0, 1601), whole, "in other chunks");
+    let whole = pull_in_chunks(&timeline, 0, 4096);
+    assert_eq!(pull_in_chunks(&timeline, 0, 1601), whole, "in other chunks");
     for start in [RATE as i64 / 3, RATE as i64 * 2 + 77, RATE as i64 * 3 + 5] {
-        let part = pull(&timeline, start, 1024);
+        let part = pull_in_chunks(&timeline, start, 1024);
         assert_eq!(part, whole[start as usize * 2..], "from sample {start}");
     }
     // Rendered: a range holds the same samples as the whole render there.
@@ -578,7 +508,7 @@ fn settings_that_change_nothing_leave_the_mix_bit_for_bit_as_it_was() {
     let bare = project.to_json();
     assert!(!bare.contains("\"audio\": {"), "{bare}");
     std::fs::write(&path, &bare).unwrap();
-    let plain = pull(&dukcut_engine::load(&path).unwrap(), 0, 4096);
+    let plain = pull_in_chunks(&dukcut_engine::load(&path).unwrap(), 0, 4096);
     let neutral = bare
         .replace(
             r#""start": "#,
@@ -588,7 +518,7 @@ fn settings_that_change_nothing_leave_the_mix_bit_for_bit_as_it_was() {
     assert_eq!(neutral.matches("\"audio\": {").count(), 7, "{neutral}");
     std::fs::write(&path, neutral).unwrap();
     let spelled = dukcut_engine::load(&path).unwrap();
-    assert_eq!(pull(&spelled, 0, 4096), plain);
+    assert_eq!(pull_in_chunks(&spelled, 0, 4096), plain);
 }
 
 /// Ten seconds at 44.1 kHz: a 440 Hz tone at half of full scale on the

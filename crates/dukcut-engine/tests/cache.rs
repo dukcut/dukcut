@@ -2,18 +2,10 @@
 
 mod common;
 
-use common::{make_clip, options, workspace};
-use dukcut_core::FrameRate;
+use common::{media::make_clip, options, picture::middle_luma, workspace};
 use dukcut_core::edit::{Op, apply};
 use dukcut_engine::RenderOptions;
 use dukcut_media::VideoReader;
-
-fn luma(reader: &mut VideoReader, frame: i64) -> i32 {
-    let picture = reader
-        .frame_at(FrameRate::new(30, 1).frame_time(frame))
-        .unwrap();
-    picture.data(0)[90 * picture.stride(0) + 160] as i32
-}
 
 #[test]
 fn a_second_render_only_encodes_what_changed() {
@@ -74,7 +66,7 @@ fn a_second_render_only_encodes_what_changed() {
     // Clip two now starts at frame 105 and still shows source frame 150 there.
     let mut reader = VideoReader::open(&output).unwrap();
     for (frame, source) in [(0, 0), (104, 104), (105, 150), (254, 299)] {
-        let found = luma(&mut reader, frame);
+        let found = middle_luma(&mut reader, frame);
         assert!(
             (found - (20 + source / 2)).abs() <= 1,
             "frame {frame}: luma {found}, expected source frame {source}"

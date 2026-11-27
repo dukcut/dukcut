@@ -4,46 +4,16 @@
 
 mod common;
 
-use std::path::Path;
-
-use common::{make_clip, options, workspace};
+use common::{
+    media::make_clip,
+    options,
+    picture::{assert_near, colour, colour_at},
+    project::load_with_compositions,
+    workspace,
+};
 use dukcut_core::{Timeline, describe};
-use dukcut_engine::{RenderOptions, stills};
+use dukcut_engine::RenderOptions;
 use dukcut_media::EncodeOptions;
-
-fn project(dir: &Path, compositions: &str, tracks: &str) -> std::path::PathBuf {
-    let json = format!(
-        r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": "#000000"}},
-            "compositions": {{{compositions}}}, "tracks": [{tracks}]}}"##
-    );
-    let path = dir.join("project.json");
-    std::fs::write(&path, json).unwrap();
-    path
-}
-
-fn load(dir: &Path, compositions: &str, tracks: &str) -> Timeline {
-    dukcut_engine::load(&project(dir, compositions, tracks)).unwrap()
-}
-
-/// The R'G'B' at `(x, y)` of output frame `frame`.
-fn colour_at(timeline: &Timeline, frame: i64, x: u32, y: u32) -> [i32; 3] {
-    stills::frame(timeline, frame, None)
-        .unwrap()
-        .pixel(x, y)
-        .map(i32::from)
-}
-
-fn colour(timeline: &Timeline, frame: i64) -> [i32; 3] {
-    colour_at(timeline, frame, 160, 90)
-}
-
-#[track_caller]
-fn assert_near(found: [i32; 3], expected: [i32; 3], what: &str) {
-    assert!(
-        found.iter().zip(expected).all(|(f, e)| (f - e).abs() <= 4),
-        "{what}: {found:?}, expected {expected:?}"
-    );
-}
 
 const BACKDROP: [u8; 3] = [60, 140, 200];
 const SOURCE: [u8; 3] = [200, 100, 50];
@@ -123,7 +93,7 @@ fn every_mode_blends_as_its_formula_says() {
         hex(SOURCE),
         MODES.len() + 1
     ));
-    let timeline = load(
+    let timeline = load_with_compositions(
         &dir,
         "",
         &format!(
@@ -177,7 +147,7 @@ fn blends_inside_compositions_see_only_the_composition() {
         hex(SOURCE),
         hex(SOURCE)
     );
-    let timeline = load(
+    let timeline = load_with_compositions(
         &dir,
         &compositions,
         &format!(
@@ -234,7 +204,7 @@ fn blends_inside_compositions_see_only_the_composition() {
 fn a_transition_into_a_blended_clip_mixes_the_two_results() {
     let dir = workspace("blend_transition");
     let first = [20, 200, 40];
-    let timeline = load(
+    let timeline = load_with_compositions(
         &dir,
         "",
         &format!(

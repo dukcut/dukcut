@@ -4,25 +4,20 @@
 
 mod common;
 
-use std::f64::consts::PI;
 use std::path::Path;
 
-use common::{RATE, make_clip, options, workspace};
+use common::{
+    RATE,
+    media::{make_clip, tone},
+    options,
+    project::load_with_assets,
+    sound::{component, pull},
+    workspace,
+};
 use dukcut_core::{Timeline, describe};
 use dukcut_engine::RenderOptions;
-use dukcut_engine::mix::Master;
 use dukcut_engine::stills;
 use dukcut_media::{EncodeOptions, VideoReader};
-
-fn load(dir: &Path, assets: &str, tracks: &str) -> Timeline {
-    let json = format!(
-        r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": "#000000"}},
-            "assets": {{{assets}}}, "tracks": [{tracks}]}}"##
-    );
-    let path = dir.join("project.json");
-    std::fs::write(&path, json).unwrap();
-    dukcut_engine::load(&path).unwrap()
-}
 
 /// Asserts the colour at `(x, y)` of output frame `frame`, within rounding.
 #[track_caller]
@@ -45,7 +40,7 @@ const BLACK: [i32; 3] = [0, 0, 0];
 /// The transition lasts 31 frames, 45 to 75: 15 before the cut at frame
 /// 60 and 16 after, so frame 60 is its exact middle.
 fn red_to_blue(dir: &Path, red: &str, transition: &str) -> Timeline {
-    load(
+    load_with_assets(
         dir,
         "",
         &format!(
@@ -128,7 +123,7 @@ fn each_clip_keeps_its_own_look_and_animation_in_a_transition() {
     let dir = workspace("transition-look");
     // The incoming clip is half transparent, and its opacity animation
     // starts at its own start: before it, the first key's value holds.
-    let timeline = load(
+    let timeline = load_with_assets(
         &dir,
         "",
         r##"{"id": "bottom", "kind": "video", "clips": [
@@ -186,7 +181,7 @@ fn a_transition_renders_the_same_across_pieces_workers_and_ranges() {
     sources(&dir, &options());
     // A 4.4 s dissolve centred on 3 s: frames 24 to 156, longer than a
     // piece, so pieces start inside it as well as at the cut.
-    let timeline = load(
+    let timeline = load_with_assets(
         &dir,
         r#""a": {"path": "a.mp4"}, "b": {"path": "b.mp4"}"#,
         r#"{"id": "v", "kind": "video", "clips": [
@@ -255,7 +250,7 @@ fn frames_outside_a_transition_are_still_copied() {
     };
     sources(&dir, &source);
     let project = |transition: &str| {
-        load(
+        load_with_assets(
             &dir,
             r#""a": {"path": "a.mp4"}, "b": {"path": "b.mp4"}"#,
             &format!(
@@ -294,55 +289,8 @@ fn frames_outside_a_transition_are_still_copied() {
     assert!((shown[90] - (a + b) / 2).abs() <= 3, "{}", shown[90]);
 }
 
-/// A 16-bit stereo WAV file of a sine at `hz` with amplitude 0.5.
-fn tone(path: &Path, seconds: f64, hz: f64) {
-    let count = (seconds * RATE as f64) as u32;
-    let data = count * 4;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&RATE.to_le_bytes());
-    bytes.extend_from_slice(&(RATE * 4).to_le_bytes());
-    bytes.extend_from_slice(&4u16.to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data.to_le_bytes());
-    for n in 0..count {
-        let t = n as f64 / RATE as f64;
-        let value = (0.5 * (2.0 * PI * hz * t).sin() * 32767.0).round() as i16;
-        bytes.extend_from_slice(&value.to_le_bytes());
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    std::fs::write(path, bytes).unwrap();
-}
-
-fn pull(timeline: &Timeline, from: i64) -> Vec<f32> {
-    let total = timeline.fps.frame_time(timeline.frames).sample_index(RATE);
-    Master::new(timeline)
-        .unwrap()
-        .samples(from..total)
-        .unwrap()
-        .to_vec()
-}
-
-/// Amplitude of the `hz` component of the left channel over `from..to` seconds.
-fn component(samples: &[f32], hz: f64, from: f64, to: f64) -> f64 {
-    let range = (from * RATE as f64) as usize..(to * RATE as f64) as usize;
-    let (mut re, mut im) = (0.0, 0.0);
-    for n in range.clone() {
-        let phase = 2.0 * PI * hz * n as f64 / RATE as f64;
-        re += samples[2 * n] as f64 * phase.cos();
-        im += samples[2 * n] as f64 * phase.sin();
-    }
-    2.0 * (re * re + im * im).sqrt() / range.len() as f64
-}
-
 fn sound(dir: &Path, clips: &str) -> Timeline {
-    load(
+    load_with_assets(
         dir,
         r#""low": {"path": "low.wav"}, "high": {"path": "high.wav"}"#,
         &format!(r#"{{"id": "m", "kind": "audio", "clips": [{clips}]}}"#),
@@ -352,8 +300,8 @@ fn sound(dir: &Path, clips: &str) -> Timeline {
 #[test]
 fn sound_crosses_over_without_a_dip_or_a_bump() {
     let dir = workspace("transition-sound");
-    tone(&dir.join("low.wav"), 10.0, 600.0);
-    tone(&dir.join("high.wav"), 10.0, 1500.0);
+    tone(&dir.join("low.wav"), 10.0, 600.0, |_| 0.5);
+    tone(&dir.join("high.wav"), 10.0, 1500.0, |_| 0.5);
 
     // Two parts of one recording that follow on: the crossfade is linear,
     // so the sound is the recording as if it had not been cut at all.
@@ -387,10 +335,10 @@ fn sound_crosses_over_without_a_dip_or_a_bump() {
         ),
         0,
     );
-    let middle = |hz| component(&crossed, hz, 1.95, 2.05) / 0.5;
+    let middle = |hz| component(&crossed, 0, hz, 1.95, 2.05) / 0.5;
     assert!((middle(600.0) - 0.707).abs() < 0.02, "{}", middle(600.0));
     assert!((middle(1500.0) - 0.707).abs() < 0.02, "{}", middle(1500.0));
-    assert!(component(&crossed, 600.0, 2.5, 3.5) < 0.005);
+    assert!(component(&crossed, 0, 600.0, 2.5, 3.5) < 0.005);
 
     // A dip goes through silence; the clips' own gain still applies.
     let dipped = pull(
@@ -405,15 +353,15 @@ fn sound_crosses_over_without_a_dip_or_a_bump() {
         .iter()
         .fold(0f32, |most, s| most.max(s.abs()));
     assert!(quiet < 0.02, "{quiet}");
-    assert!((component(&dipped, 600.0, 0.2, 1.2) - 0.25).abs() < 0.01);
-    assert!((component(&dipped, 600.0, 1.6, 1.7) - 0.25 * 0.75).abs() < 0.02);
+    assert!((component(&dipped, 0, 600.0, 0.2, 1.2) - 0.25).abs() < 0.01);
+    assert!((component(&dipped, 0, 600.0, 1.6, 1.7) - 0.25 * 0.75).abs() < 0.02);
 }
 
 #[test]
 fn a_silent_neighbour_lets_the_other_fade_and_a_restart_mid_way_matches() {
     let dir = workspace("transition-silent");
-    tone(&dir.join("low.wav"), 10.0, 600.0);
-    tone(&dir.join("high.wav"), 10.0, 1500.0);
+    tone(&dir.join("low.wav"), 10.0, 600.0, |_| 0.5);
+    tone(&dir.join("high.wav"), 10.0, 1500.0, |_| 0.5);
     // A muted clip, then a sped-up one that keeps its pitch.
     let timeline = sound(
         &dir,
@@ -424,11 +372,11 @@ fn a_silent_neighbour_lets_the_other_fade_and_a_restart_mid_way_matches() {
     let whole = pull(&timeline, 0);
     // x fades out alone over the first transition (at equal power: the
     // muted clip still plays another file).
-    let x = |from| component(&whole, 600.0, from, from + 0.1) / 0.5;
+    let x = |from| component(&whole, 0, 600.0, from, from + 0.1) / 0.5;
     assert!((x(1.0) - 1.0).abs() < 0.02);
     assert!((x(1.95) - 0.707).abs() < 0.03, "{}", x(1.95));
     assert!(
-        component(&whole, 1500.0, 1.5, 2.5) < 0.005,
+        component(&whole, 0, 1500.0, 1.5, 2.5) < 0.005,
         "the muted clip is not heard"
     );
     assert!(x(2.6) < 0.01);

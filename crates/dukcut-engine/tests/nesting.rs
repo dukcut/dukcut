@@ -5,7 +5,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{make_source, options, workspace};
+use common::{media::make_source, options, workspace};
 use dukcut_core::edit::{Op, apply};
 use dukcut_engine::mix::Master;
 use dukcut_engine::{RenderOptions, stills};

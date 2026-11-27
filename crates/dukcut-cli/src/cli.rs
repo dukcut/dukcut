@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 use dukcut_core::FrameRate;
 use dukcut_core::beats::Pick;
+use dukcut_core::project::CheckRule;
 use dukcut_engine::{ProresProfile, VideoCodec};
 
 #[derive(Parser)]
@@ -357,10 +358,10 @@ pub struct CheckArgs {
     pub no_audio: bool,
     /// Only these codes, comma-separated.
     #[arg(long, value_delimiter = ',', value_parser = parse_check_code)]
-    pub only: Option<Vec<String>>,
+    pub only: Option<Vec<CheckRule>>,
     /// Not these codes, comma-separated.
     #[arg(long, value_delimiter = ',', value_parser = parse_check_code)]
-    pub skip: Vec<String>,
+    pub skip: Vec<CheckRule>,
     /// List every finding; by default many of one kind on one track are
     /// summed up after the first two.
     #[arg(long)]
@@ -412,14 +413,9 @@ pub struct RenderArgs {
     pub workers: Option<usize>,
 }
 
-fn parse_check_code(code: &str) -> Result<String, String> {
-    match dukcut_core::project::CHECK_CODES.contains(&code) {
-        true => Ok(code.to_string()),
-        false => Err(format!(
-            "not a check code; the codes are {}",
-            dukcut_core::project::CHECK_CODES.join(", ")
-        )),
-    }
+fn parse_check_code(code: &str) -> Result<CheckRule, String> {
+    CheckRule::parse(code)
+        .ok_or_else(|| format!("not a check code; the codes are {}", CheckRule::codes()))
 }
 
 fn parse_codec(text: &str) -> Result<VideoCodec, String> {

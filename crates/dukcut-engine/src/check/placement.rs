@@ -1,0 +1,306 @@
+//! Where things are drawn: text near or past the edges of the picture or
+//! under what players cover, and media enlarged past its resolution.
+
+use std::ops::Range;
+
+use anyhow::Result;
+use dukcut_core::project::{Animated, CheckRule};
+use dukcut_core::{Clip, Source, Timeline};
+use dukcut_render::text::Sprite;
+
+use super::limits::{SAFE_MARGIN, TITLE_SAFE, UPSCALED, VERTICAL_BOTTOM, VERTICAL_TOP};
+use super::scope::Shown;
+use super::{CheckOptions, Finding, number};
+use crate::compose::{placement, sprite_rect, text_picture};
+
+/// Text too close to an edge, past it, or outside the safe area. Returns
+/// each text with its letters drawn, for the rules that look at the
+/// picture behind them.
+pub(super) fn text_edges<'s, 't>(
+    timeline: &Timeline,
+    texts: &'s [Shown<'t>],
+    options: &CheckOptions,
+    findings: &mut Vec<Finding>,
+) -> Result<Vec<(&'s Shown<'t>, Sprite)>> {
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    let canvas = (timeline.width, timeline.height);
+    let mut readable = Vec::new();
+    let text_rules = [
+        CheckRule::TextClipped,
+        CheckRule::TextNearEdge,
+        CheckRule::UnsafeArea,
+        CheckRule::LowContrastText,
+    ];
+    if !options.wants_any(&text_rules) {
+        return Ok(readable);
+    }
+    for shown in texts {
+        let (clip, track) = (shown.clip, shown.track);
+        let Source::Text { text, font } = &clip.source else {
+            continue;
+        };
+        let path = shown.path();
+        let (from, to) = (seconds(shown.frames.start), seconds(shown.frames.end));
+        // The color does not change where the letters fall, and a caption
+        // leaves room for its words as large as they get.
+        let sprite = text_picture(text, [255; 3], font.as_deref(), canvas, timeline.fps)?;
+        let insets = insets(clip, &sprite, canvas);
+        let inset = insets.iter().copied().fold(f32::INFINITY, f32::min);
+        let edge = if inset < 0.0 {
+            Some((
+                CheckRule::TextClipped,
+                "extends past the edge of the picture",
+                "move its position toward the center, or lower its size or max_width",
+            ))
+        } else if inset < SAFE_MARGIN {
+            Some((
+                CheckRule::TextNearEdge,
+                "sits closer to the edge than screens reliably show",
+                "keep text at least 2.5% of the picture away from every edge",
+            ))
+        } else {
+            None
+        };
+        if let Some((rule, message, hint)) = edge {
+            findings.push(
+                Finding::new(rule, from, to, format!("text {} {message}", clip.id), hint)
+                    .about(&path, &track.id),
+            );
+        } else if let Some(finding) = unsafe_area(timeline, clip, insets) {
+            findings.push(Finding {
+                start: from,
+                end: to,
+                ..finding.about(&path, &track.id)
+            });
+        }
+        readable.push((shown, sprite));
+    }
+    Ok(readable)
+}
+
+/// How far inside the canvas each edge of a text drawn as `sprite` stays,
+/// at its worst moment, as a fraction of the canvas: left, right, top,
+/// bottom.
+fn insets(clip: &Clip, sprite: &Sprite, canvas: (u32, u32)) -> [f32; 4] {
+    let largest = clip.scale.swept().into_iter().fold(0.0, f64::max) as f32;
+    let angles = turns(&clip.rotation);
+    let mut insets = [f32::INFINITY; 4];
+    for position in clip.position.swept() {
+        for angle in &angles {
+            let rect = sprite_rect(sprite, largest, position.map(|v| v as f32), canvas);
+            // A turned box is judged by the upright box around it.
+            let (cos, sin) = (angle.cos().abs(), angle.sin().abs());
+            let (width, height) = (
+                rect.width * cos + rect.height * sin,
+                rect.width * sin + rect.height * cos,
+            );
+            let x = rect.x + (rect.width - width) / 2.0;
+            let y = rect.y + (rect.height - height) / 2.0;
+            let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
+            for (inset, value) in insets.iter_mut().zip([
+                x / cw,
+                (cw - x - width) / cw,
+                y / ch,
+                (ch - y - height) / ch,
+            ]) {
+                *inset = inset.min(value);
+            }
+        }
+    }
+    insets
+}
+
+/// Text within the title-safe margin, or, on a vertical video, under the
+/// controls short-video apps draw over the top and bottom.
+fn unsafe_area(timeline: &Timeline, clip: &Clip, insets: [f32; 4]) -> Option<Finding> {
+    let vertical = timeline.height as f32 / timeline.width as f32 >= 1.7;
+    let margins = match vertical {
+        true => [TITLE_SAFE, TITLE_SAFE, VERTICAL_TOP, VERTICAL_BOTTOM],
+        false => [TITLE_SAFE; 4],
+    };
+    let names = ["left", "right", "top", "bottom"];
+    let over: Vec<usize> = (0..4).filter(|&e| insets[e] < margins[e] - 1e-4).collect();
+    if over.is_empty() {
+        return None;
+    }
+    let what: Vec<String> = over
+        .iter()
+        .map(|&e| {
+            format!(
+                "{:.1}% from the {} edge (keep {:.0}%{})",
+                insets[e] * 100.0,
+                names[e],
+                margins[e] * 100.0,
+                match (vertical, e) {
+                    (true, 2 | 3) => ": app controls cover it on TikTok, Reels and Shorts",
+                    _ => "",
+                }
+            )
+        })
+        .collect();
+    // Position units are half the canvas: moving by d shifts by d/2 of it.
+    let mut shift = [0f64; 2];
+    let mut squeezed = false;
+    for &e in &over {
+        // A little more, so the rounded position is inside.
+        let needed = 2.0 * (margins[e] - insets[e]) as f64 + 0.002;
+        let (axis, sign) = match e {
+            0 => (0, 1.0),
+            1 => (0, -1.0),
+            2 => (1, 1.0),
+            _ => (1, -1.0),
+        };
+        if shift[axis] != 0.0 && shift[axis].signum() != sign {
+            squeezed = true;
+        }
+        shift[axis] += sign * needed;
+    }
+    let hint = match (squeezed, clip.position.fixed()) {
+        (true, _) => {
+            "it is too large to fit inside the margins: lower its size or max_width".into()
+        }
+        (false, Some([x, y])) => {
+            let (x, y) = (x + shift[0], y + shift[1]);
+            // Moving away from one edge must not push it into the other.
+            let fits = over.len() == 1
+                || over.iter().all(|&e| match e {
+                    0 | 1 => insets[1 - e] as f64 - shift[0].abs() / 2.0 >= margins[1 - e] as f64,
+                    _ => insets[5 - e] as f64 - shift[1].abs() / 2.0 >= margins[5 - e] as f64,
+                });
+            match fits {
+                true => format!(
+                    "move it inside: {{\"op\":\"set\",\"clip\":\"{}\",\"fields\":{{\"position\":[{}, {}]}}}}",
+                    clip.id,
+                    number(x),
+                    number(y)
+                ),
+                false => "lower its size or max_width so it fits inside the margins".into(),
+            }
+        }
+        (false, None) => format!(
+            "move its position keys by [{}, {}], or lower its size",
+            number(shift[0]),
+            number(shift[1])
+        ),
+    };
+    Some(Finding::new(
+        CheckRule::UnsafeArea,
+        0.0,
+        0.0,
+        format!("text {} comes within {}", clip.id, what.join(", ")),
+        hint,
+    ))
+}
+
+/// Media drawn much larger than its source: `grown` is how much the
+/// compositions around it enlarge it.
+pub(super) fn enlarged(
+    timeline: &Timeline,
+    offset: i64,
+    within: Range<i64>,
+    prefix: &str,
+    grown: f64,
+    findings: &mut Vec<Finding>,
+) {
+    let canvas = (timeline.width, timeline.height);
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    for track in &timeline.tracks {
+        for clip in &track.clips {
+            let shown = (clip.start_frame + offset).max(within.start)
+                ..(clip.end_frame + offset).min(within.end);
+            if shown.start >= shown.end || !clip.shows_picture() {
+                continue;
+            }
+            // A blurred picture hides its own softness.
+            if clip.effects.blur.values().iter().any(|&blur| blur > 0.0) {
+                continue;
+            }
+            let source = match &clip.source {
+                Source::Media(media) => match media.picture {
+                    // SVG files are drawn for the canvas, under .dukcut/svg.
+                    Some(_)
+                        if media
+                            .path
+                            .parent()
+                            .is_some_and(|dir| dir.ends_with(".dukcut/svg")) =>
+                    {
+                        continue;
+                    }
+                    Some(size) => size,
+                    None => continue,
+                },
+                Source::Composition(_) => canvas,
+                _ => continue,
+            };
+            let largest = clip.scale.swept().into_iter().fold(0.0, f64::max);
+            let crops = match &clip.crop {
+                Some(crop) => crop.swept(),
+                None => vec![[0.0, 0.0, 1.0, 1.0]],
+            };
+            // Source pixels per output pixel, at the worst moment.
+            let density = crops
+                .iter()
+                .map(|crop| {
+                    let (_, _, w, h) = crate::compose::crop_rect(Some(*crop), source.0, source.1);
+                    let rect = placement(clip.fit, largest as f32, [0.0, 0.0], (w, h), canvas);
+                    (w as f64 / rect.width as f64).min(h as f64 / rect.height as f64)
+                })
+                .fold(f64::INFINITY, f64::min)
+                / grown;
+            match &clip.source {
+                Source::Composition(nested) => {
+                    let start = offset + clip.start_frame - nested.first;
+                    enlarged(
+                        &nested.timeline,
+                        start,
+                        shown,
+                        &format!("{prefix}{}/", clip.id),
+                        1.0 / density.max(1e-9),
+                        findings,
+                    );
+                }
+                _ if density < UPSCALED => {
+                    let fixed = clip.crop.is_none() && grown == 1.0;
+                    findings.push(
+                        Finding::new(
+                            CheckRule::Upscaled,
+                            seconds(shown.start),
+                            seconds(shown.end),
+                            format!(
+                                "clip {} is drawn {:.2}× larger than its source ({}x{}), so it looks soft",
+                                clip.id,
+                                1.0 / density,
+                                source.0,
+                                source.1
+                            ),
+                            match fixed {
+                                true => format!(
+                                    "use a source of at least {}x{} pixels, or lower scale to {:.2} or less",
+                                    (source.0 as f64 / density * UPSCALED).ceil(),
+                                    (source.1 as f64 / density * UPSCALED).ceil(),
+                                    (largest * density / UPSCALED * 100.0).floor() / 100.0
+                                ),
+                                false => "use a larger source, or crop and scale it less".into(),
+                            },
+                        )
+                        .about(format!("{prefix}{}", clip.id), &track.id),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Angles in radians that cover every turn `rotation` passes through:
+/// its keys (and, where an ease overshoots, the values it passes on the
+/// way), and steps of at most 5° between them.
+fn turns(rotation: &Animated<f64>) -> Vec<f32> {
+    let values = rotation.swept();
+    let mut angles: Vec<f64> = values.first().copied().into_iter().collect();
+    for pair in values.windows(2) {
+        let steps = ((pair[1] - pair[0]).abs() / 5.0).ceil().clamp(1.0, 720.0) as usize;
+        angles.extend((1..=steps).map(|n| pair[0] + (pair[1] - pair[0]) * n as f64 / steps as f64));
+    }
+    angles.into_iter().map(|a| a.to_radians() as f32).collect()
+}

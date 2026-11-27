@@ -411,7 +411,21 @@ export type Transition =
   /** The new picture slides in over the old one. */
   | { kind: "slide"; duration: number; direction?: Direction }
   /** The new picture pushes the old one out. */
-  | { kind: "push"; duration: number; direction?: Direction };
+  | { kind: "push"; duration: number; direction?: Direction }
+  /**
+   * The old picture zooms in (or `out`) ever faster, blurred along its
+   * motion; the new one takes over mid-zoom and slows to rest. `shutter`:
+   * how much of a frame the move is blurred over, 0 to 2, default 1.5.
+   */
+  | { kind: "zoom"; duration: number; zoom?: "in" | "out"; shutter?: number }
+  /** A whip pan in `direction`, streaked by its motion. `shutter` as for `zoom`. */
+  | { kind: "whip"; duration: number; direction?: Direction; shutter?: number }
+  /**
+   * Both pictures turn about the center by `angle` degrees in all (default
+   * 360, negative for counter-clockwise, at most 1440 either way), blurred
+   * along the turn. `shutter` as for `zoom`.
+   */
+  | { kind: "spin"; duration: number; angle?: number; shutter?: number };
 
 /** What every clip can set, whatever it shows. */
 export interface Placement {

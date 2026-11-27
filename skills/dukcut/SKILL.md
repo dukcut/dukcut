@@ -206,7 +206,7 @@ cut first and add music, titles and logos afterwards.
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
-  between them, a montage cut to the beat, a big cut on the drop, leaving notes for the next session, removing silences,
+  between them, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel, playing a
@@ -273,8 +273,10 @@ every command's `--json` answer.
   `audio.pan`; per clip or track `highpass`, `lowpass`, `eq` bands, a
   noise `gate` and a `compressor`. The gate only quiets pauses; there is no
   spectral noise reduction, reverb or de-essing.
-- Transitions: dissolve, dip to a color, wipe, slide and push, between
-  clips that meet on one track. Nothing fancier (no 3D, no custom masks).
+- Transitions: dissolve, dip to a color, wipe, slide and push, and the
+  montage camera moves zoom, whip pan and spin (motion blurred, mirrored
+  edges so no background shows), between clips that meet on one track.
+  Nothing fancier (no 3D, no custom masks).
 - Beats are found in music with a clear pulse (within 0.5 BPM on most
   produced music); bars only when one beat in 4 (or 3) is clearly
   stronger, else none are reported.

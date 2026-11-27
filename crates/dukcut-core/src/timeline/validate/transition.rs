@@ -1,7 +1,7 @@
 //! Checks of the transitions between the clips of a track.
 
 use crate::FrameRate;
-use crate::project::Transition;
+use crate::project::{MOST_SPIN, TRANSITION_SHUTTER_RANGE, Transition};
 use crate::timeline::{Clip, Issue};
 
 /// Problems with the transitions of one track's clips, sorted by start;
@@ -31,6 +31,10 @@ pub(in crate::timeline) fn transition_issues(
                     clip.id
                 ),
             ));
+            continue;
+        }
+        if let Some(issue) = montage_issue(&path, &clip.id, &entering.style) {
+            issues.push(issue);
             continue;
         }
         if entering.frames() == 0 {
@@ -207,4 +211,42 @@ pub(in crate::timeline) fn transition_issues(
         clips[n].1.lead_in = before;
     }
     issues
+}
+
+/// What is wrong with the `shutter` or `angle` of a `zoom`, `whip` or
+/// `spin` at `path`, for clip `id`.
+fn montage_issue(path: &str, id: &str, style: &Transition) -> Option<Issue> {
+    let (low, high, range) = TRANSITION_SHUTTER_RANGE;
+    if let Some(shutter) = style.shutter()
+        && !(low..=high).contains(&shutter)
+    {
+        return Some(
+            Issue::new(
+                "invalid_value",
+                format!("{path}/shutter"),
+                format!(
+                    "clip {id}: the {} has a shutter of {shutter}, must be {range}",
+                    style.name()
+                ),
+            )
+            .hint("1 blurs the whole way it moves from one frame to the next, 1.5 (the default) a little more; 0 does not blur"),
+        );
+    }
+    match style {
+        Transition::Spin { angle, .. }
+            if !(angle.is_finite() && *angle != 0.0 && angle.abs() <= MOST_SPIN) =>
+        {
+            Some(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/angle"),
+                    format!(
+                        "clip {id}: the spin turns {angle} degrees, must be from -{MOST_SPIN} to {MOST_SPIN} and not 0"
+                    ),
+                )
+                .hint("360 (the default) is a whole turn clockwise; -360 the other way"),
+            )
+        }
+        _ => None,
+    }
 }

@@ -589,8 +589,9 @@ alone.
   `chroma_key`, `blend`; nor an `asset`,
   `text`, `shape` or `composition` beside it (`invalid_clip`), nor an
   `audio` track (`missing_stream`).
-- Transitions: `dissolve`, `dip` and `wipe` work; `slide` and `push` do
-  not.
+- Transitions: `dissolve`, `dip`, `wipe`, `zoom`, `whip` and `spin` work
+  (the last three move what the tracks below show as it changes it);
+  `slide` and `push` do not.
 - Inside a composition it changes only that composition's picture.
 - `group` refuses adjustment clips and clips with a `blend` mode: inside
   the group they would see only its clips.
@@ -606,7 +607,25 @@ On the clip that comes in; the clip before it on the same track must end
 exactly where it starts. Kinds: `dissolve`; `dip` through `color` (default
 `"#000000"`); `wipe`, `slide` (the new picture over the old) and `push` (both
 move), each with `direction` `left` (default, comes in from the right),
-`right`, `up` or `down`.
+`right`, `up` or `down`. For fast montage cuts (0.2–0.5 s), three camera
+moves blurred by their own motion:
+
+- `zoom`: the first picture zooms in ever faster (3× by the cut), the second
+  takes over mid-zoom (at ⅓) and slows to rest. `"zoom": "out"` the other
+  way.
+- `whip`: a whip pan in `direction` (default `left`); each picture travels
+  1.5 frame widths (heights, `up`/`down`).
+- `spin`: both turn about the center by `angle` degrees in all (default 360;
+  negative is counter-clockwise; -1440 to 1440, not 0), half by the cut.
+- `shutter` (all three): how long the blur's shutter is open, as a fraction
+  of a frame, 0 to 2, default 1.5 (the frames around the cut each see a
+  little of the other picture); 0 is the bare move with a hard cut.
+- The move eases in (`(2t)³`) and out the same way, fastest at the cut;
+  first and last frames are nearly still. Streaks are smooth, never copies.
+- Mirror images of each picture fill wherever it has left the frame: the
+  background never shows. The two pictures move whole, the tracks below
+  them included. `motion_blur` (project or clip) does not add to it: it
+  blurs only what clips move themselves.
 
 - Centred on the cut: the first clip plays on past its end for half the
   duration, the second starts that much early. The timeline keeps its
@@ -621,6 +640,7 @@ move), each with `direction` `left` (default, comes in from the right),
   its animation time is negative and the first key's value holds. In a
   `slide` the incoming clip is drawn over the outgoing one, so a blend mode
   blends with both.
+- Every kind is a crossfade on an `audio` track.
 - The sound crosses over too: linear within one file, equal power between
   files, through silence for `dip`.
 - `remove_clip`, `move_clip`, `trim` without `ripple` and `cut` drop a

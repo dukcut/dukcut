@@ -448,7 +448,8 @@ fn settings(clip: &Clip) -> String {
     out
 }
 
-/// `dissolve 0.500s in`, `wipe left 0.300s in`, `dip #000000 1.000s in`.
+/// `dissolve 0.500s in`, `wipe left 0.300s in`, `dip #000000 1.000s in`,
+/// `spin -180° shutter 0.5 0.300s in`.
 fn transition(entering: &Entering) -> String {
     use crate::project::Transition;
     let style = match &entering.style {
@@ -456,11 +457,20 @@ fn transition(entering: &Entering) -> String {
         Transition::Dip { color, .. } => format!("dip {}", String::from(*color)),
         Transition::Wipe { direction, .. }
         | Transition::Slide { direction, .. }
-        | Transition::Push { direction, .. } => format!(
+        | Transition::Push { direction, .. }
+        | Transition::Whip { direction, .. } => format!(
             "{} {}",
             entering.style.name(),
             format!("{direction:?}").to_lowercase()
         ),
+        Transition::Zoom { zoom, .. } => format!("zoom {}", format!("{zoom:?}").to_lowercase()),
+        Transition::Spin { angle, .. } => format!("spin {angle}°"),
+    };
+    let style = match entering.style.shutter() {
+        Some(shutter) if shutter != crate::project::TRANSITION_SHUTTER => {
+            format!("{style} shutter {shutter}")
+        }
+        _ => style,
     };
     format!("{style} {:.3}s in", entering.style.duration())
 }
@@ -1143,4 +1153,46 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
     )
     .unwrap();
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn montage_transitions_say_their_way_and_a_shutter_that_is_not_the_default() {
+        let line = |style: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "a", "shape": {{"size": [1, 1]}}, "start": 0, "duration": 2}},
+                        {{"id": "b", "shape": {{"size": [1, 1]}}, "start": 2, "duration": 2, "transition": {style}}}]}}]}}"#
+            );
+            let project = crate::Project::parse(&json).unwrap();
+            let timeline =
+                crate::resolve(&project, std::path::Path::new("."), &mut |_| unreachable!())
+                    .unwrap();
+            transition(timeline.tracks[0].clips[1].transition.as_ref().unwrap())
+        };
+        assert_eq!(
+            line(r#"{"kind": "zoom", "duration": 0.3}"#),
+            "zoom in 0.300s in"
+        );
+        assert_eq!(
+            line(r#"{"kind": "zoom", "duration": 0.3, "zoom": "out", "shutter": 0.5}"#),
+            "zoom out shutter 0.5 0.300s in"
+        );
+        assert_eq!(
+            line(r#"{"kind": "whip", "duration": 0.4, "direction": "up"}"#),
+            "whip up 0.400s in"
+        );
+        assert_eq!(
+            line(r#"{"kind": "spin", "duration": 0.4, "angle": -180}"#),
+            "spin -180° 0.400s in"
+        );
+        assert_eq!(
+            line(r#"{"kind": "spin", "duration": 0.4}"#),
+            "spin 360° 0.400s in"
+        );
+    }
 }

@@ -343,7 +343,8 @@ source there. If not, the edit is refused with the `trim` that makes room
 (`{"op":"trim","clip":"b","head":0.3,"ripple":true}` for instance), or use a
 shorter dissolve. Sound crosses over with it. For a dip to black between
 scenes use `"kind": "dip"`; to white add `"color": "#ffffff"`. `wipe`,
-`slide` and `push` take a `direction`.
+`slide` and `push` take a `direction`. For fast montage cuts see
+[Montage cuts on the beat](#montage-cuts-on-the-beat-whip-zoom-and-spin).
 
 The manual way still works when the overlap must be uneven: put the second
 clip on a higher track overlapping the end of the first, give it `fade_in`,
@@ -502,6 +503,36 @@ await dukcut.edit(path, ops);
 
 Clip edges are rounded to frames when rendered; clips made from the same
 bar times stay adjacent.
+
+## Montage cuts on the beat: whip, zoom and spin
+
+Gaming and sports montages hide most cuts in a fast camera move. Snap the
+cuts to the beats first (above), then give each clip a transition of about
+0.3 s, centred on the cut, so the move peaks on the beat:
+
+```sh
+dukcut edit project.json '[
+  {"op":"set","clip":"m2","fields":{"transition":{"kind":"whip","duration":0.3,"direction":"left"}}},
+  {"op":"set","clip":"m3","fields":{"transition":{"kind":"zoom","duration":0.3}}},
+  {"op":"set","clip":"m4","fields":{"transition":{"kind":"spin","duration":0.3,"angle":-360}}},
+  {"op":"set","clip":"m5","fields":{"transition":{"kind":"whip","duration":0.3,"direction":"right"}}}]'
+dukcut sheet project.json -o m3.png --range 4.2:4.6 --count 12 --columns 4
+```
+
+- Each clip needs 0.15 s of footage beyond the cut on its side; a refused
+  edit names the `trim` that makes room. Snap first, then add the
+  transitions: a transition does not move with a later `snap` if that
+  opens a gap.
+- Vary the kind and the direction from cut to cut; alternate `left` and
+  `right` whips so the motion does not always run one way.
+- `"zoom": "out"` zooms away; a negative `angle` spins counter-clockwise;
+  `angle` 180 is a gentler half turn.
+- `"shutter": 1` blurs a little less, `2` the most; `0` gives the bare move
+  with a hard cut, a stylised look.
+- The moves already blur themselves: `motion_blur` on the project neither
+  adds to nor takes from them.
+- Edges are filled with mirror images of each picture, so nothing behind
+  the track shows; a small clip moves together with what is under it.
 
 ## A big cut on the drop
 

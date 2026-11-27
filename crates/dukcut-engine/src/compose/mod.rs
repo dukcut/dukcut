@@ -10,6 +10,7 @@ mod blur;
 mod clip;
 mod mask;
 mod mixer;
+mod montage;
 mod sprite;
 mod transition;
 
@@ -60,6 +61,9 @@ pub struct Compositor<'a> {
     /// first time one is drawn, and one for what they cover.
     spare: Spare,
     spare_cover: Spare,
+    /// The planes a `zoom`, `whip` or `spin` makes, before they go onto
+    /// the canvas.
+    moved: [Vec<u8>; 3],
     /// Rendered text and shapes, by track, clip and canvas size, each
     /// with the color it was drawn in.
     sprites: HashMap<Slot, (Drawn, text::Sprite)>,
@@ -159,6 +163,7 @@ impl<'a> Compositor<'a> {
             groups: HashMap::new(),
             spare: Spare::default(),
             spare_cover: Spare::default(),
+            moved: Default::default(),
             sprites: HashMap::new(),
             captions: HashMap::new(),
             scratch: Scratch::default(),
@@ -239,10 +244,10 @@ impl<'a> Compositor<'a> {
                         busy: Some(from.0),
                         ..outgoing
                     };
-                    let progress = entering.progress(step) as f32;
                     self.draw_transition(
                         &entering.style,
-                        progress,
+                        entering.frames(),
+                        entering.progress(step),
                         outgoing,
                         incoming,
                         surface,

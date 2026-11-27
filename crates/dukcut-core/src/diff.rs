@@ -668,6 +668,17 @@ mod tests {
             changed_frames(&resolve(&edited), &resolve(&wiped)),
             [105..135]
         );
+        // A montage kind's shutter is part of what it shows.
+        let mut whipped = edited.clone();
+        let whip = r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "whip", "duration": 1}}}"#;
+        apply(&mut whipped, &serde_json::from_str(whip).unwrap()).unwrap();
+        let mut sharper = whipped.clone();
+        let shutter = r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "whip", "duration": 1, "shutter": 0.5}}}"#;
+        apply(&mut sharper, &serde_json::from_str(shutter).unwrap()).unwrap();
+        assert_eq!(
+            changed_frames(&resolve(&whipped), &resolve(&sharper)),
+            [105..135]
+        );
         // Removing the clip before it drops the transition, and says so.
         let mut removed = edited.clone();
         apply(

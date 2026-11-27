@@ -776,6 +776,24 @@ mod tests {
                 "{other} changes the keys inside the transition"
             );
         }
+        // Every field of the montage kinds, their shutter included.
+        let montages: Vec<Vec<String>> = [
+            r#", "transition": {"kind": "whip", "duration": 1}"#,
+            r#", "transition": {"kind": "whip", "duration": 1, "shutter": 1}"#,
+            r#", "transition": {"kind": "whip", "duration": 1, "direction": "up"}"#,
+            r#", "transition": {"kind": "zoom", "duration": 1}"#,
+            r#", "transition": {"kind": "zoom", "duration": 1, "zoom": "out"}"#,
+            r#", "transition": {"kind": "spin", "duration": 1}"#,
+            r#", "transition": {"kind": "spin", "duration": 1, "angle": -360}"#,
+        ]
+        .iter()
+        .map(|transition| keys(&transition_pieces(transition))[2..4].to_vec())
+        .collect();
+        for (n, one) in montages.iter().enumerate() {
+            for other in &montages[n + 1..] {
+                assert!(one.iter().all(|key| !other.contains(key)), "{n}");
+            }
+        }
     }
 
     #[test]

@@ -1608,6 +1608,90 @@ fn transitions_are_validated_with_what_to_do_about_them() {
         .unwrap();
 }
 
+#[test]
+fn montage_transitions_are_checked_and_take_any_clip() {
+    let shapes = |transition: &str| {
+        format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "a", "shape": {{"size": [1, 1]}}, "start": 0, "duration": 2}},
+                    {{"id": "b", "shape": {{"size": [1, 1]}}, "start": 2, "duration": 2, "transition": {transition}}}]}}]"#
+        )
+    };
+    for fine in [
+        r#"{"kind": "zoom", "duration": 0.3}"#,
+        r#"{"kind": "zoom", "duration": 0.3, "zoom": "out", "shutter": 2}"#,
+        r#"{"kind": "whip", "duration": 0.3, "direction": "down", "shutter": 0}"#,
+        r#"{"kind": "spin", "duration": 0.3, "angle": -1440}"#,
+    ] {
+        check(&shapes(fine)).unwrap_or_else(|issues| panic!("{fine}: {issues:?}"));
+    }
+    for (wrong, path, hint) in [
+        (
+            r#"{"kind": "whip", "duration": 0.3, "shutter": 2.5}"#,
+            "shutter",
+            "1.5 (the default)",
+        ),
+        (
+            r#"{"kind": "zoom", "duration": 0.3, "shutter": -1}"#,
+            "shutter",
+            "0 does not blur",
+        ),
+        (
+            r#"{"kind": "spin", "duration": 0.3, "angle": 0}"#,
+            "angle",
+            "-360 the other way",
+        ),
+        (
+            r#"{"kind": "spin", "duration": 0.3, "angle": 2000}"#,
+            "angle",
+            "a whole turn",
+        ),
+    ] {
+        let issues = check(&shapes(wrong)).unwrap_err();
+        assert_eq!(issues.len(), 1, "{wrong}: {issues:?}");
+        assert_eq!(issues[0].code, "invalid_value");
+        assert_eq!(
+            issues[0].path,
+            format!("/tracks/0/clips/1/transition/{path}")
+        );
+        assert!(
+            issues[0].hint.as_deref().unwrap().contains(hint),
+            "{issues:?}"
+        );
+    }
+    // Like every kind, not with a fade, and only after a clip that ends
+    // where it starts.
+    let found = codes(check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 2, "fade_out": 0.5},
+                {"id": "b", "shape": {"size": [1, 1]}, "start": 2, "duration": 2, "transition": {"kind": "whip", "duration": 0.3}},
+                {"id": "c", "shape": {"size": [1, 1]}, "start": 5, "duration": 1, "transition": {"kind": "spin", "duration": 0.3}}]}]"#,
+    ));
+    assert_eq!(
+        found,
+        [
+            (
+                "transition_and_fade",
+                "/tracks/0/clips/0/fade_out".to_string()
+            ),
+            (
+                "transition_without_previous",
+                "/tracks/0/clips/2/transition".to_string()
+            ),
+        ]
+    );
+    // They move the whole picture an adjustment clip makes, as a dissolve
+    // mixes it: unlike slide and push, adjustment clips may use them.
+    check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "shape": {"size": [1, 1]}, "start": 0, "duration": 4}]},
+            {"id": "v2", "kind": "video", "clips": [
+                {"id": "x", "adjustment": {}, "start": 0, "duration": 2, "grade": {"brightness": 0.2}},
+                {"id": "y", "adjustment": {}, "start": 2, "duration": 2, "transition": {"kind": "zoom", "duration": 0.4}}]}]"#,
+    )
+    .unwrap();
+}
+
 /// Like `check`, with extra output fields.
 fn check_output(output: &str, tracks: &str) -> Result<Timeline, Vec<Issue>> {
     let json = format!(

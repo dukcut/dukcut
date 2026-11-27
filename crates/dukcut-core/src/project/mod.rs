@@ -37,7 +37,9 @@ pub use motion_blur::{MotionBlur, SHUTTER_RANGE};
 pub use shake::{Jolt, Shake, shake_range};
 pub use shape::{FillRule, Mask, MaskKind, Shape, ShapeKind};
 pub use text::{Align, Entrance, Karaoke, Text, Word, joined};
-pub use transition::{Direction, Transition};
+pub use transition::{
+    Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
+};
 
 pub const VERSION: u32 = 1;
 

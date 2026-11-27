@@ -21,7 +21,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | [Color and effects](color-and-effects.md) | Color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin) |
 | [Compositing](compositing.md) | Masks, shadows, chroma key, blend modes, adjustment clips |
 | [Animation](animation.md) | Keyframes, eases, camera shake and motion blur |
-| [Transitions](transitions.md) | Dissolves, dips, wipes, slides and pushes |
+| [Transitions](transitions.md) | Dissolves, dips, wipes, slides and pushes; zooms, whip pans and spins |
 | [Speed](speed.md) | Slow motion, fast motion, freeze frames, reverse, speed ramps, motion blur of footage |
 | [Compositions](compositions.md) | Reusable blocks of clips, such as a lower third |
 | [Sound](sound.md) | Ducking, loudness, limiter, filters, EQ, gate, compressor |

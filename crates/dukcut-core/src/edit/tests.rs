@@ -843,6 +843,56 @@ fn edits_keep_a_transition_only_while_a_clip_ends_where_its_clip_starts() {
     );
 }
 
+#[test]
+fn edits_keep_and_drop_montage_transitions_like_any_other() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"transition": {"kind": "whip", "duration": 0.3, "direction": "up"}}},
+            {"op": "set", "clip": "c", "fields": {"transition": {"kind": "spin", "duration": 0.3, "angle": -90}}}]"#,
+    )
+    .unwrap();
+    let kinds = |p: &Project| -> Vec<String> {
+        let track = p.tracks.iter().find(|t| t.id == "v1").unwrap();
+        track
+            .clips
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} {}",
+                    c.id,
+                    c.transition.as_ref().map_or("-", |t| t.name())
+                )
+            })
+            .collect()
+    };
+    assert_eq!(kinds(&p), ["a -", "b whip", "c spin"]);
+    let mut rippled = p.clone();
+    edit(
+        &mut rippled,
+        r#"[{"op": "trim", "clip": "b", "head": 1, "ripple": true}]"#,
+    )
+    .unwrap();
+    assert_eq!(kinds(&rippled), ["a -", "b whip", "c spin"]);
+    // Its fields stay as they were.
+    let track = rippled.tracks.iter().find(|t| t.id == "v1").unwrap();
+    let c = track.clips.iter().find(|c| c.id == "c").unwrap();
+    assert_eq!(
+        c.transition,
+        Some(crate::project::Transition::Spin {
+            duration: 0.3,
+            angle: -90.0,
+            shutter: 1.5
+        })
+    );
+    edit(
+        &mut p,
+        r#"[{"op": "move_clip", "clip": "b", "start": 4.5}]"#,
+    )
+    .unwrap();
+    assert_eq!(kinds(&p), ["a -", "b -", "c -"]);
+}
+
 /// The project with a title over a: a band (1-3) on v2 and words (1.5-3) on v3.
 fn titled() -> Project {
     let mut p = project();

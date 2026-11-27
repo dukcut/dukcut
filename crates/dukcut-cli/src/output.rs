@@ -49,6 +49,7 @@ pub fn schema() -> Schema {
         ("render", generator.subschema_for::<Rendered>()),
         ("template", generator.subschema_for::<Made>()),
         ("template --list", generator.subschema_for::<Variables>()),
+        ("update", generator.subschema_for::<Updated>()),
         ("invalid", generator.subschema_for::<InvalidAnswer>()),
         ("error", generator.subschema_for::<ErrorAnswer>()),
     ];
@@ -514,6 +515,18 @@ pub struct Variable {
     /// Any JSON value; null when the variable must be given.
     pub default: Option<Value>,
     pub required: bool,
+}
+
+/// `dukcut update`.
+#[derive(Serialize, JsonSchema)]
+pub struct Updated {
+    pub ok: Yes,
+    /// The dukcut that was replaced, or left as it was.
+    pub path: PathBuf,
+    /// The version before the update.
+    pub previous: String,
+    /// The version now there; the same as `previous` when it already was.
+    pub version: String,
 }
 
 /// The project format of `dukcut schema`, whose definitions [`schema`] adds.

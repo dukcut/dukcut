@@ -25,6 +25,7 @@ export interface Answers {
   render: RenderResult;
   template: TemplateResult;
   "template --list": TemplateListResult;
+  update: UpdateResult;
   /** What any command answers when the project, an argument or the edit is at fault (exit status 2). */
   invalid: InvalidAnswer;
   /** What any command answers when anything else goes wrong (exit status 1). */
@@ -327,4 +328,14 @@ export interface TemplateListResult {
     default: unknown;
     required: boolean;
   }[];
+}
+
+export interface UpdateResult {
+  ok: true;
+  /** The dukcut that was replaced, or left as it was. */
+  path: string;
+  /** The version before the update. */
+  previous: string;
+  /** The version now there; the same as `previous` when it already was. */
+  version: string;
 }

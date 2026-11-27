@@ -46,6 +46,37 @@ not matter when `install.sh` installs them, because files downloaded with
 the `dukcut` unpacked from it carries the mark too, macOS refuses to run it
 until the mark is removed with `xattr -d com.apple.quarantine dukcut`.
 
+## Update
+
+```bash
+dukcut update                               # the latest release
+dukcut update v0.1.0                        # another one, older too
+```
+
+It downloads the build for this system, checks it and puts it in place of
+the `dukcut` that runs it, wherever that is. A render already running keeps
+the binary it started with. When the version asked for is already there, it
+says so and downloads nothing. While the repository is private it needs a
+token, as the install does: `GITHUB_TOKEN=$(gh auth token) dukcut update`.
+Running the install command again, with the same `--dir`, does the same.
+
+Projects' `.dukcut/cache` can stay: a release that encodes pieces
+differently does not reuse the old ones.
+
+The [agent skill](#agent-skill) documents the commands of the release it came
+with, so update it too. The copy `skills/install.sh` makes does not follow the
+checkout: pull, then run the script again with the same arguments (a skill
+installed with `--link` only needs the pull). One added with
+`npx skills add duke3fx/dukcut` is updated by running that again.
+
+```bash
+git pull && skills/install.sh
+```
+
+`dukcut update` replaces a build from source with a release, which has no
+`whisper` feature; update one with `git pull` and the same `cargo build`
+instead.
+
 ## Build
 
 Requires Rust (stable) and, on Debian/Ubuntu:
@@ -129,6 +160,7 @@ dukcut render project.json -o out.mp4 --reencode   # never copy source video
 dukcut render project.json -o out.mov --codec prores   # for an editor
 dukcut render project.json -o mix.wav       # the sound alone
 dukcut render project.json -o clip.gif --width 400 --fps 12
+dukcut update                               # the latest release (see Update)
 ```
 
 ### Output formats

@@ -370,8 +370,10 @@ fn backdrop(
         (((rect.y + rect.height + margin) * k).ceil() as u32).min(canvas.height),
     );
     // A box is part of the sprite; its letters are what is more opaque.
+    // On a box that is nearly opaque nothing is, so the letters are counted
+    // with it: they are the smaller part, and the typical value is the box.
     let glyph = match text.background {
-        Some(_) => (text.background_opacity * 255.0) as u8 + 24,
+        Some(_) => ((text.background_opacity * 255.0) as u8).saturating_add(24),
         None => 24,
     };
     let per_pixel = 1.0 / (k * scale);

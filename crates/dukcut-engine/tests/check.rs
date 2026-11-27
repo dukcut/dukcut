@@ -394,6 +394,34 @@ fn low_contrast_text_is_found_and_an_outline_or_a_box_makes_it_readable() {
 }
 
 #[test]
+fn text_on_an_opaque_box_is_judged_against_the_box() {
+    if !has_font() {
+        return;
+    }
+    let dir = workspace("check-contrast-opaque");
+    png(&dir, "white.png", 320, 180, [245, 245, 245]);
+    let timeline = project(
+        &dir,
+        "",
+        r#""white": {"path": "white.png"}"#,
+        r##"{"id": "v1", "kind": "video", "clips": [{"id": "page", "asset": "white", "start": 0, "duration": 3}]},
+            {"id": "t", "kind": "video", "clips": [
+                {"id": "solid", "text": {"content": "Hello", "size": 0.15, "background": "#000000", "background_opacity": 1},
+                 "start": 0, "duration": 1},
+                {"id": "nearly", "text": {"content": "Hello", "size": 0.15, "background": "#000000", "background_opacity": 0.95},
+                 "start": 1, "duration": 1},
+                {"id": "lost", "text": {"content": "Hello", "size": 0.15, "background": "#ffffff", "background_opacity": 1},
+                 "start": 2, "duration": 1}]}"##,
+        "",
+    );
+    let findings = found(&timeline, &only(&["low_contrast_text"]));
+    assert_eq!(
+        summary(&findings),
+        [("low_contrast_text", "lost".into(), 2.0, 3.0)]
+    );
+}
+
+#[test]
 fn jump_cuts_are_noted_and_replayed_source_is_a_warning() {
     let dir = workspace("check-jump");
     make_source(&dir.join("a.mp4"), 30, 90, 40, 2);

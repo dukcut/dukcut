@@ -29,6 +29,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::compose::Mixer;
+use memo::Memo;
 pub use memo::folder as cache_folder;
 
 /// How much a finding matters.
@@ -225,6 +226,7 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         rhythm::offbeat(timeline, &frames, &mut findings);
     }
 
+    let mut memo = Memo::open(options.cache.as_deref());
     if options.pictures && options.wants_any(&[CheckRule::Black, CheckRule::LowContrastText]) {
         picture::look(
             timeline,
@@ -232,6 +234,7 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
             &frames,
             &no_picture,
             &readable,
+            &mut memo,
             &mut findings,
         )?;
     }
@@ -243,9 +246,11 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
             options,
             &frames,
             whole,
+            &mut memo,
             &mut findings,
         )?);
     }
+    memo.save();
 
     Ok(report(timeline, options, findings, audio))
 }

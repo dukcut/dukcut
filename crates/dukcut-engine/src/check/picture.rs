@@ -64,6 +64,7 @@ pub(super) fn look(
     frames: &Range<i64>,
     no_picture: &[Range<i64>],
     readable: &[(&Shown, Sprite)],
+    memo: &mut Memo,
     findings: &mut Vec<Finding>,
 ) -> Result<()> {
     // One small picture per second is enough to notice a black stretch.
@@ -105,9 +106,7 @@ pub(super) fn look(
     if wanted.is_empty() {
         return Ok(());
     }
-    let mut memo = Memo::open(options.cache.as_deref());
-    let (black, measured) = draw(timeline, &wanted, &judged, readable, &mut memo)?;
-    memo.save();
+    let (black, measured) = draw(timeline, &wanted, &judged, readable, memo)?;
     black_stretches(timeline, black, findings);
     low_contrast(timeline, &measured, &judged, readable, findings);
     Ok(())

@@ -10,9 +10,10 @@ use dukcut_core::Timeline;
 use dukcut_core::project::{CheckRule, Pitch};
 
 use super::limits::{LOUD_LUFS, MIN_SILENCE_SECONDS, QUIET_LUFS, SILENCE_RMS};
+use super::memo::{Measure, Memo};
 use super::{CheckOptions, Finding, Loudness, edges, levels};
 use crate::dynamics::LoudnessMeter;
-use crate::mix::Master;
+use crate::mix::{self, MOST_PUSH_DB, Master, Normalization};
 
 /// Keeping the pitch far from the source's own pace cuts the sound into
 /// audibly repeated or skipped pieces.
@@ -67,11 +68,55 @@ pub(super) fn listen(
     options: &CheckOptions,
     frames: &Range<i64>,
     whole: bool,
+    memo: &mut Memo,
     findings: &mut Vec<Finding>,
 ) -> Result<Loudness> {
     // The same mix a render makes, so clipping the limiter removes is
-    // not reported.
-    let mut mixer = Master::new(timeline)?;
+    // not reported. Bringing it to its target takes measuring it a few
+    // times: what that found is kept under the key of the whole mix.
+    let normalization = match timeline.loudness {
+        Some(_) => {
+            let key = format!(
+                "normalization {}",
+                mix::sound_key(timeline, &(0..timeline.frames))?
+            );
+            match memo.get(&key) {
+                Some(Measure::Normalization {
+                    before,
+                    gain_db,
+                    reached,
+                    held_back,
+                }) => Some(Normalization {
+                    before: f64::from_bits(before),
+                    gain_db: f64::from_bits(gain_db),
+                    reached: reached.map(f64::from_bits),
+                    held_back,
+                }),
+                _ => {
+                    let found = mix::normalize(timeline)?;
+                    if let Some(found) = found {
+                        memo.put(
+                            key,
+                            Measure::Normalization {
+                                before: found.before.to_bits(),
+                                gain_db: found.gain_db.to_bits(),
+                                reached: found.reached.map(f64::to_bits),
+                                held_back: found.held_back,
+                            },
+                        );
+                    }
+                    found
+                }
+            }
+        }
+        None => None,
+    };
+    let mut mixer = Master::normalized(timeline, normalization);
+    if let (Some(target), Some(found)) = (timeline.loudness, normalization)
+        && options.wants(CheckRule::Loudness)
+    {
+        held_back(timeline, target, &found, findings);
+    }
     let per_track = options.wants_any(&[CheckRule::MusicOverVoice, CheckRule::MonoSide]);
     if per_track {
         mixer.record_tracks();
@@ -216,6 +261,32 @@ fn silences(timeline: &Timeline, silent: &[Range<i64>], findings: &mut Vec<Findi
             "intended? otherwise add audio here or cut the range",
         ));
     }
+}
+
+/// A loudness target the mix does not reach, because the limiter would
+/// have to take too much away.
+fn held_back(timeline: &Timeline, target: f64, found: &Normalization, findings: &mut Vec<Finding>) {
+    let Some(reached) = found.reached else {
+        return;
+    };
+    if !found.held_back || target - reached < 0.2 {
+        return;
+    }
+    findings.push(
+        Finding::new(
+            CheckRule::Loudness,
+            0.0,
+            timeline.fps.frame_time(timeline.frames).as_secs_f64(),
+            format!(
+                "the mix reaches {reached:.1} LUFS, not the target {target}: its peaks are so far above the rest that getting there would take the limiter more than {MOST_PUSH_DB} dB off them"
+            ),
+            format!(
+                "fine as it is; or lower output.loudness to {:.0}, or turn down what peaks (gain_db, or a compressor in the clip's audio)",
+                reached.floor()
+            ),
+        )
+        .info(),
+    );
 }
 
 /// A whole mix with no loudness target that is quieter or louder than

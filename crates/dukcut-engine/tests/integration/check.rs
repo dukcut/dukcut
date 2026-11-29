@@ -987,7 +987,7 @@ fn a_well_made_project_has_nothing_to_report() {
 
 /// The entries of `.dukcut/check` that the last check used, by key.
 fn used_by_last_check(folder: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(folder.join("pictures.json")).unwrap();
+    let text = std::fs::read_to_string(folder.join("measured.json")).unwrap();
     let stored: serde_json::Value = serde_json::from_str(&text).unwrap();
     let run = &stored["run"];
     let mut keys: Vec<String> = stored["entries"]
@@ -1062,7 +1062,7 @@ fn what_pictures_showed_is_kept_and_found_again_where_an_edit_moved_it() {
     assert_eq!(used_by_last_check(&folder), first);
 
     // Damaged entries are measured again, never believed.
-    let file = folder.join("pictures.json");
+    let file = folder.join("measured.json");
     let text = std::fs::read_to_string(&file).unwrap();
     let damaged = text.replace("{\"luma\":16}", "{\"luma\":150}");
     assert_ne!(damaged, text);

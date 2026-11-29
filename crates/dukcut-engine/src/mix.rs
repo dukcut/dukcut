@@ -168,6 +168,107 @@ pub fn measure(timeline: &Timeline) -> Result<Option<f64>> {
     Ok(meter.integrated())
 }
 
+/// The most the gain may go past plain normalization, in dB, to make up
+/// for what the limiter takes away. Beyond it the limiter would flatten the
+/// peaks audibly; the mix stays under its target instead.
+pub const MOST_PUSH_DB: f64 = 3.0;
+/// Close enough to the target, in LU.
+const CLOSE_LU: f64 = 0.05;
+/// Measures of the mix with the gain found so far, at most.
+const ROUNDS: usize = 3;
+
+/// How the mix is brought to its loudness target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Normalization {
+    /// Integrated loudness of the mix before the gain, in LUFS.
+    pub before: f64,
+    /// The gain, in dB.
+    pub gain_db: f64,
+    /// Integrated loudness of the mix as it is rendered, gain and limiter
+    /// included; `None` when it was not measured (no limiter, so it is the
+    /// target).
+    pub reached: Option<f64>,
+    /// The gain stopped at [`MOST_PUSH_DB`] past plain normalization.
+    pub held_back: bool,
+}
+
+/// How to bring the timeline's mix to its loudness target, when it has one
+/// and the mix is not silent: the gain that makes the mix as rendered, limiter
+/// included, land on the target, or as close as [`MOST_PUSH_DB`] allows.
+pub fn normalize(timeline: &Timeline) -> Result<Option<Normalization>> {
+    let Some(target) = timeline.loudness else {
+        return Ok(None);
+    };
+    let Some(before) = measure(timeline)? else {
+        return Ok(None);
+    };
+    let plain = target - before;
+    let mut found = Normalization {
+        before,
+        gain_db: plain,
+        reached: None,
+        held_back: false,
+    };
+    if timeline.limiter.is_none() {
+        return Ok(Some(found));
+    }
+    // The limiter takes away more as the gain goes up: each measure gives
+    // how much a dB of gain still adds, and the next gain goes by it.
+    let most = plain + MOST_PUSH_DB;
+    // The gain and loudness of the measure before the last one.
+    let mut last: Option<(f64, f64)> = None;
+    // The gain `found.reached` was measured with.
+    let mut measured = None;
+    for _ in 0..ROUNDS {
+        let Some(reached) = rendered_loudness(timeline, found.gain_db)? else {
+            break;
+        };
+        found.reached = Some(reached);
+        measured = Some(found.gain_db);
+        let short = target - reached;
+        if short.abs() < CLOSE_LU || (found.held_back && short > 0.0) {
+            break;
+        }
+        let slope = match last {
+            Some((gain, loudness)) if found.gain_db != gain => {
+                ((reached - loudness) / (found.gain_db - gain)).clamp(0.1, 1.0)
+            }
+            _ => 1.0,
+        };
+        last = Some((found.gain_db, reached));
+        let next = found.gain_db + short / slope;
+        found.held_back = next > most;
+        found.gain_db = next.min(most);
+    }
+    // A gain found after the last measure is measured too, and kept when
+    // it lands closer.
+    if let (Some(gain), Some(loudness)) = (measured, found.reached)
+        && gain != found.gain_db
+    {
+        let reached = rendered_loudness(timeline, found.gain_db)?;
+        match reached.filter(|reached| (target - reached).abs() <= (target - loudness).abs()) {
+            Some(reached) => found.reached = Some(reached),
+            None => {
+                found.gain_db = gain;
+                found.reached = Some(loudness);
+                found.held_back = gain >= most;
+            }
+        }
+    }
+    Ok(Some(found))
+}
+
+/// Integrated loudness of the whole mix as rendered with a gain of
+/// `gain_db`, limiter included.
+fn rendered_loudness(timeline: &Timeline, gain_db: f64) -> Result<Option<f64>> {
+    let mut master = Master::with_gain(timeline, amplitude(gain_db) as f32, None);
+    let mut meter = LoudnessMeter::new(timeline.sample_rate);
+    for frame in 0..timeline.frames {
+        meter.push(master.mix(frame)?);
+    }
+    Ok(meter.integrated())
+}
+
 /// Produces the final mix of a timeline, in any stretches asked for.
 pub struct Master<'a> {
     timeline: &'a Timeline,
@@ -190,6 +291,8 @@ pub struct Master<'a> {
     /// Integrated loudness before normalization, when the timeline has a
     /// loudness target.
     pub measured: Option<f64>,
+    /// How the mix is brought to its loudness target.
+    pub normalization: Option<Normalization>,
     /// Whether to keep each track's energy per frame.
     recording: bool,
     /// What was kept while recording, from earlier chains (the mix
@@ -201,20 +304,22 @@ impl<'a> Master<'a> {
     /// Prepares the mix. With a loudness target this measures the whole
     /// timeline first.
     pub fn new(timeline: &'a Timeline) -> Result<Self> {
-        let measured = match timeline.loudness.is_some() && Mixer::has_audio(timeline) {
-            true => measure(timeline)?,
+        let normalization = match timeline.loudness.is_some() && Mixer::has_audio(timeline) {
+            true => normalize(timeline)?,
             false => None,
         };
-        Ok(Master::measured(timeline, measured))
+        Ok(Master::normalized(timeline, normalization))
     }
 
-    /// Prepares the mix with the loudness `measure` found, so that it can be
-    /// measured on another thread.
-    pub fn measured(timeline: &'a Timeline, measured: Option<f64>) -> Self {
-        let gain = match (timeline.loudness, measured) {
-            (Some(target), Some(found)) => amplitude(target - found) as f32,
-            _ => 1.0,
-        };
+    /// Prepares the mix with the gain [`normalize`] found, so that it can
+    /// be found elsewhere, or kept.
+    pub fn normalized(timeline: &'a Timeline, normalization: Option<Normalization>) -> Self {
+        let gain = normalization.map_or(1.0, |found| amplitude(found.gain_db) as f32);
+        Master::with_gain(timeline, gain, normalization)
+    }
+
+    fn with_gain(timeline: &'a Timeline, gain: f32, normalization: Option<Normalization>) -> Self {
+        let measured = normalization.map(|found| found.before);
         Master {
             timeline,
             remembers: timeline.limiter.is_some()
@@ -231,6 +336,7 @@ impl<'a> Master<'a> {
             out: Vec::new(),
             peak: 0.0,
             measured,
+            normalization,
             recording: false,
             recorded: BTreeMap::new(),
         }
@@ -353,7 +459,8 @@ impl<'a> Master<'a> {
 
 /// Bump when the mix of a timeline sounds different from before, so mixes
 /// kept by older versions are not used.
-const SOUND_VERSION: u32 = 1;
+/// 2: the loudness gain makes up for what the limiter takes away.
+const SOUND_VERSION: u32 = 2;
 
 /// A key for the mix of `frames`: what [`Master`] plays for them, and so
 /// what it hands out, changes only when the key does.

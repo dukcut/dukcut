@@ -1,5 +1,6 @@
-//! What the picture rules measured on each frame they drew, kept between
-//! checks in `.dukcut/check` next to the project.
+//! What the picture rules measured on each frame they drew, and how the
+//! mix is brought to its loudness target, kept between checks in
+//! `.dukcut/check` next to the project.
 //!
 //! An entry is found by a key that describes what its frame shows (see
 //! [`crate::pieces::frame_key`]), so an edit that only moves frames keeps
@@ -19,9 +20,9 @@ const VERSION: u32 = 1;
 /// The most entries kept: the least recently used go first. Each takes
 /// about 150 bytes, so this is a few megabytes at most.
 const MOST: usize = 50_000;
-const FILE: &str = "pictures.json";
+const FILE: &str = "measured.json";
 
-/// What was measured on one frame.
+/// What was measured on one frame, or on the whole mix.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Measure {
@@ -31,6 +32,14 @@ pub(super) enum Measure {
     /// of each `f64` (so it reads back exactly), or `None` when there was
     /// too little to judge.
     Contrasts(Option<Vec<u64>>),
+    /// How the whole mix is brought to its loudness target (see
+    /// [`crate::mix::Normalization`]), each `f64` as its bits.
+    Normalization {
+        before: u64,
+        gain_db: u64,
+        reached: Option<u64>,
+        held_back: bool,
+    },
 }
 
 #[derive(Serialize, Deserialize)]

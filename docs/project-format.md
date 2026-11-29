@@ -94,4 +94,4 @@ when rendering, not in the project (see [Output formats](rendering.md#output-for
 
 ---
 
-[← Installation](installation.md) · [Contents](README.md) · [Text and captions →](text-and-captions.md)
+[← Working with an agent](working-with-an-agent.md) · [Contents](README.md) · [Text and captions →](text-and-captions.md)

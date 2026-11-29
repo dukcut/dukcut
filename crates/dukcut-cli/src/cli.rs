@@ -55,6 +55,22 @@ pub enum CaptionStyle {
 // their function takes whole.
 #[derive(Subcommand)]
 pub enum Command {
+    /// Lay out a directory to edit videos in with a coding agent.
+    ///
+    /// Writes AGENTS.md (how the agent works there, and what it asks you
+    /// in its first session), STYLE.md (where it keeps how you want your
+    /// videos edited), a media directory for what every video shares, and
+    /// a first video in videos/main: an empty project.json, its NOTES.md
+    /// and its own media and out directories. Files already there are
+    /// kept as they are, so it is safe to run again.
+    Init {
+        /// The directory, made if missing; the current one by default.
+        dir: Option<PathBuf>,
+        /// Add a video of this name, in videos/NAME. Without it, a video
+        /// called main is added when the project has none.
+        #[arg(long, value_name = "NAME")]
+        video: Option<String>,
+    },
     /// Show a media file's duration and stream properties.
     Probe { file: PathBuf },
     /// Find silences, shot changes, loudness and the rhythm (tempo, beats,

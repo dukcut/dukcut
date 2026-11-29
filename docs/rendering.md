@@ -149,8 +149,9 @@ time is added up over the workers: it says how much work a frame takes,
 not how long you wait for it. With 6 workers, the render takes at least
 a sixth of the stages' sum, more where the workers wait on each other or
 on the steps that run alone (`prepare`, `assemble`). Formats encoded in one pass (see
-[Output formats](#output-formats)) have one worker, whose drawing uses
-every core, and no `prepare` or `assemble`.
+[Output formats](#output-formats)) have no workers, as `in one pass`
+says: their drawing uses every core, and they have no `prepare` or
+`assemble`.
 
 The clips are those that took longest to draw, decoding their sources
 included: the time per frame they were drawn on, how many frames that

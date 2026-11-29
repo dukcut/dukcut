@@ -2,13 +2,17 @@ mod cli;
 mod commands;
 mod common;
 mod output;
+mod runlog;
 
 use std::process::ExitCode;
+use std::time::Instant;
 
 use anyhow::Result;
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use cli::{Cli, Command};
-use commands::{bench, check, edit, info, render, rhythm, skills, stills, template, update, words};
+use commands::{
+    bench, check, edit, info, init, render, rhythm, skills, stills, template, update, words,
+};
 use common::{Invalid, report};
 
 /// Exit status when the project or the requested edit is at fault, so callers
@@ -21,33 +25,64 @@ fn main() -> ExitCode {
         // SAFETY: no other thread exists yet to read the environment.
         unsafe { std::env::set_var("SVT_LOG", "2") };
     }
-    let cli = Cli::parse();
-    match run(&cli) {
-        Ok(()) => ExitCode::SUCCESS,
+    let started = Instant::now();
+    let parsed = Cli::command()
+        .try_get_matches()
+        .and_then(|matches| Ok((Cli::from_arg_matches(&matches)?, matches)));
+    let (cli, matches) = match parsed {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            // Help and --version are not failures; a mistyped command is.
+            if error.use_stderr() {
+                let message = error.to_string();
+                let first = message.lines().next().unwrap_or_default();
+                let first = first.strip_prefix("error: ").unwrap_or(first);
+                runlog::write("", 2, started.elapsed(), Some(first), &[]);
+            }
+            error.exit();
+        }
+    };
+    // `skills install` and the like are named in full.
+    let mut names = Vec::new();
+    let mut at = &matches;
+    while let Some((name, inner)) = at.subcommand() {
+        names.push(name);
+        at = inner;
+    }
+    let command = names.join(" ");
+    let outcome = run(&cli);
+    let (exit, error, issues) = match &outcome {
+        Ok(()) => (0, None, &[][..]),
         Err(error) => match error.downcast_ref::<Invalid>() {
             Some(Invalid(issues)) => {
                 report(issues, cli.json);
-                ExitCode::from(INVALID)
+                (INVALID, Some(error.to_string()), issues.as_slice())
             }
             None => {
+                let message = format!("{error:#}");
                 if cli.json {
                     let answer = output::ErrorAnswer {
                         ok: output::No,
-                        error: format!("{error:#}"),
+                        error: message.clone(),
                     };
                     output::print(&answer);
                 } else {
-                    eprintln!("error: {error:#}");
+                    eprintln!("error: {message}");
                 }
-                ExitCode::FAILURE
+                (1, Some(message), &[][..])
             }
         },
-    }
+    };
+    runlog::write(&command, exit, started.elapsed(), error.as_deref(), issues);
+    ExitCode::from(exit)
 }
 
 fn run(cli: &Cli) -> Result<()> {
     let as_json = cli.json;
     match &cli.command {
+        Command::Init { dir, video } => {
+            init::init_command(dir.as_deref(), video.as_deref(), as_json)
+        }
         Command::Probe { file } => info::probe_command(file, as_json),
         Command::Analyze(args) => rhythm::analyze_command(args, as_json),
         Command::Transcribe(args) => words::transcribe_command(args, as_json),

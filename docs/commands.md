@@ -4,6 +4,7 @@ Every command at a glance, with a link to where it is explained.
 
 | Command | What it does | Read more |
 |---|---|---|
+| `init [DIR]` | Lay out a directory to edit videos in with a coding agent (`--video NAME` adds a video) | [Working with an agent](working-with-an-agent.md) |
 | `probe FILE` | Duration and stream properties of a media file, and how its color is read | [Source color](rendering.md#source-color) |
 | `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets | [Beats](beats.md) |
 | `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
@@ -31,6 +32,7 @@ Every command at a glance, with a link to where it is explained.
 ## Examples
 
 ```bash
+dukcut init my-channel                      # a directory for videos, set up for a coding agent
 dukcut probe clip.mp4                       # duration and stream properties
 dukcut analyze clip.mp4                     # loudness, silences, shot changes, tempo and beats
 dukcut beats project.json --clip song       # the music's beats at timeline times (see Beats)
@@ -57,6 +59,26 @@ success, `2` when the project or an edit is invalid (each problem is printed
 with a stable code, a JSON pointer to the offending value and a suggested fix)
 and `1` for any other failure. `dukcut schema --answers` prints the JSON
 Schema of every command's answer, keyed by command, and of the two failures.
+
+## Run log
+
+Every run of `dukcut` appends one JSON line to `/tmp/dukcut/runs.jsonl` (the
+system's temporary directory elsewhere): when it ran, the arguments and
+working directory, the command, its exit status and how long it took, and,
+when it failed, the error and the codes of the problems found. A render adds
+what it measured: the output's size, frames encoded, copied and taken from
+the cache, how much faster than real time it went, and how many pieces and
+workers it used and how long encoding and assembling took. Mistyped commands
+are logged too; `--help` and `--version` are not.
+
+```bash
+tail -n 20 /tmp/dukcut/runs.jsonl | jq -c 'select(.exit != 0) | {args, error}'   # what failed
+jq -c 'select(.command == "render") | .metrics' /tmp/dukcut/runs.jsonl           # render timings
+```
+
+Past 16 MB the log moves to `runs.1.jsonl` and a new one starts.
+`DUKCUT_LOG=DIR` writes it to `DIR` instead, and `DUKCUT_LOG=off` turns it
+off. Writing it never makes a command fail.
 
 <!-- nav -->
 

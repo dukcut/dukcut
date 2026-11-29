@@ -57,6 +57,21 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
     let seconds = timeline.fps.frame_time(stats.frames).as_secs_f64();
     let elapsed = stats.elapsed.as_secs_f64();
     let encoded = stats.frames - stats.copied - stats.cached;
+    crate::runlog::metrics(serde_json::json!({
+        "output": output,
+        "bytes": std::fs::metadata(output).map(|meta| meta.len()).ok(),
+        "frames": stats.frames,
+        "encoded_frames": encoded,
+        "copied_frames": stats.copied,
+        "cached_frames": stats.cached,
+        "duration": round(seconds),
+        "elapsed": round(elapsed),
+        "realtime": round(seconds / elapsed),
+        "pieces": stats.pieces,
+        "workers": stats.workers,
+        "encoding": round(stats.encoding.as_secs_f64()),
+        "assembling": round(stats.assembling.as_secs_f64()),
+    }));
     if as_json {
         output::print(&Rendered {
             ok: Yes,

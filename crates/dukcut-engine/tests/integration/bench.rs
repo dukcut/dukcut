@@ -68,7 +68,8 @@ fn the_standard_project_renders_and_says_where_its_time_went() {
 #[test]
 fn a_render_in_one_pass_times_its_stages_too() {
     let (timeline, stats) = bench_standard("bench_one_pass", "mkv");
-    assert_eq!(stats.workers, 1);
+    // Written in one pass: no workers, no pieces.
+    assert_eq!((stats.workers, stats.pieces), (0, 0));
     let timings = &stats.timings;
     assert!(timings.decode > Duration::ZERO && timings.compose > Duration::ZERO);
     assert!(timings.encode > Duration::ZERO && timings.audio > Duration::ZERO);

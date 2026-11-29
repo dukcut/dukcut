@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "output": {"width": 1920, "height": 1080, "fps": 30},
+  "assets": {},
+  "tracks": [
+    {"id": "v1", "kind": "video", "clips": [
+      {"id": "placeholder", "start": 0, "duration": 3,
+       "text": {"content": "{{video}}"},
+       "note": "placeholder: remove it when the first real clip is added"}
+    ]}
+  ]
+}

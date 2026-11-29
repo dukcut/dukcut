@@ -29,6 +29,7 @@ pub fn print(answer: &impl Serialize) {
 pub fn schema() -> Schema {
     let mut generator = SchemaGenerator::new(SchemaSettings::default().for_serialize());
     let answers = [
+        ("init", generator.subschema_for::<Initialized>()),
         ("probe", generator.subschema_for::<MediaInfo>()),
         ("analyze", generator.subschema_for::<Analyzed>()),
         ("transcribe", generator.subschema_for::<Transcribed>()),
@@ -507,8 +508,8 @@ pub struct Benched {
     pub frames_per_second: f64,
     /// Seconds of video made per second.
     pub realtime: f64,
-    /// Pieces encoded at once: 1 unless the render was made in pieces
-    /// (H.264).
+    /// Pieces encoded at once; 0 when the output was written in one pass
+    /// (anything but H.264 in MP4 or MOV), or nothing needed encoding.
     pub workers: usize,
     /// This machine's cores.
     pub cores: usize,
@@ -598,6 +599,31 @@ pub struct Updated {
     pub previous: String,
     /// The version now there; the same as `previous` when it already was.
     pub version: String,
+}
+
+/// `dukcut init`.
+#[derive(Serialize, JsonSchema)]
+pub struct Initialized {
+    pub ok: Yes,
+    /// The project's directory.
+    pub path: PathBuf,
+    /// The video added, in `videos/` under `path`, when one was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<String>,
+    /// Each file of the layout.
+    pub files: Vec<InitFile>,
+    /// What to tell the coding agent next.
+    pub prompt: String,
+}
+
+/// One file `dukcut init` lays out.
+#[derive(Serialize, JsonSchema)]
+pub struct InitFile {
+    pub path: PathBuf,
+    /// `created` when it was written, `kept` when something was already
+    /// there, left as it is.
+    #[schemars(extend("enum" = ["created", "kept"]))]
+    pub status: &'static str,
 }
 
 /// `dukcut skills install` and `dukcut skills update`.

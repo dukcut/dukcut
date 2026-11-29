@@ -133,6 +133,7 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
         copied => format!(", {copied} frames copied from source"),
     };
     let workers = match stats.workers {
+        0 => "in one pass".to_string(),
         1 => "1 worker".to_string(),
         n => format!("{n} workers"),
     };

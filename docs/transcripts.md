@@ -61,7 +61,10 @@ dukcut transcribe talk.mp4 --model ggml-base.en.bin     # or set DUKCUT_WHISPER_
 The sound is decoded to 16 kHz mono with dukcut's own reader, so any file
 it can play works. Word times come from whisper's token alignment (DTW
 for the official model files, recognized by name), then each word's edges
-are pulled out of the silence around it; they are good to a few
+are pulled out of the silence around it: a word whose time holds a pause
+of 0.18 s or more (often with the previous word's tail, a breath or a
+click before it) starts after the last such pause, and ends before one it
+trails into, while a shorter stop inside a word stays in it. They are good to a few
 hundredths of a second on clear speech, coarser with noise or music
 underneath. Leave a little air when cutting.
 

@@ -71,7 +71,14 @@ fn speech(media: &Path) -> Result<Vec<f32>> {
 /// the word moves forward to where sound begins, an end in the pause after
 /// it back to where sound stops. Recognizers place word edges only
 /// roughly, often inside the pauses around them, where a cut would leave
-/// a gap or clip the next word. `samples` are mono at `rate`.
+/// a gap or clip the next word. With DTW timing a word often begins where
+/// the one before it ended, so its span holds the whole pause between
+/// them, sometimes with the other word's tail, a breath or a click at its
+/// start: a word that has a pause of at least [`PAUSE`] inside starts
+/// after the last such pause, and one whose sound after a pause is only a
+/// blip ends before it. Shorter stops (a stop consonant) stay inside.
+/// Words only shrink, so neighbours that did not overlap still do not.
+/// `samples` are mono at `rate`.
 #[cfg_attr(not(feature = "whisper"), allow(dead_code))]
 fn tighten(words: &mut [dukcut_core::transcript::Word], samples: &[f32], rate: u32) {
     // Levels in 10 ms steps.
@@ -92,29 +99,113 @@ fn tighten(words: &mut [dukcut_core::transcript::Word], samples: &[f32], rate: u
     sorted.sort_by(f64::total_cmp);
     let floor = sorted[sorted.len() / 10];
     let threshold = (floor + 15.0).min(-30.0);
-    let quiet = |seconds: f64| {
-        let index = (seconds * 100.0).floor() as usize;
-        levels.get(index).is_none_or(|level| *level < threshold)
+    let below = |index: i64, threshold: f64| {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| levels.get(index))
+            .is_none_or(|level| *level < threshold)
     };
-    const SHORTEST: f64 = 0.05;
+    let quiet_step = |index: i64| below(index, threshold);
+    // A pause inside a word may be noisier, a room's hum or hiss that
+    // flickers about that line: within 20 dB of the floor counts, never
+    // above -35 dBFS (where `dukcut analyze` draws silence).
+    let pause_threshold = (floor + 20.0).min(-35.0).max(threshold);
+    let pause_step = |index: i64| below(index, pause_threshold);
+    // Shortest word, in 10 ms steps.
+    const SHORTEST: i64 = 5;
     for word in words {
         if word.estimated {
             continue;
         }
-        let (mut start, mut end) = (word.start, word.end);
-        while end - start > SHORTEST && quiet(start) {
-            start += 0.01;
-        }
-        while end - start > SHORTEST && quiet(end - 0.01) {
-            end -= 0.01;
+        let (mut start, mut end) = (
+            (word.start * 100.0).floor() as i64,
+            (word.end * 100.0).ceil() as i64,
+        );
+        let original = (start, end);
+        loop {
+            while end - start > SHORTEST && quiet_step(start) {
+                start += 1;
+            }
+            while end - start > SHORTEST && quiet_step(end - 1) {
+                end -= 1;
+            }
+            let pauses = pauses_in(start, end, &pause_step);
+            let Some(&(from, to)) = pauses.last() else {
+                break;
+            };
+            if end - to < SPEECH {
+                if from <= start {
+                    // Nothing but the pause and a blip.
+                    break;
+                }
+                // Only a blip after the last pause: the word ends before it.
+                end = from;
+            } else {
+                // Speech after the last pause: the word is that.
+                start = to;
+                break;
+            }
         }
         // Nothing heard at all: leave it as the recognizer placed it.
-        if end - start <= SHORTEST && quiet(start) {
+        if end - start <= SHORTEST && quiet_step(start) {
             continue;
         }
-        word.start = (start * 1000.0).round() / 1000.0;
-        word.end = (end * 1000.0).round() / 1000.0;
+        if (start, end) == original {
+            continue;
+        }
+        word.start = (start.max(0) as f64 / 100.0).max(word.start);
+        word.end = (end as f64 / 100.0).min(word.end);
+        if word.end - word.start < SHORTEST as f64 / 100.0 {
+            word.end = (word.start + SHORTEST as f64 / 100.0).min(original.1 as f64 / 100.0);
+        }
+        word.start = (word.start * 1000.0).round() / 1000.0;
+        word.end = (word.end * 1000.0).round() / 1000.0;
     }
+}
+
+/// The shortest quiet stretch inside a word that counts as a pause, in
+/// 10 ms steps: longer than the closure of a stop consonant.
+#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
+const PAUSE: i64 = 18;
+
+/// Sound after a pause shorter than this, in 10 ms steps, is a click
+/// rather than the word. (With DTW a word's end is placed well, so sound
+/// at the end of its span is nearly always the word itself, however short.)
+#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
+const SPEECH: i64 = 4;
+
+/// Sound this short, in 10 ms steps, does not end a pause: a click.
+#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
+const BLIP: i64 = 2;
+
+/// The quiet runs of at least [`PAUSE`] steps in `[start, end)`, through
+/// blips, each followed by sound: `[from, to)` with `to` the first step
+/// heard after it. A run quiet to `end` is no pause (the edges are trimmed
+/// apart).
+#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
+fn pauses_in(start: i64, end: i64, quiet: &impl Fn(i64) -> bool) -> Vec<(i64, i64)> {
+    let mut pauses = Vec::new();
+    // Where the run began, and its last quiet step.
+    let mut run: Option<(i64, i64)> = None;
+    for index in start..end {
+        if quiet(index) {
+            run = Some((run.map_or(index, |(from, _)| from), index));
+        } else if let Some((from, last)) = run
+            && index - last > BLIP
+        {
+            run = None;
+            if last + 1 - from >= PAUSE {
+                pauses.push((from, last + 1));
+            }
+        }
+    }
+    if let Some((from, last)) = run
+        && last + 1 < end
+        && last + 1 - from >= PAUSE
+    {
+        pauses.push((from, last + 1));
+    }
+    pauses
 }
 
 #[cfg(feature = "whisper")]
@@ -324,6 +415,96 @@ mod tests {
         // In silence throughout, or only guessed: left alone.
         assert_eq!((words[2].start, words[2].end), (0.2, 0.6));
         assert_eq!((words[3].start, words[3].end), (0.4, 1.5));
+    }
+
+    /// Low noise for `seconds`, with tone over each `(from, to)` stretch.
+    fn sound(seconds: f64, tones: &[(f64, f64)]) -> Vec<f32> {
+        let rate = 16_000;
+        (0..(seconds * rate as f64) as usize)
+            .map(|i| {
+                let t = i as f64 / rate as f64;
+                let noise = ((i * 7919 % 101) as f32 / 101.0 - 0.5) * 0.002;
+                let heard = tones.iter().any(|(from, to)| (*from..*to).contains(&t));
+                let tone = if heard {
+                    0.3 * (t as f32 * 440.0 * std::f32::consts::TAU).sin()
+                } else {
+                    0.0
+                };
+                tone + noise
+            })
+            .collect()
+    }
+
+    fn tightened(samples: &[f32], start: f64, end: f64) -> (f64, f64) {
+        let mut words = [Word {
+            text: "w".into(),
+            start,
+            end,
+            probability: None,
+            estimated: false,
+        }];
+        tighten(&mut words, samples, 16_000);
+        (words[0].start, words[0].end)
+    }
+
+    #[test]
+    fn a_word_starts_after_the_pause_before_it() {
+        // The previous word's tail until 1.0, a pause, the word from 2.0.
+        let samples = sound(4.0, &[(0.0, 1.0), (2.0, 2.5)]);
+        assert_eq!(tightened(&samples, 0.6, 2.5), (2.0, 2.5));
+    }
+
+    #[test]
+    fn a_click_before_the_pause_does_not_hold_the_start() {
+        // A 20 ms click at 1.0, a second of quiet, the word from 2.0.
+        let samples = sound(4.0, &[(1.0, 1.02), (2.0, 2.4)]);
+        assert_eq!(tightened(&samples, 1.0, 2.4), (2.0, 2.4));
+        // Two blips with short gaps, then the pause, then the word.
+        let samples = sound(4.0, &[(1.0, 1.05), (1.1, 1.15), (1.6, 2.0)]);
+        assert_eq!(tightened(&samples, 1.0, 2.0), (1.6, 2.0));
+    }
+
+    #[test]
+    fn a_noisy_pause_still_counts() {
+        // Between the previous word's tail and the word, a room's hum that
+        // flickers between -47 dB (30 ms) and -52 dB (20 ms), around the
+        // line edges are trimmed to (15 dB over a floor near -66 dB).
+        let mut samples = sound(4.0, &[(1.0, 1.5), (2.3, 2.8)]);
+        for (i, sample) in samples.iter_mut().enumerate() {
+            let t = i as f64 / 16_000.0;
+            if (1.5..2.3).contains(&t) {
+                let level: f64 = if (i / 160) % 5 < 3 { -47.0 } else { -52.0 };
+                let amplitude = 10f64.powf(level / 20.0) * std::f64::consts::SQRT_2;
+                *sample += (amplitude * (t * 120.0 * std::f64::consts::TAU).sin()) as f32;
+            }
+        }
+        assert_eq!(tightened(&samples, 1.2, 2.8), (2.3, 2.8));
+    }
+
+    #[test]
+    fn a_short_stop_inside_a_word_stays_inside() {
+        // "a-ta": sound, 100 ms closure, sound.
+        let samples = sound(3.0, &[(1.0, 1.2), (1.3, 1.5)]);
+        assert_eq!(tightened(&samples, 0.9, 1.6), (1.0, 1.5));
+    }
+
+    #[test]
+    fn a_word_ends_before_a_pause_after_it() {
+        // The word, then a pause with a click at its end.
+        let samples = sound(3.0, &[(1.0, 1.4), (1.9, 1.92)]);
+        assert_eq!(tightened(&samples, 1.0, 1.92), (1.0, 1.4));
+        // The word, then quiet to the end of its span.
+        let samples = sound(3.0, &[(1.0, 1.4)]);
+        assert_eq!(tightened(&samples, 1.0, 2.2), (1.0, 1.4));
+    }
+
+    #[test]
+    fn a_short_word_after_a_pause_keeps_the_shortest_length() {
+        // 30 ms heard after the pause: kept, and at least 50 ms long.
+        let samples = sound(3.0, &[(0.5, 1.0), (1.5, 1.55)]);
+        let (start, end) = tightened(&samples, 0.5, 1.55);
+        assert_eq!(start, 1.5);
+        assert!(end - start >= 0.05 - 1e-9, "{start}..{end}");
     }
 
     #[cfg(not(feature = "whisper"))]

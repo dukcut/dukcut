@@ -45,12 +45,23 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
     let fps = timeline.fps;
     let mut plan = CopyPlan::default();
     let mut sources: HashMap<&PathBuf, Option<CopySource>> = HashMap::new();
+    // Whether each source's parameter sets could join those of the plan.
+    let mut merged: HashMap<&PathBuf, bool> = HashMap::new();
+    let covered = covered_above(timeline);
 
     for (index, track) in timeline.tracks.iter().enumerate() {
         for clip in &track.clips {
             let Some(media) = clip.media().filter(|_| fills_canvas(clip, canvas)) else {
                 continue;
             };
+            // Only an H.264 source of the canvas's size and frame rate can be
+            // copied; find that out before looking at what covers the clip.
+            let source = sources.entry(&media.path).or_insert_with(|| {
+                let source = CopySource::open(&media.path).ok().flatten()?;
+                (source.size() == canvas && source.fps().is_same_rate(fps)).then_some(source)
+            });
+            let Some(source) = source else { continue };
+
             // Stretches of the clip shown untouched: no fade or transition
             // in progress and no picture drawn over it, nor anything that
             // changes it from above, such as an adjustment clip.
@@ -63,32 +74,21 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
                     .and_then(|next| next.transition.as_ref())
                     .map_or(0, |t| t.before),
             );
-            let mut open = vec![
+            let open = uncovered(
                 (clip.start_frame + clip.fade_in + into).max(frames.start)
                     ..(clip.end_frame - clip.fade_out - out_of).min(frames.end),
-            ];
-            for above in timeline.tracks[index + 1..]
-                .iter()
-                .flat_map(|track| &track.clips)
-            {
-                if above.changes_picture() {
-                    open = open
-                        .into_iter()
-                        .flat_map(|range| subtract(range, above.shown()))
-                        .collect();
-                }
-            }
-            open.retain(|range| range.start < range.end);
+                &covered[index],
+            );
             if open.is_empty() {
                 continue;
             }
-
-            let source = sources.entry(&media.path).or_insert_with(|| {
-                let source = CopySource::open(&media.path).ok().flatten()?;
-                let matches = source.size() == canvas && source.fps().is_same_rate(fps);
-                (matches && plan.sets.merge(source.parameter_sets())).then_some(source)
-            });
-            let Some(source) = source else { continue };
+            let sets = &mut plan.sets;
+            if !*merged
+                .entry(&media.path)
+                .or_insert_with(|| sets.merge(source.parameter_sets()))
+            {
+                continue;
+            }
 
             for range in open {
                 let shown_at_start = clip.source_time(range.start, fps);
@@ -161,12 +161,58 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
         && rect == whole
 }
 
-fn subtract(range: Range<i64>, cut: Range<i64>) -> [Range<i64>; 2] {
-    [
-        range.start..range.end.min(cut.start),
-        range.start.max(cut.end)..range.end,
-    ]
-    .map(|part| part.start..part.end.max(part.start))
+/// For each track, the frames on which some clip on a track above it shows
+/// or changes the picture: sorted, merged ranges.
+fn covered_above(timeline: &Timeline) -> Vec<Vec<Range<i64>>> {
+    let mut covered = vec![Vec::new(); timeline.tracks.len()];
+    let mut above: Vec<Range<i64>> = Vec::new();
+    for index in (1..timeline.tracks.len()).rev() {
+        above.extend(
+            timeline.tracks[index]
+                .clips
+                .iter()
+                .filter(|clip| clip.changes_picture())
+                .map(Clip::shown)
+                .filter(|range| range.start < range.end),
+        );
+        above = merged(std::mem::take(&mut above));
+        covered[index - 1] = above.clone();
+    }
+    covered
+}
+
+/// Sorts ranges and joins those that overlap or touch.
+fn merged(mut ranges: Vec<Range<i64>>) -> Vec<Range<i64>> {
+    ranges.sort_unstable_by_key(|range| range.start);
+    let mut out: Vec<Range<i64>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match out.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => out.push(range),
+        }
+    }
+    out
+}
+
+/// The parts of `range` outside every range of `covered` (sorted and
+/// merged, see [`merged`]), in order and never empty.
+fn uncovered(range: Range<i64>, covered: &[Range<i64>]) -> Vec<Range<i64>> {
+    let mut parts = Vec::new();
+    let mut from = range.start;
+    let first = covered.partition_point(|cut| cut.end <= range.start);
+    for cut in covered[first..]
+        .iter()
+        .take_while(|cut| cut.start < range.end)
+    {
+        if from < cut.start {
+            parts.push(from..cut.start);
+        }
+        from = from.max(cut.end);
+    }
+    if from < range.end {
+        parts.push(from..range.end);
+    }
+    parts
 }
 
 #[derive(Debug, PartialEq)]
@@ -442,17 +488,65 @@ mod tests {
     }
 
     #[test]
-    fn subtracting_a_covered_stretch_leaves_what_is_around_it() {
-        let parts = |range, cut| {
-            subtract(range, cut)
+    fn subtracting_covered_stretches_leaves_what_is_around_them() {
+        let parts = |range, cuts: &[Range<i64>]| uncovered(range, &merged(cuts.to_vec()));
+        assert_eq!(parts(0..10, &[3..5]), [0..3, 5..10]);
+        assert_eq!(parts(0..10, &[8..20]), [0..8]);
+        assert_eq!(parts(0..10, &[-5..20]), []);
+        assert_eq!(parts(0..10, &[20..30]), [0..10]);
+        assert_eq!(parts(0..10, &[]), [0..10]);
+        assert_eq!(parts(5..5, &[]), []);
+        // Unsorted, overlapping and touching cuts.
+        assert_eq!(
+            parts(0..20, &[12..14, 2..4, 3..6, 6..7, 15..16, -3..1]),
+            [1..2, 7..12, 14..15, 16..20]
+        );
+        assert_eq!(merged(vec![4..6, 0..2, 2..3, 5..9]), [0..3, 4..9]);
+    }
+
+    /// Subtracting each cut in turn, as a reference.
+    fn one_by_one(range: Range<i64>, cuts: &[Range<i64>]) -> Vec<Range<i64>> {
+        let mut open = vec![range];
+        for cut in cuts {
+            open = open
                 .into_iter()
+                .flat_map(|range| {
+                    [
+                        range.start..range.end.min(cut.start),
+                        range.start.max(cut.end)..range.end,
+                    ]
+                })
                 .filter(|part| part.start < part.end)
-                .collect::<Vec<_>>()
+                .collect();
+        }
+        open
+    }
+
+    #[test]
+    fn subtracting_merged_cuts_matches_subtracting_them_one_by_one() {
+        // A small deterministic generator, so the cuts vary without a dependency.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |below: i64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as i64
         };
-        assert_eq!(parts(0..10, 3..5), [0..3, 5..10]);
-        assert_eq!(parts(0..10, 8..20), [0..8]);
-        assert_eq!(parts(0..10, -5..20), []);
-        assert_eq!(parts(0..10, 20..30), [0..10]);
+        for _ in 0..500 {
+            let cuts: Vec<Range<i64>> = (0..next(12))
+                .map(|_| {
+                    let start = next(120) - 10;
+                    start..start + 1 + next(15)
+                })
+                .collect();
+            let start = next(60);
+            let range = start..start + next(80);
+            assert_eq!(
+                uncovered(range.clone(), &merged(cuts.clone())),
+                one_by_one(range, &cuts),
+                "{cuts:?}"
+            );
+        }
     }
 
     #[test]
@@ -517,5 +611,77 @@ mod tests {
             frames(&copyable_runs(&simple(), false, 0..8, at(4), FPS, true)),
             [0..8]
         );
+    }
+
+    /// The stretches copied from a 10-second H.264 source under overlays
+    /// on two tracks: overlapping, touching, an adjustment clip and a cut
+    /// between two clips of the footage.
+    #[test]
+    fn copies_the_stretches_no_clip_above_covers() {
+        let dir = std::env::temp_dir().join(format!("dukcut-copy-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = dukcut_media::EncodeOptions {
+            preset: Some("ultrafast".into()),
+            crf: Some(8),
+            keyframe_interval: Some(30),
+            ..Default::default()
+        };
+        let mut writer =
+            dukcut_media::Writer::create(dir.join("a.mp4"), 320, 180, FPS, None, &options).unwrap();
+        for n in 0..300 {
+            writer
+                .write_video(|[y, u, v], _| {
+                    y.fill(20 + (n % 200) as u8);
+                    u.fill(128);
+                    v.fill(128);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        std::fs::write(
+            dir.join("project.json"),
+            r##"{
+                "version": 1,
+                "output": {"width": 320, "height": 180, "fps": 30},
+                "assets": {"a": {"path": "a.mp4"}},
+                "tracks": [
+                    {"id": "v1", "kind": "video", "clips": [
+                        {"id": "c1", "asset": "a", "start": 0, "in": 0.5, "duration": 6},
+                        {"id": "c2", "asset": "a", "start": 6, "in": 7, "duration": 3}]},
+                    {"id": "v2", "kind": "video", "clips": [
+                        {"id": "s1", "shape": {"size": [0.2, 0.2]}, "start": 1, "duration": 0.5},
+                        {"id": "s2", "shape": {"size": [0.2, 0.2]}, "start": 1.5, "duration": 0.2},
+                        {"id": "s3", "shape": {"size": [0.2, 0.2]}, "start": 6.5, "duration": 0.1}]},
+                    {"id": "v3", "kind": "video", "clips": [
+                        {"id": "s4", "shape": {"size": [0.2, 0.2]}, "start": 1.2, "duration": 1},
+                        {"id": "adj", "adjustment": {}, "grade": {"saturation": 0}, "start": 4, "duration": 0.4},
+                        {"id": "s5", "shape": {"size": [0.2, 0.2]}, "start": 8.7, "duration": 0.1}]}
+                ]
+            }"##,
+        )
+        .unwrap();
+        let timeline = crate::load(&dir.join("project.json")).unwrap();
+        let found = |frames: Range<i64>| {
+            plan(&timeline, &frames)
+                .segments
+                .iter()
+                .map(|segment| (segment.frames.clone(), segment.key.time))
+                .collect::<Vec<_>>()
+        };
+        // c1 shows source frames 15..195 and c2 210..300, with keyframes
+        // every 30 source frames. These are the stretches found when each
+        // clip above was subtracted in turn, before the clips were merged.
+        let key = |source: i64| FPS.frame_time(source);
+        assert_eq!(
+            found(0..270),
+            [
+                (75..105, key(90)),
+                (135..165, key(150)),
+                (210..240, key(240))
+            ]
+        );
+        assert_eq!(found(40..200), [(75..105, key(90)), (135..165, key(150))]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

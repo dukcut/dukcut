@@ -302,3 +302,85 @@ fn problems_in_a_project_file_are_reported_as_issues() {
         "unreadable_project"
     );
 }
+
+/// Hundreds of small pictures over footage that fills the canvas, as word
+/// by word captions are, leave the stretches between and after them to be
+/// copied as one long overlay would; finding them used to take time and
+/// memory that doubled with each picture.
+#[test]
+fn many_pictures_over_the_footage_are_planned_around_quickly() {
+    let dir = workspace("many-overlays");
+    let source = EncodeOptions {
+        keyframe_interval: Some(30),
+        ..options()
+    };
+    make_clip(
+        &dir.join("a.mp4"),
+        30,
+        300,
+        &source,
+        |n| (20 + n % 200) as u8,
+        |_| 0.5,
+    );
+    let project = |overlays: &str| {
+        let json = format!(
+            r#"{{
+                "version": 1,
+                "output": {{"width": 320, "height": 180, "fps": 30}},
+                "assets": {{"a": {{"path": "a.mp4"}}}},
+                "tracks": [
+                    {{"id": "v1", "kind": "video", "clips": [
+                        {{"id": "footage", "asset": "a", "start": 0, "duration": 10}}]}},
+                    {{"id": "v2", "kind": "video", "clips": [{overlays}]}}
+                ]
+            }}"#
+        );
+        std::fs::write(dir.join("project.json"), json).unwrap();
+        dukcut_engine::load(&dir.join("project.json")).unwrap()
+    };
+    let shape = |id: &str, start: i64, frames: i64| {
+        format!(
+            r#"{{"id": "{id}", "shape": {{"size": [0.2, 0.1]}}, "start": {}, "duration": {}}}"#,
+            start as f64 / 30.0,
+            frames as f64 / 30.0
+        )
+    };
+    // One picture on each of the first 250 frames.
+    let many = (0..250)
+        .map(|n| shape(&format!("w{n}"), n, 1))
+        .collect::<Vec<_>>()
+        .join(",");
+    let options = RenderOptions {
+        encode: options(),
+        ..Default::default()
+    };
+    // Only the last two frames: the plan still looks at every picture.
+    let range = |frames| RenderOptions {
+        frames: Some(frames),
+        ..options.clone()
+    };
+    let started = std::time::Instant::now();
+    let tail =
+        dukcut_engine::render(&project(&many), &dir.join("many.mp4"), &range(298..300)).unwrap();
+    assert!(
+        started.elapsed().as_secs() < 30,
+        "planning took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(tail.frames, 2);
+
+    let many = dukcut_engine::render(&project(&many), &dir.join("many.mp4"), &options).unwrap();
+    let one = dukcut_engine::render(
+        &project(&shape("one", 0, 250)),
+        &dir.join("one.mp4"),
+        &options,
+    )
+    .unwrap();
+    assert!(one.copied > 0, "the footage after the pictures is copied");
+    assert_eq!(many.copied, one.copied);
+    // Luma wraps after 200 frames.
+    assert_source_frames(
+        &dir.join("many.mp4"),
+        (250..300).map(|frame| (frame, frame - 200)),
+    );
+}

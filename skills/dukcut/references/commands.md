@@ -345,7 +345,7 @@ missing the error lists what this build can write.
 | `--width N`, `--fps N` | GIF only; default 480 wide (at most the project's width) at 15 fps |
 | `--keyint N` | Most frames between keyframes |
 | `--reencode` | Encode every frame, even those that could be copied from their source |
-| `--no-cache` | Do not reuse or keep encoded pieces in `.dukcut/cache` |
+| `--no-cache` | Do not reuse or keep encoded pieces (or the encoded sound) in `.dukcut/cache` |
 | `--workers N` | Pieces encoded at once; one per core by default |
 
 Where the output shows a source's frames unchanged (one clip filling the

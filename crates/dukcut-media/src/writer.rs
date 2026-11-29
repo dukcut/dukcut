@@ -73,6 +73,18 @@ pub struct Writer {
     /// The picture converted for an encoder that wants another format.
     converted: Option<frame::Video>,
     audio: Option<AudioLane>,
+    /// Where copied sound goes, when the sound is copied rather than
+    /// encoded.
+    copied_audio: Option<Route>,
+}
+
+/// The sound of a [`Writer`].
+enum AudioOut<'a> {
+    None,
+    /// Encoded from samples at this rate.
+    Encode(u32),
+    /// Copied from these packets' file.
+    Copy(&'a crate::SoundPackets),
 }
 
 struct VideoLane {
@@ -240,12 +252,13 @@ impl Writer {
         audio_rate: Option<u32>,
         options: &EncodeOptions,
     ) -> Result<Self> {
+        let audio = audio_rate.map_or(AudioOut::None, AudioOut::Encode);
         Self::open(
             path.as_ref(),
             width,
             height,
             fps,
-            audio_rate,
+            audio,
             options,
             &ParameterSets::default(),
             None,
@@ -269,12 +282,41 @@ impl Writer {
         reorder_delay: i64,
     ) -> Result<Self> {
         let id = Self::parameter_set_id(sources)?;
+        let audio = audio_rate.map_or(AudioOut::None, AudioOut::Encode);
         Self::open(
             path.as_ref(),
             width,
             height,
             fps,
-            audio_rate,
+            audio,
+            options,
+            sources,
+            id,
+            reorder_delay,
+        )
+    }
+
+    /// Like [`create_for_copy`](Self::create_for_copy), with the sound
+    /// copied from `sound` ([`copy_audio`](Self::copy_audio)) rather than
+    /// encoded.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_for_copy_with_sound(
+        path: impl AsRef<Path>,
+        width: u32,
+        height: u32,
+        fps: FrameRate,
+        sound: &crate::SoundPackets,
+        options: &EncodeOptions,
+        sources: &ParameterSets,
+        reorder_delay: i64,
+    ) -> Result<Self> {
+        let id = Self::parameter_set_id(sources)?;
+        Self::open(
+            path.as_ref(),
+            width,
+            height,
+            fps,
+            AudioOut::Copy(sound),
             options,
             sources,
             id,
@@ -297,7 +339,7 @@ impl Writer {
             width,
             height,
             fps,
-            None,
+            AudioOut::None,
             options,
             &ParameterSets::default(),
             parameter_set_id,
@@ -323,7 +365,7 @@ impl Writer {
         width: u32,
         height: u32,
         fps: FrameRate,
-        audio_rate: Option<u32>,
+        audio_out: AudioOut<'_>,
         options: &EncodeOptions,
         sources: &ParameterSets,
         parameter_set_id: Option<u32>,
@@ -403,12 +445,30 @@ impl Writer {
         // has_b_frames is the encoder's own reorder delay.
         let encoder_delay = unsafe { (*encoder.as_ptr()).has_b_frames as i64 };
 
-        let audio = audio_rate
-            .map(|rate| {
+        let audio = match audio_out {
+            AudioOut::Encode(rate) => {
                 let codec = audio_codec.context("this container takes no sound")?;
-                AudioLane::add(&mut output, codec, rate, options.audio_bitrate)
-            })
-            .transpose()?;
+                Some(AudioLane::add(
+                    &mut output,
+                    codec,
+                    rate,
+                    options.audio_bitrate,
+                )?)
+            }
+            _ => None,
+        };
+        let copied = match audio_out {
+            AudioOut::Copy(sound) => {
+                let mut stream = output.add_stream(ffmpeg::encoder::find(sound.parameters.id()))?;
+                stream.set_parameters(sound.parameters.clone());
+                unsafe {
+                    (*(*stream.as_mut_ptr()).codecpar).codec_tag = 0;
+                }
+                stream.set_time_base(sound.time_base);
+                Some((stream.index(), sound.time_base))
+            }
+            _ => None,
+        };
 
         output.write_header()?;
         let route = |stream: usize, encoder_time_base| Route {
@@ -426,6 +486,7 @@ impl Writer {
         };
         let audio = audio
             .map(|(encoder, stream, time_base)| AudioLane::new(encoder, route(stream, time_base)));
+        let copied_audio = copied.map(|(stream, time_base)| route(stream, time_base));
         let converted = (video.settings.pixel() != Pixel::YUV420P)
             .then(|| frame::Video::new(video.settings.pixel(), width, height));
 
@@ -435,6 +496,7 @@ impl Writer {
             picture: frame::Video::new(Pixel::YUV420P, width, height),
             converted,
             audio,
+            copied_audio,
         })
     }
 
@@ -503,6 +565,17 @@ impl Writer {
             .as_mut()
             .context("this writer has no audio stream")?
             .write(samples, &mut self.output)
+    }
+
+    /// Appends a packet of the [`SoundPackets`](crate::SoundPackets) the
+    /// writer was made with, in their order.
+    pub fn copy_audio(&mut self, mut packet: ffmpeg::Packet) -> Result<()> {
+        let route = self.copied_audio.context("this writer copies no sound")?;
+        packet.set_stream(route.stream);
+        packet.set_position(-1);
+        packet.rescale_ts(route.encoder_time_base, route.stream_time_base);
+        packet.write_interleaved(&mut self.output)?;
+        Ok(())
     }
 
     /// Flushes the encoders and finalizes the file.

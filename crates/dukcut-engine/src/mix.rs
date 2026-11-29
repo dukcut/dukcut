@@ -140,7 +140,7 @@ impl<'a> Chain<'a> {
 }
 
 /// Samples in the timeline from its start to the start of `frame`.
-fn frame_start(timeline: &Timeline, frame: i64) -> i64 {
+pub(crate) fn frame_start(timeline: &Timeline, frame: i64) -> i64 {
     timeline
         .fps
         .frame_time(frame)
@@ -349,4 +349,106 @@ impl<'a> Master<'a> {
         self.ready.extend(&made[owed..]);
         Ok(())
     }
+}
+
+/// Bump when the mix of a timeline sounds different from before, so mixes
+/// kept by older versions are not used.
+const SOUND_VERSION: u32 = 1;
+
+/// A key for the mix of `frames`: what [`Master`] plays for them, and so
+/// what it hands out, changes only when the key does.
+///
+/// It is made of the timeline with everything that cannot be heard taken
+/// out (ids, notes, markers, the look of every clip, what text and shapes
+/// show, the canvas), so a new kind of setting counts until it is taken out
+/// here, and of the size and modification time of every media file played.
+pub(crate) fn sound_key(timeline: &Timeline, frames: &Range<i64>) -> Result<String> {
+    let mut files = std::collections::BTreeSet::new();
+    let heard = audible(timeline, &mut files);
+    let mut identities = String::new();
+    for path in files {
+        let metadata = std::fs::metadata(&path)
+            .map_err(|error| anyhow::anyhow!("cannot read {}: {error}", path.display()))?;
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        identities.push_str(&format!(
+            "[{} {} {modified}]",
+            path.display(),
+            metadata.len()
+        ));
+    }
+    let text = format!("{SOUND_VERSION} {frames:?} {identities} {heard:?}");
+    let digest = |salt: u8| {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (salt, &text).hash(&mut hasher);
+        hasher.finish()
+    };
+    Ok(format!("{:016x}{:016x}", digest(0), digest(1)))
+}
+
+/// `timeline` without what cannot be heard, and the media files it plays
+/// added to `files`.
+fn audible(
+    timeline: &Timeline,
+    files: &mut std::collections::BTreeSet<std::path::PathBuf>,
+) -> Timeline {
+    use dukcut_core::Source;
+    use dukcut_core::project::{Animated, BlendMode, Effects, Fit, Frames, Grade};
+    let mut heard = timeline.clone();
+    heard.width = 0;
+    heard.height = 0;
+    heard.background = [0; 3];
+    heard.background_gradient = None;
+    // Each clip that plays one has its own copy, filled with its params.
+    heard.compositions.clear();
+    heard.markers.clear();
+    heard.note = None;
+    heard.check_ignore.clear();
+    heard.unused_assets.clear();
+    for track in &mut heard.tracks {
+        track.id.clear();
+        track.note = None;
+        for clip in &mut track.clips {
+            clip.id.clear();
+            clip.note = None;
+            clip.crop = None;
+            clip.fit = Fit::default();
+            clip.radius = Animated::Fixed(0.0);
+            clip.scale = Animated::Fixed(1.0);
+            clip.position = Animated::Fixed([0.0, 0.0]);
+            clip.opacity = Animated::Fixed(1.0);
+            clip.rotation = Animated::Fixed(0.0);
+            clip.shake = None;
+            clip.motion_blur = None;
+            clip.mask = None;
+            clip.shadow = None;
+            clip.grade = Grade::default();
+            clip.lut = None;
+            clip.effects = Effects::default();
+            clip.chroma_key = None;
+            clip.blend = BlendMode::default();
+            clip.frames = Frames::default();
+            match &mut clip.source {
+                Source::Media(media) => {
+                    media.asset.clear();
+                    media.picture = None;
+                    media.transcript = None;
+                    files.insert(media.path.clone());
+                }
+                Source::Composition(nested) => {
+                    nested.id.clear();
+                    nested.picture = false;
+                    *nested.timeline = audible(&nested.timeline, files);
+                }
+                // Silent, whatever they show.
+                Source::Text { .. } | Source::Shape(_) => clip.source = Source::Adjustment,
+                Source::Adjustment => {}
+            }
+        }
+    }
+    heard
 }

@@ -16,7 +16,8 @@ use std::time::SystemTime;
 use anyhow::{Context, Result};
 use dukcut_core::caption::{self, Timing};
 use dukcut_core::project::{BlendMode, Entrance, Frames};
-use dukcut_core::{Clip, FrameRate, Playing, Source, Timeline, Track};
+use dukcut_core::{Clip, FrameRate, Playing, Source, Time, Timeline, Track};
+use dukcut_media::SoundPackets;
 use dukcut_render::flow;
 
 use crate::plan::CopySegment;
@@ -316,7 +317,7 @@ fn identity(path: &Path) -> Result<String> {
 }
 
 /// A 128-bit digest as 32 hex digits.
-fn hash(text: &str) -> String {
+pub(crate) fn hash(text: &str) -> String {
     let digest = |salt: u8| {
         let mut hasher = DefaultHasher::new();
         (salt, text).hash(&mut hasher);
@@ -361,6 +362,46 @@ impl Cache {
 
     pub fn path(&self, key: &str) -> PathBuf {
         self.directory.join(format!("{key}.mp4"))
+    }
+
+    /// Where the encoded sound of a render is kept, by its key.
+    pub fn sound(&self, key: &str) -> PathBuf {
+        self.directory.join(format!("{key}.m4a"))
+    }
+
+    /// Where to write the sound before it is complete.
+    pub fn sound_draft(&self, key: &str) -> PathBuf {
+        self.directory
+            .join(format!("{key}.{}.part.m4a", std::process::id()))
+    }
+
+    /// Whether the sound of `key` is here and reads as `length` of sound;
+    /// one that does not is deleted.
+    pub fn has_sound(&self, key: &str, length: Time) -> bool {
+        let path = self.sound(key);
+        if !path.is_file() {
+            return false;
+        }
+        let whole = SoundPackets::open(&path)
+            .ok()
+            .and_then(|sound| sound.duration())
+            .is_some_and(|found| (found - length).as_secs_f64().abs() < 0.1);
+        if !whole {
+            let _ = std::fs::remove_file(&path);
+        }
+        whole
+    }
+
+    pub fn publish_sound(&self, key: &str) -> Result<()> {
+        std::fs::rename(self.sound_draft(key), self.sound(key))
+            .context("cannot store the encoded sound")
+    }
+
+    /// Marks the sound of `key` as just used, the last to be pruned.
+    pub fn touch_sound(&self, key: &str) {
+        if let Ok(file) = std::fs::File::options().write(true).open(self.sound(key)) {
+            let _ = file.set_modified(SystemTime::now());
+        }
     }
 
     pub fn has(&self, key: &str) -> bool {

@@ -21,6 +21,7 @@ Every command at a glance, with a link to where it is explained.
 | `sheet PROJECT -o F.png` | A contact sheet: many labelled frames in one picture | [Editing](editing.md) |
 | `check PROJECT` | Look for likely mistakes, and measure the mix's loudness | [Checking](checking.md) |
 | `render PROJECT -o OUT` | Render to a video, a GIF or a sound file | [Rendering](rendering.md) |
+| `bench [PROJECT]` | How fast a project renders, and where the time goes; a standard project without one | [Benchmarking](rendering.md#benchmarking) |
 | `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |
 | `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |
 | `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
@@ -45,6 +46,8 @@ dukcut render project.json -o out.mp4 --reencode   # never copy source video
 dukcut render project.json -o out.mov --codec prores   # for an editor
 dukcut render project.json -o mix.wav       # the sound alone
 dukcut render project.json -o clip.gif --width 400 --fps 12
+dukcut bench project.json                   # how fast it renders, and what takes longest
+dukcut bench                                # the standard project, to compare machines
 dukcut update                               # the latest release (see Update)
 dukcut skills install                       # the agent skill, for Claude Code, Codex and OpenCode
 ```

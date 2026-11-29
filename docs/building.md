@@ -96,6 +96,10 @@ whisper` for speech recognition.
 cargo run --release -p dukcut-render --example bench
 ```
 
+It times each compositing primitive on its own. For a whole render, with
+decoding, encoding and sound, use `dukcut bench` (see
+[Benchmarking](rendering.md#benchmarking)).
+
 <!-- nav -->
 
 ---

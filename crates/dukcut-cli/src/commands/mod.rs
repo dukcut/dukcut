@@ -1,5 +1,6 @@
 //! One function per command, grouped by what they work on.
 
+pub mod bench;
 pub mod check;
 pub mod edit;
 pub mod info;

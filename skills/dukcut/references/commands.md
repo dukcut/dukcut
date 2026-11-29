@@ -345,6 +345,25 @@ Every source is converted to BT.709, limited range, 8-bit SDR before
 compositing, whatever its own matrix, range or bit depth. HDR (PQ or HLG)
 is tone mapped to SDR; there is no HDR output.
 
+## Benchmarking
+
+```sh
+dukcut bench PROJECT                  # how fast it renders, and where the time goes
+dukcut bench PROJECT --range 10:20    # one stretch
+dukcut bench                          # a standard project: 10 s of 1080p30 made on the spot
+```
+
+Renders as `render` does, without the cache, to a file it throws away, and
+prints frames per second, how many times realtime, the milliseconds per
+frame of each stage (`prepare`, `decode`, `compose`, `encode`, `audio`,
+`assemble`, added up over the workers, one per core) and the five clips
+that took longest to draw (decoding included; `--json` lists them all,
+with `share` from 0 to 1). Takes `--codec`, `--preset`, `--crf`,
+`--reencode` and `--workers` as `render` does. Use it when a render is
+slow: `decode` high means heavy sources (4K, HEVC, HDR), a clip far above
+the others is its effects (`blur`, `frames: flow`, `motion_blur`) or its
+source, and `encode` high calls for a faster `--preset`.
+
 ## Generating
 
 | Command | Result |

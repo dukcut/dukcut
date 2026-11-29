@@ -46,7 +46,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 
 | Page | What you'll find |
 |---|---|
-| [Rendering](rendering.md) | Output formats and codecs, fast re-renders, stream copy, source color |
+| [Rendering](rendering.md) | Output formats and codecs, fast re-renders, stream copy, benchmarking, source color |
 | [Generating projects](templates-and-sdk.md) | Making projects from data: templates and the TypeScript SDK |
 | [Commands](commands.md) | Every command, `--json` answers and exit codes |
 

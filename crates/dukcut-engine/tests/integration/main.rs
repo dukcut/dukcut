@@ -8,6 +8,7 @@
 mod common;
 
 mod adjustments;
+mod bench;
 mod blending;
 mod cache;
 mod captions;

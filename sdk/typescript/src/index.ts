@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, CheckResult, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, TranscribeResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, TranscribeResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./results.ts";
@@ -253,6 +253,19 @@ export interface RenderOptions {
   workers?: number;
 }
 
+export interface BenchOptions {
+  /** `[start, end]` in seconds or marker references, or `"@id"` for a marker that spans a stretch. */
+  range?: TimeRange;
+  /** Video codec, `h264` by default; into an `.mp4`, or a `.mov` for ProRes, a `.webm` for VP9, a `.gif` for GIF. */
+  codec?: "h264" | "hevc" | "prores" | "vp9" | "av1" | "gif";
+  /** `ultrafast` … `veryslow`, mapped onto each encoder's speed setting. */
+  preset?: string;
+  /** Quality on the codec's own scale, lower is better. */
+  crf?: number;
+  reencode?: boolean;
+  workers?: number;
+}
+
 export interface TranscribeOptions {
   /** Convert this transcript instead of recognizing speech: whisper.cpp or OpenAI Whisper JSON, .srt or .vtt. */
   import?: string;
@@ -481,5 +494,18 @@ export class Dukcut {
       ...(options.workers ? ["--workers", options.workers] : []),
     ];
     return this.ask<RenderResult>(["render", project, "-o", output, ...flags]);
+  }
+
+  /** Renders a project as `render` does, without the cache, to a file that is thrown away, and measures where the time goes: decoding, drawing, encoding, sound, and each clip. Without a project, renders a standard one of generated footage, 10 seconds of 1080p at 30 fps. */
+  bench(project?: string, options: BenchOptions = {}): Promise<BenchResult> {
+    const flags = [
+      ...rangeFlag(options.range),
+      ...(options.codec ? ["--codec", options.codec] : []),
+      ...(options.preset ? ["--preset", options.preset] : []),
+      ...(options.crf !== undefined ? ["--crf", options.crf] : []),
+      ...(options.reencode ? ["--reencode"] : []),
+      ...(options.workers ? ["--workers", options.workers] : []),
+    ];
+    return this.ask<BenchResult>(["bench", ...(project === undefined ? [] : [project]), ...flags]);
   }
 }

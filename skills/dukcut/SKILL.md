@@ -76,7 +76,8 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    clean up a voice with `audio` (highpass, gate, compressor) on its clip
    or track (see `references/recipes.md`).
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
-   a small edit only encodes what changed.
+   a small edit only encodes what changed. When rendering is slow, `dukcut
+   bench project.json` says where the time goes and which clips cost most.
 
 To find your place in a long project without reading the file, use
 `dukcut describe project.json` (compact, one line per clip), or narrow it

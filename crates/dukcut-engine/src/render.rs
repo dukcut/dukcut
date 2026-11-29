@@ -11,7 +11,7 @@ use dukcut_media::{
 };
 use dukcut_render::cpu::Yuv420Mut;
 
-use crate::compose::{Compositor, Mixer};
+use crate::compose::{ClipTime, Compositor, Mixer, Spent};
 use crate::mix::{self, Master};
 use crate::pieces::{self, Cache, Piece};
 use crate::plan::{self, CopyPlan};
@@ -47,7 +47,7 @@ impl Default for RenderOptions {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct RenderStats {
     pub frames: i64,
     /// How many of `frames` were copied from a source without re-encoding.
@@ -64,6 +64,106 @@ pub struct RenderStats {
     /// when the output is written in one pass.
     pub encoding: Duration,
     pub assembling: Duration,
+    /// Where the time went, stage by stage and clip by clip.
+    pub timings: Timings,
+}
+
+/// Where a render's time went. Pieces are encoded side by side, so the
+/// times add up to more than the render took.
+#[derive(Clone, Debug, Default)]
+pub struct Timings {
+    /// Working out what to copy from the sources and what to encode.
+    pub prepare: Duration,
+    /// Opening, seeking and decoding sources, converting their pictures to
+    /// the working space included.
+    pub decode: Duration,
+    /// Drawing the frames, apart from decoding their sources.
+    pub compose: Duration,
+    /// Encoding the pictures.
+    pub encode: Duration,
+    /// Mixing the sound, measuring its loudness and encoding it.
+    pub audio: Duration,
+    /// Putting the file together from the pieces and the stretches copied
+    /// from sources.
+    pub assemble: Duration,
+    /// Drawing each clip of the timeline, its decoding included, by track
+    /// and clip. The frames of a transition count for both its clips, and
+    /// its time is shared between them.
+    pub clips: Vec<Vec<ClipTime>>,
+}
+
+impl Timings {
+    fn of(timeline: &Timeline) -> Self {
+        Timings {
+            clips: (timeline.tracks.iter())
+                .map(|track| vec![ClipTime::default(); track.clips.len()])
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Counts one picture that took `total` to draw and encode, `drawing`
+    /// of it to draw.
+    fn picture(&mut self, total: Duration, drawing: Duration) {
+        self.compose += drawing;
+        self.encode += total.saturating_sub(drawing);
+    }
+
+    /// Takes what a compositor that is done drawing spent: its decoding,
+    /// out of the time counted as drawing, and its clips' times.
+    fn drew(&mut self, spent: &Spent) {
+        self.decode += spent.decoding;
+        self.compose = self.compose.saturating_sub(spent.decoding);
+        add_clips(&mut self.clips, &spent.clips);
+    }
+
+    fn add(&mut self, other: &Timings) {
+        self.prepare += other.prepare;
+        self.decode += other.decode;
+        self.compose += other.compose;
+        self.encode += other.encode;
+        self.audio += other.audio;
+        self.assemble += other.assemble;
+        add_clips(&mut self.clips, &other.clips);
+    }
+}
+
+fn add_clips(to: &mut [Vec<ClipTime>], from: &[Vec<ClipTime>]) {
+    for (to, from) in to.iter_mut().zip(from) {
+        for (to, from) in to.iter_mut().zip(from) {
+            to.time += from.time;
+            to.frames += from.frames;
+        }
+    }
+}
+
+/// Draws output frame `frame` of `timeline` with `compositor` into the
+/// next picture of `writer`, counting the time it takes to draw and to
+/// encode.
+fn write_frame(
+    writer: &mut Writer,
+    compositor: &mut Compositor,
+    timeline: &Timeline,
+    frame: i64,
+    timings: &mut Timings,
+) -> Result<()> {
+    let (width, height) = (timeline.width, timeline.height);
+    let started = Instant::now();
+    let mut drawing = Duration::ZERO;
+    writer.write_video(|planes, strides| {
+        let mut canvas = Yuv420Mut {
+            width,
+            height,
+            planes,
+            strides: strides.map(|s| s as u32),
+        };
+        let drawn = Instant::now();
+        let result = compositor.draw(frame, &mut canvas);
+        drawing = drawn.elapsed();
+        result
+    })?;
+    timings.picture(started.elapsed(), drawing);
+    Ok(())
 }
 
 /// Threads each piece's encoder and decoders use. Pieces run side by side,
@@ -89,7 +189,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         codec,
         ..options.encode.clone()
     };
-    let done = || RenderStats {
+    let done = |timings| RenderStats {
         frames: frames.end - frames.start,
         copied: 0,
         cached: 0,
@@ -98,6 +198,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         workers: 0,
         encoding: Duration::ZERO,
         assembling: Duration::ZERO,
+        timings,
     };
     // Assembling a file from pieces relies on how MP4 stores H.264; other
     // codecs are encoded in one go (see docs/rendering.md).
@@ -106,21 +207,14 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         .and_then(|e| e.to_str())
         .is_some_and(|e| ["mp4", "mov", "m4v"].contains(&e.to_lowercase().as_str()));
     match codec {
-        None => {
-            encode_audio(timeline, &frames, output, &encode)?;
-            return Ok(done());
-        }
-        Some(VideoCodec::Gif) => {
-            encode_gif(timeline, &frames, output, &encode)?;
-            return Ok(done());
-        }
+        None => return Ok(done(encode_audio(timeline, &frames, output, &encode)?)),
+        Some(VideoCodec::Gif) => return Ok(done(encode_gif(timeline, &frames, output, &encode)?)),
         Some(VideoCodec::H264) if mp4 => {}
-        Some(_) => {
-            encode_directly(timeline, &frames, output, &encode)?;
-            return Ok(done());
-        }
+        Some(_) => return Ok(done(encode_directly(timeline, &frames, output, &encode)?)),
     }
 
+    let mut timings = Timings::of(timeline);
+    let preparing = Instant::now();
     let plan = if options.reencode_all {
         CopyPlan::default()
     } else {
@@ -177,10 +271,13 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         runs[((done * workers as i64) / total.max(1)) as usize].push(*job);
         done += job.0.end - job.0.start;
     }
-    let work = |run: Vec<(&Range<i64>, &str)>| -> Result<()> {
+    timings.prepare = preparing.elapsed();
+    let work = |run: Vec<(&Range<i64>, &str)>| -> Result<Timings> {
         let (width, height) = (timeline.width, timeline.height);
         let mut compositor = Compositor::new(timeline).with_decoder_threads(PIECE_THREADS as usize);
+        let mut timings = Timings::of(timeline);
         for (frames, key) in run {
+            let opening = Instant::now();
             let mut writer = Writer::create_piece(
                 cache.draft(key),
                 width,
@@ -189,21 +286,17 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                 &encode,
                 parameter_set_id,
             )?;
+            timings.encode += opening.elapsed();
             for frame in frames.clone() {
-                writer.write_video(|planes, strides| {
-                    let mut canvas = Yuv420Mut {
-                        width,
-                        height,
-                        planes,
-                        strides: strides.map(|s| s as u32),
-                    };
-                    compositor.draw(frame, &mut canvas)
-                })?;
+                write_frame(&mut writer, &mut compositor, timeline, frame, &mut timings)?;
             }
+            let finishing = Instant::now();
             writer.finish()?;
             cache.publish(key)?;
+            timings.encode += finishing.elapsed();
         }
-        Ok(())
+        timings.drew(compositor.spent());
+        Ok(timings)
     };
     let work = &work;
     let has_audio = Mixer::has_audio(timeline);
@@ -211,8 +304,12 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     let (outcomes, measured) = std::thread::scope(|scope| {
         // A loudness target needs the whole mix measured before any of it is
         // written; that happens while the pictures are encoded.
-        let measuring = (has_audio && timeline.loudness.is_some())
-            .then(|| scope.spawn(|| mix::measure(timeline)));
+        let measuring = (has_audio && timeline.loudness.is_some()).then(|| {
+            scope.spawn(|| {
+                let started = Instant::now();
+                mix::measure(timeline).map(|measured| (measured, started.elapsed()))
+            })
+        });
         // The compositor spreads each frame over a thread pool of its own.
         // With a worker per core already, that only adds contention, so
         // each worker composites on a single thread.
@@ -224,20 +321,29 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             .into_iter()
             .map(|run| scope.spawn(move || alone(run)))
             .collect();
-        let outcomes: Vec<Result<()>> = handles
+        let outcomes: Vec<Result<Timings>> = handles
             .into_iter()
             .map(|handle| handle.join().expect("a render worker panicked"))
             .collect();
         let measured = measuring.map(|handle| handle.join().expect("measuring loudness panicked"));
         (outcomes, measured)
     });
-    outcomes.into_iter().collect::<Result<()>>()?;
-    let measured = measured.transpose()?.flatten();
+    for outcome in outcomes {
+        timings.add(&outcome?);
+    }
+    let measured = match measured.transpose()? {
+        Some((measured, took)) => {
+            timings.audio += took;
+            measured
+        }
+        None => None,
+    };
     let encoding = encoding.elapsed();
-    let assembling = Instant::now();
 
     // Assemble: every picture is now a packet somewhere, in a source file or
     // a cached piece. Audio is mixed and encoded along the way.
+    let assembling = Instant::now();
+    let mut mixing = Duration::ZERO;
     let audio_rate = has_audio.then_some(timeline.sample_rate);
     let (width, height, fps) = (timeline.width, timeline.height, timeline.fps);
     let mut writer = Writer::create_for_copy(
@@ -250,7 +356,9 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         &plan.sets,
         plan.reorder_delay,
     )?;
+    let opening = Instant::now();
     let mut mixer = Master::measured(timeline, measured);
+    mixing += opening.elapsed();
     let mut frame = frames.start;
     let mut copied = 0;
     for piece in &pieces {
@@ -285,13 +393,17 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             writer.copy_video(packet, shown - frames.start)?;
             // Keep audio flowing so the two streams stay interleaved.
             if has_audio {
+                let started = Instant::now();
                 writer.write_audio(mixer.mix(frame)?)?;
+                mixing += started.elapsed();
             }
             frame += 1;
         }
     }
     writer.finish()?;
     let assembling = assembling.elapsed();
+    timings.audio += mixing;
+    timings.assemble = assembling.saturating_sub(mixing);
 
     let used: Vec<&str> = pieces
         .iter()
@@ -310,6 +422,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         workers: if missing.is_empty() { 0 } else { workers },
         encoding,
         assembling,
+        timings,
     })
 }
 
@@ -320,34 +433,36 @@ fn encode_directly(
     frames: &Range<i64>,
     output: &Path,
     encode: &EncodeOptions,
-) -> Result<()> {
-    let (width, height) = (timeline.width, timeline.height);
+) -> Result<Timings> {
+    let mut timings = Timings::of(timeline);
     let has_audio = Mixer::has_audio(timeline);
+    let opening = Instant::now();
     let mut writer = Writer::create(
         output,
-        width,
-        height,
+        timeline.width,
+        timeline.height,
         timeline.fps,
         has_audio.then_some(timeline.sample_rate),
         encode,
     )?;
+    timings.encode += opening.elapsed();
     let mut compositor = Compositor::new(timeline);
+    let opening = Instant::now();
     let mut mixer = Master::new(timeline)?;
+    timings.audio += opening.elapsed();
     for frame in frames.clone() {
-        writer.write_video(|planes, strides| {
-            let mut canvas = Yuv420Mut {
-                width,
-                height,
-                planes,
-                strides: strides.map(|s| s as u32),
-            };
-            compositor.draw(frame, &mut canvas)
-        })?;
+        write_frame(&mut writer, &mut compositor, timeline, frame, &mut timings)?;
         if has_audio {
+            let started = Instant::now();
             writer.write_audio(mixer.mix(frame)?)?;
+            timings.audio += started.elapsed();
         }
     }
-    writer.finish()
+    let finishing = Instant::now();
+    writer.finish()?;
+    timings.encode += finishing.elapsed();
+    timings.drew(compositor.spent());
+    Ok(timings)
 }
 
 /// Writes only the mix: exactly the sound a video render of `frames` holds.
@@ -356,17 +471,22 @@ fn encode_audio(
     frames: &Range<i64>,
     output: &Path,
     encode: &EncodeOptions,
-) -> Result<()> {
+) -> Result<Timings> {
     anyhow::ensure!(
         Mixer::has_audio(timeline),
         "the project has no sound to write"
     );
+    let started = Instant::now();
     let mut mixer = Master::new(timeline)?;
     let mut writer = AudioWriter::create(output, timeline.sample_rate, encode)?;
     for frame in frames.clone() {
         writer.write(mixer.mix(frame)?)?;
     }
-    writer.finish()
+    writer.finish()?;
+    Ok(Timings {
+        audio: started.elapsed(),
+        ..Timings::of(timeline)
+    })
 }
 
 /// GIF pictures per second when `--fps` is not given, at most.
@@ -381,7 +501,7 @@ fn encode_gif(
     frames: &Range<i64>,
     output: &Path,
     encode: &EncodeOptions,
-) -> Result<()> {
+) -> Result<Timings> {
     let project = timeline.fps;
     let fps = encode
         .fps
@@ -414,9 +534,12 @@ fn encode_gif(
     let count = ((length * td * gn + tn * gd - 1) / (tn * gd)) as i64;
     let shown = |k: i64| frames.start + (k as i128 * gd * tn / (gn * td)) as i64;
 
+    let started = Instant::now();
+    let mut timings = Timings::of(timeline);
     let source = (timeline.width, timeline.height);
     let mut writer = GifWriter::create(output, source, (width, height), fps)?;
     let mut compositor = Compositor::new(timeline);
+    let mut drawing = Duration::ZERO;
     let mut draw = |frame: i64, planes: [&mut [u8]; 3], strides: [usize; 3]| {
         let mut canvas = Yuv420Mut {
             width: source.0,
@@ -424,7 +547,10 @@ fn encode_gif(
             planes,
             strides: strides.map(|s| s as u32),
         };
-        compositor.draw(frame, &mut canvas)
+        let started = Instant::now();
+        let drawn = compositor.draw(frame, &mut canvas);
+        drawing += started.elapsed();
+        drawn
     };
     // One palette for the whole animation, from pictures spread over it.
     let samples = count.min(32);
@@ -436,5 +562,8 @@ fn encode_gif(
         let frame = shown(k);
         writer.write_video(|planes, strides| draw(frame, planes, strides))?;
     }
-    writer.finish()
+    writer.finish()?;
+    timings.picture(started.elapsed(), drawing);
+    timings.drew(compositor.spent());
+    Ok(timings)
 }

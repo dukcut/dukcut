@@ -10,7 +10,9 @@ use std::time::Instant;
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches};
 use cli::{Cli, Command};
-use commands::{check, edit, info, init, render, rhythm, skills, stills, template, update, words};
+use commands::{
+    bench, check, edit, info, init, render, rhythm, skills, stills, template, update, words,
+};
 use common::{Invalid, report};
 
 /// Exit status when the project or the requested edit is at fault, so callers
@@ -131,6 +133,7 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Sheet(args) => stills::sheet_command(args, as_json),
         Command::Check(args) => check::check_command(args, as_json),
         Command::Render(args) => render::render_command(args, as_json),
+        Command::Bench(args) => bench::bench_command(args, as_json),
         Command::Template {
             template: path,
             vars,

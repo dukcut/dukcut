@@ -2,6 +2,7 @@
 
 pub mod analyze;
 pub mod beats;
+pub mod bench;
 pub mod check;
 mod compose;
 mod dynamics;
@@ -25,11 +26,12 @@ use anyhow::Context;
 
 use dukcut_core::{Issue, Project, Source, Timeline};
 
+pub use compose::ClipTime;
 pub use dukcut_media::{
     AudioCodec, EncodeOptions, OutputFormat, ProresProfile, VideoCodec, available_codecs,
     output_format,
 };
-pub use render::{RenderOptions, RenderStats, render};
+pub use render::{RenderOptions, RenderStats, Timings, render};
 
 /// Reads and parses the project file at `path`.
 pub fn read(path: &Path) -> Result<Project, Vec<Issue>> {

@@ -162,6 +162,11 @@ pub enum Command {
     /// placed on the timeline as they are. Without FILE, the subtitles come
     /// from the transcripts the project's assets name, where the clips
     /// play them: right after any cut.
+    ///
+    /// With --export, nothing is added: the subtitles of the timeline are
+    /// written to an .srt or .vtt file instead, broken into cues as the
+    /// clips would be, or with --from as the text clips of a track show
+    /// them.
     Subtitles(SubtitlesArgs),
     /// Revert a project to its state before the last change.
     Undo { project: PathBuf },
@@ -414,6 +419,22 @@ pub struct SubtitlesArgs {
     /// Write a before/after picture of what changed to this PNG file.
     #[arg(long)]
     pub preview: Option<PathBuf>,
+    /// Write the subtitles of the timeline to this .srt or .vtt file
+    /// instead, to upload beside the video; the project is left as it is.
+    #[arg(long, value_name = "OUT", conflicts_with_all = [
+        "file", "track", "size", "y", "offset", "no_background", "words", "style",
+        "active_color", "font", "color", "outline", "outline_color", "dry_run", "preview",
+    ])]
+    pub export: Option<PathBuf>,
+    /// With --export: the subtitles are the text clips of this track, as
+    /// they are shown, rather than the words on the timeline.
+    #[arg(long, value_name = "TRACK", requires = "export",
+        conflicts_with_all = ["max_chars", "max_words", "pause"])]
+    pub from: Option<String>,
+    /// With --export: only START:END, in seconds or markers. The file's
+    /// times start at START, as in a video made with `render --range`.
+    #[arg(long, requires = "export")]
+    pub range: Option<String>,
 }
 
 #[derive(Args)]

@@ -93,6 +93,7 @@ await dukcut.transcribe("media/talk.mp4", { import: "talk.srt" });
 const fillers = await dukcut.find(path, ["um", "uh"]);     // timeline times and clips
 await dukcut.edit(path, { op: "cut_ranges", ranges: fillers.map((m) => [m.start, m.next_start ?? m.end] as [number, number]) });
 await dukcut.subtitles(path);                               // from the words on the timeline
+await dukcut.exportSubtitles(path, "out/talk.srt", { from: "subs" }); // a subtitle file of those clips
 
 // Beats of a music clip "song": at timeline times, as markers, and cuts moved onto them.
 const beats = await dukcut.beats(path, "song", { what: "bars" });

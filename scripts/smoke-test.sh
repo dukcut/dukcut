@@ -52,6 +52,19 @@ printf '1\n00:00:00,500 --> 00:00:01,000\nHello there\n' >cards.srt
 [ -s cards.mp4.transcript.json ]
 "$dukcut" edit reuse.json '{"op": "set_asset", "id": "cards", "fields": {"transcript": "cards.mp4.transcript.json"}}'
 "$dukcut" words reuse.json
+# Subtitles added as text clips, then exported from their track to files
+# beside the video; the project is left as it is.
+"$dukcut" subtitles reuse.json cards.srt
+cp reuse.json reuse.before.json
+"$dukcut" subtitles reuse.json --export reuse.srt --from subs
+"$dukcut" subtitles reuse.json --export reuse.vtt --from subs
+cmp reuse.json reuse.before.json
+grep -q '^00:00:00,500 --> 00:00:01,000$' reuse.srt && grep -q 'Hello there' reuse.srt
+[ "$(head -n 1 reuse.vtt)" = WEBVTT ]
+if "$dukcut" subtitles reuse.json --export styled.srt --font any.ttf 2>/dev/null; then
+  echo "--export took a styling flag" >&2
+  exit 1
+fi
 
 # The agent skill built in, installed in a home of its own and updated.
 HOME=$work XDG_CONFIG_HOME='' "$dukcut" skills install

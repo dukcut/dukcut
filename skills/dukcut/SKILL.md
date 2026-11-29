@@ -80,6 +80,10 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed. When rendering is slow, `dukcut
    bench project.json` says where the time goes and which clips cost most.
+   For a subtitle file to upload beside the video, `dukcut subtitles
+   project.json --export out/video.srt` (or `.vtt`; `--from subs` for the
+   captions on track `subs` as they are shown); it does not change the
+   project.
 
 To find your place in a long project without reading the file, use
 `dukcut describe project.json` (compact, one line per clip), or narrow it

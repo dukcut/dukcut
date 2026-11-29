@@ -388,6 +388,8 @@ source, and `encode` high calls for a faster `--preset`.
 | `dukcut subtitles PROJECT FILE.srt` | One text clip per subtitle on track `subs`; also `.vtt` or a dukcut transcript (`.json`), placed at their own times |
 | `dukcut subtitles PROJECT` | The same from the words on the timeline (the transcripts the assets name), so it matches the edited video |
 | `dukcut subtitles PROJECT --words --style pop --max-words 3` | Captions that follow the voice word by word: each clip carries its words' times and a `karaoke` style |
+| `dukcut subtitles PROJECT --export out.srt` | No clips: writes the subtitles of the words on the timeline to an `.srt` or `.vtt` file (by its extension), cues made as the clips would be; the project is not changed |
+| `dukcut subtitles PROJECT --export out.vtt --from subs` | The same from the text clips of track `subs`, as they are shown (`content`, or the `words` joined) |
 | `dukcut template TEMPLATE --list` | The variables a template takes |
 | `dukcut template TEMPLATE --set name=Ana -o out.json` | One project |
 | `dukcut template TEMPLATE --vars rows.json -o '{{index}}.json'` | One project per row |
@@ -406,6 +408,12 @@ at `--max-chars 42`; `--max-words 2` makes captions of a few words. Another
 tool's JSON must be converted with `transcribe --import` first. Captions
 never run past where the timeline ended: the last ones are cut short (or
 left out), and the notes say so.
+`--export OUT` takes `--from TRACK`, `--range START:END` (times then
+start at START, like `render --range`), `--upper` and, without `--from`,
+`--pause`/`--max-chars`/`--max-words`; the flags that style or place
+clips, `--dry-run` and a FILE are refused with it. Cues never overlap: one
+ends where the next begins at the latest. Answer: `{"ok": true, "output":
+"out.srt", "format": "srt", "cues": 42, "end": 183.4, "notes": []}`.
 `--words` (from a transcript or the timeline, not `.srt`/`.vtt`) gives each
 clip its `words` with clip-local times and a `karaoke` by `--style`:
 `karaoke` (default, word being said in yellow), `pop` (words pop in as

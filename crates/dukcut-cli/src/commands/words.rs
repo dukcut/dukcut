@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 use super::edit::apply_ops;
 use crate::cli::{CaptionStyle, SubtitlesArgs, TranscribeArgs};
 use crate::common::{Invalid, load, optional_range, round};
-use crate::output::{self, Found, Line, Match, SpokenWord, Transcribed, Unheard, WordsAnswer, Yes};
+use crate::output::{
+    self, Exported, Found, Line, Match, SpokenWord, SubtitleFormat, Transcribed, Unheard,
+    WordsAnswer, Yes,
+};
 
 /// `dukcut transcribe`.
 pub fn transcribe_command(args: &TranscribeArgs, as_json: bool) -> Result<()> {
@@ -450,49 +453,42 @@ type Timed = Vec<(String, f64, f64, bool)>;
 /// Subtitles, each with the indices of its words in the [`Timed`] words.
 type Cues = Vec<(srt::Cue, Vec<usize>)>;
 
-/// `dukcut subtitles`.
-pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
-    let SubtitlesArgs {
-        project,
-        file,
-        track,
-        size,
-        y,
-        offset,
-        no_background,
-        max_chars,
-        max_words,
-        pause,
-        words: with_words,
-        style: caption_style,
-        active_color,
-        font,
-        color,
-        outline,
-        outline_color,
-        upper,
-        dry_run,
-        preview,
-    } = args;
+/// Subtitles placed on the timeline, cut to end with it.
+struct Placed {
+    cues: Cues,
+    timed: Timed,
+    /// Where the timeline ends, and the length of a frame, in seconds.
+    ends: Option<(f64, f64)>,
+    /// Subtitles cut short to end with the timeline.
+    shortened: usize,
+    /// Subtitles left out: they would start after it ends.
+    dropped: usize,
+}
+
+/// The subtitles of `args.file`, or without one those of the words on
+/// the timeline, as `dukcut subtitles` places them: broken into cues by
+/// `--pause`, `--max-chars` and `--max-words`, shifted by `--offset`, and
+/// none past the end of the timeline. `--export` makes its cues here too,
+/// so a file and the captions made with the same flags agree.
+fn placed_cues(
+    args: &SubtitlesArgs,
+    timeline: Option<&dukcut_core::timeline::Timeline>,
+) -> Result<Placed> {
     let options = CueOptions {
-        max_chars: *max_chars,
-        max_words: *max_words,
-        pause: *pause,
+        max_chars: args.max_chars,
+        max_words: args.max_words,
+        pause: args.pause,
         ..CueOptions::default()
     };
-    // Where the timeline ends before the captions are added: they must not
-    // run past it (a caption's shortest length would otherwise lengthen the
-    // video with frames of text over nothing).
-    let timeline = load(project).ok();
+    let offset = args.offset;
     let (mut cues, timed) = subtitle_cues(
-        project,
-        timeline.as_ref(),
-        file.as_deref(),
-        *with_words,
+        &args.project,
+        timeline,
+        args.file.as_deref(),
+        args.words,
         &options,
     )?;
     let ends = timeline
-        .as_ref()
         .map(|timeline| {
             let frame = 1.0 / timeline.fps.as_f64();
             (timeline.duration().as_secs_f64(), frame)
@@ -515,11 +511,76 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
             true
         });
     }
-    if *with_words && timed.is_empty() {
+    if args.words && timed.is_empty() {
         anyhow::bail!(
             "--words needs word times: a transcript, or the words on the timeline (no FILE)"
         );
     }
+    let name = args
+        .file
+        .as_ref()
+        .map_or("the timeline".into(), |f| f.display().to_string());
+    anyhow::ensure!(
+        dropped == 0 || !cues.is_empty(),
+        "every subtitle of {name} starts after the timeline ends"
+    );
+    anyhow::ensure!(!cues.is_empty(), "{name} has no subtitles");
+    Ok(Placed {
+        cues,
+        timed,
+        ends,
+        shortened,
+        dropped,
+    })
+}
+
+/// What `placed_cues` cut at the end of the timeline, said as a note.
+fn end_note(placed: &Placed) -> Option<String> {
+    let end = placed.ends.unwrap_or_default().0;
+    Some(match (placed.shortened, placed.dropped) {
+        (0, 0) => return None,
+        (shortened, 0) => {
+            format!("{shortened} caption(s) cut short to end with the timeline at {end:.3}s")
+        }
+        (0, dropped) => format!(
+            "{dropped} caption(s) left out: they would start after the timeline ends at {end:.3}s"
+        ),
+        (shortened, dropped) => format!(
+            "{shortened} caption(s) cut short and {dropped} left out, to end with the timeline at {end:.3}s"
+        ),
+    })
+}
+
+/// `dukcut subtitles`.
+pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
+    if let Some(out) = &args.export {
+        return export_subtitles(args, out, as_json);
+    }
+    let SubtitlesArgs {
+        project,
+        track,
+        size,
+        y,
+        offset,
+        no_background,
+        words: with_words,
+        style: caption_style,
+        active_color,
+        font,
+        color,
+        outline,
+        outline_color,
+        upper,
+        dry_run,
+        preview,
+        ..
+    } = args;
+    // Where the timeline ends before the captions are added: they must not
+    // run past it (a caption's shortest length would otherwise lengthen the
+    // video with frames of text over nothing).
+    let timeline = load(project).ok();
+    let placed = placed_cues(args, timeline.as_ref())?;
+    let (cues, timed) = (&placed.cues, &placed.timed);
     let active = match active_color {
         Some(color) => Some(
             dukcut_core::project::Color::try_from(color.clone())
@@ -554,14 +615,6 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         true => text.to_uppercase(),
         false => text.to_string(),
     };
-    let name = file
-        .as_ref()
-        .map_or("the timeline".into(), |f| f.display().to_string());
-    anyhow::ensure!(
-        dropped == 0 || !cues.is_empty(),
-        "every subtitle of {name} starts after the timeline ends"
-    );
-    anyhow::ensure!(!cues.is_empty(), "{name} has no subtitles");
     let existing = dukcut_engine::read(project)
         .map(|project| project.tracks.iter().any(|existing| existing.id == *track))
         .unwrap_or(true);
@@ -580,7 +633,7 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         }
         if *with_words {
             let duration = round(cue.end - cue.start);
-            let mut local = caption_words(&timed, said, cue.start, duration);
+            let mut local = caption_words(timed, said, cue.start, duration);
             for word in &mut local {
                 word["text"] = json!(case(word["text"].as_str().unwrap_or_default()));
             }
@@ -608,21 +661,142 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
             "{count} of the words have estimated times (from subtitles or segments, not measured): their highlighting is a guess"
         )],
     };
-    if shortened + dropped > 0 {
-        let end = ends.unwrap_or_default().0;
-        notes.push(match (shortened, dropped) {
-            (shortened, 0) => format!(
-                "{shortened} caption(s) cut short to end with the timeline at {end:.3}s"
-            ),
-            (0, dropped) => format!(
-                "{dropped} caption(s) left out: they would start after the timeline ends at {end:.3}s"
-            ),
-            (shortened, dropped) => format!(
-                "{shortened} caption(s) cut short and {dropped} left out, to end with the timeline at {end:.3}s"
-            ),
-        });
-    }
+    notes.extend(end_note(&placed));
     apply_ops(project, &ops, *dry_run, preview.as_deref(), &notes, as_json)
+}
+
+/// `dukcut subtitles --export`: the subtitles of the timeline written to
+/// an .srt or .vtt file; the project is left as it is.
+fn export_subtitles(args: &SubtitlesArgs, out: &Path, as_json: bool) -> Result<()> {
+    let extension = out
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_lowercase());
+    let format = match extension.as_deref() {
+        Some("srt") => SubtitleFormat::Srt,
+        Some("vtt") => SubtitleFormat::Vtt,
+        _ => {
+            let issue = Issue {
+                hint: Some("name a file ending in .srt or .vtt".into()),
+                ..Issue::new(
+                    "invalid_argument",
+                    "",
+                    format!(
+                        "--export {}: the format is picked by the extension, .srt or .vtt",
+                        out.display()
+                    ),
+                )
+            };
+            return Err(Invalid::from(issue).into());
+        }
+    };
+    let timeline = load(&args.project)?;
+    let range = optional_range(&timeline, &args.range)?;
+    let (mut cues, notes) = match &args.from {
+        Some(track) => (track_cues(&timeline, track)?, Vec::new()),
+        None => {
+            let placed = placed_cues(args, Some(&timeline))?;
+            let notes = end_note(&placed).into_iter().collect();
+            (placed.cues.into_iter().map(|(cue, _)| cue).collect(), notes)
+        }
+    };
+    if args.upper {
+        cues.iter_mut()
+            .for_each(|cue| cue.text = cue.text.to_uppercase());
+    }
+    if let Some((from, to)) = range {
+        // Times from the start of the range, as in the video `render
+        // --range` makes of it.
+        cues = cues
+            .into_iter()
+            .filter(|cue| cue.end > from && cue.start < to)
+            .map(|cue| srt::Cue {
+                start: cue.start.max(from) - from,
+                end: cue.end.min(to) - from,
+                text: cue.text,
+            })
+            .collect();
+    }
+    let cues = srt::tidy(&cues);
+    anyhow::ensure!(
+        !cues.is_empty(),
+        "no subtitles within --range {}",
+        args.range.as_deref().unwrap_or_default()
+    );
+    let text = match format {
+        SubtitleFormat::Srt => srt::write(&cues),
+        SubtitleFormat::Vtt => srt::write_vtt(&cues),
+    };
+    std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
+    let end = cues.last().map_or(0.0, |cue| cue.end);
+    if as_json {
+        output::print(&Exported {
+            ok: Yes,
+            output: out.to_path_buf(),
+            format,
+            cues: cues.len(),
+            end,
+            notes,
+        });
+    } else {
+        println!(
+            "subtitles  {}  {} cues to {end:.3}s",
+            out.display(),
+            cues.len()
+        );
+        notes.iter().for_each(|note| println!("note  {note}"));
+    }
+    Ok(())
+}
+
+/// The text clips of `track` as cues: each clip's content (or its words
+/// joined) while the clip is on the timeline.
+fn track_cues(timeline: &dukcut_core::timeline::Timeline, track: &str) -> Result<Vec<srt::Cue>> {
+    let has_text = |clips: &[dukcut_core::timeline::Clip]| {
+        clips
+            .iter()
+            .any(|clip| matches!(clip.source, dukcut_core::timeline::Source::Text { .. }))
+    };
+    let with_text: Vec<&str> = timeline
+        .tracks
+        .iter()
+        .filter(|track| has_text(&track.clips))
+        .map(|track| track.id.as_str())
+        .collect();
+    let hint = match with_text.is_empty() {
+        true => "no track has text clips; `dukcut subtitles PROJECT` adds them, or leave out --from to export the words on the timeline".to_string(),
+        false => format!("tracks with text clips: {}", with_text.join(", ")),
+    };
+    let fail = |message: String| -> anyhow::Error {
+        let issue = Issue {
+            hint: Some(hint.clone()),
+            ..Issue::new("invalid_argument", "", message)
+        };
+        Invalid::from(issue).into()
+    };
+    let Some(found) = timeline.tracks.iter().find(|found| found.id == track) else {
+        return Err(fail(format!("--from {track}: no track named {track:?}")));
+    };
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    let cues: Vec<srt::Cue> = found
+        .clips
+        .iter()
+        .filter_map(|clip| match &clip.source {
+            dukcut_core::timeline::Source::Text { text, .. } => Some(srt::Cue {
+                start: seconds(clip.start_frame),
+                end: seconds(clip.end_frame),
+                text: match text.content.trim().is_empty() {
+                    true => dukcut_core::project::joined(&text.words),
+                    false => text.content.clone(),
+                },
+            }),
+            _ => None,
+        })
+        .filter(|cue| !cue.text.trim().is_empty())
+        .collect();
+    if cues.is_empty() {
+        return Err(fail(format!("--from {track}: the track has no text clips")));
+    }
+    Ok(cues)
 }
 
 /// The subtitles of `file`, or without one those of what is said on the

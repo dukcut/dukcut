@@ -18,6 +18,7 @@ dukcut edit project.json '{"op":"set_asset","id":"talk","fields":{"transcript":"
 dukcut words project.json                               # what is said, line by line, at timeline times
 dukcut words project.json --find "pricing" --find "um"  # where, with the clip that says it
 dukcut subtitles project.json                           # captions from the words on the timeline
+dukcut subtitles project.json --export out/talk.srt     # or a subtitle file of them, to upload beside the video
 ```
 
 ## Making a transcript
@@ -210,6 +211,41 @@ from `.srt` or segment-only JSON) still work; the answer notes how many there
 are (`notes` in `--json`), since their highlighting is a guess. An `.srt` or
 `.vtt` file given to `subtitles` has no word times, so `--words` needs a
 transcript (`transcribe --import` estimates them) or the timeline.
+
+## Exporting a subtitle file
+
+`--export FILE` writes the subtitles of the edited timeline to a file to
+upload beside the video, instead of adding text clips. The extension picks
+the format: `.srt` (SubRip) or `.vtt` (WebVTT). The project is not changed
+and no history step is made.
+
+```bash
+dukcut subtitles project.json --export out/talk.srt               # from the words on the timeline
+dukcut subtitles project.json --export out/talk.vtt --from subs   # the text clips of track subs, as shown
+dukcut subtitles project.json --export out/hook.srt --range @hook  # one stretch, its times from 0
+```
+
+```
+$ dukcut subtitles project.json --export out/talk.srt
+subtitles  out/talk.srt  42 cues to 183.400s
+```
+
+Without `--from`, the cues are made from the words on the timeline exactly
+as `dukcut subtitles project.json` makes its captions: the same `--pause`,
+`--max-chars` and `--max-words`, the same 0.8 s on screen at least, and
+none past the end of the timeline. A file and the captions made with the
+same flags have the same cues. `--from TRACK` takes the text clips of a
+track instead, each clip's `content` (or its `words` joined) for as long
+as the clip is on the timeline, so captions corrected by hand export as
+they are shown. `--upper` writes the text in capitals. `--range START:END`
+keeps what shows within it, with times from its start, to match a video
+made with `render --range`. A cue ends where the next begins at the
+latest; times are written to the millisecond.
+
+Flags that style or place clips (`--font`, `--color`, `--size`, `--words`,
+`--track`, `--offset`, `--dry-run`, ...) and a subtitle FILE cannot be
+given with `--export`. The `--json` answer has `output`, `format`, `cues`,
+`end` (where the last cue ends, in seconds) and `notes`.
 
 <!-- nav -->
 

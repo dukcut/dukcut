@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, TranscribeResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./results.ts";
@@ -308,6 +308,19 @@ export interface SubtitlesOptions {
   preview?: string;
 }
 
+export interface SubtitlesExportOptions {
+  /** Take the subtitles from the text clips of this track instead of the words on the timeline. */
+  from?: string;
+  /** Only this stretch; the file's times then start at its start, as `render` with `range` does. */
+  range?: TimeRange;
+  /** From the words: longest subtitle in characters (default 42), most words in one, and the pause in seconds that starts a new one (default 0.8). */
+  maxChars?: number;
+  maxWords?: number;
+  pause?: number;
+  /** Write the words in capitals. */
+  upper?: boolean;
+}
+
 export interface AnalyzeOptions {
   noSilence?: boolean;
   noScenes?: boolean;
@@ -437,6 +450,23 @@ export class Dukcut {
       ...(options.preview ? ["--preview", options.preview] : []),
     ];
     return this.ask<EditResult>(["subtitles", project, ...(file ? [file] : []), ...flags]);
+  }
+
+  /**
+   * Writes the subtitles of the timeline to an .srt or .vtt `output` (picked by its extension), leaving the
+   * project as it is: from the words on the timeline, broken into cues as `subtitles` would, or with `from`
+   * the text clips of that track as they are shown.
+   */
+  exportSubtitles(project: string, output: string, options: SubtitlesExportOptions = {}): Promise<SubtitlesExportResult> {
+    const flags = [
+      ...(options.from ? ["--from", options.from] : []),
+      ...rangeFlag(options.range),
+      ...(options.maxChars ? ["--max-chars", options.maxChars] : []),
+      ...(options.maxWords ? ["--max-words", options.maxWords] : []),
+      ...(options.pause !== undefined ? ["--pause", options.pause] : []),
+      ...(options.upper ? ["--upper"] : []),
+    ];
+    return this.ask<SubtitlesExportResult>(["subtitles", project, "--export", output, ...flags]);
   }
 
   async validate(project: string): Promise<Summary> {

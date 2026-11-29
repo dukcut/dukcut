@@ -141,6 +141,14 @@ dukcut subtitles project.json
 Without a transcript or an `.srt` file, and without speech recognition in
 this build, say so.
 
+For a subtitle file to upload with the video instead (YouTube and the like),
+export one once the edit is final; the project is left as it is:
+
+```sh
+dukcut subtitles project.json --export out/video.srt              # from the words on the timeline
+dukcut subtitles project.json --export out/video.vtt --from subs  # the captions on track subs, as corrected
+```
+
 ## Lower third
 
 A band, and a name over it, on two tracks above the footage:

@@ -221,6 +221,13 @@ test("transcripts give the words on the timeline, to cut by and to subtitle", as
   expect(subtitles.changes.join("\n")).toContain("Hello world");
   expect(subtitles.notes).toEqual([]);
 
+  // A subtitle file of the cut timeline, the project left as it is.
+  const before = await readFile(path, "utf8");
+  const exported = await dukcut.exportSubtitles(path, join(dir, "talk.out.vtt"));
+  expect(exported).toMatchObject({ format: "vtt", cues: 1 });
+  expect(await readFile(join(dir, "talk.out.vtt"), "utf8")).toContain("Hello world");
+  expect(await readFile(path, "utf8")).toBe(before);
+
   // Captions that follow the voice word by word; these times were guessed.
   const captions = await dukcut.subtitles(path, undefined, { words: true, style: "pill", activeColor: "#00ff00" });
   expect(captions.notes[0]).toContain("estimated");

@@ -41,6 +41,7 @@ pub fn schema() -> Schema {
         ("words --find", generator.subschema_for::<Found>()),
         ("edit", generator.subschema_for::<Edited>()),
         ("subtitles", generator.subschema_for::<Edited>()),
+        ("subtitles --export", generator.subschema_for::<Exported>()),
         ("undo", generator.subschema_for::<Stepped>()),
         ("redo", generator.subschema_for::<Stepped>()),
         ("diff", generator.subschema_for::<Compared>()),
@@ -409,6 +410,28 @@ pub struct Edited {
     pub summary: Summary,
     /// Things worth knowing about the result.
     pub notes: Vec<String>,
+}
+
+/// `dukcut subtitles --export`.
+#[derive(Serialize, JsonSchema)]
+pub struct Exported {
+    pub ok: Yes,
+    pub output: PathBuf,
+    pub format: SubtitleFormat,
+    /// Subtitles written.
+    pub cues: usize,
+    /// Where the last one ends, in seconds of the file.
+    pub end: f64,
+    /// Things worth knowing about the result.
+    pub notes: Vec<String>,
+}
+
+/// The kind of subtitle file, picked by its extension.
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleFormat {
+    Srt,
+    Vtt,
 }
 
 /// `dukcut undo` and `dukcut redo`.

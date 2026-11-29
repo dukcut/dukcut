@@ -30,7 +30,10 @@ Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
 and animation like any other clip. `dukcut subtitles project.json subs.srt`
 turns an `.srt` file into one text clip per subtitle on its own track;
 without a file it makes them from the transcripts of the project's assets,
-where the clips play them (see [Transcripts](transcripts.md)).
+where the clips play them (see [Transcripts](transcripts.md)). With
+`--export out.srt` (or `.vtt`) it writes those subtitles, or with `--from
+TRACK` the text clips of a track, to a file to upload beside the video
+instead (see [Exporting a subtitle file](transcripts.md#exporting-a-subtitle-file)).
 
 ## Styling parts of a text
 

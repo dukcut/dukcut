@@ -406,6 +406,162 @@ fn subtitles_do_not_lengthen_the_timeline() {
     );
 }
 
+/// Every file under `dir`, with its bytes: to tell that nothing changed.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => found.extend(files(&path)),
+            false => found.push((path.clone(), std::fs::read(&path).unwrap())),
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn subtitles_export_the_cues_of_the_edited_timeline() {
+    use dukcut_core::srt;
+    let dir = linked("subtitles-export");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "cut_ranges", "ranges": [[2.0, 2.6]]}"#,
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let before = files(&dir);
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "talk.srt",
+            "--upper",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["output"], json!("talk.srt"));
+    assert_eq!(answer["format"], json!("srt"));
+    assert_eq!(answer["cues"], json!(3));
+    // The timeline, cut, ends at 5.4 s; so does the last cue.
+    assert_eq!(answer["end"], json!(5.4));
+    let written = std::fs::read_to_string(dir.join("talk.srt")).unwrap();
+    assert!(
+        written.starts_with("1\n00:00:00,500 --> 00:00:"),
+        "{written}"
+    );
+    // Times follow the cut timeline, not the source.
+    let cues = srt::parse(&written).unwrap();
+    let shown: Vec<(&str, f64)> = cues.iter().map(|c| (c.text.as_str(), c.start)).collect();
+    assert_eq!(
+        shown,
+        [
+            ("HELLO EVERYONE, WELCOME TO THE SHOW.", 0.5),
+            ("TODAY WE TALK ABOUT PRICING.", 3.5),
+            ("UH, PRICING MATTERS.", 4.7)
+        ]
+    );
+    assert!(cues.windows(2).all(|pair| pair[0].end <= pair[1].start));
+    // The project and its history are as they were: only the file is new.
+    let mut after = files(&dir);
+    after.retain(|(path, _)| !path.ends_with("talk.srt"));
+    assert_eq!(after, before);
+
+    // The captions the same flags add are the same cues, and a track of
+    // them exports as it shows them, here after one is corrected by hand.
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "--upper"]);
+    assert_eq!(code, 0, "{answer}");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "set", "clip": "subs_3", "fields": {"text.content": "Pricing matters."}}"#,
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "subs.vtt",
+            "--from",
+            "subs",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["format"], json!("vtt"));
+    let written = std::fs::read_to_string(dir.join("subs.vtt")).unwrap();
+    assert!(
+        written.starts_with("WEBVTT\n\n00:00:00.500 --> "),
+        "{written}"
+    );
+    let mut expected = cues.clone();
+    expected[2].text = "Pricing matters.".into();
+    assert_eq!(srt::parse_vtt(&written).unwrap(), expected);
+
+    // Within a range, times start at its start.
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "part.srt",
+            "--from",
+            "subs",
+            "--range",
+            "4:6",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let part = srt::parse(&std::fs::read_to_string(dir.join("part.srt")).unwrap()).unwrap();
+    assert_eq!(part[0].start, 0.0);
+    assert_eq!(part[0].text, "TODAY WE TALK ABOUT PRICING.");
+    assert_eq!(part[1].start, 0.7);
+
+    // A track without text clips, an unknown one, another kind of file.
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "x.srt",
+            "--from",
+            "a",
+        ],
+    );
+    assert_eq!(code, 2, "{answer}");
+    assert_eq!(
+        answer["issues"][0]["hint"],
+        json!("tracks with text clips: subs")
+    );
+    let (code, _) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "x.srt",
+            "--from",
+            "b",
+        ],
+    );
+    assert_eq!(code, 2);
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "--export", "x.txt"]);
+    assert_eq!(code, 2);
+    assert!(answer.to_string().contains(".srt or .vtt"), "{answer}");
+    assert!(!dir.join("x.srt").exists() && !dir.join("x.txt").exists());
+}
+
 #[test]
 fn subtitles_are_styled_by_flags_and_restyled_in_one_edit() {
     let dir = linked("subtitles-styled");

@@ -17,6 +17,7 @@ export interface Answers {
   "words --find": FindResult;
   edit: EditResult;
   subtitles: EditResult;
+  "subtitles --export": SubtitlesExportResult;
   undo: HistoryResult;
   redo: HistoryResult;
   diff: DiffResult;
@@ -130,6 +131,19 @@ export interface EditResult {
   preview: string | null;
   summary: Summary;
   /** Things worth knowing about the result, such as word times that were guessed. */
+  notes: string[];
+}
+
+export interface SubtitlesExportResult {
+  ok: true;
+  output: string;
+  /** Picked by the file's extension. */
+  format: "srt" | "vtt";
+  /** Subtitles written. */
+  cues: number;
+  /** Where the last one ends, in seconds of the file. */
+  end: number;
+  /** Things worth knowing about the result, such as captions cut short at the end of the timeline. */
   notes: string[];
 }
 

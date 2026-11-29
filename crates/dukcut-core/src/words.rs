@@ -224,19 +224,32 @@ pub fn normalized(text: &str) -> String {
 /// `words`. Case and punctuation do not matter; the words must follow one
 /// another, across clips too.
 pub fn find(words: &[Spoken], phrase: &str) -> Vec<Range<usize>> {
-    let wanted: Vec<String> = phrase
+    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    find_in(&texts, phrase)
+}
+
+/// The words of a phrase as [`find`] looks for them; none when it has no
+/// letter or digit.
+pub fn phrase_words(phrase: &str) -> Vec<String> {
+    phrase
         .split_whitespace()
         .map(normalized)
         .filter(|word| !word.is_empty())
-        .collect();
+        .collect()
+}
+
+/// [`find`] over the texts of words: where `phrase` is said in `texts`,
+/// by the same rules.
+pub fn find_in(texts: &[&str], phrase: &str) -> Vec<Range<usize>> {
+    let wanted = phrase_words(phrase);
     if wanted.is_empty() {
         return Vec::new();
     }
     // Words that are only punctuation are skipped over.
-    let said: Vec<(usize, String)> = words
+    let said: Vec<(usize, String)> = texts
         .iter()
         .enumerate()
-        .map(|(index, word)| (index, normalized(&word.text)))
+        .map(|(index, text)| (index, normalized(text)))
         .filter(|(_, word)| !word.is_empty())
         .collect();
     said.windows(wanted.len())

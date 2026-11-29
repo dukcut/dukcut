@@ -40,6 +40,27 @@ says it was built without it, ask for a transcript or subtitles and use
 from subtitles have estimated times. Every time `words` prints is a
 timeline time, after the cuts, speeds and compositions already made.
 
+## Fix words recognition got wrong
+
+Pass the names said in the recording to `transcribe --prompt` first.
+Correct what is still wrong before adding captions, since captions keep
+the words they were made with:
+
+```sh
+dukcut correct media/talk.mp4 --unsure                 # doubtful words, with their context
+dukcut correct media/talk.mp4 --replace 'de grefg=TheGrefg' --replace 'maljugada=mala jugada' --dry-run
+dukcut correct media/talk.mp4 --replace 'de grefg=TheGrefg' --replace 'maljugada=mala jugada'
+#     12.340  de Grefg, -> TheGrefg,
+#     48.020  maljugada. -> mala jugada.
+# corrected  media/talk.mp4.transcript.json  2 replacements
+```
+
+FROM matches as `words --find` does (case and punctuation aside); TO is
+written as given. `not found` means a rule matched nothing: check the
+spelling with `dukcut words project.json --find`. Captions added before
+the correction keep the old spelling: remove their track
+(`{"op":"remove_track","id":"subs"}`) and run `dukcut subtitles` again.
+
 ## Cut by what is said
 
 To remove "the part where she talks about pricing", find where it starts

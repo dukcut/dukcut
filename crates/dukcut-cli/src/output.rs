@@ -33,6 +33,11 @@ pub fn schema() -> Schema {
         ("probe", generator.subschema_for::<MediaInfo>()),
         ("analyze", generator.subschema_for::<Analyzed>()),
         ("transcribe", generator.subschema_for::<Transcribed>()),
+        ("correct", generator.subschema_for::<CorrectedAnswer>()),
+        (
+            "correct --unsure",
+            generator.subschema_for::<UnsureAnswer>(),
+        ),
         ("validate", generator.subschema_for::<Validated>()),
         ("describe", generator.subschema_for::<Described>()),
         ("beats", generator.subschema_for::<BeatsAnswer>()),
@@ -235,6 +240,77 @@ pub struct Transcribed {
     pub estimated_words: usize,
     /// Where the last word ends, in seconds of the media file.
     pub end: f64,
+}
+
+/// `dukcut correct`.
+#[derive(Serialize, JsonSchema)]
+pub struct CorrectedAnswer {
+    pub ok: Yes,
+    /// The transcript read.
+    pub file: PathBuf,
+    /// Where the corrected transcript is written, or would be.
+    pub output: PathBuf,
+    /// Written: not a dry run, and something was replaced (or `-o` given).
+    pub saved: bool,
+    /// Replacements made, by every rule.
+    pub replacements: usize,
+    /// Each `--replace`, in order, with how many times it replaced.
+    pub rules: Vec<CorrectionRule>,
+    /// Every replacement, in the order made.
+    pub changes: Vec<Correction>,
+    /// Things worth knowing about the result.
+    pub notes: Vec<String>,
+}
+
+/// One `--replace FROM=TO`.
+#[derive(Serialize, JsonSchema)]
+pub struct CorrectionRule {
+    pub from: String,
+    /// Empty when the words are removed.
+    pub to: String,
+    /// How many times it replaced; 0 when FROM is not said.
+    pub count: usize,
+}
+
+/// One replacement made in a transcript.
+#[derive(Serialize, JsonSchema)]
+pub struct Correction {
+    /// The rule that made it: its index in `rules`.
+    pub rule: usize,
+    /// Seconds in the media file, from the first old word's start to the
+    /// last one's end.
+    pub start: f64,
+    pub end: f64,
+    /// The old words, as the transcript had them.
+    pub from: String,
+    /// The new words, as written; empty when removed.
+    pub to: String,
+}
+
+/// `dukcut correct --unsure`.
+#[derive(Serialize, JsonSchema)]
+pub struct UnsureAnswer {
+    pub ok: Yes,
+    pub file: PathBuf,
+    /// The probability the words listed are under.
+    pub below: f64,
+    /// Words the transcript gives a probability for; 0 when it gives none
+    /// (subtitles imported, say), so none can be listed.
+    pub rated: usize,
+    pub words: Vec<UnsureWord>,
+}
+
+/// A word recognition was unsure of.
+#[derive(Serialize, JsonSchema)]
+pub struct UnsureWord {
+    pub text: String,
+    /// Seconds in the media file.
+    pub start: f64,
+    pub end: f64,
+    pub probability: f64,
+    /// Up to three words said before it, and after it.
+    pub before: String,
+    pub after: String,
 }
 
 /// `dukcut validate`.

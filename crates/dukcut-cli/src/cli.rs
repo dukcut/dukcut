@@ -82,6 +82,14 @@ pub enum Command {
     /// Recognizes the speech with whisper.cpp in builds with the `whisper`
     /// feature, or converts a transcript made elsewhere with --import.
     Transcribe(TranscribeArgs),
+    /// Correct the words of a transcript, or list those recognition was
+    /// unsure of.
+    ///
+    /// TRANSCRIPT is the transcript file, or the media file whose
+    /// `<media>.transcript.json` is beside it. Each --replace 'FROM=TO'
+    /// writes TO wherever the words FROM are said in a row, matched as
+    /// `dukcut words --find` matches them; an empty TO removes them.
+    Correct(CorrectArgs),
     /// Check a project without rendering it.
     Validate { project: PathBuf },
     /// Summarize a project's timeline, or one part of it.
@@ -354,6 +362,26 @@ pub struct TranscribeArgs {
     /// brands, jargon (whisper's initial prompt), e.g. "TheGrefg, Chile".
     #[arg(long, value_name = "TEXT")]
     pub prompt: Option<String>,
+}
+
+#[derive(Args)]
+pub struct CorrectArgs {
+    pub transcript: PathBuf,
+    /// Write TO where the words FROM are said, e.g. 'de grefg=TheGrefg'
+    /// or 'um=' to remove them. Repeatable, applied in order.
+    #[arg(long, value_name = "FROM=TO", required_unless_present = "unsure")]
+    pub replace: Vec<String>,
+    /// List the words recognized with a probability under P (0.5 by
+    /// default) instead, with the words around them; changes nothing.
+    #[arg(long, value_name = "P", num_args = 0..=1, default_missing_value = "0.5",
+        conflicts_with_all = ["replace", "dry_run", "output"])]
+    pub unsure: Option<f64>,
+    /// Report what would change without writing it.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Write the corrected transcript here instead of over TRANSCRIPT.
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Args)]

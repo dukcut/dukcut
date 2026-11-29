@@ -14,6 +14,7 @@ video.
 ```bash
 dukcut transcribe media/talk.mp4                        # speech recognition (needs the whisper feature)
 dukcut transcribe media/talk.mp4 --import talk.srt      # or convert one made elsewhere
+dukcut correct media/talk.mp4 --replace 'de grefg=TheGrefg'   # fix a word recognition got wrong
 dukcut edit project.json '{"op":"set_asset","id":"talk","fields":{"transcript":"media/talk.mp4.transcript.json"}}'
 dukcut words project.json                               # what is said, line by line, at timeline times
 dukcut words project.json --find "pricing" --find "um"  # where, with the clip that says it
@@ -64,6 +65,8 @@ Names are what recognition gets wrong most: put the proper names, brands
 and jargon said in the recording in `--prompt` (`--prompt "TheGrefg,
 Ibai, reto del agua"`), or a name comes out as whatever it sounds like
 ("De Grefuna"). It steers spelling only; it is not a script to follow.
+What it misses, `dukcut correct` fixes afterwards (see
+[Correcting a transcript](#correcting-a-transcript)).
 Recognition takes a while (minutes for minutes of sound on a CPU, more
 with the large models): it shows how far it has got and for how long on
 stderr, rewritten in place every second on a terminal, otherwise a line
@@ -79,6 +82,80 @@ click before it) starts after the last such pause, and ends before one it
 trails into, while a shorter stop inside a word stays in it. They are good to a few
 hundredths of a second on clear speech, coarser with noise or music
 underneath. Leave a little air when cutting.
+
+## Correcting a transcript
+
+Recognition still gets some words wrong. `--prompt` is the first remedy,
+since it fixes them as they are recognized. `correct` is the second: it
+rewrites the words of a transcript already written.
+
+```bash
+dukcut correct talk.mp4 --unsure                        # the words recognition was least sure of
+dukcut correct talk.mp4 --replace 'de grefg=TheGrefg' --replace 'maljugada=mala jugada' --dry-run
+dukcut correct talk.mp4 --replace 'de grefg=TheGrefg' --replace 'maljugada=mala jugada'
+dukcut correct talk.mp4 --replace 'um='                 # remove every "um"
+```
+
+```
+$ dukcut correct talk.mp4 --replace 'de grefg=TheGrefg' --replace 'maljugada=mala jugada'
+    12.340  de Grefg, -> TheGrefg,
+    48.020  maljugada. -> mala jugada.
+corrected  talk.mp4.transcript.json  2 replacements
+note  captions added with `dukcut subtitles` before this keep the old spelling: ...
+```
+
+The first argument is the transcript, or the media file whose
+`<media>.transcript.json` is beside it. Each `--replace 'FROM=TO'` is a
+rule, applied in the order given, each to what the one before wrote.
+FROM is one or more words said in a row, matched as `words --find`
+matches them: case and punctuation do not matter, and a match may run
+across segments. TO is written as given, so it is the authority on
+spelling and capitals. The punctuation of the old words (`Grefg,`, `¿que?`)
+stays around the new ones, unless TO has its own. An empty TO (`'um='`)
+removes the words. Matches of one rule do not overlap.
+
+The new words take the times of the old ones:
+
+| Old → new | Times |
+|---|---|
+| As many words | Each keeps its own |
+| One word (a merge: `de Grefg` → `TheGrefg`) | From the first old word's start to the last one's end |
+| Any other number (a split: `maljugada` → `mala jugada`) | That stretch shared out by the length of the words, marked `"estimated": true` |
+
+New words have no `probability`, since recognition did not give them. They
+go into the segment of the first word they replace, and a segment's `text`
+is rebuilt from its words. A segment left with no words is removed.
+
+A rule that matches nothing is reported (`not found` on a line; `count`
+`0` in `--json`) and is not an error: the exit status is 0 whenever the
+rules can be read. A rule without `=`, or with no word in FROM, is
+`invalid_argument` (exit 2), and nothing is written. The file is written
+only when something was replaced (or with `-o`): to a file beside it,
+read back as a transcript, then put in its place. `--dry-run` writes
+nothing; `-o OUT` writes the corrected transcript to OUT and leaves the
+original as it is.
+
+`--json` answers `file`, `output`, `saved`, `replacements`, `rules` (each
+with `from`, `to` and its `count`), `changes` (each with `rule`, its index
+in `rules`, and `start`, `end` in seconds of the media file, `from`, `to`)
+and `notes`.
+
+`--unsure [P]` changes nothing. It lists the words recognized with a
+probability under P (0.5 by default), each with its time, its probability
+and up to three words before and after it, to know where to look. Put
+TRANSCRIPT before it, or it is taken for P. Its `--json` answer has
+`file`, `below`, `rated` (words with a probability at all; imported
+subtitles have none) and `words`, each with `text`, `start`, `end`,
+`probability`, `before` and `after`.
+
+Captions already added with `dukcut subtitles` hold their own copy of the
+words and keep the old spelling. To redo them, remove their track and add
+them again:
+
+```bash
+dukcut edit project.json '{"op":"remove_track","id":"subs"}'
+dukcut subtitles project.json
+```
 
 ## The format
 

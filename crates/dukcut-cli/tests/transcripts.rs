@@ -295,6 +295,122 @@ fn find_says_where_and_cut_ranges_removes_it() {
 }
 
 #[test]
+fn correct_rewrites_the_transcript_that_words_reads() {
+    let dir = linked("correct-replace");
+    let file = dir.join("talk.wav.transcript.json");
+    let before = std::fs::read(&file).unwrap();
+    // The media file stands for the transcript beside it.
+    let arguments = [
+        "correct",
+        "talk.wav",
+        "--replace",
+        "um=",
+        "--replace",
+        "UH pricing=Pricing",
+        "--replace",
+        "welcome=welcome back",
+        "--replace",
+        "nothing said=x",
+    ];
+    let mut dry = arguments.to_vec();
+    dry.push("--dry-run");
+    let (code, answer) = run(&dir, &dry);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["saved"], json!(false));
+    assert_eq!(answer["replacements"], json!(3));
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+    let (code, answer) = run(&dir, &arguments);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["file"], json!("talk.wav.transcript.json"));
+    assert_eq!(answer["saved"], json!(true));
+    let counts: Vec<u64> = answer["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [1, 1, 1, 0]);
+    assert_eq!(
+        answer["changes"],
+        json!([
+            {"rule": 0, "start": 2.0, "end": 2.3, "from": "um", "to": ""},
+            {"rule": 1, "start": 12.6, "end": 13.4, "from": "Uh, pricing", "to": "Pricing"},
+            {"rule": 2, "start": 2.6, "end": 3.1, "from": "welcome", "to": "welcome back"}
+        ])
+    );
+    assert!(answer["notes"][0].as_str().unwrap().contains("subtitles"));
+    assert_ne!(std::fs::read(&file).unwrap(), before);
+
+    let (_, answer) = run(&dir, &["words", "project.json"]);
+    let words = said(&answer);
+    let texts: Vec<&str> = words.iter().map(|word| word.0.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Hello",
+            "everyone,",
+            "welcome",
+            "back",
+            "to",
+            "the",
+            "show.",
+            "Today",
+            "we",
+            "talk",
+            "about",
+            "pricing.",
+            "Pricing",
+            "matters."
+        ]
+    );
+    // From the start of "Uh," to the end of "pricing", through c2's speed.
+    assert_eq!(words[12], ("Pricing".into(), 5.3, 5.7, "c2".into()));
+
+    let printed = text(&dir, &["correct", "talk.wav", "--replace", "show=show"]);
+    assert!(
+        printed.starts_with("     3.400  show. -> show.\n"),
+        "{printed}"
+    );
+    assert!(printed.contains("corrected  talk.wav.transcript.json  1 replacement\n"));
+    let printed = text(&dir, &["correct", "talk.wav", "--replace", "gone=x"]);
+    assert!(printed.contains("not found  \"gone\""), "{printed}");
+}
+
+#[test]
+fn correct_refuses_a_malformed_rule_and_lists_unsure_words() {
+    let dir = linked("correct-unsure");
+    let file = dir.join("talk.wav.transcript.json");
+    let before = std::fs::read(&file).unwrap();
+    for rule in ["maljugada", "=x", " ,=x"] {
+        let (code, answer) = run(&dir, &["correct", "talk.wav", "--replace", rule]);
+        assert_eq!(code, 2, "{rule}: {answer}");
+        assert_eq!(answer["issues"][0]["code"], json!("invalid_argument"));
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+    let (code, answer) = run(
+        &dir,
+        &["correct", "talk.wav.transcript.json", "--unsure", "0.7"],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["rated"], json!(15));
+    assert_eq!(
+        answer["words"],
+        json!([
+            {"text": "um", "start": 2.0, "end": 2.3, "probability": 0.6,
+             "before": "Hello everyone,", "after": "welcome to the"},
+            {"text": "Uh,", "start": 12.6, "end": 12.9, "probability": 0.5,
+             "before": "talk about pricing.", "after": "pricing matters."}
+        ])
+    );
+    // 0.5 by default, and only words under it.
+    let printed = text(&dir, &["correct", "talk.wav", "--unsure"]);
+    assert_eq!(printed, "no word under 0.5, of 15\n");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[test]
 fn subtitles_come_from_the_words_on_the_timeline() {
     let dir = linked("subtitles-transcript");
     run(

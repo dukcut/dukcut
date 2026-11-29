@@ -1,4 +1,4 @@
-//! `transcribe`, `words` and `subtitles`: what is said, in a media file and
+//! `transcribe`, `correct`, `words` and `subtitles`: what is said, in a media file and
 //! on the timeline.
 
 use std::path::{Path, PathBuf};
@@ -15,11 +15,11 @@ use dukcut_engine::transcribe;
 use serde_json::{Value, json};
 
 use super::edit::apply_ops;
-use crate::cli::{CaptionStyle, SubtitlesArgs, TranscribeArgs};
+use crate::cli::{CaptionStyle, CorrectArgs, SubtitlesArgs, TranscribeArgs};
 use crate::common::{Invalid, load, optional_range, round};
 use crate::output::{
-    self, Exported, Found, Line, Match, SpokenWord, SubtitleFormat, Transcribed, Unheard,
-    WordsAnswer, Yes,
+    self, CorrectedAnswer, Correction, CorrectionRule, Exported, Found, Line, Match, SpokenWord,
+    SubtitleFormat, Transcribed, Unheard, UnsureAnswer, UnsureWord, WordsAnswer, Yes,
 };
 
 /// `dukcut transcribe`.
@@ -127,6 +127,191 @@ pub fn transcribe_command(args: &TranscribeArgs, as_json: bool) -> Result<()> {
         if made.segments.len() > 3 {
             println!("       ...  `dukcut words` shows them on a project's timeline");
         }
+    }
+    Ok(())
+}
+
+/// `dukcut correct`.
+pub fn correct_command(args: &CorrectArgs, as_json: bool) -> Result<()> {
+    let CorrectArgs {
+        transcript: given,
+        replace,
+        unsure,
+        dry_run,
+        output: out,
+    } = args;
+    let invalid = |message: String, hint: &str| -> anyhow::Error {
+        let issue = Issue {
+            hint: Some(hint.into()),
+            ..Issue::new("invalid_argument", "", message)
+        };
+        Invalid::from(issue).into()
+    };
+    // Rules are checked before anything is read.
+    let rules = replace
+        .iter()
+        .map(|rule| transcript::Replacement::parse(rule))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            invalid(
+                format!("--replace {error}"),
+                "write --replace 'FROM=TO', e.g. 'de grefg=TheGrefg', or 'um=' to remove the words",
+            )
+        })?;
+    if let Some(below) = unsure
+        && !(0.0..=1.0).contains(below)
+    {
+        return Err(invalid(
+            format!("--unsure {below}: a probability is from 0 to 1"),
+            "e.g. --unsure 0.5",
+        ));
+    }
+    // The media file stands for the transcript `transcribe` writes beside it.
+    let file = {
+        let mut beside = given.as_os_str().to_owned();
+        beside.push(".transcript.json");
+        let beside = PathBuf::from(beside);
+        let json = given
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+        match !json && beside.is_file() {
+            true => beside,
+            false => given.clone(),
+        }
+    };
+    let text = std::fs::read_to_string(&file)
+        .with_context(|| format!("cannot read {}", file.display()))?;
+    let mut made = Transcript::parse(&text).map_err(|error| {
+        anyhow::anyhow!(
+            "{}: {error} (`dukcut transcribe <media> --import FILE` converts other tools' transcripts)",
+            file.display()
+        )
+    })?;
+    if let Some(below) = *unsure {
+        return print_unsure(&made, &file, below, as_json);
+    }
+    let mut counts = Vec::new();
+    let mut changes = Vec::new();
+    for (index, rule) in rules.iter().enumerate() {
+        let done = made.replace(rule);
+        counts.push(CorrectionRule {
+            from: rule.from.clone(),
+            to: rule.to.clone(),
+            count: done.len(),
+        });
+        changes.extend(done.into_iter().map(|change| Correction {
+            rule: index,
+            start: change.start,
+            end: change.end,
+            from: change.from,
+            to: change.to,
+        }));
+    }
+    let output = out.clone().unwrap_or_else(|| file.clone());
+    let saved = !dry_run && (!changes.is_empty() || out.is_some());
+    if saved {
+        write_checked(&output, &made.to_json())?;
+    }
+    let mut notes = Vec::new();
+    if !changes.is_empty() {
+        notes.push(
+            "captions added with `dukcut subtitles` before this keep the old spelling: to redo them, remove their track (dukcut edit PROJECT '{\"op\":\"remove_track\",\"id\":\"subs\"}') and run `dukcut subtitles PROJECT` again".to_string(),
+        );
+    }
+    if as_json {
+        output::print(&CorrectedAnswer {
+            ok: Yes,
+            file,
+            output,
+            saved,
+            replacements: changes.len(),
+            rules: counts,
+            changes,
+            notes,
+        });
+        return Ok(());
+    }
+    for change in &changes {
+        let to = match change.to.is_empty() {
+            true => "(removed)",
+            false => change.to.as_str(),
+        };
+        println!("{:>10.3}  {} -> {to}", change.start, change.from);
+    }
+    for rule in counts.iter().filter(|rule| rule.count == 0) {
+        println!("not found  {:?}", rule.from);
+    }
+    let count = match changes.len() {
+        1 => "1 replacement".to_string(),
+        count => format!("{count} replacements"),
+    };
+    match (saved, *dry_run) {
+        (true, _) => println!("corrected  {}  {count}", output.display()),
+        (false, true) => println!("dry run  {}  {count}, nothing written", file.display()),
+        (false, false) => println!("unchanged  {}  {count}", file.display()),
+    }
+    notes.iter().for_each(|note| println!("note  {note}"));
+    Ok(())
+}
+
+/// Writes a transcript to `path` through a file beside it, read back and
+/// checked as a transcript before it takes the place of `path`.
+fn write_checked(path: &Path, text: &str) -> Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let written = std::fs::write(&temporary, text)
+        .with_context(|| format!("cannot write {}", temporary.display()))
+        .and_then(|()| {
+            let back = std::fs::read_to_string(&temporary)
+                .with_context(|| format!("cannot read {}", temporary.display()))?;
+            Transcript::parse(&back).map_err(|error| {
+                anyhow::anyhow!("the corrected transcript is not valid: {error}")
+            })?;
+            std::fs::rename(&temporary, path)
+                .with_context(|| format!("cannot write {}", path.display()))
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+/// `dukcut correct --unsure`.
+fn print_unsure(made: &Transcript, file: &Path, below: f64, as_json: bool) -> Result<()> {
+    let rated = made.words().filter(|w| w.probability.is_some()).count();
+    let unsure = made.unsure(below);
+    if as_json {
+        output::print(&UnsureAnswer {
+            ok: Yes,
+            file: file.to_path_buf(),
+            below,
+            rated,
+            words: unsure
+                .into_iter()
+                .map(|entry| UnsureWord {
+                    probability: entry.word.probability.unwrap_or_default(),
+                    text: entry.word.text,
+                    start: entry.word.start,
+                    end: entry.word.end,
+                    before: entry.before,
+                    after: entry.after,
+                })
+                .collect(),
+        });
+        return Ok(());
+    }
+    for entry in &unsure {
+        let p = entry.word.probability.unwrap_or_default();
+        let line = format!("{} [{}] {}", entry.before, entry.word.text, entry.after);
+        println!("{:>10.3}  {p:.2}  {}", entry.word.start, line.trim());
+    }
+    match (rated, unsure.len()) {
+        (0, _) => println!(
+            "no word of {} has a probability: only speech recognition gives one",
+            file.display()
+        ),
+        (_, 0) => println!("no word under {below}, of {rated}"),
+        (_, count) => println!("{count} of {rated} words under {below}"),
     }
     Ok(())
 }

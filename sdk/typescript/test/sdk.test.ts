@@ -202,6 +202,11 @@ test("transcripts give the words on the timeline, to cut by and to subtitle", as
   await writeFile(join(dir, "talk.srt"), "1\n00:00:00,500 --> 00:00:01,500\nHello um world\n");
   const made = await dukcut.transcribe(join(dir, "talk.wav"), { import: join(dir, "talk.srt") });
   expect(made).toMatchObject({ output: join(dir, "talk.wav.transcript.json"), words: 3, estimated_words: 3 });
+  // Corrections, tried without writing; subtitles give no probabilities to be unsure of.
+  const fixed = await dukcut.correct(join(dir, "talk.wav"), ["HELLO um=Hullo", "nobody=x"], { dryRun: true });
+  expect(fixed).toMatchObject({ saved: false, replacements: 1, rules: [{ count: 1 }, { count: 0 }] });
+  expect(fixed.changes).toEqual([{ rule: 0, start: 0.5, end: 1.1, from: "Hello um", to: "Hullo" }]);
+  expect(await dukcut.unsure(join(dir, "talk.wav"))).toMatchObject({ below: 0.5, rated: 0, words: [] });
 
   const build = project({ width: 320, height: 180, fps: 30 }).asset("talk", "talk.wav", { transcript: "talk.wav.transcript.json" });
   build.track("voice", "audio").media("talk", { id: "v1", duration: 3 });

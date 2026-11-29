@@ -48,7 +48,10 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    frame rate. `dukcut analyze file.mp4` lists silences and shot changes,
    which is where to cut, and for sound the tempo, beats, bars and accents
    (you cannot hear the music: this is how you know where its beats are). For speech, `dukcut transcribe file.mp4` writes
-   what is said, word by word (or `--import` a transcript you were given);
+   what is said, word by word (or `--import` a transcript you were given).
+   Names come out wrong unless `--prompt` spells them; fix what is still
+   wrong with `dukcut correct file.mp4 --replace 'de grefg=TheGrefg'`
+   (`--unsure` lists the doubtful words), before adding captions. Then
    name it in the asset (`"transcript": "file.mp4.transcript.json"`) and
    `dukcut words project.json` shows what is said on the timeline, at
    timeline times, with `--find "phrase"` to locate it.

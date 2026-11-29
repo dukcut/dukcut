@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./results.ts";
@@ -412,6 +412,24 @@ export class Dukcut {
       ...(options.prompt ? ["--prompt", options.prompt] : []),
     ];
     return this.ask<TranscribeResult>(["transcribe", media, ...flags]);
+  }
+
+  /**
+   * Corrects a transcript (or the one beside a media file): each rule `"FROM=TO"` writes TO where the words
+   * FROM are said in a row, matched as `find` matches them; `"um="` removes them. Applied in order.
+   */
+  correct(transcript: string, rules: string | string[], options: { dryRun?: boolean; output?: string } = {}): Promise<CorrectResult> {
+    const flags = [
+      ...[rules].flat().flatMap((rule) => ["--replace", rule]),
+      ...(options.dryRun ? ["--dry-run"] : []),
+      ...(options.output ? ["-o", options.output] : []),
+    ];
+    return this.ask<CorrectResult>(["correct", transcript, ...flags]);
+  }
+
+  /** The words of a transcript recognized with a probability under `below` (default 0.5), with the words around them. */
+  unsure(transcript: string, below?: number): Promise<UnsureResult> {
+    return this.ask<UnsureResult>(["correct", transcript, "--unsure", ...(below === undefined ? [] : [below])]);
   }
 
   /** What is said on the timeline, from the transcripts the project's assets name. */

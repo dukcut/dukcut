@@ -52,6 +52,10 @@ printf '1\n00:00:00,500 --> 00:00:01,000\nHello there\n' >cards.srt
 [ -s cards.mp4.transcript.json ]
 "$dukcut" edit reuse.json '{"op": "set_asset", "id": "cards", "fields": {"transcript": "cards.mp4.transcript.json"}}'
 "$dukcut" words reuse.json
+# A word corrected in the transcript, which still reads.
+"$dukcut" correct cards.mp4 --replace 'there=world'
+grep -q '"text": "Hello world"' cards.mp4.transcript.json
+"$dukcut" validate reuse.json
 # Subtitles added as text clips, then exported from their track to files
 # beside the video; the project is left as it is.
 "$dukcut" subtitles reuse.json cards.srt

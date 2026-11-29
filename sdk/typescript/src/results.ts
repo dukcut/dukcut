@@ -9,6 +9,8 @@ export interface Answers {
   probe: ProbeResult;
   analyze: AnalyzeResult;
   transcribe: TranscribeResult;
+  correct: CorrectResult;
+  "correct --unsure": UnsureResult;
   validate: ValidateResult;
   describe: DescribeResult;
   beats: BeatsResult;
@@ -189,6 +191,56 @@ export interface TranscribeResult {
   estimated_words: number;
   /** Where the last word ends, in seconds of the media file. */
   end: number;
+}
+
+export interface CorrectResult {
+  ok: true;
+  /** The transcript read. */
+  file: string;
+  /** Where the corrected transcript is written, or would be. */
+  output: string;
+  /** Written: not a dry run, and something was replaced (or `output` given). */
+  saved: boolean;
+  /** Replacements made, by every rule. */
+  replacements: number;
+  /** Each rule, in order, with how many times it replaced; 0 when FROM is not said. */
+  rules: { from: string; to: string; count: number }[];
+  /** Every replacement, in the order made. */
+  changes: Correction[];
+  notes: string[];
+}
+
+/** One replacement made in a transcript. */
+export interface Correction {
+  /** The rule that made it: its index in `rules`. */
+  rule: number;
+  /** Seconds in the media file, from the first old word's start to the last one's end. */
+  start: number;
+  end: number;
+  /** The old words, and the new ones as written (empty when removed). */
+  from: string;
+  to: string;
+}
+
+export interface UnsureResult {
+  ok: true;
+  file: string;
+  /** The probability the words listed are under. */
+  below: number;
+  /** Words the transcript gives a probability for; 0 when it gives none. */
+  rated: number;
+  words: UnsureWord[];
+}
+
+/** A word recognition was unsure of, with up to three words said before and after it. */
+export interface UnsureWord {
+  text: string;
+  /** Seconds in the media file. */
+  start: number;
+  end: number;
+  probability: number;
+  before: string;
+  after: string;
 }
 
 export interface ValidateResult {

@@ -49,6 +49,25 @@ Without the `whisper` feature it fails (exit 1) saying so; `--import` always
 works. Models are not downloaded for you: `curl -LO
 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin`.
 
+| Command | Answer |
+|---|---|
+| `dukcut correct T --replace 'FROM=TO'` | Rewrites transcript `T` (or the `T.transcript.json` beside media file `T`): TO wherever the words FROM are said in a row, matched as `words --find` matches; repeatable, applied in order; `'um='` removes. One line `TIME  old -> new` per replacement, `not found  "FROM"` for a rule that matched nothing (still exit 0), then `corrected  PATH  N replacements` |
+| `dukcut correct T --unsure [P]` | Changes nothing: the words recognized with probability under P (0.5), `TIME  PROB  before [word] after` |
+
+`--prompt` is the first remedy for misspelled names, `correct` the second.
+TO is written as given (spelling, capitals); the old words' punctuation
+stays unless TO has its own. As many new words keep the old times one by
+one; one new word spans all the old ones; any other number shares the
+stretch by length, marked `estimated`. New words have no probability.
+`--dry-run` writes nothing, `-o OUT` writes elsewhere. A rule without `=`
+or without a word in FROM is `invalid_argument` (exit 2). `--json`:
+`file`, `output`, `saved`, `replacements`, `rules` (`from`, `to`,
+`count`), `changes` (`rule` index, `start`, `end` in media seconds,
+`from`, `to`), `notes`; with `--unsure`: `file`, `below`, `rated`,
+`words` (`text`, `start`, `end`, `probability`, `before`, `after`).
+Captions already added keep the old spelling: `remove_track` their track
+and run `dukcut subtitles` again.
+
 `analyze` options: `--silence-db -35` (level below which sound is silence),
 `--min-silence 0.5` (shortest silence reported), `--scene-threshold 0.3`
 (lower finds more shot changes), `--no-silence`, `--no-scenes`,

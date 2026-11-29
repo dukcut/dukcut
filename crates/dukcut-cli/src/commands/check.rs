@@ -28,6 +28,7 @@ pub fn check_command(args: &CheckArgs, as_json: bool) -> Result<()> {
         audio: !no_audio,
         only: only.clone(),
         skip: skip.clone(),
+        cache: Some(check::cache_folder(project)),
     };
     let check::Report {
         findings,

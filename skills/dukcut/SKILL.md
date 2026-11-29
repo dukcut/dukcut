@@ -60,7 +60,9 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    before and after every cut. `dukcut frame project.json --at 12.5 -o f.png`
    shows one moment.
 5. **Lint.** Run `dukcut check project.json` after every round of edits:
-   it is how you find what you cannot see or hear. It reports gaps, black
+   it is how you find what you cannot see or hear (the first run draws
+   frames across the whole video; later ones only redraw what an edit
+   changed, kept in `.dukcut/check`). It reports gaps, black
    pictures, flashes, soft (upscaled) footage, text that is cut off, too
    small, too brief, hard to read or under app controls, clipping, silence,
    clicks at cuts, cuts inside words, music too loud under speech, one-sided

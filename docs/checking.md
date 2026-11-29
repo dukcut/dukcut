@@ -36,7 +36,7 @@ when it is about one), `audio` and `ignored`.
 | Code | Level | What it means | Threshold | Usual fix |
 |---|---|---|---|---|
 | `gap` | warning | No clip shows a picture; only the background is visible | any frame | Extend a clip, or `cut` the range |
-| `black` | warning | The picture is black (one frame a second; dips to black and pictures fading in or out are left out) | average luma ≤ 22 | Check the clip's `in`, or trim it |
+| `black` | warning | The picture is black (one frame a second, counted from where each clip starts and ends; dips to black and pictures fading in or out are left out) | average luma ≤ 22 | Check the clip's `in`, or trim it |
 | `short_clip` | warning | Footage (media or a composition) seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen it |
 | `upscaled` | warning | Media drawn larger than its source after `crop`, `fit` and its largest `scale`, compositions included; not SVG images or blurred clips | under 0.66 source pixels per output pixel (720p on 1080p passes) | A larger source, or less `scale` |
 | `jump_cut` | info | Two adjacent clips of one recording, framed alike, without a transition, with a little of it left out between them | 1.5 frames to 0.3 s left out | Intended (a removed word)? Otherwise a short dissolve or a punch-in |
@@ -69,6 +69,18 @@ Rules that look at clips follow compositions down. `black` and
 skips them, the slowest part); the sound rules measure the mix as it is
 rendered (`--no-audio` skips them). Everything else reads the project.
 `--range START:END` checks a stretch.
+
+What the pictures showed is kept in `.dukcut/check/` next to the project,
+under a key that describes what each sampled frame shows (the one render
+pieces use), not where it is. A later check only draws the frames whose
+picture changed: after a `set` on one clip it takes a few seconds, however
+long the video. Frames an edit only moves (a ripple trim, a cut) keep their
+keys as long as the clips that draw them are unchanged; a clip the edit
+splits or shortens is drawn again where it shows. The findings are the same
+with or without what was kept: an entry that does not match its frame, or is
+damaged, is measured again. It keeps the 50 000 entries used most recently
+(a few megabytes), and deleting the folder is always safe. The frames to draw
+are spread over every core, each taking a run of neighbouring frames.
 
 ## Picking rules and accepting findings
 

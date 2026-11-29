@@ -267,7 +267,9 @@ the measured numbers and a fix (often the exact edit op), or
 (level `info`) are often intended: read them, act only if it was not
 meant. The exit status is `0` either way for a valid project. More than
 three of one code on one track show as the first two and a `… and N more`
-line; `--all` lists them all.
+line; `--all` lists them all. What the pictures showed is kept in
+`.dukcut/check` by what each frame shows, so a check after a small edit only
+redraws the frames it changed, with the same findings.
 
 | Code | Level | Meaning | Threshold | Usual fix |
 |---|---|---|---|---|

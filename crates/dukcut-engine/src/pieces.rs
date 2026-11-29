@@ -16,7 +16,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result};
 use dukcut_core::caption::{self, Timing};
 use dukcut_core::project::{BlendMode, Entrance, Frames};
-use dukcut_core::{Clip, Playing, Source, Timeline, Track};
+use dukcut_core::{Clip, FrameRate, Playing, Source, Timeline, Track};
 use dukcut_render::flow;
 
 use crate::plan::CopySegment;
@@ -60,14 +60,7 @@ pub(crate) fn split<'a>(
         .chain([timeline.frames])
         .collect();
 
-    let mut common = format!(
-        "{FORMAT} {settings} {}x{} {:?} {:?}",
-        timeline.width, timeline.height, timeline.fps, timeline.background
-    );
-    // Only written when there is one, so older keys stay valid.
-    if let Some(gradient) = &timeline.background_gradient {
-        common.push_str(&format!(" gradient {gradient:?}"));
-    }
+    let common = common(timeline, settings);
     let mut pieces = Vec::new();
     let mut copies = copies.iter().peekable();
     let mut at = frames.start;
@@ -94,6 +87,38 @@ pub(crate) fn split<'a>(
     Ok(pieces)
 }
 
+/// What every piece of `timeline` shares: its size, rate and background,
+/// and the `settings` that shape the bytes.
+fn common(timeline: &Timeline, settings: &str) -> String {
+    let mut common = format!(
+        "{FORMAT} {settings} {}x{} {:?} {:?}",
+        timeline.width, timeline.height, timeline.fps, timeline.background
+    );
+    // Only written when there is one, so older keys stay valid.
+    if let Some(gradient) = &timeline.background_gradient {
+        common.push_str(&format!(" gradient {gradient:?}"));
+    }
+    common
+}
+
+/// The key of one frame of `timeline` drawn on its own, as the key of a
+/// piece describes it: what it shows, not where it is, so the frame keeps
+/// its key when an edit moves it and gets another when its picture changes.
+/// `settings` tells apart what is made of the picture.
+pub(crate) fn frame_key(timeline: &Timeline, frame: i64, settings: &str) -> Result<String> {
+    Ok(hash(&format!(
+        "{} 1 {}",
+        common(timeline, settings),
+        on_screen(timeline, frame, frame + 1)?
+    )))
+}
+
+/// The part of [`frame_key`] that `clip`, of a timeline at `fps`, adds at
+/// frame `frame` of that timeline.
+pub(crate) fn clip_key(fps: FrameRate, clip: &Clip, frame: i64) -> Result<String> {
+    Ok(hash(&describe(fps, clip, frame, frame + 1)?))
+}
+
 /// Everything that determines the pictures of a piece from `frame` to
 /// `end`, during which the same clips are on screen.
 fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
@@ -109,131 +134,137 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
             continue;
         }
         out.push_str(&blend);
-        let what = match &clip.source {
-            Source::Media(media) => {
-                // Only written when it is not 1, so older keys stay valid.
-                let mut speed = match clip.is_sped() {
-                    true => format!(" speed {:?}", clip.speed),
-                    false => String::new(),
-                };
-                if clip.blends_frames() {
-                    match clip.frames {
-                        // With the version of the motion it follows.
-                        Frames::Flow => write!(speed, " frames flow {}", flow::VERSION)?,
-                        _ => speed.push_str(" frames blend"),
-                    }
-                }
-                format!(
-                    "{} {:?} {} {:?}{speed}",
-                    identity(&media.path)?,
-                    media.picture,
-                    media.still,
-                    clip.source_time(frame, timeline.fps)
-                )
-            }
-            Source::Text { text, font } => {
-                let font = font.as_deref().map(identity).transpose()?;
-                match Timing::of(text, timeline.fps) {
-                    // How far its words get on each frame of the piece, not
-                    // when they are said: a piece after the last word looks
-                    // the same wherever the words fall.
-                    Some(timing) => format!(
-                        "{:?} {font:?} words {}{}",
-                        text.without_times(),
-                        caption::runs(&timing, frame - clip.start_frame, end - clip.start_frame),
-                        // Words that grow have been spaced apart since
-                        // layout 2; only written for them, so other
-                        // captions keep their keys.
-                        match text.karaoke.as_ref().is_some_and(|karaoke| {
-                            karaoke.active_scale > 1.0 || karaoke.entrance == Entrance::Pop
-                        }) {
-                            true => " layout 2",
-                            false => "",
-                        }
-                    ),
-                    // Times with no karaoke change nothing.
-                    None if !text.words.is_empty() => {
-                        format!("{:?} {font:?}", text.without_times())
-                    }
-                    None => format!("{text:?} {font:?}"),
-                }
-            }
-            Source::Shape(shape) => format!("{shape:?}"),
-            // What it shows at this frame, wherever the composition is
-            // defined and whatever it is called.
-            Source::Composition(nested) => format!(
-                "composition {{{}}}",
-                on_screen(
-                    &nested.timeline,
-                    frame - clip.start_frame + nested.first,
-                    end - clip.start_frame + nested.first
-                )?
-            ),
-            Source::Adjustment => "adjustment".into(),
-        };
-        // Only a clip that fades, moves or changes pace looks different
-        // depending on how far into it the piece starts.
-        let progress = match looks_steady(clip) {
-            true => String::new(),
-            false => format!(
-                "{} of {}",
-                frame - clip.start_frame,
-                clip.end_frame - clip.start_frame
-            ),
-        };
-        let look = (
-            &clip.crop,
-            &clip.radius,
-            clip.fit,
-            &clip.scale,
-            &clip.position,
-            &clip.opacity,
-            &clip.rotation,
-            &clip.shadow,
-            clip.fade_in,
-            clip.fade_out,
-        );
-        // Only written when they change the picture, so older keys stay valid.
-        let mut filters = String::new();
-        if !clip.grade.is_neutral() {
-            filters.push_str(&format!(" {:?}", clip.grade));
-            // What the LUT file holds, not only where it is.
-            if let Some(cube) = &clip.lut {
-                filters.push_str(&format!(" lut {}", cube.digest));
-            }
-        }
-        if !clip.effects.is_neutral() {
-            filters.push_str(&format!(" {:?}", clip.effects));
-        }
-        if let Some(mask) = &clip.mask {
-            filters.push_str(&format!(" {mask:?}"));
-        }
-        if let Some(key) = &clip.chroma_key {
-            filters.push_str(&format!(" {key:?}"));
-        }
-        // Where in its noise each frame is follows from the shake's phase
-        // and how far into the clip the piece starts.
-        if let Some(shake) = &clip.shake {
-            filters.push_str(&format!(" {shake:?}"));
-        }
-        // Motion blur only where it can change the picture: what the clip
-        // moves, and what moves in its footage, found and smeared by
-        // versions of the estimator and the smear.
-        if let Some(blur) = &clip.motion_blur
-            && (clip.blurs_motion() || clip.blurs_footage())
-        {
-            filters.push_str(&format!(" {blur:?}"));
-            if clip.blurs_footage() {
-                write!(filters, " smear {} {}", flow::VERSION, flow::SMEAR_VERSION)?;
-            }
-        }
-        // What is beneath a blended clip is in the key before it.
-        if clip.blend != BlendMode::Normal {
-            filters.push_str(&format!(" blend {}", clip.blend.name()));
-        }
-        out.push_str(&format!("[{what} {look:?}{filters} {progress}]"));
+        out.push_str(&describe(timeline.fps, clip, frame, end)?);
     }
     Ok(out)
+}
+
+/// What `clip` (of a timeline at `fps`) shows from `frame` to `end` of
+/// that timeline, apart from how it blends with a clip it moves into.
+fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String> {
+    let what = match &clip.source {
+        Source::Media(media) => {
+            // Only written when it is not 1, so older keys stay valid.
+            let mut speed = match clip.is_sped() {
+                true => format!(" speed {:?}", clip.speed),
+                false => String::new(),
+            };
+            if clip.blends_frames() {
+                match clip.frames {
+                    // With the version of the motion it follows.
+                    Frames::Flow => write!(speed, " frames flow {}", flow::VERSION)?,
+                    _ => speed.push_str(" frames blend"),
+                }
+            }
+            format!(
+                "{} {:?} {} {:?}{speed}",
+                identity(&media.path)?,
+                media.picture,
+                media.still,
+                clip.source_time(frame, fps)
+            )
+        }
+        Source::Text { text, font } => {
+            let font = font.as_deref().map(identity).transpose()?;
+            match Timing::of(text, fps) {
+                // How far its words get on each frame of the piece, not
+                // when they are said: a piece after the last word looks
+                // the same wherever the words fall.
+                Some(timing) => format!(
+                    "{:?} {font:?} words {}{}",
+                    text.without_times(),
+                    caption::runs(&timing, frame - clip.start_frame, end - clip.start_frame),
+                    // Words that grow have been spaced apart since
+                    // layout 2; only written for them, so other
+                    // captions keep their keys.
+                    match text.karaoke.as_ref().is_some_and(|karaoke| {
+                        karaoke.active_scale > 1.0 || karaoke.entrance == Entrance::Pop
+                    }) {
+                        true => " layout 2",
+                        false => "",
+                    }
+                ),
+                // Times with no karaoke change nothing.
+                None if !text.words.is_empty() => {
+                    format!("{:?} {font:?}", text.without_times())
+                }
+                None => format!("{text:?} {font:?}"),
+            }
+        }
+        Source::Shape(shape) => format!("{shape:?}"),
+        // What it shows at this frame, wherever the composition is
+        // defined and whatever it is called.
+        Source::Composition(nested) => format!(
+            "composition {{{}}}",
+            on_screen(
+                &nested.timeline,
+                frame - clip.start_frame + nested.first,
+                end - clip.start_frame + nested.first
+            )?
+        ),
+        Source::Adjustment => "adjustment".into(),
+    };
+    // Only a clip that fades, moves or changes pace looks different
+    // depending on how far into it the piece starts.
+    let progress = match looks_steady(clip) {
+        true => String::new(),
+        false => format!(
+            "{} of {}",
+            frame - clip.start_frame,
+            clip.end_frame - clip.start_frame
+        ),
+    };
+    let look = (
+        &clip.crop,
+        &clip.radius,
+        clip.fit,
+        &clip.scale,
+        &clip.position,
+        &clip.opacity,
+        &clip.rotation,
+        &clip.shadow,
+        clip.fade_in,
+        clip.fade_out,
+    );
+    // Only written when they change the picture, so older keys stay valid.
+    let mut filters = String::new();
+    if !clip.grade.is_neutral() {
+        filters.push_str(&format!(" {:?}", clip.grade));
+        // What the LUT file holds, not only where it is.
+        if let Some(cube) = &clip.lut {
+            filters.push_str(&format!(" lut {}", cube.digest));
+        }
+    }
+    if !clip.effects.is_neutral() {
+        filters.push_str(&format!(" {:?}", clip.effects));
+    }
+    if let Some(mask) = &clip.mask {
+        filters.push_str(&format!(" {mask:?}"));
+    }
+    if let Some(key) = &clip.chroma_key {
+        filters.push_str(&format!(" {key:?}"));
+    }
+    // Where in its noise each frame is follows from the shake's phase
+    // and how far into the clip the piece starts.
+    if let Some(shake) = &clip.shake {
+        filters.push_str(&format!(" {shake:?}"));
+    }
+    // Motion blur only where it can change the picture: what the clip
+    // moves, and what moves in its footage, found and smeared by
+    // versions of the estimator and the smear.
+    if let Some(blur) = &clip.motion_blur
+        && (clip.blurs_motion() || clip.blurs_footage())
+    {
+        filters.push_str(&format!(" {blur:?}"));
+        if clip.blurs_footage() {
+            write!(filters, " smear {} {}", flow::VERSION, flow::SMEAR_VERSION)?;
+        }
+    }
+    // What is beneath a blended clip is in the key before it.
+    if clip.blend != BlendMode::Normal {
+        filters.push_str(&format!(" blend {}", clip.blend.name()));
+    }
+    Ok(format!("[{what} {look:?}{filters} {progress}]"))
 }
 
 /// The clips a track shows at `frame`, the first of a transition's two

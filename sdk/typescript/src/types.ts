@@ -683,6 +683,9 @@ export interface CheckSettings {
   ignore?: string[];
 }
 
+/** The `fields` of a `set_*` operation on a `T`: its fields, each replaced whole (`null` resets it), and dotted names, `"text.font"`, that set one field inside an object and keep the rest. */
+export type Fields<T> = { [K in keyof T | `${string}.${string}`]?: K extends keyof T ? T[K] | null : unknown };
+
 /** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. Times are timeline seconds or marker references (`At`). */
 export type Op =
   | { op: "add_asset"; id: string; path: string; transcript?: string }
@@ -696,9 +699,10 @@ export type Op =
   | { op: "move_clip"; clip: string; start?: At; track?: string }
   | { op: "trim"; clip: string; head?: number; tail?: number; ripple?: boolean }
   | { op: "split"; clip: string; at: At; new_id?: string }
-  | { op: "set"; clip: string; fields: Partial<Clip> }
-  | { op: "set_track"; track: string; fields: { [K in keyof Omit<Track, "id" | "clips">]?: Track[K] | null } }
-  | { op: "set_output"; fields: { [K in keyof Output]?: Output[K] | null } }
+  /** Sets fields of `clip`, or of every clip of `track` (exactly one of the two). */
+  | { op: "set"; clip?: string; track?: string; fields: Fields<Clip> }
+  | { op: "set_track"; track: string; fields: Fields<Omit<Track, "id" | "clips">> }
+  | { op: "set_output"; fields: Fields<Output> }
   | { op: "cut"; start: At; end: At }
   /** Several `[start, end]` ranges in times from before the edit; joined where they overlap and cut latest first. */
   | { op: "cut_ranges"; ranges: Span[] }

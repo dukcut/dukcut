@@ -79,6 +79,18 @@ where the frames came from:
 rendered  out.mp4  10.000s, 300 frames (30 encoded, 270 from cache) in 2.78s
 ```
 
+The sound is mixed and encoded once, alongside the pictures, into a file of
+its own in `.dukcut/cache`, and copied into the output from there. It is
+identified by everything that is heard: the media files played (their size
+and modification time), every clip's timing, speed, gain, fades and `audio`
+settings, the tracks' `audio` and `duck`, the loudness target, the limiter,
+the sample rate, the range rendered and the audio bitrate. Ids, notes,
+markers, captions, text, shapes and how clips look are not heard, so an edit
+of those copies the sound kept from the render before (a 2-minute video
+re-renders in under 2 s instead of 15 s); anything heard encodes it again. A
+kept sound that cannot be read, or is not as long as the render, is encoded
+again.
+
 The cache is trimmed to 2 GB after each render, least recently used first.
 `--no-cache` renders without reading or keeping it, and `--workers N` limits
 how many pieces are encoded at once.

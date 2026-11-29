@@ -8,6 +8,7 @@
 mod common;
 
 mod adjustments;
+mod analysis;
 mod bench;
 mod blending;
 mod cache;

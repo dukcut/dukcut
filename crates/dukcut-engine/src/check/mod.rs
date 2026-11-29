@@ -2,13 +2,15 @@
 //! the video or listen to it to notice.
 //!
 //! Most rules read the timeline alone. `black` and `low_contrast_text` look
-//! at small pictures of sampled frames, drawn in one pass in time order;
+//! at small pictures of sampled frames, drawn on every core, what each
+//! frame showed kept between checks by what the frame shows (`memo`);
 //! the sound rules measure the mix a render makes, mixed once from start to
 //! end, with each track's level kept on the way.
 
 mod edges;
 mod levels;
 mod limits;
+mod memo;
 mod picture;
 mod placement;
 mod rhythm;
@@ -18,6 +20,7 @@ mod structure;
 mod text;
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use anyhow::Result;
 use dukcut_core::Timeline;
@@ -26,6 +29,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::compose::Mixer;
+use memo::Memo;
+pub use memo::folder as cache_folder;
 
 /// How much a finding matters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -122,6 +127,10 @@ pub struct CheckOptions {
     pub only: Option<Vec<CheckRule>>,
     /// Not these rules.
     pub skip: Vec<CheckRule>,
+    /// Where what was measured on the pictures is kept between checks
+    /// (see [`cache_folder`]), so a later check only draws the frames
+    /// that changed. Nothing is kept when `None`.
+    pub cache: Option<PathBuf>,
 }
 
 impl Default for CheckOptions {
@@ -132,6 +141,7 @@ impl Default for CheckOptions {
             audio: true,
             only: None,
             skip: Vec::new(),
+            cache: None,
         }
     }
 }
@@ -216,6 +226,7 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         rhythm::offbeat(timeline, &frames, &mut findings);
     }
 
+    let mut memo = Memo::open(options.cache.as_deref());
     if options.pictures && options.wants_any(&[CheckRule::Black, CheckRule::LowContrastText]) {
         picture::look(
             timeline,
@@ -223,6 +234,7 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
             &frames,
             &no_picture,
             &readable,
+            &mut memo,
             &mut findings,
         )?;
     }
@@ -234,9 +246,11 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
             options,
             &frames,
             whole,
+            &mut memo,
             &mut findings,
         )?);
     }
+    memo.save();
 
     Ok(report(timeline, options, findings, audio))
 }

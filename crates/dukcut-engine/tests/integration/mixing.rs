@@ -262,3 +262,98 @@ fn audio_settings_leave_every_cached_picture_valid() {
     let found = dukcut_engine::analyze::loudness(&output).unwrap().unwrap();
     assert!((found - -16.0).abs() < 0.5, "{found}");
 }
+
+/// The loudest sample of a WAV render.
+fn rendered_peak(path: &Path) -> f32 {
+    let mut reader = dukcut_media::AudioReader::open(path, RATE, dukcut_core::Time::ZERO).unwrap();
+    let mut chunk = vec![0f32; 9600];
+    let mut loudest = 0f32;
+    loop {
+        let read = reader.read(&mut chunk).unwrap();
+        loudest = peak(&chunk[..read * 2]).max(loudest);
+        if read < 4800 {
+            return loudest;
+        }
+    }
+}
+
+#[test]
+fn the_rendered_mix_lands_on_its_loudness_target_through_the_limiter() {
+    let dir = workspace("mixing-through-limiter");
+    // A steady tone with a short loud burst every half second: the limiter
+    // takes the bursts down, and with them over 1.5 LU of the loudness.
+    let bursts = |base: f64| {
+        move |t: f64| match t % 0.5 < 0.025 {
+            true => 0.9,
+            false => base,
+        }
+    };
+    tone(&dir.join("music.wav"), 8.0, 300.0, bursts(0.2));
+    // The same over a quieter tone: only crushing the bursts would make
+    // it loud.
+    tone(&dir.join("voice.wav"), 8.0, 300.0, bursts(0.05));
+    let track = |asset: &str| {
+        format!(
+            r#"{{"id": "m", "kind": "audio", "clips": [{{"id": "song", "asset": "{asset}", "start": 0, "duration": 8}}]}}"#
+        )
+    };
+    let ceiling = 10f32.powf(-1.0 / 20.0);
+    for (name, target) in [("mp4", -9.0), ("wav", -9.0), ("wav", -10.0)] {
+        let timeline = load(&dir, &format!(r#", "loudness": {target}"#), &track("music"));
+        let output = dir.join(format!("out.{name}"));
+        let options = match name {
+            "mp4" => RenderOptions {
+                encode: options(),
+                reencode_all: true,
+                ..Default::default()
+            },
+            _ => RenderOptions::default(),
+        };
+        dukcut_engine::render(&timeline, &output, &options).unwrap();
+        let found = dukcut_engine::analyze::loudness(&output).unwrap().unwrap();
+        assert!((found - target).abs() <= 0.2, "{name} at {target}: {found}");
+        if name == "wav" {
+            let loudest = rendered_peak(&output);
+            assert!(loudest <= ceiling * 1.0001, "{loudest}");
+        }
+        // check measures what the render holds, and has nothing to say.
+        let report = inspect(
+            &timeline,
+            &CheckOptions {
+                pictures: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let measured = report.audio.unwrap().integrated.unwrap();
+        assert!((measured - found).abs() < 0.1, "{measured} {found}");
+        assert!(report.findings.iter().all(|f| f.code != "loudness"));
+    }
+
+    // The bursts would have to be crushed: the mix stays under its target,
+    // no louder than the limiter allows, and check says why.
+    let timeline = load(&dir, r#", "loudness": -8"#, &track("voice"));
+    let output = dir.join("clicks.wav");
+    dukcut_engine::render(&timeline, &output, &RenderOptions::default()).unwrap();
+    let found = dukcut_engine::analyze::loudness(&output).unwrap().unwrap();
+    assert!(found < -8.5, "{found}");
+    assert!(rendered_peak(&output) <= ceiling * 1.0001);
+    let report = inspect(
+        &timeline,
+        &CheckOptions {
+            pictures: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let note = report
+        .findings
+        .iter()
+        .find(|f| f.code == "loudness")
+        .expect("a loudness note");
+    assert!(
+        note.message.contains("not the target -8") && note.message.contains("more than 3 dB"),
+        "{}",
+        note.message
+    );
+}

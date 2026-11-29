@@ -14,7 +14,7 @@ Every command at a glance, with a link to where it is explained.
 | `markers PROJECT` | The markers, their notes and what plays there | [Markers and notes](markers-and-notes.md) |
 | `words PROJECT` | What is said on the timeline; `--find` searches it | [Words on the timeline](transcripts.md#words-on-the-timeline) |
 | `edit PROJECT OPS` | Apply edit operations, all or nothing (`--dry-run`, `--preview`) | [Edit operations](editing.md#edit-operations) |
-| `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts | [Cutting by words](transcripts.md#cutting-by-words) |
+| `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts; `--font`, `--color`, `--outline`, `--outline-color`, `--upper` style them | [Cutting by words](transcripts.md#cutting-by-words) |
 | `undo PROJECT`, `redo PROJECT` | Step back and forward through changes | [Undo and history](editing.md#undo-history-and-schemas) |
 | `diff OLD NEW` | What changed between two versions of a project | [Editing](editing.md) |
 | `frame PROJECT --at T -o F.png` | Render one frame | [Editing](editing.md) |
@@ -52,6 +52,22 @@ dukcut update                               # the latest release (see Update)
 dukcut skills install                       # the agent skill, for Claude Code, Codex and OpenCode
 ```
 
+## Shot changes
+
+`analyze` finds where a video changes shot: a cut, where one frame's
+brightness distribution differs from the previous one's by more than
+`--scene-threshold` (0.3 by default; 0 is identical, 1 nothing in common),
+and a gradual change (a dissolve or fade), where it differs that much from the
+frame half a second before and no cut explains it. Each change is reported
+once: a cut at the first frame of the new shot, a gradual change at its
+middle (`scene  13.000  gradual`; in `--json`, `scenes` lists them all and
+`gradual_scenes` those that are gradual). Steady motion, a pan or a zoom do not
+count; a change slower than about 2 s is not one either. The video is decoded
+in stretches between keyframes, side by side on every core, and the answer is
+kept in `.dukcut/analysis/` next to the file under its path, size,
+modification time and threshold, so asking again is instant; deleting the
+folder is safe.
+
 ## Machine-readable output
 
 Add `--json` to any command for machine-readable output. Exit status is `0` on
@@ -74,6 +90,17 @@ are logged too; `--help` and `--version` are not.
 ```bash
 tail -n 20 /tmp/dukcut/runs.jsonl | jq -c 'select(.exit != 0) | {args, error}'   # what failed
 jq -c 'select(.command == "render") | .metrics' /tmp/dukcut/runs.jsonl           # render timings
+```
+
+A run the system kills (out of memory, say) cannot write its line when it
+ends. So `render`, `check`, `analyze`, `transcribe`, `frame`, `sheet` and
+`bench` keep a locked file in `/tmp/dukcut/running/` while they run, and the
+next run of `dukcut` that finds one whose run is gone writes that run's line:
+its start `time`, `pid`, `args` and `command`, `"killed": true` and an
+`error`, but no `exit` or `elapsed`.
+
+```bash
+jq -c 'select(.killed) | {time, args}' /tmp/dukcut/runs.jsonl                   # runs that died
 ```
 
 Past 16 MB the log moves to `runs.1.jsonl` and a new one starts.

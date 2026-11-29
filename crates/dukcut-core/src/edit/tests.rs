@@ -17,8 +17,13 @@ fn project() -> Project {
     .unwrap()
 }
 
+/// Applies `ops`, an array of operations or one.
 fn edit(project: &mut Project, ops: &str) -> Result<(), EditError> {
-    let ops: Vec<Op> = serde_json::from_str(ops).unwrap();
+    let ops = match serde_json::from_str::<Value>(ops).unwrap() {
+        Value::Array(ops) => Value::Array(ops),
+        one => Value::Array(vec![one]),
+    };
+    let ops: Vec<Op> = serde_json::from_value(ops).unwrap();
     ops.iter().try_for_each(|op| apply(project, op))
 }
 
@@ -87,7 +92,18 @@ fn cut_ranges_cuts_each_range_where_it_was() {
         r#"[{"op": "cut", "start": 11, "end": 11.5}, {"op": "cut", "start": 3, "end": 5}, {"op": "cut", "start": 1, "end": 2}]"#,
     )
     .unwrap();
-    assert_eq!(p, q);
+    // The same pieces, but named in timeline order.
+    assert_eq!(p.tracks[0], q.tracks[0]);
+    assert_eq!(layout(&q, "m")[1], "song_4 1 2 1");
+    assert_eq!(
+        layout(&p, "m"),
+        [
+            "song 0 0 1",
+            "song_2 1 2 1",
+            "song_3 2 5 6",
+            "song_4 8 11.5 0.5"
+        ]
+    );
     assert_eq!(
         layout(&p, "v1"),
         [
@@ -104,6 +120,48 @@ fn cut_ranges_cuts_each_range_where_it_was() {
         let ops = format!(r#"[{{"op": "cut_ranges", "ranges": {ranges}}}]"#);
         assert!(edit(&mut project(), &ops).is_err(), "{ranges}");
     }
+}
+
+#[test]
+fn cut_ranges_names_the_pieces_in_timeline_order() {
+    let mut p = project();
+    // An id that is taken already is skipped, and never changes.
+    let mut taken = p.tracks[0].clips[2].clone();
+    taken.id = "b_3".into();
+    taken.start = 20.0;
+    p.tracks[0].clips.push(taken);
+    // b plays source 20-26 at 4-10: a marker in a cut range, and one in
+    // each of its last two pieces.
+    p.tracks[0].clips[1].markers = serde_json::from_str(
+        r#"[{"id": "gone", "at": 22.2}, {"id": "early", "at": 22.7}, {"id": "late", "at": 24.0}]"#,
+    )
+    .unwrap();
+    edit(
+        &mut p,
+        r#"[{"op": "cut_ranges", "ranges": [[5, 5.5], [6, 6.5], [7, 7.5]]}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        layout(&p, "v1"),
+        [
+            "a 0 10 4",
+            "b 4 20 1",
+            "b_2 5 21.5 0.5",
+            "b_4 5.5 22.5 0.5",
+            "b_5 6 23.5 2.5",
+            "c 8.5 40 2",
+            "b_3 18.5 40 2"
+        ]
+    );
+    assert_eq!(holder(&p, "gone"), "b_2", "trimmed away at the end of b_2");
+    assert_eq!(holder(&p, "early"), "b_4");
+    assert_eq!(holder(&p, "late"), "b_5");
+    // The song under them is cut into pieces too, also in order.
+    let song: Vec<String> = layout(&p, "m")
+        .iter()
+        .map(|line| line.split(' ').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(song, ["song", "song_2", "song_3", "song_4"]);
 }
 
 #[test]
@@ -1845,4 +1903,148 @@ fn beats_are_placed_through_in_speed_and_direction() {
     );
     // A freeze frame plays none.
     assert!(times(&clip(r#""in": 1, "duration": 2, "speed": 0"#)).is_empty());
+}
+
+#[test]
+fn set_reaches_one_nested_field_with_a_dotted_name() {
+    let mut p = caption();
+    let text =
+        |p: &Project| serde_json::to_value(p.tracks[0].clips[0].text.as_ref().unwrap()).unwrap();
+    let before = text(&p);
+    // One field of the text; the rest (content, words, karaoke) stays.
+    edit(
+        &mut p,
+        r##"{"op": "set", "clip": "t", "fields": {"text.font": "Anton.ttf", "text.outline": 0.1, "text.karaoke.active_color": "#ff0000"}}"##,
+    )
+    .unwrap();
+    let after = text(&p);
+    assert_eq!(after["font"], "Anton.ttf");
+    assert_eq!(after["outline"], 0.1);
+    assert_eq!(after["karaoke"]["active_color"], "#ff0000");
+    assert_eq!(after["content"], before["content"]);
+    assert_eq!(after["words"], before["words"]);
+    // `null` at the end of a path removes only that field.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "t", "fields": {"text.font": null}}"#,
+    )
+    .unwrap();
+    assert!(text(&p).get("font").is_none());
+    assert_eq!(text(&p)["outline"], 0.1);
+    // Objects on the way are made when missing.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "t", "fields": {"audio.highpass": 80}}"#,
+    )
+    .unwrap();
+    assert_eq!(p.tracks[0].clips[0].audio.highpass, Some(80.0));
+
+    // Arrays and values are not reached into; unknown fields are refused.
+    for (fields, says) in [
+        (r#"{"text.words.0": "x"}"#, "`text.words` is not an object"),
+        (
+            r#"{"text.content.x": 1}"#,
+            "`text.content` is not an object",
+        ),
+        (r#"{"text.": 1}"#, "is not a field name"),
+        (r#"{"text.fnot": "a.ttf"}"#, "fnot"),
+    ] {
+        let error = edit(
+            &mut p,
+            &format!(r#"{{"op": "set", "clip": "t", "fields": {fields}}}"#),
+        )
+        .unwrap_err();
+        assert!(error.message.contains(says), "{fields}: {}", error.message);
+    }
+
+    // A field without a dot is replaced whole, as it always was.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "t", "fields": {"text": {"content": "new"}}}"#,
+    )
+    .unwrap();
+    let after = text(&p);
+    assert_eq!(after["content"], "new");
+    assert!(after.get("words").is_none() && after.get("outline").is_none());
+}
+
+#[test]
+fn a_tagged_object_is_replaced_whole_unless_a_dotted_name_reaches_in() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "zoom", "duration": 0.5, "zoom": "out"}}}"#,
+    )
+    .unwrap();
+    // Another kind: the whole transition, its `zoom` gone with the old one.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "whip", "duration": 0.3}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        p.tracks[0].clips[1].transition.as_ref().unwrap().name(),
+        "whip"
+    );
+    // One field of it: kept as it is otherwise.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "b", "fields": {"transition.duration": 0.4}}"#,
+    )
+    .unwrap();
+    let transition =
+        serde_json::to_value(p.tracks[0].clips[1].transition.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        (transition["kind"].as_str(), transition["duration"].as_f64()),
+        (Some("whip"), Some(0.4))
+    );
+}
+
+#[test]
+fn set_with_a_track_sets_every_clip_of_it() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"{"op": "set", "track": "v1", "fields": {"opacity": 0.5, "grade.saturation": 0}}"#,
+    )
+    .unwrap();
+    for clip in &p.tracks[0].clips {
+        let json = serde_json::to_value(clip).unwrap();
+        assert_eq!(
+            (
+                json["opacity"].as_f64(),
+                json["grade"]["saturation"].as_f64()
+            ),
+            (Some(0.5), Some(0.0)),
+            "{}",
+            clip.id
+        );
+    }
+    assert!(
+        serde_json::to_value(&p.tracks[1].clips[0])
+            .unwrap()
+            .get("grade")
+            .is_none()
+    );
+    for (op, says) in [
+        (
+            r#"{"op": "set", "track": "v1", "clip": "a", "fields": {}}"#,
+            "either `clip` or `track`",
+        ),
+        (
+            r#"{"op": "set", "fields": {"opacity": 1}}"#,
+            "either `clip` or `track`",
+        ),
+        (
+            r#"{"op": "set", "track": "v1", "fields": {"id": "x"}}"#,
+            "ids cannot be changed",
+        ),
+        (
+            r#"{"op": "set", "track": "nope", "fields": {"opacity": 1}}"#,
+            "nope",
+        ),
+    ] {
+        let error = edit(&mut p, op).unwrap_err();
+        assert!(error.message.contains(says), "{op}: {}", error.message);
+    }
 }

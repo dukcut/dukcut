@@ -501,8 +501,9 @@ canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
   adjustment clips. Text, shapes, images with transparency and pictures
   with `radius` blur their outline too, and glow, fringes and streaks
   reach past it.
-- `set` replaces the whole `grade` or `effects` object: send every value
-  you want to keep. `null` resets it.
+- `set` with `"grade"` or `"effects"` replaces the whole object: send every
+  value you want to keep, or change one with a dotted name,
+  `{"grade.saturation": 0}`. `null` resets it.
 - A graded or filtered clip is never stream-copied, so it renders slower.
 - A missing `.cube` file is a `lut_unreadable` issue, a malformed one
   `invalid_lut` (the message names the line); `dukcut check` reports both.

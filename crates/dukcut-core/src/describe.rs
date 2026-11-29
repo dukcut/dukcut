@@ -107,6 +107,24 @@ pub fn gradient_summary(gradient: &Gradient) -> String {
     format!("{how} gradient {}", stops.join(".."))
 }
 
+/// `text "Hello"`, with what [`words_summary`] says after it; a caption
+/// with only `words` shows them one after the other.
+pub(crate) fn text_summary(text: &crate::project::Text) -> String {
+    let line: String = text
+        .shown()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let shown = match line.chars().count() > 40 {
+        true => format!(
+            "text {:?}",
+            line.chars().take(37).collect::<String>() + "..."
+        ),
+        false => format!("text {line:?}"),
+    };
+    format!("{shown}{}", words_summary(text))
+}
+
 /// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` 2 styled
 /// words` after one with parts in their own style; empty otherwise.
 fn words_summary(text: &crate::project::Text) -> String {
@@ -189,21 +207,7 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
                 false => format!("{} {from:.3}-{to:.3}", media.asset),
             }
         }
-        Source::Text { text, .. } => {
-            let line: String = text
-                .content
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let shown = match line.chars().count() > 40 {
-                true => format!(
-                    "text {:?}",
-                    line.chars().take(37).collect::<String>() + "..."
-                ),
-                false => format!("text {line:?}"),
-            };
-            format!("{shown}{}", words_summary(text))
-        }
+        Source::Text { text, .. } => text_summary(text),
         Source::Shape(shape) => shape_summary(shape),
         Source::Composition(nested) => format!(
             "composition {} {:.3}-{:.3}",

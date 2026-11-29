@@ -984,3 +984,104 @@ fn a_well_made_project_has_nothing_to_report() {
     assert_eq!(report.findings, [], "{:#?}", report.findings);
     assert_eq!(report.ignored, 0);
 }
+
+/// The entries of `.dukcut/check` that the last check used, by key.
+fn used_by_last_check(folder: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(folder.join("measured.json")).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let run = &stored["run"];
+    let mut keys: Vec<String> = stored["entries"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, entry)| &entry["run"] == run)
+        .map(|(key, _)| key.clone())
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn what_pictures_showed_is_kept_and_found_again_where_an_edit_moved_it() {
+    let dir = workspace("check-memo");
+    // Bright, then black from 4 s to 6 s, then bright again.
+    make_clip(
+        &dir.join("a.mp4"),
+        30,
+        270,
+        &options(),
+        |n| if (120..180).contains(&n) { 16 } else { 150 },
+        |_| 0.5,
+    );
+    png(&dir, "white.png", 320, 180, [245, 245, 245]);
+    let text = match has_font() {
+        true => {
+            r#",{"id": "t", "kind": "video", "clips": [
+                {"id": "faint", "text": {"content": "Hello", "size": 0.15}, "start": 0.5, "duration": 1}]}"#
+        }
+        false => "",
+    };
+    // `head` seconds trimmed off the first clip, and what follows moved
+    // up to it, as a ripple trim leaves it.
+    let edited = |head: f64| {
+        project(
+            &dir,
+            "",
+            r#""a": {"path": "a.mp4"}, "white": {"path": "white.png"}"#,
+            &format!(
+                r#"{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "page", "asset": "white", "start": 0, "duration": 2}},
+                    {{"id": "one", "asset": "a", "start": 2, "in": {head}, "duration": {}}},
+                    {{"id": "two", "asset": "a", "start": {}, "in": 3, "duration": 6}}]}}{text}"#,
+                3.0 - head,
+                5.0 - head
+            ),
+            "",
+        )
+    };
+    let folder = dir.join(".dukcut").join("check");
+    let _ = std::fs::remove_dir_all(&folder);
+    let with = |cache: bool| CheckOptions {
+        audio: false,
+        cache: cache.then(|| folder.clone()),
+        ..only(&["black", "low_contrast_text"])
+    };
+
+    let timeline = edited(0.0);
+    let fresh = found(&timeline, &with(false));
+    let mut expected = vec![("black", String::new(), 6.0, 8.0)];
+    if has_font() {
+        expected.insert(0, ("low_contrast_text", "faint".into(), 0.5, 1.5));
+    }
+    assert_eq!(summary(&fresh), expected);
+    assert!(!folder.exists(), "nothing is kept without a cache");
+    assert_eq!(found(&timeline, &with(true)), fresh, "measured and kept");
+    let first = used_by_last_check(&folder);
+    assert!(!first.is_empty());
+    assert_eq!(found(&timeline, &with(true)), fresh, "found again");
+    assert_eq!(used_by_last_check(&folder), first);
+
+    // Damaged entries are measured again, never believed.
+    let file = folder.join("measured.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let damaged = text.replace("{\"luma\":16}", "{\"luma\":150}");
+    assert_ne!(damaged, text);
+    std::fs::write(&file, damaged).unwrap();
+    assert_eq!(found(&timeline, &with(true)), fresh, "damaged");
+    std::fs::write(&file, "not json").unwrap();
+    assert_eq!(found(&timeline, &with(true)), fresh, "unreadable");
+
+    // A ripple trim moves the frames after it: they are found where they
+    // went, and the findings are those of a check without the cache.
+    let trimmed = edited(0.5);
+    let fresh = found(&trimmed, &with(false));
+    assert_eq!(summary(&fresh)[if has_font() { 1 } else { 0 }].2, 5.5);
+    assert_eq!(found(&trimmed, &with(true)), fresh, "after the trim");
+    let kept = used_by_last_check(&folder);
+    let again = kept.iter().filter(|key| first.contains(key)).count();
+    assert!(
+        again * 3 >= kept.len() * 2,
+        "{again} of {} frames were drawn before",
+        kept.len()
+    );
+}

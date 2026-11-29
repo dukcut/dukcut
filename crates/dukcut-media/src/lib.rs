@@ -13,7 +13,7 @@ mod video;
 mod writer;
 
 pub use audio::{AudioReader, ReverseAudioReader};
-pub use copy::{CopySource, PacketInfo, ParameterSets};
+pub use copy::{CopySource, PacketInfo, ParameterSets, SoundPackets};
 pub use ffmpeg_next::Packet;
 pub use ffmpeg_next::frame::Video as VideoFrame;
 pub use format::{

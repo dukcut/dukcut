@@ -142,9 +142,11 @@ fn the_linter_finds_gaps_black_clipping_and_silence() {
             ("clipping", 0.0, 0.5),
             // A tone of 0.7 throughout is about -6 LUFS.
             ("loudness", 0.0, 5.0),
-            ("black", 1.0, 3.0),
             // Silent from the dark stretch, briefly loud again, then nothing to the end.
             ("silence", 1.0, 2.5),
+            // Looked at once a second from where `loud` ends: at 1.5 s,
+            // and no longer at 2.5 s.
+            ("black", 1.5, 2.5),
             // The tone stops dead where the clip ends.
             ("abrupt_audio", 2.99, 3.0),
             ("gap", 3.0, 4.0),
@@ -206,8 +208,8 @@ fn analysis_finds_silences_and_shot_changes() {
     assert_eq!(
         scenes
             .iter()
-            .map(|time| (time * 30.0).round() as i64)
+            .map(|scene| ((scene.time * 30.0).round() as i64, scene.gradual))
             .collect::<Vec<_>>(),
-        [30, 60]
+        [(30, false), (60, false)]
     );
 }

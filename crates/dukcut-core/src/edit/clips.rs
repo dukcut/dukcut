@@ -180,6 +180,27 @@ pub(super) fn set_clip(
     Ok(())
 }
 
+/// `set` with `track`: the same fields on every clip of a track.
+pub(super) fn set_track_clips(
+    project: &mut Project,
+    track: &str,
+    fields: &Map<String, Value>,
+) -> Result<(), EditError> {
+    if fields.contains_key("id") {
+        return Err(EditError::new("clip ids cannot be changed")
+            .hint("ids are how later edits find the clip"));
+    }
+    let target = track_mut(project, track)?;
+    if target.clips.is_empty() {
+        return Err(EditError::new(format!("track {track} has no clips to set")));
+    }
+    for clip in &mut target.clips {
+        *clip = merged(&*clip, fields)
+            .map_err(|error| EditError::new(format!("clip {}: {error}", clip.id)))?;
+    }
+    Ok(())
+}
+
 /// Takes `head` seconds off the start of `target` and `tail` off its end
 /// (negative lengthens it), keeping its start: what `trim` does to the
 /// clip itself. With `free`, a clip that plays no source (text, a shape,

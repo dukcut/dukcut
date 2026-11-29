@@ -1,5 +1,7 @@
 //! Cuts: taking time ranges out of the project's timeline.
 
+use std::collections::{BTreeSet, HashMap};
+
 use super::lookup::fresh_id;
 use super::{EPSILON, EditError, seconds, tidy};
 use crate::marker::{self, At, Span};
@@ -55,14 +57,63 @@ pub(super) fn cut_ranges(
         }
     }
     // From the last: a cut moves only what comes after it.
+    let mut made = Vec::new();
     for [start, end] in joined.into_iter().rev() {
-        cut(project, start, end, notes);
+        made.extend(cut(project, start, end, notes));
     }
+    name_in_order(project, &made);
     Ok(())
 }
 
+/// Cutting from the last range, the pieces a clip is cut into got their
+/// ids from the last one back (`main, main_3, main_2`). Gives the same ids
+/// to the same pieces in timeline order instead (`main, main_2, main_3`).
+/// `made` is every `(original, new id)`, in the order the ids were made.
+fn name_in_order(project: &mut Project, made: &[(String, String)]) {
+    let start = |id: &str| {
+        project
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .find(|clip| clip.id == id)
+            .map(|clip| clip.start)
+    };
+    let originals: BTreeSet<&str> = made.iter().map(|(original, _)| original.as_str()).collect();
+    let mut renamed = HashMap::new();
+    for original in originals {
+        let names: Vec<&str> = made
+            .iter()
+            .filter(|(from, _)| from == original)
+            .map(|(_, id)| id.as_str())
+            .collect();
+        // A caption piece left without words is gone.
+        let mut pieces: Vec<(f64, &str)> = names
+            .iter()
+            .filter_map(|id| Some((start(id)?, *id)))
+            .collect();
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for ((_, piece), name) in pieces.into_iter().zip(names) {
+            if piece != name {
+                renamed.insert(piece.to_owned(), name.to_owned());
+            }
+        }
+    }
+    for clip in project.tracks.iter_mut().flat_map(|track| &mut track.clips) {
+        if let Some(name) = renamed.get(&clip.id) {
+            clip.id = name.clone();
+        }
+    }
+}
+
 /// Deletes `from..to` from every track of the project and closes the gap.
-fn cut(project: &mut Project, from: f64, to: f64, notes: &mut Vec<String>) {
+/// Returns the clips cut in two, each as its id and the new id of its
+/// second piece.
+fn cut(
+    project: &mut Project,
+    from: f64,
+    to: f64,
+    notes: &mut Vec<String>,
+) -> Vec<(String, String)> {
     let removed = to - from;
     let mut split_off = Vec::new();
     for (index, track) in project.tracks.iter_mut().enumerate() {
@@ -127,8 +178,10 @@ fn cut(project: &mut Project, from: f64, to: f64, notes: &mut Vec<String>) {
             }
         }
     }
+    let mut made = Vec::new();
     for (index, original, mut rest) in split_off {
         rest.id = fresh_id(project, &format!("{original}_"));
+        made.push((original.clone(), rest.id.clone()));
         let clips = &mut project.tracks[index].clips;
         let after = clips.iter().position(|clip| clip.id == original).unwrap() + 1;
         clips.insert(after, rest);
@@ -138,4 +191,5 @@ fn cut(project: &mut Project, from: f64, to: f64, notes: &mut Vec<String>) {
         track.clips.retain_mut(|clip| clip.keep_words());
     }
     marker::close_gap(&mut project.markers, from, to, notes);
+    made
 }

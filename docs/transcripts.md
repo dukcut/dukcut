@@ -57,11 +57,25 @@ dukcut transcribe talk.mp4 --model ggml-base.en.bin     # or set DUKCUT_WHISPER_
 `ggml-tiny.en.bin` (75 MB) is faster and rougher; `ggml-base.bin`,
 `ggml-small.bin` and up understand other languages too. Options:
 `--language es` (detected by default; English for `.en` models),
-`--threads N` (up to 8 by default), `--translate` (write English instead).
+`--threads N` (up to 8 by default), `--translate` (write English instead),
+`--prompt TEXT` (words to expect, spelled as they should be written).
+Names are what recognition gets wrong most: put the proper names, brands
+and jargon said in the recording in `--prompt` (`--prompt "TheGrefg,
+Ibai, reto del agua"`), or a name comes out as whatever it sounds like
+("De Grefuna"). It steers spelling only; it is not a script to follow.
+Recognition takes a while (minutes for minutes of sound on a CPU, more
+with the large models): it shows how far it has got and for how long on
+stderr, rewritten in place every second on a terminal, otherwise a line
+every tenth of the way and at least every half minute, and ends with the
+real-time factor (seconds of work per second of sound). stdout, and so
+`--json`, is untouched.
 The sound is decoded to 16 kHz mono with dukcut's own reader, so any file
 it can play works. Word times come from whisper's token alignment (DTW
 for the official model files, recognized by name), then each word's edges
-are pulled out of the silence around it; they are good to a few
+are pulled out of the silence around it: a word whose time holds a pause
+of 0.18 s or more (often with the previous word's tail, a breath or a
+click before it) starts after the last such pause, and ends before one it
+trails into, while a shorter stop inside a word stays in it. They are good to a few
 hundredths of a second on clear speech, coarser with noise or music
 underneath. Leave a little air when cutting.
 
@@ -150,7 +164,11 @@ those after it. Afterwards, `dukcut words` shows the new timeline;
 `dukcut subtitles project.json` (no file) captions it from there, which an
 `.srt` of the source no longer matches. Subtitles from a transcript break
 at a pause of `--pause 0.8` seconds, after a sentence, and at
-`--max-chars 42`; `--max-words 3` makes short captions.
+`--max-chars 42`; `--max-words 3` makes short captions. A caption stays
+on screen 0.8 s at least, but never past where the timeline ended before
+the captions were added: the last ones are cut short to end with it (one
+that would start after it is left out), and the answer's notes say so, so
+adding subtitles never lengthens the video.
 
 ### Word-by-word captions
 
@@ -161,6 +179,18 @@ styled by `--style`: `karaoke` (default; the word being said in yellow),
 little larger), `pill` (a box behind the word being said) or `plain`
 (times only, to style by hand). `--active-color '#rrggbb'` sets the color
 of the word being said. Short cues suit this: `--max-words 3`.
+
+Every caption takes the same look from `--font FILE` (relative to the
+project file), `--color '#rrggbb'`, `--outline 0.12` (a contour, as a
+fraction of the letter height) with `--outline-color`, and `--upper`
+(the words in capitals). To restyle captions already there, set one field
+of every clip of their track in one edit:
+
+```bash
+dukcut subtitles project.json --words --style pop --max-words 3 --no-background \
+  --font fonts/Anton.ttf --outline 0.12 --upper
+dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.font":"fonts/Inter-Black.ttf","text.karaoke.active_scale":1.15}}'
+```
 
 ```bash
 dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07

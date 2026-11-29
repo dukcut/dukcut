@@ -328,6 +328,84 @@ impl CopySource {
     }
 }
 
+/// The encoded sound of an audio file (one [`crate::AudioWriter`] wrote),
+/// read packet by packet to be copied into a video file as it is.
+pub struct SoundPackets {
+    input: ffmpeg::format::context::Input,
+    stream: usize,
+    pub(crate) parameters: ffmpeg::codec::Parameters,
+    pub(crate) time_base: ffmpeg::Rational,
+    clock: Clock,
+    /// The next packet, read ahead to know when it plays.
+    ahead: Option<ffmpeg::Packet>,
+}
+
+impl SoundPackets {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        crate::init();
+        let path = path.as_ref();
+        let input = ffmpeg::format::input(path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        let stream = input
+            .streams()
+            .best(ffmpeg::media::Type::Audio)
+            .with_context(|| format!("{} has no sound", path.display()))?;
+        Ok(SoundPackets {
+            stream: stream.index(),
+            parameters: stream.parameters(),
+            time_base: stream.time_base(),
+            clock: Clock {
+                time_base: stream.time_base(),
+                start: 0,
+            },
+            input,
+            ahead: None,
+        })
+    }
+
+    /// How long the sound lasts, priming left out, when the file says.
+    pub fn duration(&self) -> Option<Time> {
+        let stream = self.input.stream(self.stream)?;
+        let duration = stream.duration();
+        (duration > 0)
+            .then(|| self.clock.time(Some(duration)))
+            .flatten()
+    }
+
+    /// The next packet when it starts before `until` (in time from the
+    /// start of the file, before any priming it skips).
+    pub fn next_before(&mut self, until: Time) -> Result<Option<ffmpeg::Packet>> {
+        if self.ahead.is_none() {
+            self.ahead = self.read()?;
+        }
+        let starts = self
+            .ahead
+            .as_ref()
+            .and_then(|packet| self.clock.time(packet.pts()));
+        match starts {
+            Some(start) if start < until => Ok(self.ahead.take()),
+            _ => Ok(None),
+        }
+    }
+
+    /// Whatever packets are left.
+    pub fn rest(&mut self) -> Result<Option<ffmpeg::Packet>> {
+        match self.ahead.take() {
+            Some(packet) => Ok(Some(packet)),
+            None => self.read(),
+        }
+    }
+
+    fn read(&mut self) -> Result<Option<ffmpeg::Packet>> {
+        for (stream, packet) in self.input.packets() {
+            if stream.index() == self.stream {
+                return Ok(Some(packet));
+            }
+        }
+        Ok(None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

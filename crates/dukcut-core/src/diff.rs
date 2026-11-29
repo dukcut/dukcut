@@ -172,7 +172,7 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
                     clip.source_in
                 ),
                 (Some(asset), _, _) => format!("{asset} from {:.3}", clip.source_in),
-                (None, Some(text), _) => format!("text {:?}", text.content),
+                (None, Some(text), _) => crate::describe::text_summary(text),
                 (None, None, Some(_)) => "a shape".into(),
                 (None, None, None) => "nothing".into(),
             };
@@ -645,6 +645,26 @@ mod tests {
             })
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_new_caption_shows_its_text_or_its_words() {
+        assert_eq!(
+            after(
+                r#"[{"op": "add_track", "id": "subs", "kind": "video"},
+                    {"op": "add_clip", "track": "subs", "clip": {"id": "said", "start": 1, "duration": 0.64,
+                     "text": {"words": [{"text": "todavía", "start": 0, "end": 0.2},
+                                        {"text": "es", "start": 0.2, "end": 0.4},
+                                        {"text": "más", "start": 0.4, "end": 0.64}]}}},
+                    {"op": "add_clip", "track": "subs", "clip": {"id": "title", "start": 2, "duration": 1,
+                     "text": {"content": "Hello"}}}]"#
+            ),
+            [
+                "+ track subs (video)",
+                r#"+ said (subs 1.000-1.640, text "todavía es más" 3 words 0.000-0.640)"#,
+                r#"+ title (subs 2.000-3.000, text "Hello")"#
+            ]
+        );
     }
 
     #[test]

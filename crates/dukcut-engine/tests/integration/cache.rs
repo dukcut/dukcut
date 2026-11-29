@@ -112,3 +112,135 @@ fn a_second_render_only_encodes_what_changed() {
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
+
+/// Writes `seconds` of silence where the render keeps the sound, encoded
+/// as the render encodes it.
+fn silence(path: &std::path::Path, seconds: f64) {
+    let mut writer =
+        dukcut_media::AudioWriter::create(path, 48_000, &dukcut_engine::EncodeOptions::default())
+            .unwrap();
+    writer
+        .write(&vec![0.0; (seconds * 48_000.0) as usize * 2])
+        .unwrap();
+    writer.finish().unwrap();
+}
+
+/// The decoded sound of an MP4 file's bytes.
+fn audio_of(bytes: &[u8], dir: &std::path::Path) -> Vec<f32> {
+    let path = dir.join("decoded.mp4");
+    std::fs::write(&path, bytes).unwrap();
+    let mut reader =
+        dukcut_media::AudioReader::open(&path, 48_000, dukcut_core::Time::ZERO).unwrap();
+    let mut all = Vec::new();
+    let mut chunk = vec![0f32; 9600];
+    loop {
+        let read = reader.read(&mut chunk).unwrap();
+        all.extend_from_slice(&chunk[..read * 2]);
+        if read < 4800 {
+            return all;
+        }
+    }
+}
+
+#[test]
+fn the_sound_is_encoded_again_only_when_something_audible_changes() {
+    let dir = workspace("cache-sound");
+    make_clip(
+        &dir.join("a.mp4"),
+        30,
+        120,
+        &options(),
+        |n| (40 + n) as u8,
+        |n| 0.2 + 0.6 * (n % 30) as f32 / 30.0,
+    );
+    let path = dir.join("project.json");
+    let project = |gain: f64, caption: &str, marker: f64| {
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "loudness": -16}},
+                    "assets": {{"a": {{"path": "a.mp4"}}}},
+                    "tracks": [{{"id": "v1", "kind": "video", "clips": [
+                        {{"id": "one", "asset": "a", "start": 0, "duration": 2, "gain_db": {gain}}},
+                        {{"id": "two", "asset": "a", "start": 2, "in": 2, "duration": 2,
+                          "markers": [{{"id": "here", "at": {marker}}}]}}]}},
+                      {{"id": "t", "kind": "video", "clips": [
+                        {{"id": "cap", "text": {{"content": "{caption}"}}, "start": 1, "duration": 1}}]}}]}}"#
+            ),
+        )
+        .unwrap();
+    };
+    let output = dir.join("out.mp4");
+    let cache = dir.join("cache");
+    let _ = std::fs::remove_dir_all(&cache);
+    let render = |cached: bool| {
+        let options = RenderOptions {
+            encode: options(),
+            reencode_all: true,
+            cache: cached.then(|| cache.clone()),
+            ..Default::default()
+        };
+        dukcut_engine::render(&dukcut_engine::load(&path).unwrap(), &output, &options).unwrap();
+        std::fs::read(&output).unwrap()
+    };
+    let kept = || -> Vec<std::path::PathBuf> {
+        let mut found: Vec<_> = std::fs::read_dir(&cache)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension().is_some_and(|e| e == "m4a"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        found.sort();
+        found
+    };
+
+    project(0.0, "Hello", 0.5);
+    let fresh = render(false);
+    assert!(kept().is_empty(), "nothing is kept without a cache");
+    assert_eq!(render(true), fresh, "keeping the sound changes nothing");
+    assert_eq!(kept().len(), 1);
+    assert_eq!(render(true), fresh, "the kept sound, byte for byte");
+    let heard = audio_of(&fresh, &dir);
+    assert!(heard.iter().any(|sample| sample.abs() > 0.1));
+    // Copied in, the sound is what an audio-only render of it holds,
+    // sample for sample, where it starts and how long it lasts included.
+    let alone = dir.join("alone.m4a");
+    dukcut_engine::render(
+        &dukcut_engine::load(&path).unwrap(),
+        &alone,
+        &RenderOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(audio_of(&std::fs::read(&alone).unwrap(), &dir), heard);
+
+    // What is kept is what plays, as long as nothing audible changes:
+    // silence in its place is heard, through a caption and a marker that
+    // changed.
+    let file = kept().remove(0);
+    silence(&file, 4.0);
+    let silent = audio_of(&render(true), &dir);
+    assert!(silent.iter().all(|sample| sample.abs() < 1e-3));
+    project(0.0, "Goodbye", 0.7);
+    let still = render(true);
+    assert_eq!(
+        kept(),
+        std::slice::from_ref(&file),
+        "the caption and the marker are not heard"
+    );
+    assert_eq!(audio_of(&still, &dir), silent, "the kept sound plays on");
+
+    // A damaged one is encoded again.
+    std::fs::write(&file, b"not a sound file").unwrap();
+    project(0.0, "Hello", 0.5);
+    assert_eq!(render(true), fresh, "damaged");
+
+    // A gain is heard: encoded again, as a render without the cache does.
+    project(-6.0, "Goodbye", 0.7);
+    let louder = render(true);
+    assert_eq!(kept().len(), 2);
+    assert_eq!(louder, render(false));
+    assert_ne!(audio_of(&louder, &dir), heard);
+}

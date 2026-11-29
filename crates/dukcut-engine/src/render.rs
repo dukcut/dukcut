@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use dukcut_core::{FrameRate, Timeline};
 use dukcut_media::{
-    AudioWriter, CopySource, EncodeOptions, GifWriter, OutputFormat, VideoCodec, Writer,
+    AudioWriter, CopySource, EncodeOptions, GifWriter, OutputFormat, SoundPackets, VideoCodec,
+    Writer,
 };
 use dukcut_render::cpu::Yuv420Mut;
 
@@ -300,14 +301,40 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     };
     let work = &work;
     let has_audio = Mixer::has_audio(timeline);
+    // The sound is encoded once into a file of its own in the cache, under
+    // a key of everything that is heard and how it is encoded, and copied
+    // into the output from there; a render that changes nothing audible
+    // finds it there.
+    let sound_key = match has_audio {
+        true => {
+            let settings = format!("aac {}", encode.audio_bitrate);
+            let key = pieces::hash(&format!(
+                "{} {settings}",
+                mix::sound_key(timeline, &frames)?
+            ));
+            Some(key)
+        }
+        false => None,
+    };
+    let length = timeline.fps.frame_time(frames.end) - timeline.fps.frame_time(frames.start);
+    let missing_sound = sound_key
+        .as_ref()
+        .filter(|key| !cache.has_sound(key, length));
     let encoding = Instant::now();
-    let (outcomes, measured) = std::thread::scope(|scope| {
-        // A loudness target needs the whole mix measured before any of it is
-        // written; that happens while the pictures are encoded.
-        let measuring = (has_audio && timeline.loudness.is_some()).then(|| {
+    let (outcomes, sounded) = std::thread::scope(|scope| {
+        // Mixed (measured first for a loudness target) and encoded while
+        // the pictures are.
+        let sounding = missing_sound.map(|key| {
             scope.spawn(|| {
-                let started = Instant::now();
-                mix::measure(timeline).map(|measured| (measured, started.elapsed()))
+                let draft = cache.sound_draft(key);
+                // Only how the sound is encoded, which its key holds.
+                let alone = EncodeOptions {
+                    audio_bitrate: encode.audio_bitrate,
+                    ..Default::default()
+                };
+                let timings = encode_audio(timeline, &frames, &draft, &alone)?;
+                cache.publish_sound(key)?;
+                Ok::<_, anyhow::Error>(timings.audio)
             })
         });
         // The compositor spreads each frame over a thread pool of its own.
@@ -325,40 +352,47 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             .into_iter()
             .map(|handle| handle.join().expect("a render worker panicked"))
             .collect();
-        let measured = measuring.map(|handle| handle.join().expect("measuring loudness panicked"));
-        (outcomes, measured)
+        let sounded = sounding.map(|handle| handle.join().expect("encoding the sound panicked"));
+        (outcomes, sounded)
     });
     for outcome in outcomes {
         timings.add(&outcome?);
     }
-    let measured = match measured.transpose()? {
-        Some((measured, took)) => {
-            timings.audio += took;
-            measured
-        }
-        None => None,
-    };
+    if let Some(took) = sounded.transpose()? {
+        timings.audio += took;
+    }
     let encoding = encoding.elapsed();
 
     // Assemble: every picture is now a packet somewhere, in a source file or
     // a cached piece. Audio is mixed and encoded along the way.
     let assembling = Instant::now();
-    let mut mixing = Duration::ZERO;
-    let audio_rate = has_audio.then_some(timeline.sample_rate);
     let (width, height, fps) = (timeline.width, timeline.height, timeline.fps);
-    let mut writer = Writer::create_for_copy(
-        output,
-        width,
-        height,
-        fps,
-        audio_rate,
-        &encode,
-        &plan.sets,
-        plan.reorder_delay,
-    )?;
-    let opening = Instant::now();
-    let mut mixer = Master::measured(timeline, measured);
-    mixing += opening.elapsed();
+    let mut sound = sound_key
+        .as_ref()
+        .map(|key| SoundPackets::open(cache.sound(key)))
+        .transpose()?;
+    let mut writer = match &sound {
+        Some(sound) => Writer::create_for_copy_with_sound(
+            output,
+            width,
+            height,
+            fps,
+            sound,
+            &encode,
+            &plan.sets,
+            plan.reorder_delay,
+        )?,
+        None => Writer::create_for_copy(
+            output,
+            width,
+            height,
+            fps,
+            None,
+            &encode,
+            &plan.sets,
+            plan.reorder_delay,
+        )?,
+    };
     let mut frame = frames.start;
     let mut copied = 0;
     for piece in &pieces {
@@ -391,19 +425,24 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                 "a piece of the render does not hold the frames it should"
             );
             writer.copy_video(packet, shown - frames.start)?;
-            // Keep audio flowing so the two streams stay interleaved.
-            if has_audio {
-                let started = Instant::now();
-                writer.write_audio(mixer.mix(frame)?)?;
-                mixing += started.elapsed();
-            }
             frame += 1;
+            // Keep the sound flowing so the two streams stay interleaved.
+            if let Some(sound) = &mut sound {
+                let until = fps.frame_time(frame - frames.start);
+                while let Some(packet) = sound.next_before(until)? {
+                    writer.copy_audio(packet)?;
+                }
+            }
+        }
+    }
+    if let Some(sound) = &mut sound {
+        while let Some(packet) = sound.rest()? {
+            writer.copy_audio(packet)?;
         }
     }
     writer.finish()?;
     let assembling = assembling.elapsed();
-    timings.audio += mixing;
-    timings.assemble = assembling.saturating_sub(mixing);
+    timings.assemble = assembling;
 
     let used: Vec<&str> = pieces
         .iter()
@@ -412,6 +451,9 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             Piece::Copy(_) => None,
         })
         .collect();
+    if let Some(key) = &sound_key {
+        cache.touch_sound(key);
+    }
     cache.prune(&used, options.cache_limit);
     Ok(RenderStats {
         frames: frames.end - frames.start,

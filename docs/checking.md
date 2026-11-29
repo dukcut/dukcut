@@ -36,7 +36,7 @@ when it is about one), `audio` and `ignored`.
 | Code | Level | What it means | Threshold | Usual fix |
 |---|---|---|---|---|
 | `gap` | warning | No clip shows a picture; only the background is visible | any frame | Extend a clip, or `cut` the range |
-| `black` | warning | The picture is black (one frame a second; dips to black and pictures fading in or out are left out) | average luma ≤ 22 | Check the clip's `in`, or trim it |
+| `black` | warning | The picture is black (one frame a second, counted from where each clip starts and ends; dips to black and pictures fading in or out are left out) | average luma ≤ 22 | Check the clip's `in`, or trim it |
 | `short_clip` | warning | Footage (media or a composition) seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen it |
 | `upscaled` | warning | Media drawn larger than its source after `crop`, `fit` and its largest `scale`, compositions included; not SVG images or blurred clips | under 0.66 source pixels per output pixel (720p on 1080p passes) | A larger source, or less `scale` |
 | `jump_cut` | info | Two adjacent clips of one recording, framed alike, without a transition, with a little of it left out between them | 1.5 frames to 0.3 s left out | Intended (a removed word)? Otherwise a short dissolve or a punch-in |
@@ -52,6 +52,7 @@ when it is about one), `audio` and `ignored`.
 | `silence` | warning | No sound at all | under −60 dBFS for 1 s | Add sound, or cut the range |
 | `stretched_audio` | warning | A clip keeps its pitch at a speed below 0.5 or above 2 (either way) | outside 0.5–2 | `pitch: shift`, or `mute` |
 | `loudness` | warning | Without `output.loudness`, the whole mix is far from what other videos play at (whole timeline only) | under −24 or over −10 LUFS | `set_output` `loudness: -14` |
+| `loudness` | info | With `output.loudness`, the mix stays under it because reaching it would take the limiter more than 3 dB off the peaks | 0.2 LU or more under | Fine as it is; or a lower target, or turn down what peaks |
 | `abrupt_audio` | warning | Sound that starts or stops at a hard cut (no fade, no transition, not continuing the same recording): a click or pop. Not where the video starts or ends | louder side ≥ −30 dBFS over 10 ms, and a level change of 20 dB or a one-sample jump over 0.05 and 4 × the waveform's step (within one recording: over 0.1 and 8 ×) | `fade_in`/`fade_out` 0.03, or a 2-frame dissolve between pictures |
 | `audio_cut_mid_word` | warning | A hard cut inside a word of the asset's transcript (words with estimated times are skipped) | more than 0.03 s inside the word | The `trim` it gives, to the nearer edge of the word |
 | `music_over_voice` | warning | While words of a transcript are said (stretches of 1 s or more), another track that does not duck under the speaking track is nearly as loud | under 10 dB below the speech; tracks under −50 dBFS are left out | `duck` it under the voice, or lower it |
@@ -69,6 +70,18 @@ Rules that look at clips follow compositions down. `black` and
 skips them, the slowest part); the sound rules measure the mix as it is
 rendered (`--no-audio` skips them). Everything else reads the project.
 `--range START:END` checks a stretch.
+
+What the pictures showed is kept in `.dukcut/check/` next to the project,
+under a key that describes what each sampled frame shows (the one render
+pieces use), not where it is. A later check only draws the frames whose
+picture changed: after a `set` on one clip it takes a few seconds, however
+long the video. Frames an edit only moves (a ripple trim, a cut) keep their
+keys as long as the clips that draw them are unchanged; a clip the edit
+splits or shortens is drawn again where it shows. The findings are the same
+with or without what was kept: an entry that does not match its frame, or is
+damaged, is measured again. It keeps the 50 000 entries used most recently
+(a few megabytes), and deleting the folder is always safe. The frames to draw
+are spread over every core, each taking a run of neighbouring frames.
 
 ## Picking rules and accepting findings
 

@@ -56,17 +56,41 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `move_clip` | Change a clip's `start` and/or `track` |
 | `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
 | `split` | Split a clip in two at a timeline time |
-| `set` | Set any clip fields; `null` resets one to its default |
+| `set` | Set any fields of a `clip`, or of every clip of a `track`; `null` resets one to its default |
 | `set_track` | Set track fields, such as `duck` or `audio` |
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track of the project and close the gap |
-| `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first (see [Transcripts](transcripts.md)) |
+| `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first. A clip cut in several places keeps its id on its first piece, and the others are named in timeline order (`main_2`, `main_3`, …, skipping ids already taken) (see [Transcripts](transcripts.md)) |
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
 | `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](compositions.md)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
 | `add_marker`, `remove_marker`, `set_marker` | Mark a moment or a stretch under an id, with a `note`, on the project, a `composition` or a `clip`; move, lengthen, rename or re-note one (see [Markers and notes](markers-and-notes.md)) |
 | `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](beats.md)) |
 | `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
 | `set_project` | Set the project's `note` or `check` |
+
+### Setting fields
+
+`set`, `set_track`, `set_output`, `set_asset`, `set_composition` and
+`set_project` take `fields`. A field's value replaces what was there whole,
+an object as much as a number: `{"transition": {"kind": "whip", "duration":
+0.3}}` is the whole new transition, nothing of the old one is kept. `null`
+resets a field to its default. A dotted name reaches inside an object and
+sets just that field, keeping the others:
+
+```bash
+dukcut edit project.json '{"op":"set","clip":"subs_1","fields":{"text.font":"fonts/Anton.ttf","text.outline":0.12}}'
+dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.karaoke.active_color":"#ff3366"}}'   # every caption
+dukcut edit project.json '{"op":"set","clip":"c1","fields":{"grade.saturation":0,"text.font":null}}'
+```
+
+Objects on the way are made when missing (`"audio.highpass": 80` on a clip
+with no `audio` yet), `null` at the end removes only that field, and arrays
+(keyframes, `words`) are values like any other, set whole: a path does not
+go into them (`"text.words.0"` is refused). To change the kind of a tagged
+object, such as a transition from `zoom` to `whip`, set it whole, since its
+other fields belong to the old kind. With `"track"` instead of `"clip"`,
+`set` applies the same fields to every clip of that track: one operation
+restyles all its captions.
 
 ### Times can be markers
 

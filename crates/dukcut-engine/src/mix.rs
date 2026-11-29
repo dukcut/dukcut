@@ -140,7 +140,7 @@ impl<'a> Chain<'a> {
 }
 
 /// Samples in the timeline from its start to the start of `frame`.
-fn frame_start(timeline: &Timeline, frame: i64) -> i64 {
+pub(crate) fn frame_start(timeline: &Timeline, frame: i64) -> i64 {
     timeline
         .fps
         .frame_time(frame)
@@ -168,6 +168,107 @@ pub fn measure(timeline: &Timeline) -> Result<Option<f64>> {
     Ok(meter.integrated())
 }
 
+/// The most the gain may go past plain normalization, in dB, to make up
+/// for what the limiter takes away. Beyond it the limiter would flatten the
+/// peaks audibly; the mix stays under its target instead.
+pub const MOST_PUSH_DB: f64 = 3.0;
+/// Close enough to the target, in LU.
+const CLOSE_LU: f64 = 0.05;
+/// Measures of the mix with the gain found so far, at most.
+const ROUNDS: usize = 3;
+
+/// How the mix is brought to its loudness target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Normalization {
+    /// Integrated loudness of the mix before the gain, in LUFS.
+    pub before: f64,
+    /// The gain, in dB.
+    pub gain_db: f64,
+    /// Integrated loudness of the mix as it is rendered, gain and limiter
+    /// included; `None` when it was not measured (no limiter, so it is the
+    /// target).
+    pub reached: Option<f64>,
+    /// The gain stopped at [`MOST_PUSH_DB`] past plain normalization.
+    pub held_back: bool,
+}
+
+/// How to bring the timeline's mix to its loudness target, when it has one
+/// and the mix is not silent: the gain that makes the mix as rendered, limiter
+/// included, land on the target, or as close as [`MOST_PUSH_DB`] allows.
+pub fn normalize(timeline: &Timeline) -> Result<Option<Normalization>> {
+    let Some(target) = timeline.loudness else {
+        return Ok(None);
+    };
+    let Some(before) = measure(timeline)? else {
+        return Ok(None);
+    };
+    let plain = target - before;
+    let mut found = Normalization {
+        before,
+        gain_db: plain,
+        reached: None,
+        held_back: false,
+    };
+    if timeline.limiter.is_none() {
+        return Ok(Some(found));
+    }
+    // The limiter takes away more as the gain goes up: each measure gives
+    // how much a dB of gain still adds, and the next gain goes by it.
+    let most = plain + MOST_PUSH_DB;
+    // The gain and loudness of the measure before the last one.
+    let mut last: Option<(f64, f64)> = None;
+    // The gain `found.reached` was measured with.
+    let mut measured = None;
+    for _ in 0..ROUNDS {
+        let Some(reached) = rendered_loudness(timeline, found.gain_db)? else {
+            break;
+        };
+        found.reached = Some(reached);
+        measured = Some(found.gain_db);
+        let short = target - reached;
+        if short.abs() < CLOSE_LU || (found.held_back && short > 0.0) {
+            break;
+        }
+        let slope = match last {
+            Some((gain, loudness)) if found.gain_db != gain => {
+                ((reached - loudness) / (found.gain_db - gain)).clamp(0.1, 1.0)
+            }
+            _ => 1.0,
+        };
+        last = Some((found.gain_db, reached));
+        let next = found.gain_db + short / slope;
+        found.held_back = next > most;
+        found.gain_db = next.min(most);
+    }
+    // A gain found after the last measure is measured too, and kept when
+    // it lands closer.
+    if let (Some(gain), Some(loudness)) = (measured, found.reached)
+        && gain != found.gain_db
+    {
+        let reached = rendered_loudness(timeline, found.gain_db)?;
+        match reached.filter(|reached| (target - reached).abs() <= (target - loudness).abs()) {
+            Some(reached) => found.reached = Some(reached),
+            None => {
+                found.gain_db = gain;
+                found.reached = Some(loudness);
+                found.held_back = gain >= most;
+            }
+        }
+    }
+    Ok(Some(found))
+}
+
+/// Integrated loudness of the whole mix as rendered with a gain of
+/// `gain_db`, limiter included.
+fn rendered_loudness(timeline: &Timeline, gain_db: f64) -> Result<Option<f64>> {
+    let mut master = Master::with_gain(timeline, amplitude(gain_db) as f32, None);
+    let mut meter = LoudnessMeter::new(timeline.sample_rate);
+    for frame in 0..timeline.frames {
+        meter.push(master.mix(frame)?);
+    }
+    Ok(meter.integrated())
+}
+
 /// Produces the final mix of a timeline, in any stretches asked for.
 pub struct Master<'a> {
     timeline: &'a Timeline,
@@ -190,6 +291,8 @@ pub struct Master<'a> {
     /// Integrated loudness before normalization, when the timeline has a
     /// loudness target.
     pub measured: Option<f64>,
+    /// How the mix is brought to its loudness target.
+    pub normalization: Option<Normalization>,
     /// Whether to keep each track's energy per frame.
     recording: bool,
     /// What was kept while recording, from earlier chains (the mix
@@ -201,20 +304,22 @@ impl<'a> Master<'a> {
     /// Prepares the mix. With a loudness target this measures the whole
     /// timeline first.
     pub fn new(timeline: &'a Timeline) -> Result<Self> {
-        let measured = match timeline.loudness.is_some() && Mixer::has_audio(timeline) {
-            true => measure(timeline)?,
+        let normalization = match timeline.loudness.is_some() && Mixer::has_audio(timeline) {
+            true => normalize(timeline)?,
             false => None,
         };
-        Ok(Master::measured(timeline, measured))
+        Ok(Master::normalized(timeline, normalization))
     }
 
-    /// Prepares the mix with the loudness `measure` found, so that it can be
-    /// measured on another thread.
-    pub fn measured(timeline: &'a Timeline, measured: Option<f64>) -> Self {
-        let gain = match (timeline.loudness, measured) {
-            (Some(target), Some(found)) => amplitude(target - found) as f32,
-            _ => 1.0,
-        };
+    /// Prepares the mix with the gain [`normalize`] found, so that it can
+    /// be found elsewhere, or kept.
+    pub fn normalized(timeline: &'a Timeline, normalization: Option<Normalization>) -> Self {
+        let gain = normalization.map_or(1.0, |found| amplitude(found.gain_db) as f32);
+        Master::with_gain(timeline, gain, normalization)
+    }
+
+    fn with_gain(timeline: &'a Timeline, gain: f32, normalization: Option<Normalization>) -> Self {
+        let measured = normalization.map(|found| found.before);
         Master {
             timeline,
             remembers: timeline.limiter.is_some()
@@ -231,6 +336,7 @@ impl<'a> Master<'a> {
             out: Vec::new(),
             peak: 0.0,
             measured,
+            normalization,
             recording: false,
             recorded: BTreeMap::new(),
         }
@@ -349,4 +455,107 @@ impl<'a> Master<'a> {
         self.ready.extend(&made[owed..]);
         Ok(())
     }
+}
+
+/// Bump when the mix of a timeline sounds different from before, so mixes
+/// kept by older versions are not used.
+/// 2: the loudness gain makes up for what the limiter takes away.
+const SOUND_VERSION: u32 = 2;
+
+/// A key for the mix of `frames`: what [`Master`] plays for them, and so
+/// what it hands out, changes only when the key does.
+///
+/// It is made of the timeline with everything that cannot be heard taken
+/// out (ids, notes, markers, the look of every clip, what text and shapes
+/// show, the canvas), so a new kind of setting counts until it is taken out
+/// here, and of the size and modification time of every media file played.
+pub(crate) fn sound_key(timeline: &Timeline, frames: &Range<i64>) -> Result<String> {
+    let mut files = std::collections::BTreeSet::new();
+    let heard = audible(timeline, &mut files);
+    let mut identities = String::new();
+    for path in files {
+        let metadata = std::fs::metadata(&path)
+            .map_err(|error| anyhow::anyhow!("cannot read {}: {error}", path.display()))?;
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        identities.push_str(&format!(
+            "[{} {} {modified}]",
+            path.display(),
+            metadata.len()
+        ));
+    }
+    let text = format!("{SOUND_VERSION} {frames:?} {identities} {heard:?}");
+    let digest = |salt: u8| {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (salt, &text).hash(&mut hasher);
+        hasher.finish()
+    };
+    Ok(format!("{:016x}{:016x}", digest(0), digest(1)))
+}
+
+/// `timeline` without what cannot be heard, and the media files it plays
+/// added to `files`.
+fn audible(
+    timeline: &Timeline,
+    files: &mut std::collections::BTreeSet<std::path::PathBuf>,
+) -> Timeline {
+    use dukcut_core::Source;
+    use dukcut_core::project::{Animated, BlendMode, Effects, Fit, Frames, Grade};
+    let mut heard = timeline.clone();
+    heard.width = 0;
+    heard.height = 0;
+    heard.background = [0; 3];
+    heard.background_gradient = None;
+    // Each clip that plays one has its own copy, filled with its params.
+    heard.compositions.clear();
+    heard.markers.clear();
+    heard.note = None;
+    heard.check_ignore.clear();
+    heard.unused_assets.clear();
+    for track in &mut heard.tracks {
+        track.id.clear();
+        track.note = None;
+        for clip in &mut track.clips {
+            clip.id.clear();
+            clip.note = None;
+            clip.crop = None;
+            clip.fit = Fit::default();
+            clip.radius = Animated::Fixed(0.0);
+            clip.scale = Animated::Fixed(1.0);
+            clip.position = Animated::Fixed([0.0, 0.0]);
+            clip.opacity = Animated::Fixed(1.0);
+            clip.rotation = Animated::Fixed(0.0);
+            clip.shake = None;
+            clip.motion_blur = None;
+            clip.mask = None;
+            clip.shadow = None;
+            clip.grade = Grade::default();
+            clip.lut = None;
+            clip.effects = Effects::default();
+            clip.chroma_key = None;
+            clip.blend = BlendMode::default();
+            clip.frames = Frames::default();
+            match &mut clip.source {
+                Source::Media(media) => {
+                    media.asset.clear();
+                    media.picture = None;
+                    media.transcript = None;
+                    files.insert(media.path.clone());
+                }
+                Source::Composition(nested) => {
+                    nested.id.clear();
+                    nested.picture = false;
+                    *nested.timeline = audible(&nested.timeline, files);
+                }
+                // Silent, whatever they show.
+                Source::Text { .. } | Source::Shape(_) => clip.source = Source::Adjustment,
+                Source::Adjustment => {}
+            }
+        }
+    }
+    heard
 }

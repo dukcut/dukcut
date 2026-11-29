@@ -13,6 +13,11 @@ use crate::color::{Colour, Fixup, Matrix, Tags, ToneMap, sws_table};
 
 /// Decoding forward this far is cheaper than seeking to a keyframe.
 const SEEK_AHEAD: Time = Time(3 * dukcut_core::time::FLICKS_PER_SECOND);
+/// A forward read that would decode at least this far past the frame on
+/// screen to reach a keyframe seeks to it instead: frames read one after the
+/// other never come near it, frames read a second or so apart skip what
+/// lies between the keyframe and the frame before it.
+const SKIP_TO_KEYFRAME: Time = Time(dukcut_core::time::FLICKS_PER_SECOND / 4);
 /// Absorbs timestamp rounding when comparing frame times (about 1.4 µs).
 const TOLERANCE: Time = Time(1000);
 /// The most the frames kept for reading backwards may take: 80 frames of
@@ -52,8 +57,14 @@ pub struct VideoReader {
     lost: bool,
     /// How long one frame lasts, about.
     frame_step: Time,
+    /// When the keyframes are, as the container's index tells (by their
+    /// decoding times, never later than they are shown); empty when it
+    /// does not.
+    keyframes: Vec<Time>,
     /// The most memory the window may take.
     window_bytes: usize,
+    /// Frames decoded so far.
+    decoded: u64,
     /// Time spent opening, seeking and decoding since
     /// [`take_busy`](Self::take_busy) last took it.
     busy: Duration,
@@ -123,6 +134,7 @@ impl VideoReader {
             _ => Time(dukcut_core::time::FLICKS_PER_SECOND / 30),
         };
 
+        let keyframes = keyframes(&stream, &clock);
         let mut context = ffmpeg::codec::Context::from_parameters(stream.parameters())?;
         context.set_threading(ffmpeg::threading::Config {
             kind: ffmpeg::threading::Type::Frame,
@@ -158,7 +170,9 @@ impl VideoReader {
             window: Window::default(),
             lost: false,
             frame_step,
+            keyframes,
             window_bytes: WINDOW_BYTES,
+            decoded: 0,
             busy: started.elapsed(),
         })
     }
@@ -174,7 +188,11 @@ impl VideoReader {
     /// Past the end of the stream this is the last frame.
     pub fn frame_at(&mut self, time: Time) -> Result<&ffmpeg::frame::Video> {
         let position = self.current_time.unwrap_or(Time::ZERO);
-        if self.lost || time + TOLERANCE < position || time > position + SEEK_AHEAD {
+        if self.lost
+            || time + TOLERANCE < position
+            || time > position + SEEK_AHEAD
+            || self.keyframe_at_or_before(time) > Some(position + SKIP_TO_KEYFRAME)
+        {
             self.seek(time)?;
         }
         // Reading forwards again, the frames kept for reading backwards go.
@@ -239,6 +257,19 @@ impl VideoReader {
                 .get(index + 1)
                 .map(|(next, frame)| (*next, frame)),
         })
+    }
+
+    /// When the keyframes are, as far as the container's index tells: by
+    /// their decoding times, which are never later than they are shown.
+    /// Empty when the container keeps no index.
+    pub fn keyframes(&self) -> &[Time] {
+        &self.keyframes
+    }
+
+    /// The last keyframe at or before `time`, when the index knows one.
+    fn keyframe_at_or_before(&self, time: Time) -> Option<Time> {
+        let after = self.keyframes.partition_point(|&at| at <= time + TOLERANCE);
+        after.checked_sub(1).map(|index| self.keyframes[index])
     }
 
     /// How long one frame of the source lasts, from its average frame
@@ -353,6 +384,7 @@ impl VideoReader {
         loop {
             match self.decoder.receive_frame(&mut self.raw) {
                 Ok(()) => {
+                    self.decoded += 1;
                     let time = self
                         .clock
                         .time(self.raw.timestamp())
@@ -382,6 +414,24 @@ impl VideoReader {
             }
         }
     }
+}
+
+/// When the keyframes of `stream` are, in order, from the index its
+/// demuxer keeps (MP4 and MOV have one up front; for other formats it may
+/// be empty or partial, which only means fewer seeks).
+fn keyframes(stream: &ffmpeg::Stream, clock: &Clock) -> Vec<Time> {
+    let pointer = unsafe { stream.as_ptr() } as *mut ffmpeg::ffi::AVStream;
+    let count = unsafe { ffmpeg::ffi::avformat_index_get_entries_count(pointer) };
+    let mut found: Vec<Time> = (0..count)
+        .filter_map(|index| {
+            let entry = unsafe { ffmpeg::ffi::avformat_index_get_entry(pointer, index).as_ref()? };
+            (entry.flags() & ffmpeg::ffi::AVINDEX_KEYFRAME != 0)
+                .then(|| clock.time(Some(entry.timestamp)))
+                .flatten()
+        })
+        .collect();
+    found.sort_unstable();
+    found
 }
 
 /// Turns a decoded frame into the working space, in up to two steps: swscale
@@ -639,6 +689,48 @@ mod tests {
             assert!(
                 reader.window.frames.is_empty(),
                 "reading forwards frees them"
+            );
+        }
+    }
+
+    #[test]
+    fn a_forward_read_past_a_keyframe_starts_from_it() {
+        let fps = FrameRate::new(30, 1);
+        let path = std::env::temp_dir().join("dukcut-skip-to-keyframe.mp4");
+        let options = EncodeOptions {
+            preset: Some("ultrafast".into()),
+            crf: Some(4),
+            keyframe_interval: Some(30),
+            ..Default::default()
+        };
+        let mut writer = Writer::create(&path, 64, 64, fps, None, &options).unwrap();
+        for n in 0..150 {
+            writer
+                .write_video(|[y, u, v], _| {
+                    let (luma, chroma) = marks(n);
+                    y.fill(luma);
+                    u.fill(chroma);
+                    v.fill(128);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        writer.finish().unwrap();
+
+        let mut reader = VideoReader::open(&path).unwrap();
+        assert_eq!(reader.keyframes.len(), 5, "{:?}", reader.keyframes);
+        assert_eq!(identify(reader.frame_at(fps.frame_time(5)).unwrap()), 5);
+        let before = reader.decoded;
+        // Under three seconds on, which is decoded forward unless a
+        // keyframe (at frame 60) is nearer.
+        assert_eq!(identify(reader.frame_at(fps.frame_time(88)).unwrap()), 88);
+        let decoded = reader.decoded - before;
+        assert!(decoded <= 40, "{decoded} frames decoded");
+        // One frame after the other, nothing is skipped.
+        for n in 89..=95 {
+            assert_eq!(
+                identify(reader.frame_at(fps.frame_time(n)).unwrap()),
+                n as u32
             );
         }
     }

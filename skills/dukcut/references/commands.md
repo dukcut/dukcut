@@ -17,7 +17,8 @@ Each run appends a JSON line to `/tmp/dukcut/runs.jsonl` (`args`, `command`,
 `exit`, `elapsed`, `error`, `issues`; a render adds `metrics`: frames
 encoded/copied/cached, `realtime`, `pieces`, `workers`, `encoding`,
 `assembling`, `bytes`). Read it to see what failed earlier or where a render
-spent its time. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
+spent its time. A long command the system killed (out of memory, say) gets a
+line from the next run, with `"killed": true` and no `exit`. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
 
 ## Starting
 
@@ -35,6 +36,7 @@ spent its time. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
 
 | `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
 | `dukcut transcribe FILE --import T` | The same from another tool's transcript: whisper.cpp JSON (`-oj`/`-ojf`), OpenAI Whisper JSON (`verbose_json`, or `whisper --word_timestamps True --output_format json`), `.srt`, `.vtt` |
+| `dukcut transcribe FILE --prompt "TheGrefg, Ibai"` | Recognize with the proper names, brands and jargon said spelled right (whisper's initial prompt): put the names there, or they come out as they sound. Progress and the real-time factor go to stderr |
 
 `transcribe` answers `transcript  PATH  N segments, N words to END, language L`,
 then `origin` (what made it), `estimated  N of the words have times
@@ -52,8 +54,10 @@ https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin`.
 (lower finds more shot changes), `--no-silence`, `--no-scenes`,
 `--no-loudness`, `--no-beats`, `--all` (every beat and accent, not the
 first 16). Shot
-detection decodes the whole video; pass `--no-scenes` when you only want
-silences.
+detection decodes the whole video once (the answer is then kept in
+`.dukcut/analysis` next to the file); pass `--no-scenes` when you only want
+silences. It finds cuts and gradual changes (dissolves, fades), each once:
+`scene  13.000  gradual` (`gradual_scenes` in `--json`).
 
 Its rhythm part, in seconds of the file:
 
@@ -164,7 +168,7 @@ with the state before the edit on the top row and after it below.
 | `move_clip` | `clip`, `start`?, `track`? | Moves a clip in time and/or to another track |
 | `trim` | `clip`, `head`?, `tail`?, `ripple`? | Removes that many seconds from the start/end; negative extends. `ripple` keeps what follows adjacent |
 | `split` | `clip`, `at`, `new_id`? | Splits in two at a timeline time; the second half gets `new_id` |
-| `set` | `clip`, `fields` | Sets any clip fields except `id`; `null` resets one to its default |
+| `set` | `clip` or `track`, `fields` | Sets any clip fields except `id`, on one clip or on every clip of `track`; `null` resets one to its default |
 | `set_track` | `track`, `fields` | Sets track fields except `id` and `clips`, e.g. `{"duck": {"under": ["voice"]}}` or `{"audio": {"compressor": {}}}`; `null` resets one |
 | `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` or `{"loudness": -14}`; `null` resets one |
 | `cut` | `start`, `end` | Deletes that time range from every track of the project and closes the gap |
@@ -196,6 +200,15 @@ answer's `notes` say so (`note  marker m was inside the removed …`). A
 clip's markers move with the clip; trimming hides those outside it, `split`
 and a `cut` through a clip give each part the ones it shows.
 
+In every `set*` operation a field's value replaces it whole, objects too
+(`{"transition": {"kind": "whip", "duration": 0.3}}` is the whole new
+transition), and `null` resets it. A dotted name sets one field inside an
+object and keeps the rest: `"text.font"`, `"grade.saturation"`,
+`"karaoke"` under text as `"text.karaoke.active_color"`; missing objects
+on the way are made, `null` at the end removes just that field. Arrays
+(keyframes, `words`) are set whole; a path does not go into them. Change
+the `kind` of a transition or other tagged object by setting it whole.
+
 Each is written `{"op": "<name>", ...fields}`. Examples:
 
 ```json
@@ -203,6 +216,7 @@ Each is written `{"op": "<name>", ...fields}`. Examples:
 {"op": "move_clip", "clip": "logo", "start": 4.5, "track": "overlay"}
 {"op": "trim", "clip": "c3", "head": 0.5}
 {"op": "set", "clip": "song", "fields": {"gain_db": -18, "fade_out": 2}}
+{"op": "set", "track": "subs", "fields": {"text.font": "fonts/Anton.ttf", "text.outline": 0.12}}
 {"op": "group", "clips": ["band", "name"], "composition": "title"}
 ```
 
@@ -256,7 +270,9 @@ the measured numbers and a fix (often the exact edit op), or
 (level `info`) are often intended: read them, act only if it was not
 meant. The exit status is `0` either way for a valid project. More than
 three of one code on one track show as the first two and a `… and N more`
-line; `--all` lists them all.
+line; `--all` lists them all. What the pictures showed is kept in
+`.dukcut/check` by what each frame shows, so a check after a small edit only
+redraws the frames it changed, with the same findings.
 
 | Code | Level | Meaning | Threshold | Usual fix |
 |---|---|---|---|---|
@@ -277,6 +293,7 @@ line; `--all` lists them all.
 | `silence` | warning | A long stretch without sound | < −60 dBFS for 1 s | Add sound or cut it |
 | `stretched_audio` | warning | Pitch kept at a speed below 0.5 or above 2 (`-4` counts as 4) | | `pitch: shift` or `mute` |
 | `loudness` | warning | No `output.loudness` and the mix is far from usual levels (whole timeline only) | < −24 or > −10 LUFS | `set_output` `loudness: -14` |
+| `loudness` | info | `output.loudness` not reached: the limiter would take over 3 dB off the peaks | ≥ 0.2 LU under | fine; or a lower target, or tame the peaks |
 | `abrupt_audio` | warning | Sound starts/stops at a hard cut without fade: a click (not where the video starts or ends; jump cuts in one recording only when the jump is large) | ≥ −30 dBFS at the edge and a 20 dB step or a sample jump | `fade_in`/`fade_out` 0.03, or a 2-frame dissolve between pictures |
 | `audio_cut_mid_word` | warning | A hard cut inside a transcript word | > 0.03 s inside | The `trim` given (to the nearer word edge) |
 | `music_over_voice` | warning | While words are said, another track not ducked under the speech is nearly as loud | < 10 dB below the voice, over ≥ 1 s | `duck` (op given) or lower it |
@@ -330,7 +347,7 @@ missing the error lists what this build can write.
 | `--width N`, `--fps N` | GIF only; default 480 wide (at most the project's width) at 15 fps |
 | `--keyint N` | Most frames between keyframes |
 | `--reencode` | Encode every frame, even those that could be copied from their source |
-| `--no-cache` | Do not reuse or keep encoded pieces in `.dukcut/cache` |
+| `--no-cache` | Do not reuse or keep encoded pieces (or the encoded sound) in `.dukcut/cache` |
 | `--workers N` | Pieces encoded at once; one per core by default |
 
 Where the output shows a source's frames unchanged (one clip filling the
@@ -381,10 +398,14 @@ source, and `encode` high calls for a faster `--preset`.
 
 `subtitles` options: `--track subs`, `--size 0.05`, `--y 0.8` (0 is the
 middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
-`--dry-run`, `--preview out.png`. From a transcript or the timeline,
+`--font FILE` (relative to the project file), `--color`, `--outline 0.12`,
+`--outline-color`, `--upper` (capitals), `--dry-run`, `--preview out.png`.
+From a transcript or the timeline,
 subtitles break at a pause (`--pause 0.8` seconds), after a sentence, and
 at `--max-chars 42`; `--max-words 2` makes captions of a few words. Another
-tool's JSON must be converted with `transcribe --import` first.
+tool's JSON must be converted with `transcribe --import` first. Captions
+never run past where the timeline ended: the last ones are cut short (or
+left out), and the notes say so.
 `--words` (from a transcript or the timeline, not `.srt`/`.vtt`) gives each
 clip its `words` with clip-local times and a `karaoke` by `--style`:
 `karaoke` (default, word being said in yellow), `pop` (words pop in as

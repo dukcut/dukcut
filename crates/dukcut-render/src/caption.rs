@@ -12,7 +12,9 @@
 use std::ops::Range;
 
 use anyhow::Result;
-use fontdue::layout::{CoordinateSystem, HorizontalAlign, Layout, LayoutSettings, TextStyle};
+use fontdue::layout::{
+    CoordinateSystem, GlyphPosition, HorizontalAlign, Layout, LayoutSettings, TextStyle,
+};
 
 use crate::cpu::rgb_to_yuv709;
 use crate::text::{Align, Sprite, Style, dilate, load};
@@ -60,11 +62,15 @@ impl Default for Look {
     }
 }
 
-/// How much any word may grow and whether boxes may appear behind words:
-/// the picture leaves room for them so its size never changes.
+/// How much words may grow and whether boxes may appear behind words: the
+/// picture leaves room for them so its size never changes, and the words
+/// are spaced so that one at its largest does not reach its neighbours.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
+    /// The most any one word grows.
     pub scale: f32,
+    /// The most the other words grow at the same time (popping in, say).
+    pub others: f32,
     pub pills: bool,
 }
 
@@ -72,8 +78,23 @@ impl Default for Room {
     fn default() -> Self {
         Room {
             scale: 1.0,
+            others: 1.0,
             pills: false,
         }
+    }
+}
+
+impl Room {
+    /// What the gap between two words `a` and `b` pixels wide must widen
+    /// by so that either, grown as far as it goes while the other grows as
+    /// far as the others do, keeps the gap they have at rest.
+    fn gap(&self, a: f32, b: f32) -> f32 {
+        let (most, others) = (self.scale.max(1.0) - 1.0, self.others.max(1.0) - 1.0);
+        (most * a + others * b).max(others * a + most * b) / 2.0
+    }
+
+    fn grows(&self) -> bool {
+        self.scale > 1.0 || self.others > 1.0
     }
 }
 
@@ -128,9 +149,10 @@ pub fn lay_out(
 ) -> Result<Caption> {
     let font = load(style.font)?;
     let content = style.content;
+    let max_width = style.max_width.max(style.size);
     let mut layout = Layout::<(u32, u32)>::new(CoordinateSystem::PositiveYDown);
-    layout.reset(&LayoutSettings {
-        max_width: Some(style.max_width.max(style.size)),
+    let settings = |max_width: Option<f32>| LayoutSettings {
+        max_width,
         horizontal_align: match style.align {
             Align::Left => HorizontalAlign::Left,
             Align::Center => HorizontalAlign::Center,
@@ -143,7 +165,14 @@ pub fn lay_out(
             _ => 1.0,
         },
         ..Default::default()
-    });
+    };
+    let outline = style.outline.filter(|(_, width)| *width > 0.0);
+    let reach = outline.map_or(0.0, |(_, width)| width.ceil());
+    // Around the letters of a word, the box behind it.
+    let pad = [
+        (0.2 * style.size).max(reach + 0.08 * style.size),
+        (0.04 * style.size).max(reach * 0.5),
+    ];
     // The content in pieces that each have one span and one owner.
     let mut cuts: Vec<usize> = spans
         .iter()
@@ -154,35 +183,77 @@ pub fn lay_out(
         .collect();
     cuts.sort_unstable();
     cuts.dedup();
-    for pair in cuts.windows(2) {
-        let (from, to) = (pair[0], pair[1]);
-        let span = spans
-            .iter()
-            .position(|span| span.range.start <= from && to <= span.range.end);
-        let owner = owners
-            .iter()
-            .position(|owner| owner.start <= from && to <= owner.end);
-        let size = span.map_or(1.0, |index| spans[index].size);
-        let tag = |index: Option<usize>| index.map_or(NONE, |index| index as u32);
-        layout.append(
-            &[font.as_ref()],
-            &TextStyle::with_user_data(
-                &content[from..to],
-                style.size * size,
-                0,
-                (tag(span), tag(owner)),
-            ),
-        );
+    // Lays the pieces out, starting a line at each byte of `breaks`.
+    let fill = |layout: &mut Layout<(u32, u32)>, breaks: &[usize]| {
+        for pair in cuts.windows(2) {
+            let (from, to) = (pair[0], pair[1]);
+            if breaks.contains(&from) {
+                layout.append(
+                    &[font.as_ref()],
+                    &TextStyle::with_user_data("\n", style.size, 0, (NONE, NONE)),
+                );
+            }
+            let span = spans
+                .iter()
+                .position(|span| span.range.start <= from && to <= span.range.end);
+            let owner = owners
+                .iter()
+                .position(|owner| owner.start <= from && to <= owner.end);
+            let size = span.map_or(1.0, |index| spans[index].size);
+            let tag = |index: Option<usize>| index.map_or(NONE, |index| index as u32);
+            layout.append(
+                &[font.as_ref()],
+                &TextStyle::with_user_data(
+                    &content[from..to],
+                    style.size * size,
+                    0,
+                    (tag(span), tag(owner)),
+                ),
+            );
+        }
+    };
+    // How wide each word is where it grows: its letters with their
+    // contour, or its box.
+    let grown_width = |left: f32, right: f32| {
+        right - left
+            + 2.0
+                * match room.pills {
+                    true => pad[0],
+                    false => reach,
+                }
+    };
+    let spaced = room.grows() && !owners.is_empty();
+    let breaks = match spaced {
+        // Words that grow need wider gaps, so lines are broken knowing
+        // them: measured on one long line, then broken where they fit.
+        true => {
+            layout.reset(&settings(None));
+            fill(&mut layout, &[]);
+            line_breaks(layout.glyphs(), owners, content, max_width, |a, b| {
+                room.gap(grown_width(a[0], a[1]), grown_width(b[0], b[1]))
+            })
+        }
+        false => Vec::new(),
+    };
+    layout.reset(&settings(Some(max_width)));
+    fill(&mut layout, &breaks);
+    let mut glyphs = layout.glyphs().clone();
+    if spaced {
+        let lines = layout.lines().cloned().unwrap_or_default();
+        for line in &lines {
+            let range = line.glyph_start..(line.glyph_end + 1).min(glyphs.len());
+            widen_gaps(&mut glyphs[range], style.align, max_width, |a, b| {
+                room.gap(grown_width(a[0], a[1]), grown_width(b[0], b[1]))
+            });
+        }
     }
 
-    let inked = || layout.glyphs().iter().filter(|glyph| glyph.width > 0);
+    let inked = || glyphs.iter().filter(|glyph| glyph.width > 0);
     let left = inked().map(|glyph| glyph.x).fold(f32::INFINITY, f32::min);
     let right = inked()
         .map(|glyph| glyph.x + glyph.width as f32)
         .fold(f32::NEG_INFINITY, f32::max);
     anyhow::ensure!(left <= right, "text has nothing to draw");
-    let outline = style.outline.filter(|(_, width)| *width > 0.0);
-    let reach = outline.map_or(0.0, |(_, width)| width.ceil());
     let padding = if style.background.is_some() {
         (style.size * 0.3).ceil().max(reach + 2.0)
     } else {
@@ -197,13 +268,9 @@ pub fn lay_out(
             .iter()
             .find(|line| (line.glyph_start..=line.glyph_end).contains(&glyph))
     };
-    let pad = [
-        (0.2 * style.size).max(reach + 0.08 * style.size),
-        (0.04 * style.size).max(reach * 0.5),
-    ];
     let boxes = |wanted: &dyn Fn((u32, u32)) -> bool| -> Vec<Rect> {
         let mut out: Vec<(usize, Rect)> = Vec::new();
-        for (index, glyph) in layout.glyphs().iter().enumerate() {
+        for (index, glyph) in glyphs.iter().enumerate() {
             if glyph.width == 0 || !wanted(glyph.user_data) {
                 continue;
             }
@@ -422,6 +489,101 @@ pub fn lay_out(
         paper,
         outline: outline.map(|(color, _)| color),
     })
+}
+
+/// The horizontal extent of the letters of each word in `glyphs` (by their
+/// owner), in the order they come, each with its owner.
+fn word_extents(glyphs: &[GlyphPosition<(u32, u32)>]) -> Vec<(u32, [f32; 2])> {
+    let mut words: Vec<(u32, [f32; 2])> = Vec::new();
+    for glyph in glyphs.iter().filter(|glyph| glyph.width > 0) {
+        let owner = glyph.user_data.1;
+        if owner == NONE {
+            continue;
+        }
+        let (x0, x1) = (glyph.x, glyph.x + glyph.width as f32);
+        match words.iter_mut().find(|(of, _)| *of == owner) {
+            Some((_, extent)) => *extent = [extent[0].min(x0), extent[1].max(x1)],
+            None => words.push((owner, [x0, x1])),
+        }
+    }
+    words
+}
+
+/// Where lines must start, as bytes of `content` (the starts of words),
+/// for the words laid out on one long line in `glyphs` (bar the content's
+/// own line breaks) to fit in `max_width` with the gap between each two
+/// words widened by `gap` of their extents.
+fn line_breaks(
+    glyphs: &[GlyphPosition<(u32, u32)>],
+    owners: &[Range<usize>],
+    content: &str,
+    max_width: f32,
+    gap: impl Fn([f32; 2], [f32; 2]) -> f32,
+) -> Vec<usize> {
+    let words = word_extents(glyphs);
+    let mut breaks = Vec::new();
+    // The extent of the line so far: where it starts, and its width.
+    let mut line: Option<(f32, f32)> = None;
+    let mut previous: Option<(usize, [f32; 2])> = None;
+    for &(owner, extent) in &words {
+        let owner = owner as usize;
+        // The content breaks the line itself after the word before.
+        let forced = previous.is_some_and(|(before, _)| {
+            let between = owners[before].start..owners[owner].start.max(owners[before].start);
+            content.get(between).is_some_and(|text| text.contains('\n'))
+        });
+        line = match (line, previous) {
+            (Some((start, width)), Some((_, before))) if !forced => {
+                let wider = width + gap(before, extent);
+                if extent[1] - start + wider > max_width {
+                    breaks.push(owners[owner].start);
+                    Some((extent[0], 0.0))
+                } else {
+                    Some((start, wider))
+                }
+            }
+            _ => Some((extent[0], 0.0)),
+        };
+        previous = Some((owner, extent));
+    }
+    breaks
+}
+
+/// Widens the gaps between the words of one laid out line by `gap` of
+/// their extents, and aligns its letters in `max_width` (a space at the
+/// end of the line does not count).
+fn widen_gaps(
+    line: &mut [GlyphPosition<(u32, u32)>],
+    align: Align,
+    max_width: f32,
+    gap: impl Fn([f32; 2], [f32; 2]) -> f32,
+) {
+    let words = word_extents(line);
+    let mut shifts: Vec<(u32, f32)> = Vec::with_capacity(words.len());
+    let mut total = 0.0;
+    for (index, &(owner, extent)) in words.iter().enumerate() {
+        if index > 0 {
+            total += gap(words[index - 1].1, extent);
+        }
+        shifts.push((owner, total));
+    }
+    let (Some(first), Some(last)) = (words.first(), words.last()) else {
+        return;
+    };
+    let (left, right) = (first.1[0], last.1[1] + total);
+    let back = match align {
+        Align::Left => 0.0,
+        Align::Center => (left + right - max_width) / 2.0,
+        Align::Right => right - max_width,
+    };
+    // Glyphs of no word, and spaces, move with the word before them.
+    let mut shift = 0.0;
+    for glyph in line.iter_mut() {
+        if let Some(&(_, own)) = shifts.iter().find(|(of, _)| *of == glyph.user_data.1) {
+            shift = own;
+        }
+        glyph.x += shift - back;
+    }
 }
 
 fn middle(rect: &Rect) -> [f32; 2] {
@@ -810,6 +972,7 @@ mod tests {
             Room {
                 scale: 1.3,
                 pills: true,
+                ..Room::default()
             },
         )
         .unwrap();
@@ -880,6 +1043,92 @@ mod tests {
                 "word {active}: only {compared} words compared"
             );
         }
+    }
+
+    #[test]
+    fn a_grown_word_does_not_reach_its_neighbours() {
+        if !has_system_font() {
+            eprintln!("skipped: no system font installed");
+            return;
+        }
+        let content = "PROPIA MALA JUGADA DE VERDAD EN EL RETO DEL AGUA";
+        let owners = owners(content);
+        let room = Room {
+            scale: 1.3,
+            others: 1.06,
+            pills: false,
+        };
+        let style = Style {
+            max_width: 420.0,
+            ..style(content)
+        };
+        let caption = lay_out(&style, &[], &owners, room).unwrap();
+        let boxes: Vec<Rect> = caption.word_boxes().into_iter().flatten().collect();
+        assert_eq!(boxes.len(), owners.len());
+        let overlaps =
+            |a: &Rect, b: &Rect| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+        let grown = |rect: &Rect, by: f32| scaled(rect, middle(rect), by);
+        let mut neighbours = 0;
+        for (index, pair) in boxes.windows(2).enumerate() {
+            let (a, b) = (&pair[0], &pair[1]);
+            if (a[1] - b[1]).abs() > 1.0 {
+                continue;
+            }
+            neighbours += 1;
+            assert!(
+                !overlaps(&grown(a, 1.3), &grown(b, 1.06)),
+                "word {index} grown"
+            );
+            assert!(
+                !overlaps(&grown(a, 1.06), &grown(b, 1.3)),
+                "word {} grown",
+                index + 1
+            );
+        }
+        assert!(neighbours >= 4, "{neighbours}");
+        // It wraps, and every line still fits with its words grown.
+        let mut lines: Vec<(f32, f32, f32)> = Vec::new();
+        for rect in &boxes {
+            match lines
+                .iter_mut()
+                .find(|line| (line.0 - rect[1]).abs() <= 1.0)
+            {
+                Some(line) => {
+                    line.1 = line.1.min(rect[0]);
+                    line.2 = line.2.max(rect[2]);
+                }
+                None => lines.push((rect[1], rect[0], rect[2])),
+            }
+        }
+        assert!(lines.len() >= 3, "{lines:?}");
+        for line in &lines {
+            assert!(line.2 - line.1 <= style.max_width + 8.0, "{lines:?}");
+        }
+        // Lines stay centered on one another.
+        let centers: Vec<f32> = lines.iter().map(|line| (line.1 + line.2) / 2.0).collect();
+        assert!(
+            centers
+                .iter()
+                .all(|center| (center - centers[0]).abs() < 4.0),
+            "{centers:?}"
+        );
+
+        // Without room to grow, the same words sit closer, and a grown
+        // one would reach the next.
+        let still = lay_out(&style, &[], &owners, Room::default()).unwrap();
+        let tight: Vec<Rect> = still.word_boxes().into_iter().flatten().collect();
+        let gap = |boxes: &[Rect]| -> f32 {
+            let gaps: Vec<f32> = boxes
+                .windows(2)
+                .filter(|pair| (pair[0][1] - pair[1][1]).abs() <= 1.0)
+                .map(|pair| pair[1][0] - pair[0][2])
+                .collect();
+            gaps.iter().sum::<f32>() / gaps.len() as f32
+        };
+        assert!(gap(&boxes) > gap(&tight) + 5.0);
+        assert!(tight.windows(2).any(|pair| {
+            (pair[0][1] - pair[1][1]).abs() <= 1.0 && overlaps(&grown(&pair[0], 1.3), &pair[1])
+        }));
     }
 
     #[test]

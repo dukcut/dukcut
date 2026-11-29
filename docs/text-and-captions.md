@@ -98,7 +98,11 @@ change nothing on screen and are kept for later.
 
 Every word keeps its place on every frame: the line is laid out once, for
 all its words, and a word that grows or gets a box is drawn over its
-neighbours without moving them. The picture of the clip is as large as its
+neighbours without moving them. When words grow (`active_scale` above 1,
+or the `pop` entrance's overshoot), the gaps between them are widened
+once, for the whole clip, by what the growth needs, and lines break with
+those gaps counted: a word at its largest keeps the gap it has at rest
+and never touches the next, even in a condensed font. The picture of the clip is as large as its
 words get, so `dukcut check` judges `text_clipped` with them at their
 largest. Words are found in the text as written, so captions in languages
 written without spaces work when `content` is given and each word is a
@@ -109,7 +113,10 @@ Edits keep the words in place like keyframes: `trim` and `split` shift
 them, and each part keeps the words whose middle it has (`content` is cut to
 match). A split that leaves one half without any word is refused; a `cut`
 removes a caption it leaves without words. `speed` does not apply to text.
-`dukcut subtitles --words` writes such captions from a transcript (see
+`dukcut subtitles --words` (with `--font`, `--color`, `--outline`,
+`--outline-color` and `--upper` for their look) writes such captions from
+a transcript; `{"op": "set", "track": "subs", "fields": {"text.font":
+"…"}}` restyles them all at once, keeping each one's words (see
 [Words on the timeline](transcripts.md#words-on-the-timeline)). Inside a composition,
 `${name}` params work in `word.text` too, so one caption composition can show
 other words at the same times; for other times, generate the clips (a

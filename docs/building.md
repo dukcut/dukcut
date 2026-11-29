@@ -13,6 +13,11 @@ apt-get install -y pkg-config clang libclang-dev nasm mesa-vulkan-drivers \
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
 ```
 
+That is enough on a clean Ubuntu 24.04 image: `clang` is also the C compiler
+and linker cargo calls (`cc`). Fetching Rust with rustup needs `curl` and
+`ca-certificates` as well, and the text tests of `cargo test` need a font
+(`fonts-dejavu-core`).
+
 ```bash
 cargo build --release
 cargo test
@@ -20,8 +25,10 @@ cargo test
 
 Speech recognition for `dukcut transcribe` is an optional feature: it
 builds [whisper.cpp](https://github.com/ggml-org/whisper.cpp) from source
-through the `whisper-rs` crate, which needs `cmake` and a C++ compiler
-(`apt-get install -y cmake g++`). Without it, `transcribe` still converts
+through the `whisper-rs` crate, which needs `cmake`, `make` and a C++
+compiler (`apt-get install -y cmake make g++`). With rustup's `minimal`
+profile its build prints "rustfmt is not installed"; that is harmless, it
+only leaves the generated bindings unformatted. Without the feature, `transcribe` still converts
 transcripts made elsewhere (see [Transcripts](transcripts.md)).
 
 ```bash

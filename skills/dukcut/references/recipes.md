@@ -4,7 +4,7 @@
 
 ```sh
 dukcut analyze talk.mp4 --no-scenes --json
-# {"duration": 61.2, "silences": [{"start": 4.1, "end": 6.3}, {"start": 20.0, "end": 23.5}], "scenes": []}
+# {"duration": 61.2, "silences": [{"start": 4.1, "end": 6.3}, {"start": 20.0, "end": 23.5}], "scenes": [], "gradual_scenes": []}
 ```
 
 With the whole file as one clip starting at 0, timeline times equal source
@@ -268,15 +268,17 @@ Make them after editing, from the words on the timeline, a few words per
 caption, each word timed:
 
 ```sh
-dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07 --y 0.55
+dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07 --y 0.55 \
+  --font fonts/Montserrat-Black.ttf --outline 0.12 --upper
 dukcut sheet project.json --range 10:14 --count 8 -o captions.png   # look at a few
 ```
 
 Styles: `karaoke` (the line shown, the word being said in yellow), `pop`
 (words pop in one by one as they are said), `pill` (a colored box behind
 the word being said), `plain` (times only). `--active-color '#rrggbb'`
-changes the word being said. Each clip comes out like this; restyle with
-`set` (all fields of `text` at once) or by hand:
+changes the word being said; `--font`, `--color`, `--outline`,
+`--outline-color` and `--upper` style every caption. Each clip comes out
+like this:
 
 ```json
 {"id": "subs_4", "start": 8.53, "duration": 0.9, "position": [0, 0.55],
@@ -285,13 +287,22 @@ changes the word being said. Each clip comes out like this; restyle with
           "karaoke": {"entrance": "pop", "active_scale": 1.1}}}
 ```
 
+Restyle them all afterwards with one `set` on the track; dotted names
+change one field of each caption's `text` and keep its words:
+
+```sh
+dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.font":"fonts/Anton.ttf","text.karaoke":{"active_color":"#ffffff","active_background":"#7c3aed","active_scale":1.08}}}'
+```
+
 - Pill: `"karaoke": {"active_color": "#ffffff", "active_background": "#7c3aed", "active_scale": 1.08}`.
 - Karaoke fill: `{"active_color": "#ffd400", "spoken_color": "#ffd400", "unspoken_color": "#ffffff"}`.
 - Build-up without animation: `{"unspoken_opacity": 0}`; dimmed words to come: `0.4`.
 - A key word always in color: give it `"color"` in `words`; it turns to
   `active_color` while said. `"size": 1.3` makes it bigger, without moving the others.
 
-The words keep their places whatever they look like. Run `dukcut check`:
+The words keep their places whatever they look like; with `active_scale`
+or `pop` the gaps are widened so the grown word never touches the next.
+Run `dukcut check`:
 it judges the edges with the words at their largest. If the transcript's
 times were estimated (from an `.srt`), the answer says so: watch a few
 captions before trusting the highlighting.

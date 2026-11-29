@@ -10,9 +10,11 @@ use dukcut_core::{Source, Timeline};
 use dukcut_render::text::Sprite;
 
 use super::limits::{BLACK_LUMA, MIN_CONTRAST};
+use super::memo::{Measure, Memo};
 use super::scope::Shown;
 use super::{CheckOptions, Finding};
 use crate::compose::{Compositor, sprite_rect};
+use crate::pieces;
 use crate::stills::Canvas;
 
 /// Which letter color of a text is judged (`color`, `karaoke.active_color`
@@ -62,22 +64,24 @@ pub(super) fn look(
     frames: &Range<i64>,
     no_picture: &[Range<i64>],
     readable: &[(&Shown, Sprite)],
+    memo: &mut Memo,
     findings: &mut Vec<Finding>,
 ) -> Result<()> {
     // One small picture per second is enough to notice a black stretch.
     let step = (timeline.fps.as_f64().round() as i64).max(1);
-    // The frames to draw: whether to look for black there, and the texts
+    // The frames to draw: until when a black picture there counts as a
+    // black stretch, when black is looked for there, and the texts
     // (indexes into `judged`) to measure.
-    let mut wanted: BTreeMap<i64, (bool, Vec<usize>)> = BTreeMap::new();
+    let mut wanted: BTreeMap<i64, (Option<i64>, Vec<usize>)> = BTreeMap::new();
     if options.wants(CheckRule::Black) {
         let dips = dips(timeline);
-        for frame in frames.clone().step_by(step as usize) {
+        for (frame, until) in samples(timeline, frames, step) {
             if !no_picture
                 .iter()
                 .chain(&dips)
                 .any(|range| range.contains(&frame))
             {
-                wanted.entry(frame).or_default().0 = true;
+                wanted.entry(frame).or_default().0 = Some(until);
             }
         }
     }
@@ -102,10 +106,44 @@ pub(super) fn look(
     if wanted.is_empty() {
         return Ok(());
     }
-    let (black, measured) = draw(timeline, frames, step, &wanted, &judged, readable)?;
+    let (black, measured) = draw(timeline, &wanted, &judged, readable, memo)?;
     black_stretches(timeline, black, findings);
     low_contrast(timeline, &measured, &judged, readable, findings);
     Ok(())
+}
+
+/// The frames looked at for black within `frames`, each with the frame
+/// the next one is at: one every `step` frames, counted from each start
+/// and end of a clip that is not text, so they move along with the clips
+/// when an edit shifts them and show what they showed before (which
+/// [`Memo`] then knows).
+fn samples(timeline: &Timeline, frames: &Range<i64>, step: i64) -> Vec<(i64, i64)> {
+    let mut edges: Vec<i64> = vec![0, timeline.frames];
+    for clip in timeline.tracks.iter().flat_map(|track| &track.clips) {
+        if let Some(entering) = &clip.transition {
+            edges.extend([
+                clip.start_frame - entering.before,
+                clip.start_frame + entering.after,
+            ]);
+        }
+        if !matches!(clip.source, Source::Text { .. }) {
+            edges.extend([clip.start_frame, clip.end_frame]);
+        }
+    }
+    edges.retain(|edge| (0..=timeline.frames).contains(edge));
+    edges.sort_unstable();
+    edges.dedup();
+    let mut at: Vec<i64> = edges
+        .windows(2)
+        .flat_map(|pair| (pair[0]..pair[1]).step_by(step as usize))
+        .filter(|frame| frames.contains(frame))
+        .collect();
+    // The first frame checked is looked at even between two samples.
+    if at.first() != Some(&frames.start) {
+        at.insert(0, frames.start);
+    }
+    let next = at.iter().skip(1).copied().chain([frames.end]);
+    at.iter().copied().zip(next).collect()
 }
 
 /// A dip through black is black on purpose, and so is a picture fading
@@ -178,42 +216,177 @@ fn roles(shown: &Shown) -> Option<Vec<Role>> {
     Some(roles)
 }
 
-/// Draws the `wanted` frames in time order: the black stretches among
-/// them, and how the judged texts read.
+/// The canvases the picture rules draw on: black stretches are looked for
+/// on the small one, text on the large one.
+const SMALL: u32 = 160;
+const LARGE: u32 = 480;
+
+/// A frame to draw: whether its small picture is wanted, and the texts
+/// (indexes into `judged`) to measure on its large one.
+type Job = (i64, bool, Vec<usize>);
+
+/// The typical contrast of each letter color of a text, or `None` when
+/// there was too little to judge it by.
+type Contrasts = Option<Vec<f64>>;
+
+/// What drawing a frame found: the mean luma of the small picture, and
+/// the typical contrasts of each text measured.
+type Drawn = (Option<u64>, Vec<(usize, Contrasts)>);
+
+/// Frames each worker draws at least, so that a worker does not spend
+/// more time finding its first frame than drawing.
+const LEAST_PER_WORKER: usize = 8;
+
+/// Measures the `wanted` frames: the black stretches among them, and how
+/// the judged texts read. What was measured on a frame before, as `memo`
+/// keeps it, is not drawn again; the rest is drawn on every core, each
+/// worker taking a run of neighbouring frames in time order.
 fn draw(
     timeline: &Timeline,
-    frames: &Range<i64>,
-    step: i64,
-    wanted: &BTreeMap<i64, (bool, Vec<usize>)>,
+    wanted: &BTreeMap<i64, (Option<i64>, Vec<usize>)>,
     judged: &[(usize, Vec<Role>)],
     readable: &[(&Shown, Sprite)],
+    memo: &mut Memo,
 ) -> Result<(Vec<Range<i64>>, Measured)> {
-    let mut compositor = Compositor::new(timeline);
-    let mut small = Canvas::for_timeline(timeline, Some(160));
-    let mut large = Canvas::for_timeline(timeline, Some(480));
-    let mut black: Vec<Range<i64>> = Vec::new();
-    let mut measured = Measured::new();
-    for (&frame, (dark, texts)) in wanted {
-        if *dark {
-            small.draw(&mut compositor, frame)?;
-            let luma = &small.planes[0];
-            if luma.iter().map(|&value| value as u64).sum::<u64>() / luma.len() as u64 <= BLACK_LUMA
-            {
-                let end = (frame + step).min(frames.end);
-                match black.last_mut() {
-                    Some(last) if last.end == frame => last.end = end,
-                    _ => black.push(frame..end),
+    // What each frame shows, and what is known of it already.
+    let mut lumas: BTreeMap<i64, (String, Option<u64>)> = BTreeMap::new();
+    let mut texts: BTreeMap<(i64, usize), (String, Option<Contrasts>)> = BTreeMap::new();
+    let mut jobs: Vec<Job> = Vec::new();
+    for (&frame, (dark, which)) in wanted {
+        let mut job: Job = (frame, false, Vec::new());
+        if dark.is_some() {
+            let key = format!(
+                "luma {}",
+                pieces::frame_key(timeline, frame, &format!("check {SMALL}"))?
+            );
+            let known = match memo.get(&key) {
+                Some(Measure::Luma(mean)) => Some(mean),
+                _ => None,
+            };
+            job.1 = known.is_none();
+            lumas.insert(frame, (key, known));
+        }
+        if !which.is_empty() {
+            let picture = pieces::frame_key(timeline, frame, &format!("check {LARGE}"))?;
+            for &which in which {
+                let (index, roles) = &judged[which];
+                let (shown, _) = &readable[*index];
+                // The text itself, and which of its colors are judged: what
+                // is measured on the picture.
+                let text = pieces::clip_key(timeline.fps, shown.clip, frame - shown.offset)?;
+                let key = format!("contrast {picture} {text} {roles:?}");
+                let known = match memo.get(&key) {
+                    Some(Measure::Contrasts(Some(bits))) if bits.len() == roles.len() => {
+                        Some(Some(bits.into_iter().map(f64::from_bits).collect()))
+                    }
+                    Some(Measure::Contrasts(None)) => Some(None),
+                    _ => None,
+                };
+                if known.is_none() {
+                    job.2.push(which);
                 }
+                texts.insert((frame, which), (key, known));
             }
         }
-        if texts.is_empty() {
-            continue;
+        if job.1 || !job.2.is_empty() {
+            jobs.push(job);
         }
-        large.draw(&mut compositor, frame)?;
-        for &which in texts {
-            let (index, roles) = &judged[which];
-            let (shown, sprite) = &readable[*index];
-            let Some(typicals) = contrasts(timeline, shown, sprite, roles, &large, frame) else {
+    }
+
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let workers = (jobs.len() / LEAST_PER_WORKER).clamp(1, cores);
+    let per = jobs.len().div_ceil(workers).max(1);
+    let work = |run: &[Job]| -> Result<Vec<Drawn>> {
+        let mut compositor = Compositor::new(timeline);
+        if workers > 1 {
+            compositor = compositor.with_decoder_threads(1);
+        }
+        let mut small = Canvas::for_timeline(timeline, Some(SMALL));
+        let mut large = Canvas::for_timeline(timeline, Some(LARGE));
+        let mut out = Vec::with_capacity(run.len());
+        for (frame, dark, which) in run {
+            let mut mean = None;
+            if *dark {
+                small.draw(&mut compositor, *frame)?;
+                let luma = &small.planes[0];
+                mean =
+                    Some(luma.iter().map(|&value| value as u64).sum::<u64>() / luma.len() as u64);
+            }
+            let mut found = Vec::new();
+            if !which.is_empty() {
+                large.draw(&mut compositor, *frame)?;
+                for &which in which {
+                    let (index, roles) = &judged[which];
+                    let (shown, sprite) = &readable[*index];
+                    found.push((
+                        which,
+                        contrasts(timeline, shown, sprite, roles, &large, *frame),
+                    ));
+                }
+            }
+            out.push((mean, found));
+        }
+        Ok(out)
+    };
+    let drawn: Vec<Result<Vec<Drawn>>> = match workers {
+        1 => vec![work(&jobs)],
+        _ => std::thread::scope(|scope| {
+            // Each frame's own drawing stays on its worker's thread: with a
+            // worker per core, spreading it further only adds contention.
+            let alone = |run| match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
+                Ok(pool) => pool.install(|| work(run)),
+                Err(_) => work(run),
+            };
+            let handles: Vec<_> = jobs
+                .chunks(per)
+                .map(|run| scope.spawn(move || alone(run)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("a check worker panicked"))
+                .collect()
+        }),
+    };
+    let mut results = Vec::with_capacity(jobs.len());
+    for run in drawn {
+        results.extend(run?);
+    }
+    for ((frame, _, _), (mean, found)) in jobs.iter().zip(results) {
+        if let Some(mean) = mean {
+            let entry = lumas.get_mut(frame).expect("a luma was asked for");
+            memo.put(entry.0.clone(), Measure::Luma(mean));
+            entry.1 = Some(mean);
+        }
+        for (which, typicals) in found {
+            let entry = texts
+                .get_mut(&(*frame, which))
+                .expect("a text was asked for");
+            let bits = typicals
+                .as_ref()
+                .map(|typicals| typicals.iter().map(|t| t.to_bits()).collect());
+            memo.put(entry.0.clone(), Measure::Contrasts(bits));
+            entry.1 = Some(typicals);
+        }
+    }
+
+    // Now in time order, as if drawn one after the other.
+    let mut black: Vec<Range<i64>> = Vec::new();
+    let mut measured = Measured::new();
+    for (&frame, (dark, which)) in wanted {
+        if let Some(until) = *dark
+            && lumas[&frame].1.expect("every luma was measured") <= BLACK_LUMA
+        {
+            match black.last_mut() {
+                Some(last) if last.end == frame => last.end = until,
+                _ => black.push(frame..until),
+            }
+        }
+        for &which in which {
+            let typicals = texts[&(frame, which)]
+                .1
+                .clone()
+                .expect("every text was measured");
+            let Some(typicals) = typicals else {
                 continue;
             };
             for (role, typical) in typicals.into_iter().enumerate() {

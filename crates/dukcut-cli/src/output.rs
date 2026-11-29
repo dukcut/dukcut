@@ -178,8 +178,12 @@ impl Summary {
 pub struct Analyzed<'a> {
     pub duration: Time,
     pub silences: Vec<Stretch>,
-    /// Times of shot changes.
+    /// Times of shot changes: the first frame of the new shot after a cut,
+    /// the middle of a gradual change.
     pub scenes: Vec<f64>,
+    /// Those of `scenes` that are gradual changes (dissolves, fades)
+    /// rather than cuts.
+    pub gradual_scenes: Vec<f64>,
     /// Integrated loudness in LUFS, to a tenth.
     pub loudness: Option<f64>,
     /// Null without sound, or with `--no-beats`.

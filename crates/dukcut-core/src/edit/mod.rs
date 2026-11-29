@@ -54,7 +54,8 @@ pub enum Op {
     },
     /// Removes a track and its clips.
     RemoveTrack { id: String },
-    /// Sets track fields, e.g. `{"duck": {"under": ["voice"]}}`. `null` resets a field to its default.
+    /// Sets track fields, e.g. `{"duck": {"under": ["voice"]}}`. `null` resets a field to its default;
+    /// a dotted name sets one nested field, e.g. `{"audio.highpass": 80}`.
     SetTrack {
         track: String,
         fields: Map<String, Value>,
@@ -98,12 +99,21 @@ pub enum Op {
         #[serde(default)]
         new_id: Option<String>,
     },
-    /// Sets clip fields, e.g. `{"opacity": 0.5, "mute": true}`. `null` resets a field to its default.
+    /// Sets fields of a clip, or with `track` instead of `clip` of every
+    /// clip of that track, e.g. `{"opacity": 0.5, "mute": true}`. A field
+    /// replaces its value whole (an object too); `null` resets it to its
+    /// default. A dotted name sets one field inside an object and keeps the
+    /// rest: `{"text.font": "Anton.ttf", "text.outline": 0.1}`.
     Set {
-        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        /// Every clip of this track, in place of `clip`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<String>,
         fields: Map<String, Value>,
     },
-    /// Sets output fields, e.g. `{"width": 1080, "height": 1920}`.
+    /// Sets output fields, e.g. `{"width": 1080, "height": 1920}`; a dotted
+    /// name sets one nested field, as for `set`.
     SetOutput { fields: Map<String, Value> },
     /// Deletes the time range `start..end` from every track of the project
     /// and closes the gap. The project's markers after it move earlier;
@@ -123,7 +133,8 @@ pub enum Op {
     },
     /// Removes a composition no clip plays, with its tracks and clips.
     RemoveComposition { id: String },
-    /// Sets composition fields, e.g. `{"params": {"name": "Name"}}`.
+    /// Sets composition fields, e.g. `{"params": {"name": "Name"}}`; a dotted
+    /// name sets one nested field, e.g. `{"params.name": "Name"}`.
     SetComposition {
         composition: String,
         fields: Map<String, Value>,
@@ -177,7 +188,7 @@ pub enum Op {
         rename: Option<String>,
     },
     /// Sets project fields: `{"note": "..."}`, `{"check": {"ignore":
-    /// ["jump_cut"]}}`; `null` removes one.
+    /// ["jump_cut"]}}` (or `{"check.ignore": ["jump_cut"]}`); `null` removes one.
     SetProject { fields: Map<String, Value> },
     /// Marks the beats (or bars, accents, onsets) of a clip's sound as
     /// markers on that clip, kept in seconds of its source so they move
@@ -396,7 +407,18 @@ fn apply_op(
             ripple,
         } => clips::trim(project, clip, *head, *tail, *ripple, notes)?,
         Op::Split { clip, at, new_id } => clips::split(project, clip, at, new_id.as_deref())?,
-        Op::Set { clip, fields } => clips::set_clip(project, clip, fields)?,
+        Op::Set {
+            clip,
+            track,
+            fields,
+        } => match (clip, track) {
+            (Some(clip), None) => clips::set_clip(project, clip, fields)?,
+            (None, Some(track)) => clips::set_track_clips(project, track, fields)?,
+            _ => {
+                return Err(EditError::new("set takes either `clip` or `track`")
+                    .hint("`clip` sets one clip; `track` sets every clip of a track"));
+            }
+        },
         Op::SetOutput { fields } => {
             project.output = merged(&project.output, fields)
                 .map_err(|error| EditError::new(format!("output: {error}")))?;
@@ -492,18 +514,55 @@ fn apply_op(
 }
 
 /// Overlays `fields` on a value's own JSON and reads the result back, so any
-/// field can be set and unknown ones are rejected by the type itself.
+/// field can be set and unknown ones are rejected by the type itself. A
+/// field replaces what was there whole, objects too, and `null` removes it
+/// (back to its default). A name with dots, `"text.font"`, reaches into
+/// nested objects and sets (or with `null` removes) only that field,
+/// making the objects on its way when they are missing; arrays (keyframes,
+/// `words`) are values like any other, set whole.
 fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(
     value: &T,
     fields: &Map<String, Value>,
 ) -> Result<T, serde_json::Error> {
+    use serde::de::Error;
     let Value::Object(mut json) = serde_json::to_value(value)? else {
         unreachable!("structs serialize to objects")
     };
     for (name, field) in fields {
+        let mut path: Vec<&str> = name.split('.').collect();
+        if path.iter().any(|part| part.is_empty()) {
+            return Err(serde_json::Error::custom(format!(
+                "`{name}` is not a field name or a path of them like `text.font`"
+            )));
+        }
+        let last = path.pop().expect("split gives one part at least");
+        let mut object = &mut json;
+        let mut walked = String::new();
+        for part in path {
+            if !walked.is_empty() {
+                walked.push('.');
+            }
+            walked.push_str(part);
+            let next = object
+                .entry(part)
+                .and_modify(|next| {
+                    if next.is_null() {
+                        *next = Value::Object(Map::new());
+                    }
+                })
+                .or_insert_with(|| Value::Object(Map::new()));
+            object = match next {
+                Value::Object(inner) => inner,
+                _ => {
+                    return Err(serde_json::Error::custom(format!(
+                        "`{name}`: `{walked}` is not an object; set `{walked}` whole"
+                    )));
+                }
+            };
+        }
         match field {
-            Value::Null => json.remove(name),
-            field => json.insert(name.clone(), field.clone()),
+            Value::Null => object.remove(last),
+            field => object.insert(last.to_string(), field.clone()),
         };
     }
     serde_json::from_value(Value::Object(json))

@@ -39,8 +39,14 @@ each other.
 R128 gating), for example `-14` for online video or `-23` for broadcast. The
 whole mix is measured first, ducking included, and one gain applied to all
 of it, so quiet and loud parts keep their difference. It also turns the
-limiter on, so the gain cannot clip; when the limiter has to work hard the
-result can end slightly under the target.
+limiter on, so the gain cannot clip. What the limiter takes off the peaks
+takes some loudness with it, so the mix is measured again as it will be
+rendered, limiter included, and the gain raised to make up for it (two or
+three more passes over the mix): the result lands within about 0.05 LU of
+the target, and no sample goes past the ceiling. The gain goes at most 3 dB
+past plain normalization; material whose peaks stand far above the rest
+(clicks, hits over quiet speech) would need more, so it stays under the
+target, and `check` says so with a `loudness` note.
 
 ## Limiter
 

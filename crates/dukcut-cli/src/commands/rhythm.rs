@@ -33,7 +33,7 @@ pub fn analyze_command(args: &AnalyzeArgs, as_json: bool) -> Result<()> {
         false => Vec::new(),
     };
     let scenes = match info.video.is_some() && !no_scenes {
-        true => analyze::scenes(file, *scene_threshold)?,
+        true => analyze::scenes_cached(file, *scene_threshold, &analyze::analysis_folder(file))?.0,
         false => Vec::new(),
     };
     let loudness = match info.audio.is_some() && !no_loudness {
@@ -54,7 +54,11 @@ pub fn analyze_command(args: &AnalyzeArgs, as_json: bool) -> Result<()> {
                     end: round(*end),
                 })
                 .collect(),
-            scenes: scenes.iter().map(|time| round(*time)).collect(),
+            scenes: scenes.iter().map(|scene| round(scene.time)).collect(),
+            gradual_scenes: (scenes.iter())
+                .filter(|scene| scene.gradual)
+                .map(|scene| round(scene.time))
+                .collect(),
             loudness: loudness.map(|lufs| (lufs * 10.0).round() / 10.0),
             rhythm: rhythm.as_ref().map(AnalyzedRhythm::of),
         });
@@ -69,8 +73,11 @@ pub fn analyze_command(args: &AnalyzeArgs, as_json: bool) -> Result<()> {
         for (start, end) in &silences {
             println!("silence   {start:.3}-{end:.3}  {:.3}s", end - start);
         }
-        for time in &scenes {
-            println!("scene     {time:.3}");
+        for scene in &scenes {
+            match scene.gradual {
+                true => println!("scene     {:.3}  gradual", scene.time),
+                false => println!("scene     {:.3}", scene.time),
+            }
         }
         let pulse = rhythm.as_ref().is_some_and(|r| !r.onsets.is_empty());
         if silences.is_empty() && scenes.is_empty() && !pulse {

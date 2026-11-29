@@ -345,6 +345,10 @@ pub struct TranscribeArgs {
     /// Translate the speech into English instead of writing it down.
     #[arg(long)]
     pub translate: bool,
+    /// Words to expect, spelled as they should be written: proper names,
+    /// brands, jargon (whisper's initial prompt), e.g. "TheGrefg, Chile".
+    #[arg(long, value_name = "TEXT")]
+    pub prompt: Option<String>,
 }
 
 #[derive(Args)]
@@ -388,6 +392,22 @@ pub struct SubtitlesArgs {
     /// With --words: color of the word being said, `#rrggbb`.
     #[arg(long, requires = "words")]
     pub active_color: Option<String>,
+    /// Font file (.ttf/.otf) of every caption, relative to the project file.
+    #[arg(long)]
+    pub font: Option<String>,
+    /// Color of the letters, `#rrggbb`.
+    #[arg(long)]
+    pub color: Option<String>,
+    /// Width of a contour around the letters, as a fraction of their
+    /// height: `0.12` is a thick one.
+    #[arg(long)]
+    pub outline: Option<f64>,
+    /// Color of that contour, `#rrggbb` (black by default).
+    #[arg(long)]
+    pub outline_color: Option<String>,
+    /// Write the words in capitals.
+    #[arg(long)]
+    pub upper: bool,
     /// Report what would change without saving.
     #[arg(long)]
     pub dry_run: bool,

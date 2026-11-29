@@ -4,6 +4,7 @@ Every command at a glance, with a link to where it is explained.
 
 | Command | What it does | Read more |
 |---|---|---|
+| `init [DIR]` | Lay out a directory to edit videos in with a coding agent (`--video NAME` adds a video) | [Working with an agent](working-with-an-agent.md) |
 | `probe FILE` | Duration and stream properties of a media file, and how its color is read | [Source color](rendering.md#source-color) |
 | `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets | [Beats](beats.md) |
 | `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
@@ -30,6 +31,7 @@ Every command at a glance, with a link to where it is explained.
 ## Examples
 
 ```bash
+dukcut init my-channel                      # a directory for videos, set up for a coding agent
 dukcut probe clip.mp4                       # duration and stream properties
 dukcut analyze clip.mp4                     # loudness, silences, shot changes, tempo and beats
 dukcut beats project.json --clip song       # the music's beats at timeline times (see Beats)

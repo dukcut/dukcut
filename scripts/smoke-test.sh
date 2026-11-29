@@ -56,4 +56,9 @@ HOME=$work XDG_CONFIG_HOME='' "$dukcut" skills install
 [ -s .claude/skills/dukcut/SKILL.md ] && [ -s .config/opencode/skills/dukcut/references/commands.md ]
 HOME=$work XDG_CONFIG_HOME='' "$dukcut" skills update
 
+# A directory laid out for an agent, whose first project is valid.
+"$dukcut" init channel
+[ -s channel/AGENTS.md ] && [ -s channel/STYLE.md ]
+"$dukcut" validate channel/videos/main/project.json
+
 echo "smoke test passed"

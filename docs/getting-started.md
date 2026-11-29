@@ -146,8 +146,8 @@ to the project file.
 - [Transcripts](transcripts.md): cut talk by its words, and caption it.
 - [Commands](commands.md): every command, and `--json` for scripts and
   agents.
-- [The agent skill](installation.md#agent-skill): let a coding agent drive
-  dukcut for you.
+- [Working with an agent](working-with-an-agent.md): let a coding agent
+  drive dukcut for you, in a directory made by `dukcut init`.
 
 <!-- nav -->
 

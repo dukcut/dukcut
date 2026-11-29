@@ -5,6 +5,7 @@ import type { BeatPick, Issue, Project, Rhythm, Summary } from "./types.ts";
 
 /** Every answer, by the command (and flag) that gives it, as `dukcut schema --answers` lists them. */
 export interface Answers {
+  init: InitResult;
   probe: ProbeResult;
   analyze: AnalyzeResult;
   transcribe: TranscribeResult;
@@ -340,6 +341,22 @@ export interface UpdateResult {
   previous: string;
   /** The version now there; the same as `previous` when it already was. */
   version: string;
+}
+
+export interface InitResult {
+  ok: true;
+  /** The project's directory. */
+  path: string;
+  /** The video added, in `videos/` under `path`, when one was. */
+  video?: string;
+  /** Each file of the layout. */
+  files: {
+    path: string;
+    /** `created` when it was written, `kept` when something was already there, left as it is. */
+    status: "created" | "kept";
+  }[];
+  /** What to tell the coding agent next. */
+  prompt: string;
 }
 
 export interface SkillsResult {

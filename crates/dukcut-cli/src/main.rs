@@ -10,7 +10,7 @@ use std::time::Instant;
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches};
 use cli::{Cli, Command};
-use commands::{check, edit, info, render, rhythm, skills, stills, template, update, words};
+use commands::{check, edit, info, init, render, rhythm, skills, stills, template, update, words};
 use common::{Invalid, report};
 
 /// Exit status when the project or the requested edit is at fault, so callers
@@ -78,6 +78,9 @@ fn main() -> ExitCode {
 fn run(cli: &Cli) -> Result<()> {
     let as_json = cli.json;
     match &cli.command {
+        Command::Init { dir, video } => {
+            init::init_command(dir.as_deref(), video.as_deref(), as_json)
+        }
         Command::Probe { file } => info::probe_command(file, as_json),
         Command::Analyze(args) => rhythm::analyze_command(args, as_json),
         Command::Transcribe(args) => words::transcribe_command(args, as_json),

@@ -75,6 +75,7 @@ dukcut render project.json -o out.mp4
 **Start here**
 - [Getting started](docs/getting-started.md): your first video in five minutes
 - [Installation](docs/installation.md): install, update, supported systems, the agent skill
+- [Working with an agent](docs/working-with-an-agent.md): `dukcut init`, a directory where the agent keeps how you want your videos edited
 
 **The project file**
 - [Project format](docs/project-format.md): the shape of a project and every field
@@ -113,7 +114,12 @@ OpenCode and others) to use dukcut:
 ```bash
 dukcut skills install              # for your user, in every agent it knows
 dukcut skills update               # after dukcut update, to match the new release
+dukcut init my-channel             # a directory to edit videos in with the agent
 ```
+
+`dukcut init` writes an `AGENTS.md` that has the agent ask how you want
+your videos edited the first time, and keep your decisions in `STYLE.md`
+and each video's `NOTES.md`: see [Working with an agent](docs/working-with-an-agent.md).
 
 More options are in [Installation](docs/installation.md#agent-skill).
 

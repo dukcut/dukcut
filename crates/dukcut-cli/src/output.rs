@@ -50,6 +50,8 @@ pub fn schema() -> Schema {
         ("template", generator.subschema_for::<Made>()),
         ("template --list", generator.subschema_for::<Variables>()),
         ("update", generator.subschema_for::<Updated>()),
+        ("skills install", generator.subschema_for::<SkillsAnswer>()),
+        ("skills update", generator.subschema_for::<SkillsAnswer>()),
         ("invalid", generator.subschema_for::<InvalidAnswer>()),
         ("error", generator.subschema_for::<ErrorAnswer>()),
     ];
@@ -529,6 +531,27 @@ pub struct Updated {
     pub version: String,
 }
 
+/// `dukcut skills install` and `dukcut skills update`.
+#[derive(Serialize, JsonSchema)]
+pub struct SkillsAnswer {
+    pub ok: Yes,
+    /// The dukcut whose skill this is.
+    pub version: String,
+    /// Each copy of the skill installed, updated or found.
+    pub skills: Vec<SkillCopy>,
+}
+
+/// One copy of the skill.
+#[derive(Serialize, JsonSchema)]
+pub struct SkillCopy {
+    /// The skill's directory.
+    pub path: PathBuf,
+    /// `installed` when this dukcut's skill was put there, `current` when
+    /// it already was there, `linked` when it is a link, left as it is.
+    #[schemars(extend("enum" = ["installed", "current", "linked"]))]
+    pub status: &'static str,
+}
+
 /// The project format of `dukcut schema`, whose definitions [`schema`] adds.
 fn project_file(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"$ref": "#/$defs/Project"})
@@ -550,8 +573,18 @@ mod tests {
         for command in Cli::command().get_subcommands() {
             let name = command.get_name();
             // `schema` prints a schema, not an answer.
-            if name != "schema" {
-                assert!(answers.contains_key(name), "no answer for {name}");
+            if name == "schema" {
+                continue;
+            }
+            let mut names: Vec<String> = command
+                .get_subcommands()
+                .map(|sub| format!("{name} {}", sub.get_name()))
+                .collect();
+            if names.is_empty() {
+                names.push(name.to_string());
+            }
+            for name in names {
+                assert!(answers.contains_key(&name), "no answer for {name}");
             }
         }
     }

@@ -67,14 +67,14 @@ Projects' `.dukcut/cache` can stay: a release that encodes pieces
 differently does not reuse the old ones.
 
 The [agent skill](#agent-skill) documents the commands of the release it came
-with, so update it too. The copy `skills/install.sh` makes does not follow the
-checkout: pull, then run the script again with the same arguments (a skill
-installed with `--link` only needs the pull). One added with
-`npx skills add duke3fx/dukcut` is updated by running that again.
+with, so update it too, with the new `dukcut`:
 
 ```bash
-git pull && skills/install.sh
+dukcut update && dukcut skills update
 ```
+
+One added with `npx skills add duke3fx/dukcut` is updated by running that
+again.
 
 `dukcut update` replaces a build from source with a release, which has no
 `whisper` feature; update one with `git pull` and the same `cargo build`
@@ -84,13 +84,14 @@ instead.
 
 [`skills/dukcut`](../skills/dukcut) teaches a coding agent to use dukcut: a
 short `SKILL.md` with the workflow, and three reference files the agent
-reads only when it needs them (project format, commands, recipes).
+reads only when it needs them (project format, commands, recipes). Every
+`dukcut` carries the skill of its own version and installs it:
 
 ```bash
-skills/install.sh                  # Claude Code, Codex and OpenCode, for your user
-skills/install.sh claude           # only one of them
-skills/install.sh --project        # into the project in the current directory
-skills/install.sh --link           # link to this checkout, so updates follow it
+dukcut skills install              # Claude Code, Codex and OpenCode, for your user
+dukcut skills install claude       # only one of them
+dukcut skills install --project    # into the project in the current directory
+dukcut skills update               # replace the copies installed with this dukcut's
 ```
 
 | Agent | For your user | In a project |
@@ -99,9 +100,20 @@ skills/install.sh --link           # link to this checkout, so updates follow it
 | Codex | `~/.agents/skills/dukcut` | `.agents/skills/dukcut` |
 | OpenCode | `~/.config/opencode/skills/dukcut` | `.opencode/skills/dukcut` |
 
+`install` replaces any copy already there; `install agents` puts it in
+the shared `.agents/skills` directory that several other agents read too.
+`update` looks in each of those places, for your user and in the project in
+the current directory, and replaces every copy found that is not this
+version's. Both list each copy and whether it was `installed`, was already
+`current`, or is a link, which is left as it is (`linked`).
+
 Any other agent that follows the Agent Skills format works by copying the
 `skills/dukcut` folder into its skills directory, or with
 `npx skills add duke3fx/dukcut`. The skill needs `dukcut` on the `PATH`.
+
+To work on the skill in a checkout, `skills/install.sh --link` links those
+places to it instead, so an edit shows at once; it takes the same agents and
+`--project`.
 
 <!-- nav -->
 

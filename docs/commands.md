@@ -23,6 +23,7 @@ Every command at a glance, with a link to where it is explained.
 | `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |
 | `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |
 | `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
+| `skills install`, `skills update` | Install the agent skill, or update the copies installed | [Agent skill](installation.md#agent-skill) |
 
 `dukcut help COMMAND` lists every flag of a command.
 
@@ -43,6 +44,7 @@ dukcut render project.json -o out.mov --codec prores   # for an editor
 dukcut render project.json -o mix.wav       # the sound alone
 dukcut render project.json -o clip.gif --width 400 --fps 12
 dukcut update                               # the latest release (see Update)
+dukcut skills install                       # the agent skill, for Claude Code, Codex and OpenCode
 ```
 
 ## Machine-readable output

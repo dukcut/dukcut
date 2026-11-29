@@ -345,6 +345,7 @@ is tone mapped to SDR; there is no HDR output.
 | `dukcut schema` / `dukcut schema --ops` | JSON Schema of the project format / of the operations |
 | `dukcut schema --answers` | JSON Schema of what each command prints with `--json`, by command |
 | `dukcut update` / `dukcut update v0.2.0` | Replaces the `dukcut` that runs it with the latest release / that one; does nothing when it is already that version |
+| `dukcut skills install` / `dukcut skills update` | Installs this skill, the version built into that `dukcut`, for Claude Code, Codex and OpenCode (or the agents named: `claude`, `codex`, `opencode`, `agents`; `--project` for the current directory's project) / replaces the copies already installed; each copy is `installed`, `current` or `linked` (left as it is) |
 
 `subtitles` options: `--track subs`, `--size 0.05`, `--y 0.8` (0 is the
 middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,

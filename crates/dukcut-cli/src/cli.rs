@@ -226,6 +226,46 @@ pub enum Command {
         /// A release tag such as v0.2.0, the latest release by default.
         tag: Option<String>,
     },
+    /// Install the agent skill that teaches coding agents to use dukcut,
+    /// or update the copies already installed.
+    ///
+    /// The skill is built into dukcut, so what it installs documents this
+    /// version's commands. After `dukcut update`, run `dukcut skills
+    /// update`.
+    #[command(subcommand)]
+    Skills(SkillsCommand),
+}
+
+/// What `dukcut skills` does.
+#[derive(Subcommand)]
+pub enum SkillsCommand {
+    /// Put the skill where coding agents look for skills, replacing any
+    /// copy already there.
+    Install {
+        /// Which agents: claude (Claude Code), codex (Codex CLI), opencode
+        /// (OpenCode), agents (the shared .agents/skills directory several
+        /// agents read). Claude, codex and opencode by default.
+        #[arg(value_enum)]
+        agents: Vec<Agent>,
+        /// Into the project in the current directory instead of for your user.
+        #[arg(long)]
+        project: bool,
+    },
+    /// Replace the copies already installed with this dukcut's skill.
+    ///
+    /// Looks where `install` puts it for your user, and in the project in
+    /// the current directory. A copy that is a link (to a checkout) is left
+    /// as it is.
+    Update,
+}
+
+/// A coding agent `dukcut skills install` knows where to install for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Agent {
+    Claude,
+    Codex,
+    Opencode,
+    Agents,
 }
 
 #[derive(Args)]

@@ -26,6 +26,8 @@ export interface Answers {
   template: TemplateResult;
   "template --list": TemplateListResult;
   update: UpdateResult;
+  "skills install": SkillsResult;
+  "skills update": SkillsResult;
   /** What any command answers when the project, an argument or the edit is at fault (exit status 2). */
   invalid: InvalidAnswer;
   /** What any command answers when anything else goes wrong (exit status 1). */
@@ -338,4 +340,17 @@ export interface UpdateResult {
   previous: string;
   /** The version now there; the same as `previous` when it already was. */
   version: string;
+}
+
+export interface SkillsResult {
+  ok: true;
+  /** The dukcut whose skill this is. */
+  version: string;
+  /** Each copy of the skill installed, updated or found. */
+  skills: {
+    /** The skill's directory. */
+    path: string;
+    /** `installed` when this dukcut's skill was put there, `current` when it already was there, `linked` when it is a link, left as it is. */
+    status: "installed" | "current" | "linked";
+  }[];
 }

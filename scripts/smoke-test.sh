@@ -51,4 +51,9 @@ printf '1\n00:00:00,500 --> 00:00:01,000\nHello there\n' >cards.srt
 "$dukcut" edit reuse.json '{"op": "set_asset", "id": "cards", "fields": {"transcript": "cards.mp4.transcript.json"}}'
 "$dukcut" words reuse.json
 
+# The agent skill built in, installed in a home of its own and updated.
+HOME=$work XDG_CONFIG_HOME='' "$dukcut" skills install
+[ -s .claude/skills/dukcut/SKILL.md ] && [ -s .config/opencode/skills/dukcut/references/commands.md ]
+HOME=$work XDG_CONFIG_HOME='' "$dukcut" skills update
+
 echo "smoke test passed"

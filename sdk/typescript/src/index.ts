@@ -293,6 +293,15 @@ export interface SubtitlesOptions {
   style?: "karaoke" | "pop" | "pill" | "plain";
   /** With `words`: color of the word being said. */
   activeColor?: Color;
+  /** Font file of every caption, relative to the project file. */
+  font?: string;
+  /** Color of the letters. */
+  color?: Color;
+  /** Width of a contour around the letters, as a fraction of their height (`0.12` is thick), and its color. */
+  outline?: number;
+  outlineColor?: Color;
+  /** Write the words in capitals. */
+  upper?: boolean;
   dryRun?: boolean;
   preview?: string;
 }
@@ -416,6 +425,11 @@ export class Dukcut {
       ...(options.words ? ["--words"] : []),
       ...(options.words && options.style ? ["--style", options.style] : []),
       ...(options.words && options.activeColor ? ["--active-color", options.activeColor] : []),
+      ...(options.font ? ["--font", options.font] : []),
+      ...(options.color ? ["--color", options.color] : []),
+      ...(options.outline !== undefined ? ["--outline", options.outline] : []),
+      ...(options.outlineColor ? ["--outline-color", options.outlineColor] : []),
+      ...(options.upper ? ["--upper"] : []),
       ...(options.dryRun ? ["--dry-run"] : []),
       ...(options.preview ? ["--preview", options.preview] : []),
     ];

@@ -321,6 +321,11 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         words: with_words,
         style: caption_style,
         active_color,
+        font,
+        color,
+        outline,
+        outline_color,
+        upper,
         dry_run,
         preview,
     } = args;
@@ -377,6 +382,33 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         ),
         None => None,
     };
+    // The look every caption shares, checked here so a bad value is named
+    // by its flag.
+    let mut look = serde_json::Map::new();
+    if let Some(font) = font {
+        look.insert("font".into(), json!(font));
+    }
+    for (flag, field, value) in [
+        ("--color", "color", color),
+        ("--outline-color", "outline_color", outline_color),
+    ] {
+        if let Some(value) = value {
+            let parsed = dukcut_core::project::Color::try_from(value.clone())
+                .map_err(|error| anyhow::anyhow!("{flag}: {error}"))?;
+            look.insert(field.into(), json!(String::from(parsed)));
+        }
+    }
+    if let Some(outline) = outline {
+        anyhow::ensure!(
+            (0.0..=1.0).contains(outline),
+            "--outline: {outline} is not a fraction of the letter height from 0 to 1"
+        );
+        look.insert("outline".into(), json!(outline));
+    }
+    let case = |text: &str| match *upper {
+        true => text.to_uppercase(),
+        false => text.to_string(),
+    };
     let name = file
         .as_ref()
         .map_or("the timeline".into(), |f| f.display().to_string());
@@ -394,13 +426,19 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
     }
     let mut estimated = 0;
     for (number, (cue, said)) in cues.iter().enumerate() {
-        let mut style = json!({"content": cue.text, "size": size});
+        let mut style = json!({"content": case(&cue.text), "size": size});
         if !no_background {
             style["background"] = json!("#000000");
         }
+        for (field, value) in &look {
+            style[field] = value.clone();
+        }
         if *with_words {
             let duration = round(cue.end - cue.start);
-            let local = caption_words(&timed, said, cue.start, duration);
+            let mut local = caption_words(&timed, said, cue.start, duration);
+            for word in &mut local {
+                word["text"] = json!(case(word["text"].as_str().unwrap_or_default()));
+            }
             estimated += said.iter().filter(|&&index| timed[index].3).count();
             // The words are the text: written once.
             style.as_object_mut().unwrap().remove("content");

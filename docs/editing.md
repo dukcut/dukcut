@@ -56,7 +56,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `move_clip` | Change a clip's `start` and/or `track` |
 | `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
 | `split` | Split a clip in two at a timeline time |
-| `set` | Set any clip fields; `null` resets one to its default |
+| `set` | Set any fields of a `clip`, or of every clip of a `track`; `null` resets one to its default |
 | `set_track` | Set track fields, such as `duck` or `audio` |
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track of the project and close the gap |
@@ -67,6 +67,30 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](beats.md)) |
 | `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
 | `set_project` | Set the project's `note` or `check` |
+
+### Setting fields
+
+`set`, `set_track`, `set_output`, `set_asset`, `set_composition` and
+`set_project` take `fields`. A field's value replaces what was there whole,
+an object as much as a number: `{"transition": {"kind": "whip", "duration":
+0.3}}` is the whole new transition, nothing of the old one is kept. `null`
+resets a field to its default. A dotted name reaches inside an object and
+sets just that field, keeping the others:
+
+```bash
+dukcut edit project.json '{"op":"set","clip":"subs_1","fields":{"text.font":"fonts/Anton.ttf","text.outline":0.12}}'
+dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.karaoke.active_color":"#ff3366"}}'   # every caption
+dukcut edit project.json '{"op":"set","clip":"c1","fields":{"grade.saturation":0,"text.font":null}}'
+```
+
+Objects on the way are made when missing (`"audio.highpass": 80` on a clip
+with no `audio` yet), `null` at the end removes only that field, and arrays
+(keyframes, `words`) are values like any other, set whole: a path does not
+go into them (`"text.words.0"` is refused). To change the kind of a tagged
+object, such as a transition from `zoom` to `whip`, set it whole, since its
+other fields belong to the old kind. With `"track"` instead of `"clip"`,
+`set` applies the same fields to every clip of that track: one operation
+restyles all its captions.
 
 ### Times can be markers
 

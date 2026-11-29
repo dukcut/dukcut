@@ -17,8 +17,13 @@ fn project() -> Project {
     .unwrap()
 }
 
+/// Applies `ops`, an array of operations or one.
 fn edit(project: &mut Project, ops: &str) -> Result<(), EditError> {
-    let ops: Vec<Op> = serde_json::from_str(ops).unwrap();
+    let ops = match serde_json::from_str::<Value>(ops).unwrap() {
+        Value::Array(ops) => Value::Array(ops),
+        one => Value::Array(vec![one]),
+    };
+    let ops: Vec<Op> = serde_json::from_value(ops).unwrap();
     ops.iter().try_for_each(|op| apply(project, op))
 }
 
@@ -1845,4 +1850,148 @@ fn beats_are_placed_through_in_speed_and_direction() {
     );
     // A freeze frame plays none.
     assert!(times(&clip(r#""in": 1, "duration": 2, "speed": 0"#)).is_empty());
+}
+
+#[test]
+fn set_reaches_one_nested_field_with_a_dotted_name() {
+    let mut p = caption();
+    let text =
+        |p: &Project| serde_json::to_value(p.tracks[0].clips[0].text.as_ref().unwrap()).unwrap();
+    let before = text(&p);
+    // One field of the text; the rest (content, words, karaoke) stays.
+    edit(
+        &mut p,
+        r##"{"op": "set", "clip": "t", "fields": {"text.font": "Anton.ttf", "text.outline": 0.1, "text.karaoke.active_color": "#ff0000"}}"##,
+    )
+    .unwrap();
+    let after = text(&p);
+    assert_eq!(after["font"], "Anton.ttf");
+    assert_eq!(after["outline"], 0.1);
+    assert_eq!(after["karaoke"]["active_color"], "#ff0000");
+    assert_eq!(after["content"], before["content"]);
+    assert_eq!(after["words"], before["words"]);
+    // `null` at the end of a path removes only that field.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "t", "fields": {"text.font": null}}"#,
+    )
+    .unwrap();
+    assert!(text(&p).get("font").is_none());
+    assert_eq!(text(&p)["outline"], 0.1);
+    // Objects on the way are made when missing.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "t", "fields": {"audio.highpass": 80}}"#,
+    )
+    .unwrap();
+    assert_eq!(p.tracks[0].clips[0].audio.highpass, Some(80.0));
+
+    // Arrays and values are not reached into; unknown fields are refused.
+    for (fields, says) in [
+        (r#"{"text.words.0": "x"}"#, "`text.words` is not an object"),
+        (
+            r#"{"text.content.x": 1}"#,
+            "`text.content` is not an object",
+        ),
+        (r#"{"text.": 1}"#, "is not a field name"),
+        (r#"{"text.fnot": "a.ttf"}"#, "fnot"),
+    ] {
+        let error = edit(
+            &mut p,
+            &format!(r#"{{"op": "set", "clip": "t", "fields": {fields}}}"#),
+        )
+        .unwrap_err();
+        assert!(error.message.contains(says), "{fields}: {}", error.message);
+    }
+
+    // A field without a dot is replaced whole, as it always was.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "t", "fields": {"text": {"content": "new"}}}"#,
+    )
+    .unwrap();
+    let after = text(&p);
+    assert_eq!(after["content"], "new");
+    assert!(after.get("words").is_none() && after.get("outline").is_none());
+}
+
+#[test]
+fn a_tagged_object_is_replaced_whole_unless_a_dotted_name_reaches_in() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "zoom", "duration": 0.5, "zoom": "out"}}}"#,
+    )
+    .unwrap();
+    // Another kind: the whole transition, its `zoom` gone with the old one.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "whip", "duration": 0.3}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        p.tracks[0].clips[1].transition.as_ref().unwrap().name(),
+        "whip"
+    );
+    // One field of it: kept as it is otherwise.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "b", "fields": {"transition.duration": 0.4}}"#,
+    )
+    .unwrap();
+    let transition =
+        serde_json::to_value(p.tracks[0].clips[1].transition.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        (transition["kind"].as_str(), transition["duration"].as_f64()),
+        (Some("whip"), Some(0.4))
+    );
+}
+
+#[test]
+fn set_with_a_track_sets_every_clip_of_it() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"{"op": "set", "track": "v1", "fields": {"opacity": 0.5, "grade.saturation": 0}}"#,
+    )
+    .unwrap();
+    for clip in &p.tracks[0].clips {
+        let json = serde_json::to_value(clip).unwrap();
+        assert_eq!(
+            (
+                json["opacity"].as_f64(),
+                json["grade"]["saturation"].as_f64()
+            ),
+            (Some(0.5), Some(0.0)),
+            "{}",
+            clip.id
+        );
+    }
+    assert!(
+        serde_json::to_value(&p.tracks[1].clips[0])
+            .unwrap()
+            .get("grade")
+            .is_none()
+    );
+    for (op, says) in [
+        (
+            r#"{"op": "set", "track": "v1", "clip": "a", "fields": {}}"#,
+            "either `clip` or `track`",
+        ),
+        (
+            r#"{"op": "set", "fields": {"opacity": 1}}"#,
+            "either `clip` or `track`",
+        ),
+        (
+            r#"{"op": "set", "track": "v1", "fields": {"id": "x"}}"#,
+            "ids cannot be changed",
+        ),
+        (
+            r#"{"op": "set", "track": "nope", "fields": {"opacity": 1}}"#,
+            "nope",
+        ),
+    ] {
+        let error = edit(&mut p, op).unwrap_err();
+        assert!(error.message.contains(says), "{op}: {}", error.message);
+    }
 }

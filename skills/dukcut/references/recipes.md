@@ -268,21 +268,30 @@ Make them after editing, from the words on the timeline, a few words per
 caption, each word timed:
 
 ```sh
-dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07 --y 0.55
+dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07 --y 0.55 \
+  --font fonts/Montserrat-Black.ttf --outline 0.12 --upper
 dukcut sheet project.json --range 10:14 --count 8 -o captions.png   # look at a few
 ```
 
 Styles: `karaoke` (the line shown, the word being said in yellow), `pop`
 (words pop in one by one as they are said), `pill` (a colored box behind
 the word being said), `plain` (times only). `--active-color '#rrggbb'`
-changes the word being said. Each clip comes out like this; restyle with
-`set` (all fields of `text` at once) or by hand:
+changes the word being said; `--font`, `--color`, `--outline`,
+`--outline-color` and `--upper` style every caption. Each clip comes out
+like this:
 
 ```json
 {"id": "subs_4", "start": 8.53, "duration": 0.9, "position": [0, 0.55],
  "text": {"size": 0.07, "font": "fonts/Montserrat-Black.ttf", "outline": 0.12,
           "words": [{"text": "tengo", "start": 0, "end": 0.26}, {"text": "seguro", "start": 0.26, "end": 0.7}],
           "karaoke": {"entrance": "pop", "active_scale": 1.1}}}
+```
+
+Restyle them all afterwards with one `set` on the track; dotted names
+change one field of each caption's `text` and keep its words:
+
+```sh
+dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.font":"fonts/Anton.ttf","text.karaoke":{"active_color":"#ffffff","active_background":"#7c3aed","active_scale":1.08}}}'
 ```
 
 - Pill: `"karaoke": {"active_color": "#ffffff", "active_background": "#7c3aed", "active_scale": 1.08}`.

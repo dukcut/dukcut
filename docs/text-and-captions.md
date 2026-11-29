@@ -113,7 +113,10 @@ Edits keep the words in place like keyframes: `trim` and `split` shift
 them, and each part keeps the words whose middle it has (`content` is cut to
 match). A split that leaves one half without any word is refused; a `cut`
 removes a caption it leaves without words. `speed` does not apply to text.
-`dukcut subtitles --words` writes such captions from a transcript (see
+`dukcut subtitles --words` (with `--font`, `--color`, `--outline`,
+`--outline-color` and `--upper` for their look) writes such captions from
+a transcript; `{"op": "set", "track": "subs", "fields": {"text.font":
+"…"}}` restyles them all at once, keeping each one's words (see
 [Words on the timeline](transcripts.md#words-on-the-timeline)). Inside a composition,
 `${name}` params work in `word.text` too, so one caption composition can show
 other words at the same times; for other times, generate the clips (a

@@ -383,6 +383,86 @@ fn subtitles_do_not_lengthen_the_timeline() {
 }
 
 #[test]
+fn subtitles_are_styled_by_flags_and_restyled_in_one_edit() {
+    let dir = linked("subtitles-styled");
+    std::fs::write(dir.join("Anton.ttf"), "a font").unwrap();
+    std::fs::write(dir.join("Other.ttf"), "another font").unwrap();
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--words",
+            "--style",
+            "pop",
+            "--max-words",
+            "3",
+            "--font",
+            "Anton.ttf",
+            "--color",
+            "#ffff00",
+            "--outline",
+            "0.12",
+            "--outline-color",
+            "#112233",
+            "--upper",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let clips = |dir: &Path| -> Vec<Value> {
+        let project: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap())
+                .unwrap();
+        project["tracks"][1]["clips"].as_array().unwrap().clone()
+    };
+    let first = clips(&dir)[0]["text"].clone();
+    assert_eq!(first["font"], json!("Anton.ttf"));
+    assert_eq!(first["color"], json!("#ffff00"));
+    assert_eq!(first["outline"], json!(0.12));
+    assert_eq!(first["outline_color"], json!("#112233"));
+    let words: Vec<&str> = first["words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|word| word["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(words, ["HELLO", "EVERYONE,", "UM"]);
+
+    // Every caption of the track restyled with one operation, each keeping
+    // its words.
+    let (code, answer) = run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "set", "track": "subs", "fields": {"text.font": "Other.ttf", "text.karaoke.active_scale": 1.2}}"#,
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let after = clips(&dir);
+    assert!(after.len() > 3);
+    for clip in &after {
+        assert_eq!(clip["text"]["font"], json!("Other.ttf"), "{clip}");
+        assert_eq!(
+            clip["text"]["karaoke"]["active_scale"],
+            json!(1.2),
+            "{clip}"
+        );
+        assert_eq!(clip["text"]["karaoke"]["entrance"], json!("pop"), "{clip}");
+        assert_eq!(clip["text"]["outline"], json!(0.12), "{clip}");
+    }
+    assert_eq!(after[0]["text"]["words"], first["words"]);
+
+    // A bad color is named by its flag.
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "--color", "yellowish"]);
+    assert_eq!(code, 1);
+    assert!(
+        answer["error"].as_str().unwrap().contains("--color"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn subtitles_with_words_time_each_word_where_the_timeline_says_it() {
     let dir = linked("subtitles-words");
     run(

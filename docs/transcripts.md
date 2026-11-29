@@ -169,6 +169,18 @@ little larger), `pill` (a box behind the word being said) or `plain`
 (times only, to style by hand). `--active-color '#rrggbb'` sets the color
 of the word being said. Short cues suit this: `--max-words 3`.
 
+Every caption takes the same look from `--font FILE` (relative to the
+project file), `--color '#rrggbb'`, `--outline 0.12` (a contour, as a
+fraction of the letter height) with `--outline-color`, and `--upper`
+(the words in capitals). To restyle captions already there, set one field
+of every clip of their track in one edit:
+
+```bash
+dukcut subtitles project.json --words --style pop --max-words 3 --no-background \
+  --font fonts/Anton.ttf --outline 0.12 --upper
+dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.font":"fonts/Inter-Black.ttf","text.karaoke.active_scale":1.15}}'
+```
+
 ```bash
 dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07
 ```

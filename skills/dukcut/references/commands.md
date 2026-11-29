@@ -164,7 +164,7 @@ with the state before the edit on the top row and after it below.
 | `move_clip` | `clip`, `start`?, `track`? | Moves a clip in time and/or to another track |
 | `trim` | `clip`, `head`?, `tail`?, `ripple`? | Removes that many seconds from the start/end; negative extends. `ripple` keeps what follows adjacent |
 | `split` | `clip`, `at`, `new_id`? | Splits in two at a timeline time; the second half gets `new_id` |
-| `set` | `clip`, `fields` | Sets any clip fields except `id`; `null` resets one to its default |
+| `set` | `clip` or `track`, `fields` | Sets any clip fields except `id`, on one clip or on every clip of `track`; `null` resets one to its default |
 | `set_track` | `track`, `fields` | Sets track fields except `id` and `clips`, e.g. `{"duck": {"under": ["voice"]}}` or `{"audio": {"compressor": {}}}`; `null` resets one |
 | `set_output` | `fields` | Sets output fields, e.g. `{"width": 1080, "height": 1920}` or `{"loudness": -14}`; `null` resets one |
 | `cut` | `start`, `end` | Deletes that time range from every track of the project and closes the gap |
@@ -196,6 +196,15 @@ answer's `notes` say so (`note  marker m was inside the removed …`). A
 clip's markers move with the clip; trimming hides those outside it, `split`
 and a `cut` through a clip give each part the ones it shows.
 
+In every `set*` operation a field's value replaces it whole, objects too
+(`{"transition": {"kind": "whip", "duration": 0.3}}` is the whole new
+transition), and `null` resets it. A dotted name sets one field inside an
+object and keeps the rest: `"text.font"`, `"grade.saturation"`,
+`"karaoke"` under text as `"text.karaoke.active_color"`; missing objects
+on the way are made, `null` at the end removes just that field. Arrays
+(keyframes, `words`) are set whole; a path does not go into them. Change
+the `kind` of a transition or other tagged object by setting it whole.
+
 Each is written `{"op": "<name>", ...fields}`. Examples:
 
 ```json
@@ -203,6 +212,7 @@ Each is written `{"op": "<name>", ...fields}`. Examples:
 {"op": "move_clip", "clip": "logo", "start": 4.5, "track": "overlay"}
 {"op": "trim", "clip": "c3", "head": 0.5}
 {"op": "set", "clip": "song", "fields": {"gain_db": -18, "fade_out": 2}}
+{"op": "set", "track": "subs", "fields": {"text.font": "fonts/Anton.ttf", "text.outline": 0.12}}
 {"op": "group", "clips": ["band", "name"], "composition": "title"}
 ```
 
@@ -381,7 +391,9 @@ source, and `encode` high calls for a faster `--preset`.
 
 `subtitles` options: `--track subs`, `--size 0.05`, `--y 0.8` (0 is the
 middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
-`--dry-run`, `--preview out.png`. From a transcript or the timeline,
+`--font FILE` (relative to the project file), `--color`, `--outline 0.12`,
+`--outline-color`, `--upper` (capitals), `--dry-run`, `--preview out.png`.
+From a transcript or the timeline,
 subtitles break at a pause (`--pause 0.8` seconds), after a sentence, and
 at `--max-chars 42`; `--max-words 2` makes captions of a few words. Another
 tool's JSON must be converted with `transcribe --import` first. Captions

@@ -60,7 +60,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `set_track` | Set track fields, such as `duck` or `audio` |
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track of the project and close the gap |
-| `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first (see [Transcripts](transcripts.md)) |
+| `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first. A clip cut in several places keeps its id on its first piece, and the others are named in timeline order (`main_2`, `main_3`, …, skipping ids already taken) (see [Transcripts](transcripts.md)) |
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
 | `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](compositions.md)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
 | `add_marker`, `remove_marker`, `set_marker` | Mark a moment or a stretch under an id, with a `note`, on the project, a `composition` or a `clip`; move, lengthen, rename or re-note one (see [Markers and notes](markers-and-notes.md)) |

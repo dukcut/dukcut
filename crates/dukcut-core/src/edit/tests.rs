@@ -92,7 +92,18 @@ fn cut_ranges_cuts_each_range_where_it_was() {
         r#"[{"op": "cut", "start": 11, "end": 11.5}, {"op": "cut", "start": 3, "end": 5}, {"op": "cut", "start": 1, "end": 2}]"#,
     )
     .unwrap();
-    assert_eq!(p, q);
+    // The same pieces, but named in timeline order.
+    assert_eq!(p.tracks[0], q.tracks[0]);
+    assert_eq!(layout(&q, "m")[1], "song_4 1 2 1");
+    assert_eq!(
+        layout(&p, "m"),
+        [
+            "song 0 0 1",
+            "song_2 1 2 1",
+            "song_3 2 5 6",
+            "song_4 8 11.5 0.5"
+        ]
+    );
     assert_eq!(
         layout(&p, "v1"),
         [
@@ -109,6 +120,48 @@ fn cut_ranges_cuts_each_range_where_it_was() {
         let ops = format!(r#"[{{"op": "cut_ranges", "ranges": {ranges}}}]"#);
         assert!(edit(&mut project(), &ops).is_err(), "{ranges}");
     }
+}
+
+#[test]
+fn cut_ranges_names_the_pieces_in_timeline_order() {
+    let mut p = project();
+    // An id that is taken already is skipped, and never changes.
+    let mut taken = p.tracks[0].clips[2].clone();
+    taken.id = "b_3".into();
+    taken.start = 20.0;
+    p.tracks[0].clips.push(taken);
+    // b plays source 20-26 at 4-10: a marker in a cut range, and one in
+    // each of its last two pieces.
+    p.tracks[0].clips[1].markers = serde_json::from_str(
+        r#"[{"id": "gone", "at": 22.2}, {"id": "early", "at": 22.7}, {"id": "late", "at": 24.0}]"#,
+    )
+    .unwrap();
+    edit(
+        &mut p,
+        r#"[{"op": "cut_ranges", "ranges": [[5, 5.5], [6, 6.5], [7, 7.5]]}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        layout(&p, "v1"),
+        [
+            "a 0 10 4",
+            "b 4 20 1",
+            "b_2 5 21.5 0.5",
+            "b_4 5.5 22.5 0.5",
+            "b_5 6 23.5 2.5",
+            "c 8.5 40 2",
+            "b_3 18.5 40 2"
+        ]
+    );
+    assert_eq!(holder(&p, "gone"), "b_2", "trimmed away at the end of b_2");
+    assert_eq!(holder(&p, "early"), "b_4");
+    assert_eq!(holder(&p, "late"), "b_5");
+    // The song under them is cut into pieces too, also in order.
+    let song: Vec<String> = layout(&p, "m")
+        .iter()
+        .map(|line| line.split(' ').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(song, ["song", "song_2", "song_3", "song_4"]);
 }
 
 #[test]

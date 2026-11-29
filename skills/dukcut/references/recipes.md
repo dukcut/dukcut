@@ -291,7 +291,9 @@ changes the word being said. Each clip comes out like this; restyle with
 - A key word always in color: give it `"color"` in `words`; it turns to
   `active_color` while said. `"size": 1.3` makes it bigger, without moving the others.
 
-The words keep their places whatever they look like. Run `dukcut check`:
+The words keep their places whatever they look like; with `active_scale`
+or `pop` the gaps are widened so the grown word never touches the next.
+Run `dukcut check`:
 it judges the edges with the words at their largest. If the transcript's
 times were estimated (from an `.srt`), the answer says so: watch a few
 captions before trusting the highlighting.

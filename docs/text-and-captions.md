@@ -98,7 +98,11 @@ change nothing on screen and are kept for later.
 
 Every word keeps its place on every frame: the line is laid out once, for
 all its words, and a word that grows or gets a box is drawn over its
-neighbours without moving them. The picture of the clip is as large as its
+neighbours without moving them. When words grow (`active_scale` above 1,
+or the `pop` entrance's overshoot), the gaps between them are widened
+once, for the whole clip, by what the growth needs, and lines break with
+those gaps counted: a word at its largest keeps the gap it has at rest
+and never touches the next, even in a condensed font. The picture of the clip is as large as its
 words get, so `dukcut check` judges `text_clipped` with them at their
 largest. Words are found in the text as written, so captions in languages
 written without spaces work when `content` is given and each word is a

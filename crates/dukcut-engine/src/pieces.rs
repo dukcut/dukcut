@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use dukcut_core::caption::{self, Timing};
-use dukcut_core::project::{BlendMode, Frames};
+use dukcut_core::project::{BlendMode, Entrance, Frames};
 use dukcut_core::{Clip, Playing, Source, Timeline, Track};
 use dukcut_render::flow;
 
@@ -138,9 +138,18 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
                     // when they are said: a piece after the last word looks
                     // the same wherever the words fall.
                     Some(timing) => format!(
-                        "{:?} {font:?} words {}",
+                        "{:?} {font:?} words {}{}",
                         text.without_times(),
-                        caption::runs(&timing, frame - clip.start_frame, end - clip.start_frame)
+                        caption::runs(&timing, frame - clip.start_frame, end - clip.start_frame),
+                        // Words that grow have been spaced apart since
+                        // layout 2; only written for them, so other
+                        // captions keep their keys.
+                        match text.karaoke.as_ref().is_some_and(|karaoke| {
+                            karaoke.active_scale > 1.0 || karaoke.entrance == Entrance::Pop
+                        }) {
+                            true => " layout 2",
+                            false => "",
+                        }
                     ),
                     // Times with no karaoke change nothing.
                     None if !text.words.is_empty() => {
@@ -527,6 +536,34 @@ mod tests {
             r#"{moving}, "motion_blur": {{"shutter": [{{"t": 0, "v": 0.5}}, {{"t": 4, "v": 1}}]}}"#
         ));
         assert_ne!(animated[0], animated[1]);
+    }
+
+    #[test]
+    fn captions_whose_words_grow_have_new_keys() {
+        // Their words have been spaced apart since then: pieces rendered
+        // before must not be found. Other captions keep their keys.
+        let described = |karaoke: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "c", "start": 0, "duration": 2, "text": {{"words": [
+                            {{"text": "a", "start": 0, "end": 1}}, {{"text": "b", "start": 1, "end": 2}}],
+                            "karaoke": {karaoke}}}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            on_screen(&timeline, 0, 30).unwrap()
+        };
+        assert!(described(r#"{"active_scale": 1.1}"#).contains(" layout 2"));
+        assert!(described(r#"{"entrance": "pop"}"#).contains(" layout 2"));
+        for still in [
+            r#"{}"#,
+            r#"{"active_scale": 0.9}"#,
+            r#"{"entrance": "fade"}"#,
+        ] {
+            assert!(!described(still).contains("layout"), "{still}");
+        }
     }
 
     #[test]

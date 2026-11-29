@@ -128,6 +128,42 @@ fn the_word_being_said_is_drawn_in_its_color() {
 }
 
 #[test]
+fn a_growing_word_keeps_clear_of_its_neighbours() {
+    if !has_font() {
+        return;
+    }
+    let dir = workspace("captions-grow");
+    let timeline = timeline(
+        &dir,
+        &format!(r#"{{"size": 0.2, "words": {WORDS}, "karaoke": {{"active_scale": 1.4}}}}"#),
+        4.0,
+    );
+    let words = words(&timeline);
+    // While the middle word is said, at 1.4 times its size, the yellow
+    // keeps about the gap the words have at rest from those on both sides.
+    let picture = Frame::at(&timeline, 12);
+    let columns = |wanted: fn(Pixel) -> bool| -> Vec<u32> {
+        (0..320)
+            .filter(|&x| picture.count(x..x + 1, wanted) > 0)
+            .collect()
+    };
+    let yellow = columns(yellow);
+    let (from, to) = (yellow[0], *yellow.last().unwrap());
+    assert!(from < words[1].start && words[1].end < to, "it grows");
+    // (Laid out without room it comes within 3 pixels of the first.)
+    assert!(
+        words[0].end + 8 <= from && to + 8 <= words[2].start,
+        "{words:?}: grown to {from}..{to}"
+    );
+    // Its neighbours stay where they are while it does.
+    let (rest, now) = (
+        Frame::at(&timeline, 40).clusters(lit),
+        picture.clusters(lit),
+    );
+    assert_eq!((&rest[0], &rest[2]), (&now[0], &now[2]));
+}
+
+#[test]
 fn hidden_words_build_the_line_up_and_a_box_follows_the_word() {
     if !has_font() {
         return;
@@ -347,11 +383,12 @@ fn the_edge_check_leaves_room_for_a_growing_word() {
         frames: None,
         ..Default::default()
     };
+    // One word, so no wrapping makes room: it grows past the edges.
     let codes = |karaoke: &str| {
         let timeline = timeline(
             &dir,
             &format!(
-                r#"{{"size": 0.2, "max_width": 0.8, "words": {WORDS}, "karaoke": {karaoke}}}"#
+                r#"{{"size": 0.2, "max_width": 0.8, "words": [{{"text": "WWWWWW", "start": 0.2, "end": 0.6}}], "karaoke": {karaoke}}}"#
             ),
             4.0,
         );
@@ -363,7 +400,6 @@ fn the_edge_check_leaves_room_for_a_growing_word() {
             .collect::<Vec<_>>()
     };
     assert_eq!(codes("{}"), Vec::<&str>::new());
-    // The same line, with its words doubling in size when said, reaches
-    // past the edge.
+    // The same word, doubling in size when said, reaches past the edge.
     assert_eq!(codes(r#"{"active_scale": 2}"#), ["text_clipped"]);
 }

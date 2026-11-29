@@ -272,14 +272,18 @@ fn caption_for(text: &Text, font: Option<&Path>, canvas: (u32, u32)) -> Result<c
         Some(_) => text.word_owners(),
         None => Vec::new(),
     };
-    // A popping word grows at most 5% past its size.
-    let room = karaoke.map_or(caption::Room::default(), |karaoke| caption::Room {
-        scale: karaoke.active_scale.max(1.0) as f32
-            * match karaoke.entrance {
-                Entrance::Pop => 1.06,
-                Entrance::None | Entrance::Fade => 1.0,
-            },
-        pills: karaoke.active_background.is_some(),
+    // A popping word grows at most 5% past its size, the word being said
+    // as well as the one before it, still popping in.
+    let room = karaoke.map_or(caption::Room::default(), |karaoke| {
+        let pop = match karaoke.entrance {
+            Entrance::Pop => 1.06,
+            Entrance::None | Entrance::Fade => 1.0,
+        };
+        caption::Room {
+            scale: karaoke.active_scale.max(1.0) as f32 * pop,
+            others: pop,
+            pills: karaoke.active_background.is_some(),
+        }
     });
     caption::lay_out(
         &text_style(text, [255; 3], font, canvas),

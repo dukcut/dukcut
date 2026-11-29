@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use dukcut_core::Time;
@@ -53,6 +54,9 @@ pub struct VideoReader {
     frame_step: Time,
     /// The most memory the window may take.
     window_bytes: usize,
+    /// Time spent opening, seeking and decoding since
+    /// [`take_busy`](Self::take_busy) last took it.
+    busy: Duration,
 }
 
 /// A moment of a source between two of its frames: the frame on screen
@@ -102,6 +106,7 @@ impl VideoReader {
     /// Like [`open`](Self::open), limiting the decoder to `threads` threads
     /// (0 lets it use every core). Lower counts suit many readers at once.
     pub fn open_with_threads(path: impl AsRef<Path>, threads: usize) -> Result<Self> {
+        let started = Instant::now();
         crate::init();
         let path = path.as_ref();
         let input = ffmpeg::format::input(path)
@@ -154,7 +159,15 @@ impl VideoReader {
             lost: false,
             frame_step,
             window_bytes: WINDOW_BYTES,
+            busy: started.elapsed(),
         })
+    }
+
+    /// The time this reader has spent opening its file, seeking and
+    /// decoding (converting to the working space included) since this was
+    /// last called, which starts the count again.
+    pub fn take_busy(&mut self) -> Duration {
+        std::mem::take(&mut self.busy)
     }
 
     /// The frame on screen at `time` (measured from the start of the stream).
@@ -302,8 +315,10 @@ impl VideoReader {
 
     /// Moves to the keyframe at or before `time`, for decoding from there.
     fn seek(&mut self, time: Time) -> Result<()> {
+        let started = Instant::now();
         crate::seek(&mut self.input, time)?;
         self.decoder.flush();
+        self.busy += started.elapsed();
         (self.current_time, self.next_time) = (None, None);
         (self.draining, self.ended) = (false, false);
         self.lost = false;
@@ -328,6 +343,13 @@ impl VideoReader {
     /// Decodes one frame into `self.next` and returns its time, or `None` at
     /// the end of the stream.
     fn decode_next(&mut self) -> Result<Option<Time>> {
+        let started = Instant::now();
+        let decoded = self.decode_one();
+        self.busy += started.elapsed();
+        decoded
+    }
+
+    fn decode_one(&mut self) -> Result<Option<Time>> {
         loop {
             match self.decoder.receive_frame(&mut self.raw) {
                 Ok(()) => {

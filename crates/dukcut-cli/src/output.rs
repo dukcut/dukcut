@@ -47,6 +47,7 @@ pub fn schema() -> Schema {
         ("sheet", generator.subschema_for::<SheetAnswer>()),
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
+        ("bench", generator.subschema_for::<Benched>()),
         ("template", generator.subschema_for::<Made>()),
         ("template --list", generator.subschema_for::<Variables>()),
         ("update", generator.subschema_for::<Updated>()),
@@ -481,6 +482,74 @@ pub struct Rendered {
     pub duration: f64,
     /// Seconds it took, to the millisecond.
     pub elapsed: f64,
+}
+
+/// `dukcut bench`.
+#[derive(Serialize, JsonSchema)]
+pub struct Benched {
+    pub ok: Yes,
+    /// The project measured; null for the standard one.
+    pub project: Option<PathBuf>,
+    pub width: u32,
+    pub height: u32,
+    pub fps: FrameRate,
+    /// The video codec it was encoded with.
+    pub codec: String,
+    pub frames: i64,
+    pub encoded_frames: i64,
+    /// Frames copied from their source without encoding them again.
+    pub copied_frames: i64,
+    /// Seconds of video made.
+    pub duration: f64,
+    /// Seconds the render took, to the millisecond.
+    pub elapsed: f64,
+    /// Frames made per second.
+    pub frames_per_second: f64,
+    /// Seconds of video made per second.
+    pub realtime: f64,
+    /// Pieces encoded at once: 1 unless the render was made in pieces
+    /// (H.264).
+    pub workers: usize,
+    /// This machine's cores.
+    pub cores: usize,
+    /// Seconds it took to make the standard project's footage and sound;
+    /// null for a project of yours.
+    pub generated: Option<f64>,
+    /// Seconds spent in each stage, added up over the workers.
+    pub stages: Stages,
+    /// The clips drawn, the one that took longest first.
+    pub clips: Vec<BenchedClip>,
+}
+
+/// Where a render's time went, in seconds added up over its workers.
+#[derive(Serialize, JsonSchema)]
+pub struct Stages {
+    /// Working out what to copy from the sources and what to encode.
+    pub prepare: f64,
+    /// Opening, seeking and decoding sources.
+    pub decode: f64,
+    /// Drawing the frames, apart from decoding their sources.
+    pub compose: f64,
+    /// Encoding the pictures.
+    pub encode: f64,
+    /// Mixing, measuring and encoding the sound.
+    pub audio: f64,
+    /// Putting the file together from the pieces and what was copied.
+    pub assemble: f64,
+}
+
+/// How long drawing one clip took.
+#[derive(Serialize, JsonSchema)]
+pub struct BenchedClip {
+    pub id: String,
+    pub track: String,
+    /// Frames it was drawn on; a transition's count for both its clips.
+    pub frames: i64,
+    /// Seconds drawing it took, decoding its source included; a
+    /// transition's are shared between its two clips.
+    pub seconds: f64,
+    /// Its part of the time spent decoding and drawing, from 0 to 1.
+    pub share: f64,
 }
 
 /// `dukcut template`.

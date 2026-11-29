@@ -23,6 +23,7 @@ export interface Answers {
   sheet: SheetResult;
   check: CheckResult;
   render: RenderResult;
+  bench: BenchResult;
   template: TemplateResult;
   "template --list": TemplateListResult;
   update: UpdateResult;
@@ -55,6 +56,67 @@ export interface RenderResult {
   cached_frames: number;
   /** Seconds it took. */
   elapsed: number;
+}
+
+export interface BenchResult {
+  ok: true;
+  /** The project measured; null for the standard one. */
+  project: string | null;
+  width: number;
+  height: number;
+  /** A whole number, or an exact fraction such as `"30000/1001"`. */
+  fps: number | string;
+  /** The video codec it was encoded with. */
+  codec: string;
+  frames: number;
+  encoded_frames: number;
+  /** Frames copied from their source without encoding them again. */
+  copied_frames: number;
+  /** Seconds of video made. */
+  duration: number;
+  /** Seconds the render took. */
+  elapsed: number;
+  frames_per_second: number;
+  /** Seconds of video made per second. */
+  realtime: number;
+  /** Pieces encoded at once: 1 unless the render was made in pieces (H.264). */
+  workers: number;
+  /** This machine's cores. */
+  cores: number;
+  /** Seconds it took to make the standard project's footage and sound; null for a project of yours. */
+  generated: number | null;
+  /** Seconds spent in each stage, added up over the workers. */
+  stages: BenchStages;
+  /** The clips drawn, the one that took longest first. */
+  clips: BenchClip[];
+}
+
+/** Where a render's time went, in seconds added up over its workers. */
+export interface BenchStages {
+  /** Working out what to copy from the sources and what to encode. */
+  prepare: number;
+  /** Opening, seeking and decoding sources. */
+  decode: number;
+  /** Drawing the frames, apart from decoding their sources. */
+  compose: number;
+  /** Encoding the pictures. */
+  encode: number;
+  /** Mixing, measuring and encoding the sound. */
+  audio: number;
+  /** Putting the file together from the pieces and what was copied. */
+  assemble: number;
+}
+
+/** How long drawing one clip took. */
+export interface BenchClip {
+  id: string;
+  track: string;
+  /** Frames it was drawn on; a transition's count for both its clips. */
+  frames: number;
+  /** Seconds drawing it took, decoding its source included; a transition's are shared between its two clips. */
+  seconds: number;
+  /** Its part of the time spent decoding and drawing, from 0 to 1. */
+  share: number;
 }
 
 export interface EditResult {

@@ -32,6 +32,8 @@ EOF
 "$dukcut" render cards.json -o cards.mov --codec prores
 "$dukcut" render cards.json -o cards.gif --width 160
 "$dukcut" analyze cards.mp4
+# Where the time of a render goes.
+"$dukcut" bench cards.json
 
 # The rendered file as a source: decoding, stream copy and a still.
 cat >reuse.json <<'EOF'

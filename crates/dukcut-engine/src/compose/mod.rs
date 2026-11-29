@@ -17,6 +17,7 @@ mod transition;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use dukcut_core::caption::WordsAt;
@@ -72,6 +73,42 @@ pub struct Compositor<'a> {
     scratch: Scratch,
     /// Threads each decoder may use; 0 for every core.
     decoder_threads: usize,
+    spent: Spent,
+}
+
+/// Where a compositor's time has gone, for `dukcut bench`.
+#[derive(Clone, Debug, Default)]
+pub struct Spent {
+    /// Opening, seeking and decoding sources, the compositions' included.
+    pub decoding: Duration,
+    /// Drawing each clip of the timeline, its decoding included, by track
+    /// and clip. The frames of a transition count for both its clips, and
+    /// its time is shared between them.
+    pub clips: Vec<Vec<ClipTime>>,
+}
+
+/// How long drawing one clip took, and on how many frames it was drawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClipTime {
+    pub time: Duration,
+    pub frames: i64,
+}
+
+impl Spent {
+    fn of(timeline: &Timeline) -> Self {
+        Spent {
+            decoding: Duration::ZERO,
+            clips: (timeline.tracks.iter())
+                .map(|track| vec![ClipTime::default(); track.clips.len()])
+                .collect(),
+        }
+    }
+
+    fn drew(&mut self, track: usize, clip: usize, time: Duration) {
+        let spent = &mut self.clips[track][clip];
+        spent.time += time;
+        spent.frames += 1;
+    }
 }
 
 /// Buffers kept from one clip and one frame to the next.
@@ -168,7 +205,13 @@ impl<'a> Compositor<'a> {
             captions: HashMap::new(),
             scratch: Scratch::default(),
             decoder_threads: 0,
+            spent: Spent::of(timeline),
         }
+    }
+
+    /// Where the time drawing frames has gone so far.
+    pub fn spent(&self) -> &Spent {
+        &self.spent
     }
 
     /// Limits each decoder to `threads` threads, for when several
@@ -218,7 +261,9 @@ impl<'a> Compositor<'a> {
                         shift,
                         busy: None,
                     };
+                    let started = Instant::now();
                     self.draw_clip(at, surface, cleared)?;
+                    self.spent.drew(track_index, index, started.elapsed());
                 }
                 Some(Playing::Transition {
                     from,
@@ -244,6 +289,7 @@ impl<'a> Compositor<'a> {
                         busy: Some(from.0),
                         ..outgoing
                     };
+                    let started = Instant::now();
                     self.draw_transition(
                         &entering.style,
                         entering.frames(),
@@ -253,6 +299,9 @@ impl<'a> Compositor<'a> {
                         surface,
                         cleared,
                     )?;
+                    let half = started.elapsed() / 2;
+                    self.spent.drew(track_index, from.0, half);
+                    self.spent.drew(track_index, to.0, half);
                 }
             }
         }

@@ -182,6 +182,16 @@ pub enum Command {
     /// The extension picks the format: .mp4, .mov, .mkv, .webm, .gif, or
     /// .wav, .flac, .m4a, .mp3, .opus, .ogg for the sound alone.
     Render(RenderArgs),
+    /// Measure how fast a project renders on this machine, and where the
+    /// time goes.
+    ///
+    /// Renders it as `render` does, without the cache, to a file that is
+    /// thrown away, and reports the time spent decoding sources, drawing,
+    /// encoding and mixing the sound, and the clips that take longest to
+    /// draw. Without a project, renders a standard one made of generated
+    /// footage, 10 seconds of 1080p at 30 fps, to compare machines and
+    /// versions.
+    Bench(BenchArgs),
     /// Make a project from a template by filling in its `{{placeholders}}`.
     ///
     /// The template is a project file whose strings may hold placeholders;
@@ -459,6 +469,31 @@ pub struct RenderArgs {
     /// Do not reuse or keep encoded pieces in `.dukcut/cache`.
     #[arg(long)]
     pub no_cache: bool,
+    /// Pieces to encode at once; one per core by default.
+    #[arg(long)]
+    pub workers: Option<usize>,
+}
+
+#[derive(Args)]
+pub struct BenchArgs {
+    /// The project to render; the standard one when left out.
+    pub project: Option<PathBuf>,
+    /// Render only START:END, in seconds or markers.
+    #[arg(long)]
+    pub range: Option<String>,
+    /// Video codec: h264 (the default), hevc, prores, vp9, av1 or gif,
+    /// into an .mp4, or a .mov for prores, a .webm for vp9, a .gif for gif.
+    #[arg(long, value_parser = parse_codec)]
+    pub codec: Option<VideoCodec>,
+    /// Speed/size trade-off, ultrafast … veryslow (default veryfast).
+    #[arg(long)]
+    pub preset: Option<String>,
+    /// Quality on the codec's own scale, lower is better.
+    #[arg(long)]
+    pub crf: Option<u8>,
+    /// Encode every frame, even those that could be copied from their source.
+    #[arg(long)]
+    pub reencode: bool,
     /// Pieces to encode at once; one per core by default.
     #[arg(long)]
     pub workers: Option<usize>,

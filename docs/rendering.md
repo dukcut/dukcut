@@ -105,6 +105,73 @@ mixed and encoded. Copied video keeps the source's quality, so `--crf` and
 `--preset` only affect the re-encoded parts. `render` reports how many frames
 were copied; `--reencode` turns copying off.
 
+## Benchmarking
+
+`bench` measures how fast a project renders on this machine, and where the
+time goes. It renders the project as `render` does, but without the cache
+and to a file it throws away, so every piece is encoded:
+
+```bash
+dukcut bench project.json                 # this project
+dukcut bench project.json --range 10:20   # a stretch of it
+dukcut bench                              # the standard project
+dukcut bench --codec prores               # with another codec
+```
+
+```
+bench  standard project (footage made in 8.13s)
+  1920x1080 @ 30 fps, 10.000s, 300 frames, h264 veryfast
+  rendered in 10.56s: 28.4 frames/s, 0.95x realtime (6 workers on 6 cores)
+  stage      ms/frame  share
+  prepare        0.00     0%
+  decode        18.44    14%
+  compose       32.83    25%
+  encode        73.96    57%
+  audio          3.05     2%
+  assemble       1.58     1%
+  clip           ms/frame  frames  share
+  graded (main)     52.49     165    56%
+  push_in (main)    39.68     165    43%
+  box (overlay)      0.70     240     1%
+```
+
+| Stage | Time spent |
+|---|---|
+| `prepare` | Working out what to copy from the sources and what to encode |
+| `decode` | Opening, seeking and decoding sources, and converting them to the working space (see [Source color](#source-color)) |
+| `compose` | Drawing the frames: placing the clips, color correction, effects, text, transitions |
+| `encode` | Encoding the pictures |
+| `audio` | Mixing, measuring and encoding the sound |
+| `assemble` | Putting the file together from the pieces and the stretches copied from sources |
+
+Pieces are encoded side by side, one worker per core, and each stage's
+time is added up over the workers: it says how much work a frame takes,
+not how long you wait for it. With 6 workers, the render takes at least
+a sixth of the stages' sum, more where the workers wait on each other or
+on the steps that run alone (`prepare`, `assemble`). Formats encoded in one pass (see
+[Output formats](#output-formats)) have one worker, whose drawing uses
+every core, and no `prepare` or `assemble`.
+
+The clips are those that took longest to draw, decoding their sources
+included: the time per frame they were drawn on, how many frames that
+was, and their part of all decoding and drawing. During a transition both
+clips are drawn, and its time is shared between them. `--json` lists every
+clip.
+
+Without a project, `bench` renders a standard one, the same work on every
+machine, so its numbers compare machines and versions of dukcut: 10
+seconds of 1080p at 30 fps, two clips of generated footage, the first
+color corrected and vignetted, the second slowly pushed in, dissolving
+into each other under a rounded box with transparency, and a tone brought
+to -14 LUFS. Its footage and sound are made first, in a few seconds that
+are not part of the render.
+
+`--codec`, `--preset`, `--crf`, `--reencode` and `--workers` are those of
+`render`. The file is an `.mp4`, or a `.mov` for `prores`, a `.webm` for
+`vp9` and a `.gif` for `gif`. Without the cache, every frame that is not
+copied is encoded: after a small edit, `render` encodes only what changed
+(see [Fast re-renders](#fast-re-renders)).
+
 ## Source color
 
 Everything is composited, and every output tagged, as BT.709, limited

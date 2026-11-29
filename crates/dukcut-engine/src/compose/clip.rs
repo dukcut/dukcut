@@ -177,6 +177,8 @@ impl<'a> Compositor<'a> {
             false => interpolate::smeared(reader, reversed, time, span, &mut making, &mut tween),
         })
         .with_context(|| format!("clip {}", clip.id));
+        // Opening the reader, if it was opened for this frame, counts too.
+        self.spent.decoding += reader.take_busy();
         if let Ok(true) = made {
             placing.place(&tween.layer(), surface, cleared, &mut self.scratch);
         }
@@ -197,6 +199,7 @@ impl<'a> Compositor<'a> {
             cleared,
             &mut self.scratch,
         );
+        self.spent.decoding += reader.take_busy();
         Ok(())
     }
 
@@ -233,6 +236,8 @@ impl<'a> Compositor<'a> {
                 .draw(inside, size)
                 .map(|whole| placing.place(&whole, surface, cleared, &mut self.scratch)),
         };
+        // The composition's sources are read for this compositor's frames.
+        self.spent.decoding += std::mem::take(&mut group.compositor.spent.decoding);
         self.groups.insert(key, group);
         drawn.with_context(|| format!("clip {}", clip.id))
     }

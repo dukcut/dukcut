@@ -132,6 +132,10 @@ test("a built project validates, renders and can be edited", async () => {
   // Rendering again takes every piece from the cache.
   const second = await dukcut.render(path, join(dir, "again.mp4"));
   expect(second.cached_frames).toBe(90);
+  // A benchmark renders it all again, the cache left alone.
+  const bench = await dukcut.bench(path, { range: [0, 2] });
+  expect(bench).toMatchObject({ project: path, frames: 60, copied_frames: 0, generated: null });
+  expect(bench.clips.map((clip) => clip.id)).toContain("dot");
   await dukcut.render(path, join(dir, "cards.gif"), { width: 160, fps: 10 });
   const gif = await dukcut.probe(join(dir, "cards.gif"));
   expect(gif.video).toMatchObject({ codec: "gif", width: 160, height: 90 });

@@ -19,6 +19,7 @@ pub fn workspace(name: &str) -> PathBuf {
 pub fn run(dir: &Path, arguments: &[&str]) -> (i32, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_dukcut"))
         .current_dir(dir)
+        .env("DUKCUT_LOG", "off")
         .arg("--json")
         .args(arguments)
         .output()
@@ -41,6 +42,7 @@ pub fn ok(dir: &Path, arguments: &[&str]) -> Value {
 pub fn text(dir: &Path, arguments: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_dukcut"))
         .current_dir(dir)
+        .env("DUKCUT_LOG", "off")
         .args(arguments)
         .output()
         .unwrap();

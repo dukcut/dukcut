@@ -15,6 +15,7 @@ use serde_json::Value;
 /// and returns its exit code and answer.
 fn skills(home: &Path, arguments: &[&str]) -> (i32, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_dukcut"))
+        .env("DUKCUT_LOG", "off")
         .current_dir(home.join("project"))
         .env("HOME", home)
         .env_remove("XDG_CONFIG_HOME")

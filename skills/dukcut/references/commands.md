@@ -17,7 +17,8 @@ Each run appends a JSON line to `/tmp/dukcut/runs.jsonl` (`args`, `command`,
 `exit`, `elapsed`, `error`, `issues`; a render adds `metrics`: frames
 encoded/copied/cached, `realtime`, `pieces`, `workers`, `encoding`,
 `assembling`, `bytes`). Read it to see what failed earlier or where a render
-spent its time. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
+spent its time. A long command the system killed (out of memory, say) gets a
+line from the next run, with `"killed": true` and no `exit`. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
 
 ## Starting
 

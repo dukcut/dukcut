@@ -50,6 +50,7 @@ fn main() -> ExitCode {
         at = inner;
     }
     let command = names.join(" ");
+    let running = runlog::begin(&command);
     let outcome = run(&cli);
     let (exit, error, issues) = match &outcome {
         Ok(()) => (0, None, &[][..]),
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
         },
     };
     runlog::write(&command, exit, started.elapsed(), error.as_deref(), issues);
+    drop(running);
     ExitCode::from(exit)
 }
 

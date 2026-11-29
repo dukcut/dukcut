@@ -92,6 +92,17 @@ tail -n 20 /tmp/dukcut/runs.jsonl | jq -c 'select(.exit != 0) | {args, error}'  
 jq -c 'select(.command == "render") | .metrics' /tmp/dukcut/runs.jsonl           # render timings
 ```
 
+A run the system kills (out of memory, say) cannot write its line when it
+ends. So `render`, `check`, `analyze`, `transcribe`, `frame`, `sheet` and
+`bench` keep a locked file in `/tmp/dukcut/running/` while they run, and the
+next run of `dukcut` that finds one whose run is gone writes that run's line:
+its start `time`, `pid`, `args` and `command`, `"killed": true` and an
+`error`, but no `exit` or `elapsed`.
+
+```bash
+jq -c 'select(.killed) | {time, args}' /tmp/dukcut/runs.jsonl                   # runs that died
+```
+
 Past 16 MB the log moves to `runs.1.jsonl` and a new one starts.
 `DUKCUT_LOG=DIR` writes it to `DIR` instead, and `DUKCUT_LOG=off` turns it
 off. Writing it never makes a command fail.

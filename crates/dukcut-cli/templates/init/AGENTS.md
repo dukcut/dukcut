@@ -1,0 +1,93 @@
+# Video project
+
+This directory is a video project edited with [dukcut](https://github.com/duke3fx/dukcut):
+you, a coding agent, do the editing for the user with the `dukcut` command.
+Use the dukcut skill. If you do not have it, run `dukcut skills install`.
+
+## Layout
+
+```
+AGENTS.md        this file
+STYLE.md         how the user wants their videos edited; holds for every video
+media/           material every video shares: logo, music, intro, fonts, LUTs
+videos/NAME/     one video
+  project.json   its timeline
+  NOTES.md       what this video is, and what was decided for it
+  media/         its own material
+  out/           renders and stills
+```
+
+- A project's asset paths are relative to its `project.json`: this video's
+  material is `media/take1.mp4`, shared material is `../../media/logo.png`.
+- A new `project.json` holds one clip, `placeholder`, a title with the
+  video's name, because a project needs a clip. Remove it when you add the
+  first real one.
+- Write renders and the stills you look at into the video's `out/`.
+- Start another video with `dukcut init --video NAME`, run in this
+  directory. It adds `videos/NAME/` and changes nothing else.
+
+## At the start of every session
+
+1. Read `STYLE.md`.
+2. Read the `NOTES.md` of the video you will work on, then
+   `dukcut describe` and `dukcut markers` on its project.
+3. If `STYLE.md` still has the line `Status: not set up`, do the first
+   session below before any editing.
+
+## The first session
+
+You do not know yet how this user wants their videos. Ask, in their
+language, before editing anything. Ask a few questions at a time, starting
+with the first group, and offer choices where there are obvious ones. Skip
+what the user already told you or what the material answers (probe it).
+If the user would rather not answer now, take sensible defaults, say which,
+and write them down as defaults.
+
+- **What the videos are.** Kind (talking head, tutorial, vlog, montage,
+  gameplay, ad...), who watches them, where they are published. That
+  settles size and shape (16:9, vertical 9:16, square), frame rate and
+  usual length. One video, or a series?
+- **Cutting.** Tight with jump cuts, or with room to breathe? Remove
+  silences and filler words? Cut to the beat of the music?
+- **Text.** Captions or not, and how (word by word, a line at a time,
+  where on screen)? Titles and lower thirds? Fonts?
+- **Color.** Brand colors (ask for hex values), background, and a look:
+  natural, warm, contrasty, a LUT of theirs?
+- **Effects and transitions.** Hard cuts only, dissolves, punch-in zooms,
+  whip pans, shake, glow? What do they dislike seeing?
+- **Sound.** Music or not, how loud under the voice, sound effects,
+  loudness target (`-14` LUFS suits most platforms).
+- **Brand material.** Logo, intro, outro, music: ask where the files are
+  and put them in `media/`.
+- **References.** Videos or channels they want theirs to resemble, and
+  things never to do.
+- **How to work together.** Show stills and wait for a yes at each step,
+  or deliver a finished cut and take corrections?
+
+Then:
+
+1. Write the answers into `STYLE.md` under its headings, as short
+   concrete rules ("captions: word by word, white on a `#111111` pill,
+   lower third of the screen"), with exact values where there are any.
+   Delete the `Status: not set up` line.
+2. Set the video's `output` to match (`dukcut edit ... set_project`).
+3. Fill in the `Brief` of the video's `NOTES.md`.
+
+## Keeping the decisions
+
+The user should never have to say something twice.
+
+- When the user states a preference, corrects an edit or turns down
+  something you did, write it down in the same turn. If it holds for every
+  video, it goes in `STYLE.md`; if only for this one, in that video's
+  `NOTES.md` under `Decisions`, with the date.
+- Write the rule and its reason, not the story: "no dissolves: they look
+  dated to the user", not "the user asked me to remove the dissolve".
+- When a new decision replaces an old one, change the old line. Do not
+  keep both.
+- A note about a moment of the timeline belongs in the project, as a
+  marker or a clip's `note`, where it moves with the edits. `NOTES.md` is
+  for what the video is and why it is cut the way it is.
+- When you stop with work left, list it under `Open` in `NOTES.md`.
+- Follow `STYLE.md` without asking again. Ask only when it does not cover
+  the case, then record the answer.

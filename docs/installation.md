@@ -119,4 +119,4 @@ places to it instead, so an edit shows at once; it takes the same agents and
 
 ---
 
-[← Getting started](getting-started.md) · [Contents](README.md) · [Project format →](project-format.md)
+[← Getting started](getting-started.md) · [Contents](README.md) · [Working with an agent →](working-with-an-agent.md)

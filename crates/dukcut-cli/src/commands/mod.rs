@@ -3,6 +3,7 @@
 pub mod check;
 pub mod edit;
 pub mod info;
+pub mod init;
 pub mod render;
 pub mod rhythm;
 pub mod skills;

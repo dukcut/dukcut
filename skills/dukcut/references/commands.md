@@ -19,6 +19,13 @@ encoded/copied/cached, `realtime`, `pieces`, `workers`, `encoding`,
 `assembling`, `bytes`). Read it to see what failed earlier or where a render
 spent its time. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
 
+## Starting
+
+| Command | Answer |
+|---|---|
+| `dukcut init [DIR]` | Lays out a directory to edit videos in (the current one by default): `AGENTS.md`, `STYLE.md`, `media/`, `.gitignore` and a first video `videos/main/` (`project.json` with one placeholder title clip, `NOTES.md`, `media/`, `out/`). Each file is `created` or `kept`: nothing already there is replaced. Ends with the `prompt` to give the agent |
+| `dukcut init --video NAME` | Adds `videos/NAME/` to the directory and keeps the rest |
+
 ## Media
 
 | Command | Answer |

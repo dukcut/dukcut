@@ -153,7 +153,11 @@ those after it. Afterwards, `dukcut words` shows the new timeline;
 `dukcut subtitles project.json` (no file) captions it from there, which an
 `.srt` of the source no longer matches. Subtitles from a transcript break
 at a pause of `--pause 0.8` seconds, after a sentence, and at
-`--max-chars 42`; `--max-words 3` makes short captions.
+`--max-chars 42`; `--max-words 3` makes short captions. A caption stays
+on screen 0.8 s at least, but never past where the timeline ended before
+the captions were added: the last ones are cut short to end with it (one
+that would start after it is left out), and the answer's notes say so, so
+adding subtitles never lengthens the video.
 
 ### Word-by-word captions
 

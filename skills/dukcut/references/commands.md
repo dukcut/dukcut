@@ -384,7 +384,9 @@ middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
 `--dry-run`, `--preview out.png`. From a transcript or the timeline,
 subtitles break at a pause (`--pause 0.8` seconds), after a sentence, and
 at `--max-chars 42`; `--max-words 2` makes captions of a few words. Another
-tool's JSON must be converted with `transcribe --import` first.
+tool's JSON must be converted with `transcribe --import` first. Captions
+never run past where the timeline ended: the last ones are cut short (or
+left out), and the notes say so.
 `--words` (from a transcript or the timeline, not `.srt`/`.vtt`) gives each
 clip its `words` with clip-local times and a `karaoke` by `--style`:
 `karaoke` (default, word being said in yellow), `pop` (words pop in as

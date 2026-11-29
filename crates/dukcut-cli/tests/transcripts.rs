@@ -338,6 +338,51 @@ fn subtitles_come_from_the_words_on_the_timeline() {
 }
 
 #[test]
+fn subtitles_do_not_lengthen_the_timeline() {
+    // The timeline ends at 6 s; "pricing matters." ends there, and its
+    // caption would last 0.8 s at least, past the end.
+    let dir = linked("subtitles-end");
+    let (_, before) = run(&dir, &["edit", "project.json", "[]", "--dry-run"]);
+    let frames = before["summary"]["frames"].clone();
+    assert_eq!(frames, json!(180));
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "--max-words", "2"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["summary"]["frames"], frames, "{answer}");
+    let notes = answer["notes"].to_string();
+    assert!(
+        notes.contains("cut short") && notes.contains("6.000s"),
+        "{notes}"
+    );
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap()).unwrap();
+    let last = project["tracks"][1]["clips"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let end = last["start"].as_f64().unwrap() + last["duration"].as_f64().unwrap();
+    assert!(end <= 6.0 + 1e-9, "{last}");
+
+    // From a file, a caption that starts after the end is left out.
+    let dir = linked("subtitles-end-file");
+    std::fs::write(
+        dir.join("late.srt"),
+        "1\n00:00:01,000 --> 00:00:02,000\nEarly\n\n2\n00:00:05,500 --> 00:00:07,000\nLate\n\n3\n00:00:06,500 --> 00:00:07,000\nAfter\n",
+    )
+    .unwrap();
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "late.srt"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["summary"]["frames"], frames, "{answer}");
+    assert_eq!(answer["summary"]["clips"], json!(4), "{answer}");
+    let notes = answer["notes"].to_string();
+    assert!(
+        notes.contains("1 caption(s) cut short and 1 left out"),
+        "{notes}"
+    );
+}
+
+#[test]
 fn subtitles_with_words_time_each_word_where_the_timeline_says_it() {
     let dir = linked("subtitles-words");
     run(
@@ -361,7 +406,12 @@ fn subtitles_with_words_time_each_word_where_the_timeline_says_it() {
         ],
     );
     assert_eq!(code, 0, "{answer}");
-    assert_eq!(answer["notes"], json!([]), "measured times");
+    // Measured times (no note about guesses); the last caption ends with
+    // the timeline.
+    assert_eq!(
+        answer["notes"],
+        json!(["1 caption(s) cut short to end with the timeline at 5.400s"])
+    );
     let project: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap()).unwrap();
     let clips = project["tracks"][1]["clips"].as_array().unwrap();

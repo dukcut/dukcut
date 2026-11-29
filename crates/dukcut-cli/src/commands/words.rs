@@ -330,7 +330,41 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         pause: *pause,
         ..CueOptions::default()
     };
-    let (cues, timed) = subtitle_cues(project, file.as_deref(), *with_words, &options)?;
+    // Where the timeline ends before the captions are added: they must not
+    // run past it (a caption's shortest length would otherwise lengthen the
+    // video with frames of text over nothing).
+    let timeline = load(project).ok();
+    let (mut cues, timed) = subtitle_cues(
+        project,
+        timeline.as_ref(),
+        file.as_deref(),
+        *with_words,
+        &options,
+    )?;
+    let ends = timeline
+        .as_ref()
+        .map(|timeline| {
+            let frame = 1.0 / timeline.fps.as_f64();
+            (timeline.duration().as_secs_f64(), frame)
+        })
+        .filter(|(end, _)| *end > 0.0);
+    let (mut shortened, mut dropped) = (0, 0);
+    if let Some((end, frame)) = ends {
+        // Floored to the millisecond, so rounding cannot pass the last frame.
+        let last = ((end - offset) * 1000.0).floor() / 1000.0;
+        cues.retain_mut(|(cue, _)| {
+            // Less than a frame left: no time to be seen.
+            if cue.start > last - frame {
+                dropped += 1;
+                return false;
+            }
+            if cue.end > last {
+                cue.end = last;
+                shortened += 1;
+            }
+            true
+        });
+    }
     if *with_words && timed.is_empty() {
         anyhow::bail!(
             "--words needs word times: a transcript, or the words on the timeline (no FILE)"
@@ -346,6 +380,10 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
     let name = file
         .as_ref()
         .map_or("the timeline".into(), |f| f.display().to_string());
+    anyhow::ensure!(
+        dropped == 0 || !cues.is_empty(),
+        "every subtitle of {name} starts after the timeline ends"
+    );
     anyhow::ensure!(!cues.is_empty(), "{name} has no subtitles");
     let existing = dukcut_engine::read(project)
         .map(|project| project.tracks.iter().any(|existing| existing.id == *track))
@@ -381,12 +419,26 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         ops.push(json!({"op": "add_clip", "track": track, "clip": clip}));
     }
     let ops: Vec<Op> = serde_json::from_value(Value::Array(ops))?;
-    let notes: Vec<String> = match estimated {
+    let mut notes: Vec<String> = match estimated {
         0 => Vec::new(),
         count => vec![format!(
             "{count} of the words have estimated times (from subtitles or segments, not measured): their highlighting is a guess"
         )],
     };
+    if shortened + dropped > 0 {
+        let end = ends.unwrap_or_default().0;
+        notes.push(match (shortened, dropped) {
+            (shortened, 0) => format!(
+                "{shortened} caption(s) cut short to end with the timeline at {end:.3}s"
+            ),
+            (0, dropped) => format!(
+                "{dropped} caption(s) left out: they would start after the timeline ends at {end:.3}s"
+            ),
+            (shortened, dropped) => format!(
+                "{shortened} caption(s) cut short and {dropped} left out, to end with the timeline at {end:.3}s"
+            ),
+        });
+    }
     apply_ops(project, &ops, *dry_run, preview.as_deref(), &notes, as_json)
 }
 
@@ -395,6 +447,7 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
 /// subtitles without word times).
 fn subtitle_cues(
     project: &Path,
+    timeline: Option<&dukcut_core::timeline::Timeline>,
     file: Option<&Path>,
     with_words: bool,
     options: &CueOptions,
@@ -404,8 +457,11 @@ fn subtitle_cues(
         (cues, said)
     };
     let Some(file) = file else {
-        let timeline = load(project)?;
-        let (said, _) = words::spoken(&timeline);
+        let timeline = match timeline {
+            Some(timeline) => timeline,
+            None => &load(project)?,
+        };
+        let (said, _) = words::spoken(timeline);
         anyhow::ensure!(
             !said.is_empty(),
             "nothing is said on the timeline: no clip that is heard plays an asset with a transcript; see `dukcut words`"
@@ -462,7 +518,7 @@ fn caption_words(timed: &Timed, said: &[usize], start: f64, duration: f64) -> Ve
     for &index in said {
         let (text, from, to, _) = &timed[index];
         let from = round((from - start).max(0.0));
-        let to = round(to - start).max(from);
+        let to = round(to - start).max(from).min(duration);
         if from >= duration {
             continue;
         }

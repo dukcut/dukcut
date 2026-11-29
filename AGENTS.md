@@ -62,6 +62,7 @@ With ducking or the limiter on, audio is always mixed from the start of the time
 - **Project format or edit ops** (`core/project/`, `core/edit/`): `sdk/typescript/src/types.ts` is hand-written, and `sdk/typescript/test/schema.test.ts` compares it structurally with the binary's `dukcut schema` output, so it fails until the types match. Also update the tables in `docs/` (the page for that part of the format, and `docs/editing.md` for edit ops) and `skills/dukcut/references/`.
 - **`--json` answers** (`cli/output.rs`): `sdk/typescript/src/results.ts` is hand-written too, and the same test compares it with `dukcut schema --answers`.
 - **CLI commands or flags**: the SDK wrapper in `sdk/typescript/src/index.ts`, `docs/` (`commands.md` and the page for the feature), and `skills/dukcut/` (`SKILL.md`, `references/commands.md`).
+- **Files of the skill** (`skills/dukcut/`): `dukcut skills install` carries them built into the binary (`FILES` in `cli/commands/skills.rs`), and a test fails until a file added or removed there is listed.
 - **CPU compositor output**: `crates/dukcut-render/tests/golden.rs` hashes every output buffer of every public function in `cpu` and `look` against `tests/golden.txt`. Optimizations must leave the hashes unchanged; only an intended change of output is re-recorded with `DUKCUT_BLESS=1 cargo test -p dukcut-render --test golden`.
 
 ## Tests

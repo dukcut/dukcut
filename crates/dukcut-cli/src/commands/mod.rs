@@ -5,6 +5,7 @@ pub mod edit;
 pub mod info;
 pub mod render;
 pub mod rhythm;
+pub mod skills;
 pub mod stills;
 pub mod template;
 pub mod update;

@@ -1,5 +1,7 @@
 #!/bin/sh
-# Installs the dukcut skill where coding agents look for skills.
+# Installs the dukcut skill of this checkout where coding agents look for
+# skills. `dukcut skills install` installs the one built into dukcut; this is
+# for working on the skill, with --link.
 #
 #   skills/install.sh                    for every agent, for your user
 #   skills/install.sh claude codex       only for those agents
@@ -21,7 +23,7 @@ for argument in "$@"; do
     --link) link=true ;;
     claude | codex | opencode | agents) agents="$agents $argument" ;;
     -h | --help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)

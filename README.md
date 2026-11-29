@@ -111,7 +111,8 @@ dukcut render project.json -o out.mp4
 OpenCode and others) to use dukcut:
 
 ```bash
-skills/install.sh                  # for your user, in every agent it knows
+dukcut skills install              # for your user, in every agent it knows
+dukcut skills update               # after dukcut update, to match the new release
 ```
 
 More options are in [Installation](docs/installation.md#agent-skill).

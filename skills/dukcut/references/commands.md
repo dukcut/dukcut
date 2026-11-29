@@ -13,6 +13,12 @@ number: `--range @intro:12`), and `--range @b_roll` for a marker with a
 `duration`. An unknown or trimmed-away marker fails with
 `invalid_argument` (exit 2) and names the markers there are.
 
+Each run appends a JSON line to `/tmp/dukcut/runs.jsonl` (`args`, `command`,
+`exit`, `elapsed`, `error`, `issues`; a render adds `metrics`: frames
+encoded/copied/cached, `realtime`, `pieces`, `workers`, `encoding`,
+`assembling`, `bytes`). Read it to see what failed earlier or where a render
+spent its time. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
+
 ## Media
 
 | Command | Answer |

@@ -55,6 +55,15 @@ pub struct RenderStats {
     /// How many of `frames` were taken from the cache of an earlier render.
     pub cached: i64,
     pub elapsed: Duration,
+    /// Pieces encoded by this render and the workers that encoded them;
+    /// both 0 when the output is written in one pass.
+    pub pieces: usize,
+    pub workers: usize,
+    /// Of `elapsed`, the time spent encoding the pieces the cache lacked,
+    /// and assembling the file from them (with the sound mixed). Both zero
+    /// when the output is written in one pass.
+    pub encoding: Duration,
+    pub assembling: Duration,
 }
 
 /// Threads each piece's encoder and decoders use. Pieces run side by side,
@@ -85,6 +94,10 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         copied: 0,
         cached: 0,
         elapsed: started.elapsed(),
+        pieces: 0,
+        workers: 0,
+        encoding: Duration::ZERO,
+        assembling: Duration::ZERO,
     };
     // Assembling a file from pieces relies on how MP4 stores H.264; other
     // codecs are encoded in one go (see docs/rendering.md).
@@ -194,6 +207,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     };
     let work = &work;
     let has_audio = Mixer::has_audio(timeline);
+    let encoding = Instant::now();
     let (outcomes, measured) = std::thread::scope(|scope| {
         // A loudness target needs the whole mix measured before any of it is
         // written; that happens while the pictures are encoded.
@@ -219,6 +233,8 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     });
     outcomes.into_iter().collect::<Result<()>>()?;
     let measured = measured.transpose()?.flatten();
+    let encoding = encoding.elapsed();
+    let assembling = Instant::now();
 
     // Assemble: every picture is now a packet somewhere, in a source file or
     // a cached piece. Audio is mixed and encoded along the way.
@@ -275,6 +291,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         }
     }
     writer.finish()?;
+    let assembling = assembling.elapsed();
 
     let used: Vec<&str> = pieces
         .iter()
@@ -289,6 +306,10 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         copied,
         cached,
         elapsed: started.elapsed(),
+        pieces: missing.len(),
+        workers: if missing.is_empty() { 0 } else { workers },
+        encoding,
+        assembling,
     })
 }
 

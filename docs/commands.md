@@ -55,6 +55,26 @@ with a stable code, a JSON pointer to the offending value and a suggested fix)
 and `1` for any other failure. `dukcut schema --answers` prints the JSON
 Schema of every command's answer, keyed by command, and of the two failures.
 
+## Run log
+
+Every run of `dukcut` appends one JSON line to `/tmp/dukcut/runs.jsonl` (the
+system's temporary directory elsewhere): when it ran, the arguments and
+working directory, the command, its exit status and how long it took, and,
+when it failed, the error and the codes of the problems found. A render adds
+what it measured: the output's size, frames encoded, copied and taken from
+the cache, how much faster than real time it went, and how many pieces and
+workers it used and how long encoding and assembling took. Mistyped commands
+are logged too; `--help` and `--version` are not.
+
+```bash
+tail -n 20 /tmp/dukcut/runs.jsonl | jq -c 'select(.exit != 0) | {args, error}'   # what failed
+jq -c 'select(.command == "render") | .metrics' /tmp/dukcut/runs.jsonl           # render timings
+```
+
+Past 16 MB the log moves to `runs.1.jsonl` and a new one starts.
+`DUKCUT_LOG=DIR` writes it to `DIR` instead, and `DUKCUT_LOG=off` turns it
+off. Writing it never makes a command fail.
+
 <!-- nav -->
 
 ---

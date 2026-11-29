@@ -1,7 +1,7 @@
 //! Clips played backwards: which source frame lands on each output frame,
 //! wherever a render starts, and how their sound is reversed.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

@@ -4,7 +4,7 @@
 //! are as `blend` draws them; and the pictures are the same however a
 //! render is split, from the cache or not.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

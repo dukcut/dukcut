@@ -2,7 +2,7 @@
 //! media and compositions, that a bad `.cube` file is a validation issue,
 //! and that they keep the copy plan and the piece cache honest.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

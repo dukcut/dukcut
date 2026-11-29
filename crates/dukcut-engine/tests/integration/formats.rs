@@ -13,7 +13,7 @@ use dukcut_engine::{EncodeOptions, ProresProfile, RenderOptions, RenderStats, Vi
 use dukcut_media::{AudioReader, VideoReader, pcm24};
 use dukcut_render::cpu::rgb_to_yuv709;
 
-mod common;
+use crate::common;
 
 use common::{RATE, media::make_source, sound::loudness, workspace};
 

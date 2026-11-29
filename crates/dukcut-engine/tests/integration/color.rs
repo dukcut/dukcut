@@ -15,7 +15,7 @@ use dukcut_media::testing::{Tags, Video, write_video};
 use dukcut_media::{VideoFrame, VideoReader, alpha_plane};
 use dukcut_render::cpu::rgb_to_yuv709;
 
-mod common;
+use crate::common;
 
 use common::{options, workspace};
 

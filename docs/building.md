@@ -45,7 +45,7 @@ lacks, see the "Set up linking" step of the release workflow.
 
 ## Running the checks
 
-What CI runs, in order; all of it must pass:
+What CI runs (in parallel jobs); all of it must pass:
 
 ```bash
 cargo fmt --all --check

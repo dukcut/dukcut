@@ -2,7 +2,7 @@
 //! goes, how the sound crosses over, and that pieces, workers and ranges
 //! render them the same.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

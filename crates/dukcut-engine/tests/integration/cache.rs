@@ -1,6 +1,6 @@
 //! The piece cache: a second render reuses what did not change.
 
-mod common;
+use crate::common;
 
 use common::{media::make_clip, options, picture::middle_luma, workspace};
 use dukcut_core::edit::{Op, apply};

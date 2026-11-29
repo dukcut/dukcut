@@ -3,7 +3,7 @@
 //! clear mixes with what is beneath it, and that a moving gradient reaches
 //! the piece cache while a fixed one is reused.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

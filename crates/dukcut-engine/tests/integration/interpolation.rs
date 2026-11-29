@@ -2,7 +2,7 @@
 //! motion, the averages of fast motion and of frame-rate conversion, and
 //! that they are the same wherever a render or a piece starts.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

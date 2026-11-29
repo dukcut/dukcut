@@ -1,7 +1,7 @@
 //! End-to-end checks of what clips can look and sound like: fades,
 //! animation, still images with transparency, and text.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

@@ -2,7 +2,7 @@
 //! with partial opacity, inside compositions and transitions, and what it
 //! does to the copy plan and the piece cache.
 
-mod common;
+use crate::common;
 
 use common::{
     media::make_clip,

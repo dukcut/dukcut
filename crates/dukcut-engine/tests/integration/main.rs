@@ -1,0 +1,34 @@
+//! The engine's integration tests, one module per file beside this one.
+//!
+//! They are a single test binary on purpose: each binary links the whole
+//! engine and compiles `common` again, so one binary instead of one per file
+//! builds several times faster, and its tests all run in parallel. Run one
+//! file's tests with `cargo test -p dukcut-engine --test integration transitions::`.
+
+mod common;
+
+mod adjustments;
+mod blending;
+mod cache;
+mod captions;
+mod check;
+mod color;
+mod composition;
+mod easing;
+mod effects;
+mod flow;
+mod formats;
+mod gradients;
+mod interpolation;
+mod iteration;
+mod keying;
+mod luts;
+mod mixing;
+mod motion_blur;
+mod nesting;
+mod render;
+mod reverse;
+mod shake;
+mod sound;
+mod speed;
+mod transitions;

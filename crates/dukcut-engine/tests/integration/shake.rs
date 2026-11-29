@@ -2,7 +2,7 @@
 //! that is beneath it, by the core's noise, frame by frame as a function
 //! of time alone, so that ranges, pieces, the cache and split clips agree.
 
-mod common;
+use crate::common;
 
 use common::{
     media::make_clip,

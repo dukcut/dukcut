@@ -2,7 +2,7 @@
 //! it reports, where and with which numbers, and the look-alikes it must
 //! leave alone.
 
-mod common;
+use crate::common;
 
 use std::f64::consts::PI;
 use std::path::Path;

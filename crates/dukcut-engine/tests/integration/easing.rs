@@ -3,7 +3,7 @@
 //! and decoded as well as drawn; one scaled with `in_back` below 0 shows
 //! nothing rather than a turned-over picture.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

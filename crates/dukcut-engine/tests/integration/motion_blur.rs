@@ -4,7 +4,7 @@
 //! much source each output frame covers, with still parts left exactly as
 //! they are; and renders agree however they are split, cached or copied.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

@@ -16,40 +16,151 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Lint and four parts of the tests run side by side, each on its own runner
+# (GitHub's runners for private repositories have two cores). Rust is the
+# runner image's stable, which comes with rustfmt and clippy: installing the
+# newest stable instead downloads it on every run while the image lags behind.
+#
+# Each job restores the dependencies it built last time on main; PRs restore
+# main's caches but save none of their own, so their caches do not push others
+# out of the repository's 10 GB. rust-cache's key covers Cargo.lock and the
+# crates' manifests but not the root one, whose profiles and workspace
+# dependencies change what is built, so its hash (less the version, which a
+# release changes alone) goes into the key too.
 jobs:
-  test:
-    name: Lint and test
+  lint:
+    name: Format and lint
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - run: shellcheck install.sh skills/install.sh scripts/*.sh
+      - run: cargo fmt --all --check
 
-      # FFmpeg to link against, Vulkan (lavapipe) for the GPU compositor's
-      # test and a font for the text tests.
+      - name: Hash the root manifest
+        id: manifest
+        run: echo "hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-8)" >>"$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          key: ${{ steps.manifest.outputs.hash }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Only ffmpeg-sys-next's build script needs FFmpeg's headers and clang,
+      # and the cache holds its output unless a dependency changed.
       - name: Install system libraries
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config clang libclang-dev nasm \
-            mesa-vulkan-drivers fonts-dejavu-core \
-            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
-            libswresample-dev
+          sudo apt-get install -y --no-install-recommends pkg-config clang libclang-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+  test:
+    name: Test ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The engine's tests run in two halves (see ENGINE_FIRST_HALF), which
+          # build the same and so share a cache.
+          - name: the engine, first half
+            cache: engine
+            libs: -p dukcut-engine
+            packages: -p dukcut-engine
+            half: first
+          - name: the engine, second half
+            cache: engine
+            libs: -p dukcut-engine
+            packages: -p dukcut-engine
+            half: second
+          - name: the CLI and the SDK
+            cache: cli
+            libs: -p dukcut-engine
+            packages: -p dukcut-cli
+            binary: true
+          - name: the other crates
+            cache: crates
+            libs: --workspace --exclude dukcut-engine --exclude dukcut-cli
+            packages: --workspace --exclude dukcut-engine --exclude dukcut-cli
+            # Vulkan (lavapipe) for the GPU compositor's test.
+            vulkan: mesa-vulkan-drivers
+    env:
+      # Without debug info the test binaries link several times faster and
+      # the cache is a fraction of the size.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      # FFmpeg to link against and a font for the text tests. Nothing needs
+      # them before the tests link, so they install in the background while
+      # the cache is restored and the libraries compile.
+      - name: Install system libraries in the background
+        env:
+          VULKAN: ${{ matrix.vulkan }}
+        run: |
+          (
+            code=0
+            {
+              sudo apt-get update &&
+                sudo apt-get install -y --no-install-recommends \
+                  -o Dpkg::Options::=--force-unsafe-io fonts-dejavu-core libavcodec-dev \
+                  libavformat-dev libavutil-dev libswscale-dev libswresample-dev $VULKAN
+            } || code=$?
+            echo "$code" >"$RUNNER_TEMP/apt-status.part"
+            mv "$RUNNER_TEMP/apt-status.part" "$RUNNER_TEMP/apt-status"
+          ) </dev/null >"$RUNNER_TEMP/apt.log" 2>&1 &
+
+      - uses: actions/checkout@v7
+      - name: Hash the root manifest
+        id: manifest
+        run: echo "hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-8)" >>"$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
+        id: cache
         with:
-          # PRs restore main's cache but save none of their own, so their
-          # caches do not push FFmpeg's out of the repository's 10 GB.
+          key: ${{ matrix.cache }}-${{ steps.manifest.outputs.hash }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      - name: Smoke test the binary
-        run: scripts/smoke-test.sh target/debug/dukcut
+      # With every dependency from the cache, building the libraries needs
+      # nothing from the system. Otherwise ffmpeg-sys-next is built again,
+      # which needs FFmpeg's headers and clang, so it all waits for those.
+      - name: Build the libraries the tests link
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: cargo build --profile test --locked --lib ${{ matrix.libs }}
+      - name: Wait for the system libraries
+        timeout-minutes: 5
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          until [ -e "$RUNNER_TEMP/apt-status" ]; do sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          status=$(cat "$RUNNER_TEMP/apt-status")
+          [ "$status" = 0 ] || exit "$status"
+          if [ "$CACHE_HIT" != true ]; then
+            sudo apt-get install -y --no-install-recommends pkg-config clang libclang-dev
+          fi
 
+      - name: Run the tests
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          HALF: ${{ matrix.half }}
+          # The tests whose names contain one of these run in the first half,
+          # all others in the second, so every test runs exactly once.
+          ENGINE_FIRST_HALF: "transitions:: flow:: effects:: motion_blur:: composition:: shake::"
+        run: |
+          filters=()
+          for f in $ENGINE_FIRST_HALF; do
+            case $HALF in
+              first) filters+=("$f") ;;
+              second) filters+=(--skip "$f") ;;
+            esac
+          done
+          cargo test --locked $PACKAGES -- "${filters[@]}"
+
+      - name: Smoke test the binary
+        if: matrix.binary
+        run: scripts/smoke-test.sh target/debug/dukcut
       - uses: oven-sh/setup-bun@v2
+        if: matrix.binary
       - name: TypeScript SDK
+        if: matrix.binary
         working-directory: sdk/typescript
         env:
           DUKCUT_BIN: ${{ github.workspace }}/target/debug/dukcut
@@ -57,10 +168,3 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun test
-
-  scripts:
-    name: Shell scripts
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: shellcheck install.sh skills/install.sh scripts/*.sh

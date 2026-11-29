@@ -1,7 +1,7 @@
 //! The final mix: limiter, loudness normalization and ducking, and that they
 //! sound the same however the mix is cut up.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

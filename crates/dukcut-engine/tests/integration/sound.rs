@@ -1,7 +1,7 @@
 //! Sound processing of clips and tracks: channels, pan, filters, EQ, the
 //! gate and the compressor, measured on tones of known frequency and level.
 
-mod common;
+use crate::common;
 
 use std::f64::consts::PI;
 use std::path::Path;

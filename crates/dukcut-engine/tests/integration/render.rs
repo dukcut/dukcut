@@ -10,7 +10,7 @@ use dukcut_core::{FrameRate, Time};
 use dukcut_engine::{EncodeOptions, RenderOptions};
 use dukcut_media::{CopySource, VideoReader};
 
-mod common;
+use crate::common;
 
 use common::{
     RATE,

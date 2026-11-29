@@ -3,7 +3,7 @@
 //! nothing above them or after them; inside a composition, only its own
 //! picture. They keep the copy plan and the piece cache honest.
 
-mod common;
+use crate::common;
 
 use common::{
     media::make_clip,

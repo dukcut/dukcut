@@ -1,7 +1,7 @@
 //! Clips played faster, slower or frozen: which source frame lands on each
 //! output frame, and how their sound follows.
 
-mod common;
+use crate::common;
 
 use std::f64::consts::PI;
 use std::path::Path;

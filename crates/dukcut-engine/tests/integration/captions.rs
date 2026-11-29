@@ -1,7 +1,7 @@
 //! Captions whose words follow the voice: the word being said, the words
 //! said and still to come, entrances, rich text, and how they are cached.
 
-mod common;
+use crate::common;
 
 use std::ops::Range;
 use std::path::Path;

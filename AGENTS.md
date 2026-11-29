@@ -12,12 +12,14 @@ System libraries are needed to build (FFmpeg dev headers, clang, nasm, a Vulkan 
 
 ```bash
 cargo build --release
-cargo test --workspace --locked                       # everything
-cargo test -p dukcut-engine --test transitions        # one integration test file
-cargo test -p dukcut-engine --test transitions NAME   # one test in it
-cargo test -p dukcut-core timeline::                  # unit tests of one module
+cargo test --workspace --locked                                   # everything
+cargo test -p dukcut-engine --test integration transitions::      # one integration test file
+cargo test -p dukcut-engine --test integration transitions::NAME  # one test in it
+cargo test -p dukcut-core timeline::                              # unit tests of one module
 
-# What CI runs, in order (all must pass):
+# What CI runs (all must pass), as jobs side by side: lint, then the tests of
+# the engine (in two halves), of the CLI with the smoke test and the SDK, and
+# of the rest:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
@@ -32,7 +34,7 @@ bun run typecheck
 cargo run --release -p dukcut-render --example bench  # compositor benchmark
 ```
 
-`[profile.dev.package."*"]` builds dependencies at `opt-level = 3`, but the workspace crates' own pixel loops are unoptimized in dev builds, so engine tests are much slower than under `--release`.
+`[profile.dev.package."*"]` builds dependencies at `opt-level = 3`, and `dukcut-media`, `dukcut-render` and `dukcut-engine` build at `opt-level = 1` so their pixel loops are usable in tests; `dukcut-core` and `dukcut-cli` stay unoptimized because core's serde and schemars code builds four times slower optimized. `lto = "off"` drops the ThinLTO rustc otherwise runs between a crate's codegen units above opt-level 0, which was a third of render's build time. CI also turns debug info off (`CARGO_PROFILE_DEV_DEBUG=0`), which makes the test binaries link several times faster.
 
 ## Architecture
 
@@ -67,7 +69,7 @@ With ducking or the limiter on, audio is always mixed from the start of the time
 
 ## Tests
 
-Engine integration tests (`crates/dukcut-engine/tests/`) are end to end: they build source media with exactly known content via `tests/common/` (and `dukcut_media::testing`), render a project, decode the result and assert on pixel and sample values. No media files are checked in. Text tests need a system font (`fonts-dejavu-core` in CI).
+Engine integration tests (`crates/dukcut-engine/tests/integration/`, one test binary with a module per file — add a new file to its `main.rs` rather than as a new `tests/*.rs`, since each binary links the whole engine again) are end to end: they build source media with exactly known content via `integration/common/` (and `dukcut_media::testing`), render a project, decode the result and assert on pixel and sample values. No media files are checked in. Text tests need a system font (`fonts-dejavu-core` in CI).
 
 ## Releases
 

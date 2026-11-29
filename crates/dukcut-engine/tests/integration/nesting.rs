@@ -1,7 +1,7 @@
 //! End-to-end checks of compositions: clips that play a timeline of their
 //! own as one unit.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

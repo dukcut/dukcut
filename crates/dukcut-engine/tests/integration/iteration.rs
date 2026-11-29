@@ -1,7 +1,7 @@
 //! End-to-end checks of the tools an agent uses between edits: pictures of
 //! the timeline, the linter, media analysis.
 
-mod common;
+use crate::common;
 
 use common::{
     media::{make_clip, make_source},

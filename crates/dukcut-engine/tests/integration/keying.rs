@@ -3,7 +3,7 @@
 //! out, it animates, works on compositions, and keeps the copy plan and
 //! the piece cache honest.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

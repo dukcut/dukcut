@@ -2,7 +2,7 @@
 //! on media, text and shapes, and that they keep the copy plan and the
 //! piece cache honest.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

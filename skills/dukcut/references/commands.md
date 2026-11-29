@@ -35,6 +35,7 @@ spent its time. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
 
 | `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
 | `dukcut transcribe FILE --import T` | The same from another tool's transcript: whisper.cpp JSON (`-oj`/`-ojf`), OpenAI Whisper JSON (`verbose_json`, or `whisper --word_timestamps True --output_format json`), `.srt`, `.vtt` |
+| `dukcut transcribe FILE --prompt "TheGrefg, Ibai"` | Recognize with the proper names, brands and jargon said spelled right (whisper's initial prompt): put the names there, or they come out as they sound. Progress and the real-time factor go to stderr |
 
 `transcribe` answers `transcript  PATH  N segments, N words to END, language L`,
 then `origin` (what made it), `estimated  N of the words have times

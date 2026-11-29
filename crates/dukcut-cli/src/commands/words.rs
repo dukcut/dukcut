@@ -2,6 +2,9 @@
 //! on the timeline.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use dukcut_core::edit::Op;
@@ -26,11 +29,16 @@ pub fn transcribe_command(args: &TranscribeArgs, as_json: bool) -> Result<()> {
         model,
         threads,
         translate,
+        prompt,
     } = args;
     anyhow::ensure!(
         media.is_file(),
         "cannot read {}: no such file",
         media.display()
+    );
+    anyhow::ensure!(
+        import.is_none() || prompt.is_none(),
+        "--prompt steers speech recognition; a transcript given with --import is converted as it is"
     );
     let made = match import {
         Some(file) => {
@@ -58,13 +66,18 @@ pub fn transcribe_command(args: &TranscribeArgs, as_json: bool) -> Result<()> {
                 ),
                 (_, model) => model.unwrap_or_default(),
             };
+            let progress = Progress::new();
             let options = transcribe::Options {
                 model,
                 language: language.clone(),
                 threads: *threads,
                 translate: *translate,
+                prompt: prompt.clone(),
+                progress: Some(progress.reporter()),
             };
-            transcribe::transcribe(media, &options)?
+            let made = transcribe::transcribe(media, &options);
+            progress.finish(made.is_ok());
+            made?
         }
     };
     let output = output.clone().unwrap_or_else(|| {
@@ -113,6 +126,138 @@ pub fn transcribe_command(args: &TranscribeArgs, as_json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Progress of speech recognition on stderr, which can take minutes: on a
+/// terminal one line rewritten in place every second, otherwise a line
+/// every tenth of the way, and at least every half minute. Then how long
+/// it took against the length of the sound. Never on stdout, where `--json`
+/// answers go.
+struct Progress {
+    started: Instant,
+    terminal: bool,
+    state: Arc<Mutex<Heard>>,
+    stop: Arc<AtomicBool>,
+    ticker: Option<std::thread::JoinHandle<()>>,
+}
+
+/// How far recognition has got, as last told.
+#[derive(Default)]
+struct Heard {
+    done: f64,
+    total: f64,
+    /// The last tenth of the way written as a line.
+    tenth: i64,
+    /// When the last line was written.
+    said: Option<Instant>,
+}
+
+impl Heard {
+    fn line(&self, started: Instant) -> String {
+        let percent = match self.total > 0.0 {
+            true => 100.0 * self.done / self.total,
+            false => 0.0,
+        };
+        format!(
+            "transcribing {percent:>3.0}%  {:.0}s of {:.0}s  {}",
+            self.done,
+            self.total,
+            clock(started.elapsed().as_secs_f64())
+        )
+    }
+}
+
+impl Progress {
+    fn new() -> Self {
+        use std::io::IsTerminal;
+        let (started, terminal) = (Instant::now(), std::io::stderr().is_terminal());
+        let state: Arc<Mutex<Heard>> = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        // whisper tells how far it is once per 30 s window of sound, which
+        // can take minutes: in between, the time keeps moving.
+        let ticker = {
+            let (state, stop) = (state.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::park_timeout(Duration::from_secs(1));
+                    let Ok(mut heard) = state.lock() else { return };
+                    if stop.load(Ordering::Relaxed) || heard.total == 0.0 {
+                        continue;
+                    }
+                    if terminal {
+                        eprint!("\r\x1b[K{}", heard.line(started));
+                    } else if heard.said.is_none_or(|said| said.elapsed().as_secs() >= 30) {
+                        eprintln!("{}", heard.line(started));
+                        heard.said = Some(Instant::now());
+                    }
+                }
+            })
+        };
+        Progress {
+            started,
+            terminal,
+            state,
+            stop,
+            ticker: Some(ticker),
+        }
+    }
+
+    fn reporter(&self) -> transcribe::Reporter {
+        let (started, terminal, state) = (self.started, self.terminal, self.state.clone());
+        transcribe::Reporter(Arc::new(move |transcribe::Progress { done, total }| {
+            let Ok(mut heard) = state.lock() else { return };
+            if heard.total == 0.0 {
+                eprintln!("transcribing {total:.1}s of sound…");
+                heard.said = Some(Instant::now());
+            }
+            (heard.done, heard.total) = (done, total);
+            let tenth = (10.0 * done / total.max(1e-9)).floor() as i64;
+            if terminal {
+                eprint!("\r\x1b[K{}", heard.line(started));
+            } else if tenth > heard.tenth && tenth < 10 {
+                heard.tenth = tenth;
+                heard.said = Some(Instant::now());
+                eprintln!("{}", heard.line(started));
+            }
+        }))
+    }
+
+    /// Stops telling, and says how fast it went when it went well.
+    fn finish(mut self, ok: bool) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(ticker) = self.ticker.take() {
+            ticker.thread().unpark();
+            let _ = ticker.join();
+        }
+        if self.terminal {
+            eprint!("\r\x1b[K");
+        }
+        let total = self.state.lock().map_or(0.0, |heard| heard.total);
+        let elapsed = self.started.elapsed().as_secs_f64();
+        if ok && total > 0.0 {
+            eprintln!(
+                "transcribed {total:.1}s of sound in {}: real-time factor {:.2} ({})",
+                clock(elapsed),
+                elapsed / total,
+                match elapsed <= total {
+                    true => format!("{:.1}x faster than real time", total / elapsed.max(1e-3)),
+                    false => format!("{:.1}x slower than real time", elapsed / total),
+                }
+            );
+        }
+    }
+}
+
+/// `75.2` as `1m15s`, `9.4` as `9.4s`.
+fn clock(seconds: f64) -> String {
+    match seconds < 60.0 {
+        true => format!("{seconds:.1}s"),
+        false => format!(
+            "{}m{:02}s",
+            (seconds / 60.0) as u64,
+            (seconds % 60.0) as u64
+        ),
+    }
 }
 
 /// `dukcut words`.

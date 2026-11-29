@@ -158,6 +158,30 @@ fn without_speech_recognition_transcribe_says_how_to_get_it() {
 }
 
 #[test]
+fn a_prompt_is_for_recognition_only() {
+    let dir = workspace("transcribe-prompt");
+    write_wav(&dir.join("talk.wav"));
+    std::fs::write(dir.join("said.json"), SAID).unwrap();
+    let (code, answer) = run(
+        &dir,
+        &[
+            "transcribe",
+            "talk.wav",
+            "--import",
+            "said.json",
+            "--prompt",
+            "TheGrefg",
+        ],
+    );
+    assert_eq!(code, 1);
+    assert!(
+        answer["error"].as_str().unwrap().contains("--prompt"),
+        "{answer}"
+    );
+    assert!(!dir.join("talk.wav.transcript.json").exists());
+}
+
+#[test]
 fn words_places_what_is_said_on_the_timeline() {
     let dir = linked("words-timeline");
     let (code, answer) = run(&dir, &["words", "project.json"]);

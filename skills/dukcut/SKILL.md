@@ -240,7 +240,9 @@ every command's `--json` answer.
   or subtitles you were given with `--import`; words from `.srt`/`.vtt` have
   estimated times (`"estimated": true`), so look before trusting a cut on
   them. Word times are good to a few hundredths of a second on clear
-  speech; leave a little air when cutting.
+  speech; leave a little air when cutting. Put the proper names, brands and
+  jargon said in `--prompt "TheGrefg, Ibai"`, or they come out as they
+  sound. It takes minutes (progress on stderr); run it in the background.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
   filtered with `effects` (lens bulge or pinch, RGB split, sharpen, glow,

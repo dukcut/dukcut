@@ -345,6 +345,10 @@ pub struct TranscribeArgs {
     /// Translate the speech into English instead of writing it down.
     #[arg(long)]
     pub translate: bool,
+    /// Words to expect, spelled as they should be written: proper names,
+    /// brands, jargon (whisper's initial prompt), e.g. "TheGrefg, Chile".
+    #[arg(long, value_name = "TEXT")]
+    pub prompt: Option<String>,
 }
 
 #[derive(Args)]

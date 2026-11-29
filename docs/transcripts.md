@@ -57,7 +57,18 @@ dukcut transcribe talk.mp4 --model ggml-base.en.bin     # or set DUKCUT_WHISPER_
 `ggml-tiny.en.bin` (75 MB) is faster and rougher; `ggml-base.bin`,
 `ggml-small.bin` and up understand other languages too. Options:
 `--language es` (detected by default; English for `.en` models),
-`--threads N` (up to 8 by default), `--translate` (write English instead).
+`--threads N` (up to 8 by default), `--translate` (write English instead),
+`--prompt TEXT` (words to expect, spelled as they should be written).
+Names are what recognition gets wrong most: put the proper names, brands
+and jargon said in the recording in `--prompt` (`--prompt "TheGrefg,
+Ibai, reto del agua"`), or a name comes out as whatever it sounds like
+("De Grefuna"). It steers spelling only; it is not a script to follow.
+Recognition takes a while (minutes for minutes of sound on a CPU, more
+with the large models): it shows how far it has got and for how long on
+stderr, rewritten in place every second on a terminal, otherwise a line
+every tenth of the way and at least every half minute, and ends with the
+real-time factor (seconds of work per second of sound). stdout, and so
+`--json`, is untouched.
 The sound is decoded to 16 kHz mono with dukcut's own reader, so any file
 it can play works. Word times come from whisper's token alignment (DTW
 for the official model files, recognized by name), then each word's edges

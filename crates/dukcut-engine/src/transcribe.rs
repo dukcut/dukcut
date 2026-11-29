@@ -25,6 +25,31 @@ pub struct Options {
     pub threads: Option<usize>,
     /// Translate the speech into English instead of writing it down.
     pub translate: bool,
+    /// Text the speech is said to follow, which steers spelling: proper
+    /// names, jargon (whisper's initial prompt).
+    pub prompt: Option<String>,
+    /// Told how far recognition has got, now and then.
+    pub progress: Option<Reporter>,
+}
+
+/// How far recognition has got.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Progress {
+    /// Seconds of the sound written down so far.
+    pub done: f64,
+    /// Seconds of sound in all.
+    pub total: f64,
+}
+
+/// What is told the [`Progress`] of recognition; called on the thread
+/// that recognizes.
+#[derive(Clone)]
+pub struct Reporter(pub std::sync::Arc<dyn Fn(Progress) + Send + Sync>);
+
+impl std::fmt::Debug for Reporter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Reporter")
+    }
 }
 
 /// Writes down what is said in the file at `media`.
@@ -217,7 +242,7 @@ mod whisper {
         WhisperContextParameters,
     };
 
-    use super::{Options, RATE, tighten};
+    use super::{Options, Progress, RATE, Reporter, tighten};
 
     /// The alignment heads of the official models, found by the model
     /// file's name, which DTW needs to time each token. `None` for others.
@@ -285,9 +310,27 @@ mod whisper {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
+        if let Some(prompt) = &options.prompt {
+            anyhow::ensure!(
+                !prompt.contains('\0'),
+                "the prompt cannot hold a NUL character"
+            );
+            params.set_initial_prompt(prompt);
+        }
+        let total = samples.len() as f64 / RATE as f64;
+        if let Some(Reporter(report)) = options.progress.clone() {
+            report(Progress { done: 0.0, total });
+            params.set_progress_callback_safe(move |percent: i32| {
+                let done = total * f64::from(percent.clamp(0, 100)) / 100.0;
+                report(Progress { done, total });
+            });
+        }
         state
             .full(params, samples)
             .map_err(|error| anyhow!("whisper failed: {error}"))?;
+        if let Some(Reporter(report)) = &options.progress {
+            report(Progress { done: total, total });
+        }
 
         let end_of_text = context.token_eot();
         let mut segments = Vec::new();

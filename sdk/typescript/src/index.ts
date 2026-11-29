@@ -276,6 +276,8 @@ export interface TranscribeOptions {
   model?: string;
   threads?: number;
   translate?: boolean;
+  /** Words to expect, spelled as they should be written (proper names, brands, jargon): whisper's initial prompt. */
+  prompt?: string;
 }
 
 export interface SubtitlesOptions {
@@ -394,6 +396,7 @@ export class Dukcut {
       ...(options.model ? ["--model", options.model] : []),
       ...(options.threads ? ["--threads", options.threads] : []),
       ...(options.translate ? ["--translate"] : []),
+      ...(options.prompt ? ["--prompt", options.prompt] : []),
     ];
     return this.ask<TranscribeResult>(["transcribe", media, ...flags]);
   }

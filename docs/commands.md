@@ -52,6 +52,22 @@ dukcut update                               # the latest release (see Update)
 dukcut skills install                       # the agent skill, for Claude Code, Codex and OpenCode
 ```
 
+## Shot changes
+
+`analyze` finds where a video changes shot: a cut, where one frame's
+brightness distribution differs from the previous one's by more than
+`--scene-threshold` (0.3 by default; 0 is identical, 1 nothing in common),
+and a gradual change (a dissolve or fade), where it differs that much from the
+frame half a second before and no cut explains it. Each change is reported
+once: a cut at the first frame of the new shot, a gradual change at its
+middle (`scene  13.000  gradual`; in `--json`, `scenes` lists them all and
+`gradual_scenes` those that are gradual). Steady motion, a pan or a zoom do not
+count; a change slower than about 2 s is not one either. The video is decoded
+in stretches between keyframes, side by side on every core, and the answer is
+kept in `.dukcut/analysis/` next to the file under its path, size,
+modification time and threshold, so asking again is instant; deleting the
+folder is safe.
+
 ## Machine-readable output
 
 Add `--json` to any command for machine-readable output. Exit status is `0` on

@@ -271,8 +271,10 @@ export interface MarkersResult {
 export interface AnalyzeResult {
   duration: number;
   silences: { start: number; end: number }[];
-  /** Times of shot changes. */
+  /** Times of shot changes: the first frame after a cut, the middle of a gradual change. */
   scenes: number[];
+  /** Those of `scenes` that are gradual changes (dissolves, fades). */
+  gradual_scenes: number[];
   loudness: number | null;
   /** Null without sound, or with `noBeats`. */
   rhythm: Rhythm | null;

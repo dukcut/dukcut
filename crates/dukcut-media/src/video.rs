@@ -259,6 +259,13 @@ impl VideoReader {
         })
     }
 
+    /// When the keyframes are, as far as the container's index tells: by
+    /// their decoding times, which are never later than they are shown.
+    /// Empty when the container keeps no index.
+    pub fn keyframes(&self) -> &[Time] {
+        &self.keyframes
+    }
+
     /// The last keyframe at or before `time`, when the index knows one.
     fn keyframe_at_or_before(&self, time: Time) -> Option<Time> {
         let after = self.keyframes.partition_point(|&at| at <= time + TOLERANCE);

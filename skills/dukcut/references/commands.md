@@ -53,8 +53,10 @@ https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin`.
 (lower finds more shot changes), `--no-silence`, `--no-scenes`,
 `--no-loudness`, `--no-beats`, `--all` (every beat and accent, not the
 first 16). Shot
-detection decodes the whole video; pass `--no-scenes` when you only want
-silences.
+detection decodes the whole video once (the answer is then kept in
+`.dukcut/analysis` next to the file); pass `--no-scenes` when you only want
+silences. It finds cuts and gradual changes (dissolves, fades), each once:
+`scene  13.000  gradual` (`gradual_scenes` in `--json`).
 
 Its rhythm part, in seconds of the file:
 

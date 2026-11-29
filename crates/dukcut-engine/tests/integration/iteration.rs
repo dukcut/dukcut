@@ -208,8 +208,8 @@ fn analysis_finds_silences_and_shot_changes() {
     assert_eq!(
         scenes
             .iter()
-            .map(|time| (time * 30.0).round() as i64)
+            .map(|scene| ((scene.time * 30.0).round() as i64, scene.gradual))
             .collect::<Vec<_>>(),
-        [30, 60]
+        [(30, false), (60, false)]
     );
 }

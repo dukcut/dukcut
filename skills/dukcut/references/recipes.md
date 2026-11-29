@@ -4,7 +4,7 @@
 
 ```sh
 dukcut analyze talk.mp4 --no-scenes --json
-# {"duration": 61.2, "silences": [{"start": 4.1, "end": 6.3}, {"start": 20.0, "end": 23.5}], "scenes": []}
+# {"duration": 61.2, "silences": [{"start": 4.1, "end": 6.3}, {"start": 20.0, "end": 23.5}], "scenes": [], "gradual_scenes": []}
 ```
 
 With the whole file as one clip starting at 0, timeline times equal source

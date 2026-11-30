@@ -22,6 +22,10 @@ videos/NAME/     one video
 - A new `project.json` holds one clip, `placeholder`, a title with the
   video's name, because a project needs a clip. Remove it when you add the
   first real one.
+- Fonts: put the font files every video uses in `media/fonts/` and set
+  `"fonts": ["../../media/fonts"]` in a project, then name them by family
+  (`"font": "Inter Bold"`); the video renders the same on any machine.
+  `dukcut fonts --project project.json` lists what a project can name.
 - Write renders and the stills you look at into the video's `out/`.
 - Start another video with `dukcut init --video NAME`, run in this
   directory. It adds `videos/NAME/` and changes nothing else.

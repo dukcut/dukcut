@@ -12,7 +12,7 @@ use dukcut_render::text::Sprite;
 use super::limits::{SAFE_MARGIN, TITLE_SAFE, UPSCALED, VERTICAL_BOTTOM, VERTICAL_TOP};
 use super::scope::Shown;
 use super::{CheckOptions, Finding, number};
-use crate::compose::{placement, sprite_rect, text_picture};
+use crate::compose::{Fonts, placement, sprite_rect, text_picture};
 
 /// Text too close to an edge, past it, or outside the safe area. Returns
 /// each text with its letters drawn, for the rules that look at the
@@ -37,14 +37,28 @@ pub(super) fn text_edges<'s, 't>(
     }
     for shown in texts {
         let (clip, track) = (shown.clip, shown.track);
-        let Source::Text { text, font } = &clip.source else {
+        let Source::Text {
+            text,
+            font,
+            word_fonts,
+        } = &clip.source
+        else {
             continue;
         };
         let path = shown.path();
         let (from, to) = (seconds(shown.frames.start), seconds(shown.frames.end));
         // The color does not change where the letters fall, and a caption
-        // leaves room for its words as large as they get.
-        let sprite = text_picture(text, [255; 3], font.as_deref(), canvas, timeline.fps)?;
+        // leaves room for its words as large as they get. A soft shadow
+        // may reach past the edge: only the letters count.
+        let mut letters = text.clone();
+        letters.shadow = None;
+        let sprite = text_picture(
+            &letters,
+            [255; 3],
+            &Fonts::of(font, word_fonts),
+            canvas,
+            timeline.fps,
+        )?;
         let insets = insets(clip, &sprite, canvas);
         let inset = insets.iter().copied().fold(f32::INFINITY, f32::min);
         let edge = if inset < 0.0 {

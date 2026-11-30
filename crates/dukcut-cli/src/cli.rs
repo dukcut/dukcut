@@ -297,6 +297,22 @@ pub enum Command {
     /// A hardware encoder is tried by encoding one frame at 1920x1080; one
     /// built into FFmpeg still needs its GPU and driver to be there.
     Encoders,
+    /// List the fonts a text can name by family (`"font": "Inter Bold"`),
+    /// or show which one a name finds.
+    ///
+    /// With --project, the project's fonts come first: those in the
+    /// `fonts` folder beside it and in its `fonts` list. Without QUERY,
+    /// every family with its faces (weight and style) and files. With
+    /// QUERY, the face it finds, what of it is missing, or the closest
+    /// family names when there is none.
+    Fonts {
+        /// A family with a weight and style, as in "Inter Semi Bold Italic"
+        /// or "Inter 600", or a PostScript name like Inter-Bold.
+        query: Option<String>,
+        /// A project file whose own fonts are searched first.
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
     /// Print the JSON Schema of the project format.
     Schema {
         /// Print the schema of edit operations instead.
@@ -488,7 +504,8 @@ pub struct SubtitlesArgs {
     /// With --words: color of the word being said, `#rrggbb`.
     #[arg(long, requires = "words")]
     pub active_color: Option<String>,
-    /// Font file (.ttf/.otf) of every caption, relative to the project file.
+    /// Font of every caption: a family name like "Inter Bold" (see
+    /// `dukcut fonts`), or a .ttf/.otf file relative to the project file.
     #[arg(long)]
     pub font: Option<String>,
     /// Color of the letters, `#rrggbb`.

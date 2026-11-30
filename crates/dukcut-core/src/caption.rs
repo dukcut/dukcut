@@ -145,6 +145,7 @@ mod tests {
                 color: None,
                 size: 1.0,
                 background: None,
+                font: None,
             })
             .collect();
         text.karaoke = Some(Karaoke {

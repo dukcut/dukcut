@@ -2245,7 +2245,8 @@ fn styles_are_checked_where_they_are_defined() {
 
     // Each wrong value once, at the style, with the code it has on a clip.
     let broken = r#"{"cap": {"size": 2, "outline": 0.9, "line_height": -1,
-        "karaoke": {"active_scale": 5}, "color": []}}"#;
+        "karaoke": {"active_scale": 5}, "color": [], "letter_spacing": 2,
+        "shadow": {"blur": 3, "offset": [0, 4], "opacity": -1}}}"#;
     let mut found = codes(check_styles(broken, "{}", &tracks("cap")));
     found.sort();
     let mut expected = vec![
@@ -2255,6 +2256,10 @@ fn styles_are_checked_where_they_are_defined() {
             "/styles/cap/karaoke/active_scale".to_string(),
         ),
         ("invalid_value", "/styles/cap/line_height".to_string()),
+        ("invalid_value", "/styles/cap/letter_spacing".to_string()),
+        ("invalid_value", "/styles/cap/shadow/blur".to_string()),
+        ("invalid_value", "/styles/cap/shadow/offset".to_string()),
+        ("invalid_value", "/styles/cap/shadow/opacity".to_string()),
         ("invalid_value", "/styles/cap/outline".to_string()),
         ("invalid_value", "/styles/cap/size".to_string()),
     ];
@@ -2286,4 +2291,215 @@ fn a_text_written_with_a_default_keeps_it_and_one_without_styles_is_unchanged() 
     .unwrap();
     assert!(!project.to_json().contains("styles"));
     assert!(!project.to_json().contains("style"));
+}
+
+#[test]
+fn a_font_is_a_file_or_a_family_name() {
+    let base = Path::new("/nonexistent");
+    for path in ["Anton.ttf", "fonts/Inter", "A.OTF", "x.ttc", "c:\\f.bin"] {
+        assert!(crate::timeline::font_is_path(path, base), "{path}");
+    }
+    for name in [
+        "Inter",
+        "Inter Bold",
+        "DejaVu Sans Mono",
+        "Inter-Bold",
+        "Inter 600",
+    ] {
+        assert!(!crate::timeline::font_is_path(name, base), "{name}");
+    }
+    // A name is not a missing file, in a style or a text; it is looked for
+    // in the project's fonts folder, then its `fonts` list.
+    let timeline = check_styles(
+        r#"{"cap": {"font": "Inter Bold"}}"#,
+        "{}",
+        r#"[{"id": "v", "kind": "video", "clips": [
+            {"id": "a", "start": 0, "duration": 1, "text": {"style": "cap", "content": "Hi"}},
+            {"id": "b", "start": 1, "duration": 1, "text": {"font": "Inter", "content": "Hi"}}]}]"#,
+    )
+    .unwrap();
+    let font = |id: &str| match &timeline
+        .all_clips()
+        .into_iter()
+        .find(|(_, c)| c.id == id)
+        .unwrap()
+        .1
+        .source
+    {
+        Source::Text { font, .. } => font.clone(),
+        _ => unreachable!(),
+    };
+    let named = |query: &str| {
+        Some(crate::timeline::Font::Named {
+            query: query.into(),
+            dirs: vec![PathBuf::from("/proj/fonts")],
+            found: None,
+        })
+    };
+    assert_eq!(font("a"), named("Inter Bold"));
+    assert_eq!(font("b"), named("Inter"));
+    assert_eq!(font("b").unwrap().face(), None);
+    // A listed folder that is not there is an error, like a missing file.
+    let project: Project = serde_json::from_str(
+        r#"{"version": 1, "output": {"width": 64, "height": 36, "fps": 10}, "fonts": ["../shared/fonts"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        codes(resolve(
+            &project,
+            Path::new("/proj"),
+            &mut |_| unreachable!()
+        )),
+        [("font_unreadable", "/fonts/0".to_string())]
+    );
+}
+
+#[test]
+fn words_with_fonts_resolve_and_a_number_can_sit_in_a_word() {
+    let text = |text: &str| {
+        check(&format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "t", "start": 0, "duration": 2, "text": {text}}}]}}]"#
+        ))
+    };
+    let timeline = text(
+        r#"{"content": "Save 50% now", "font": "Inter",
+            "words": [{"text": "Save"}, {"text": "50%", "font": "Inter Black"}]}"#,
+    )
+    .unwrap();
+    let Source::Text { word_fonts, .. } = &timeline.tracks[0].clips[0].source else {
+        panic!("not text");
+    };
+    assert_eq!(
+        word_fonts,
+        &[
+            None,
+            Some(crate::timeline::Font::Named {
+                query: "Inter Black".into(),
+                dirs: vec![PathBuf::from("/proj/fonts")],
+                found: None,
+            })
+        ]
+    );
+    // Without a word font, none are kept.
+    let timeline = text(r#"{"content": "a b", "words": [{"text": "b", "size": 2}]}"#).unwrap();
+    let Source::Text { word_fonts, .. } = &timeline.tracks[0].clips[0].source else {
+        panic!("not text");
+    };
+    assert!(word_fonts.is_empty());
+
+    let found = |json: &str| codes(text(json));
+    let at = |field: &str| format!("/tracks/0/clips/0/text/{field}");
+    assert_eq!(
+        found(r#"{"content": "a b", "words": [{"text": "b", "font": "fonts/Gone.ttf"}]}"#),
+        [("font_unreadable", at("words/0/font"))]
+    );
+    // A number inside a word, or in words alone, is fine; with words that
+    // have times, or cut through by a word, it is not.
+    let number = r#""number": {"value": [{"t": 0, "v": 0}, {"t": 1, "v": 50}]}"#;
+    for fine in [
+        format!(
+            r##"{{"content": "Save {{#}}% now", "words": [{{"text": "{{#}}%", "color": "#ff0000"}}], {number}}}"##
+        ),
+        format!(r#"{{"words": [{{"text": "Save"}}, {{"text": "{{#}}%", "size": 2}}], {number}}}"#),
+    ] {
+        assert!(text(&fine).is_ok(), "{fine}");
+    }
+    assert_eq!(
+        found(&format!(
+            r#"{{"words": [{{"text": "{{#}}", "start": 0, "end": 1}}], {number}}}"#
+        )),
+        [("number_with_words", at("number"))]
+    );
+    assert_eq!(
+        found(&format!(
+            r#"{{"content": "x {{#}}", "words": [{{"text": "x {{"}}], {number}}}"#
+        )),
+        [("invalid_value", at("words/0/text"))]
+    );
+    assert_eq!(
+        found(&format!(r#"{{"words": [{{"text": "Save"}}], {number}}}"#)),
+        [("invalid_value", at("content"))]
+    );
+}
+
+#[test]
+fn text_animation_is_checked_and_styles_carry_it() {
+    let tracks = |text: &str, duration: f64| {
+        format!(
+            r#"[{{"id": "v", "kind": "video", "clips": [
+                {{"id": "t", "start": 0, "duration": {duration}, "text": {{{text}}}}}]}}]"#
+        )
+    };
+    let path = |field: &str| format!("/tracks/0/clips/0/text/{field}");
+    let found = |styles: &str, text: &str, duration: f64| {
+        let mut found = codes(check_styles(styles, "{}", &tracks(text, duration)));
+        found.sort();
+        found
+    };
+    // Wrong values, with where they are.
+    assert_eq!(
+        found(
+            "{}",
+            r#""content": "a", "animate": {"in": {"duration": 0}, "out": {"preset": "rise", "stagger": 2}}"#,
+            2.0
+        ),
+        [
+            ("invalid_value", path("animate/in/duration")),
+            ("invalid_value", path("animate/out/stagger")),
+        ]
+    );
+    // Not with words or a number; not longer than the clip.
+    let fixed = [
+        (r#""words": [{"text": "a"}]"#, "animate_with_words"),
+        (r#""number": {"value": 3}"#, "animate_with_number"),
+    ];
+    for (with, code) in fixed {
+        let text = format!(r#""content": "{{#}} a", {with}, "animate": {{"in": "fade"}}"#);
+        assert!(
+            found("{}", &text, 2.0).contains(&(code, path("animate"))),
+            "{code}"
+        );
+    }
+    assert_eq!(
+        found(
+            "{}",
+            r#""content": "a", "animate": {"in": "rise", "out": "rise"}"#,
+            1.5
+        ),
+        [("animate_too_long", path("animate"))]
+    );
+
+    // A style carries it, wrong values reported there; `{}` on a clip
+    // turns it off.
+    let styles = r#"{"title": {"animate": {"in": "typewriter"}}}"#;
+    let timeline = check_styles(
+        styles,
+        "{}",
+        &tracks(r#""style": "title", "content": "a""#, 2.0),
+    )
+    .unwrap();
+    assert!(text_of(&timeline, "t").animation().is_some());
+    assert_eq!(
+        crate::describe::text_summary(text_of(&timeline, "t")),
+        r#"text "a" style title animate in typewriter"#
+    );
+    let timeline = check_styles(
+        styles,
+        "{}",
+        &tracks(r#""style": "title", "content": "a", "animate": {}"#, 2.0),
+    )
+    .unwrap();
+    assert!(text_of(&timeline, "t").animation().is_none());
+    assert_eq!(
+        found(
+            r#"{"title": {"animate": {"out": {"scale": 9}}}}"#,
+            r#""style": "title", "content": "a""#,
+            2.0
+        ),
+        [(
+            "invalid_value",
+            "/styles/title/animate/out/scale".to_string()
+        )]
+    );
 }

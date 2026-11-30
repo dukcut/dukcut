@@ -1,4 +1,7 @@
+use std::mem::ManuallyDrop;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
+use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use dukcut_core::FrameRate;
@@ -130,7 +133,7 @@ enum AudioOut<'a> {
 struct VideoLane {
     settings: VideoSettings,
     /// Open while a stretch of encoded frames is in progress.
-    encoder: Option<ffmpeg::encoder::Video>,
+    encoder: Option<Encoder>,
     route: Route,
     /// Index of the next output frame.
     next_frame: i64,
@@ -244,7 +247,17 @@ impl VideoSettings {
         self.pixel
     }
 
-    fn open(&self) -> Result<ffmpeg::encoder::Video> {
+    fn open(&self) -> Result<Encoder> {
+        let serial = self.encoder == "libsvtav1";
+        // Held until the encoder is open, or freed if it fails to open.
+        let _turn = serial.then(svt_av1_turn);
+        Ok(Encoder {
+            inner: ManuallyDrop::new(self.open_encoder()?),
+            serial,
+        })
+    }
+
+    fn open_encoder(&self) -> Result<ffmpeg::encoder::Video> {
         let codec = ffmpeg::encoder::find_by_name(self.encoder)
             .with_context(|| format!("this FFmpeg build has no {} encoder", self.encoder))?;
         let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
@@ -377,6 +390,57 @@ impl VideoSettings {
         encoder
             .open_with(settings)
             .with_context(|| format!("could not start the {} encoder", self.encoder))
+    }
+}
+
+/// The most frames x265 holds a picture back before it is shown: its
+/// `m_bframeDelay`, two with a B-frame pyramid.
+const X265_DELAY: i64 = 2;
+
+/// SVT-AV1 (1.7 at least) keeps one table for the whole process that every
+/// encoder allocates if it is missing and fills as it opens, and frees as
+/// it closes (`lp_group` in its `EbEncHandle.c`), with no lock: encoders
+/// opened and closed at once on different threads free it twice, or write
+/// into it after another has freed it, and the process aborts or crashes.
+/// Pieces are encoded on several threads, so SVT-AV1 encoders are opened
+/// and closed one at a time, behind this lock; encoding itself runs freely.
+static SVT_AV1: Mutex<()> = Mutex::new(());
+
+fn svt_av1_turn() -> std::sync::MutexGuard<'static, ()> {
+    // Nothing is guarded but the library's own state, which a panic
+    // elsewhere leaves as it was.
+    SVT_AV1
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// An open video encoder, closed in turn with the others where its library
+/// needs that (see [`SVT_AV1`]).
+struct Encoder {
+    inner: ManuallyDrop<ffmpeg::encoder::Video>,
+    /// Opened and closed behind [`SVT_AV1`].
+    serial: bool,
+}
+
+impl Deref for Encoder {
+    type Target = ffmpeg::encoder::Video;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl DerefMut for Encoder {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        let _turn = self.serial.then(svt_av1_turn);
+        // SAFETY: dropped once, here, and never used again.
+        unsafe { ManuallyDrop::drop(&mut self.inner) }
     }
 }
 
@@ -579,7 +643,7 @@ impl Writer {
         let encoder = settings.open()?;
         let quicktime = ["mp4", "mov"].contains(&output.format().name());
         let mut stream = output.add_stream(ffmpeg::encoder::find_by_name(encoder_name))?;
-        stream.set_parameters(&encoder);
+        stream.set_parameters(&*encoder);
         if codec == VideoCodec::Hevc && quicktime {
             // Apple's players only take HEVC tagged hvc1, parameter sets in the header.
             unsafe {
@@ -629,8 +693,13 @@ impl Writer {
                 .context("unexpected encoder header")?,
             }
         };
-        // has_b_frames is the encoder's own reorder delay.
-        let encoder_delay = unsafe { (*encoder.as_ptr()).has_b_frames as i64 };
+        // has_b_frames is the encoder's own reorder delay. x265 (as FFmpeg 6
+        // runs it) states none, though it reorders by up to two frames (one
+        // with B-frames, two with their pyramid, which every preset uses).
+        let mut encoder_delay = unsafe { (*encoder.as_ptr()).has_b_frames as i64 };
+        if encoder_name == "libx265" {
+            encoder_delay = encoder_delay.max(X265_DELAY);
+        }
 
         let audio = match audio_out {
             AudioOut::Encode(rate) => {
@@ -945,7 +1014,13 @@ impl VideoLane {
         mut packet: ffmpeg::Packet,
         output: &mut ffmpeg::format::context::Output,
     ) -> Result<()> {
-        if (self.settings.codec == VideoCodec::H264 || self.assembled)
+        // x265 3.5 gives the first packets of a stream shorter than its
+        // reorder delay decode times from memory it never set, which would
+        // leave a short piece with bytes of its own each time; so its decode
+        // times are counted here too.
+        if (self.settings.codec == VideoCodec::H264
+            || self.assembled
+            || self.settings.encoder == "libx265")
             && self.settings.hardware.is_none()
         {
             let dts = self.packets - self.reorder_delay;

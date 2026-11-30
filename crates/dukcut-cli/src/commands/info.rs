@@ -391,6 +391,105 @@ pub fn encoders_command(as_json: bool) -> Result<()> {
     Ok(())
 }
 
+/// `dukcut fonts`.
+pub fn fonts_command(query: Option<&str>, project: Option<&Path>, as_json: bool) -> Result<()> {
+    use dukcut_engine::fonts::{self, Lookup};
+    let dirs = match project {
+        Some(path) => {
+            let read = dukcut_engine::read(path).map_err(crate::common::Invalid)?;
+            dukcut_core::font_dirs(&read, path.parent().unwrap_or(Path::new("")))
+        }
+        None => Vec::new(),
+    };
+    let Some(query) = query else {
+        let faces: Vec<output::FontFace> = fonts::list(&dirs).into_iter().map(Into::into).collect();
+        if as_json {
+            output::print(&output::FontsAnswer {
+                ok: Yes,
+                fonts: faces,
+                query: None,
+            });
+            return Ok(());
+        }
+        let mut family = None;
+        for face in &faces {
+            if family.as_ref() != Some(&face.family) {
+                let place = if face.project { "  (project)" } else { "" };
+                println!("{}{place}", face.family);
+                family = Some(face.family.clone());
+            }
+            let stretch = face
+                .stretch
+                .as_ref()
+                .map_or_else(String::new, |s| format!(" {s}"));
+            let index = match face.index {
+                0 => String::new(),
+                index => format!(" #{index}"),
+            };
+            let variable = if face.variable { "  variable" } else { "" };
+            println!(
+                "  {:<24} {:>3}  {}{index}{variable}",
+                format!("{}{stretch}", face.style),
+                face.weight,
+                face.path
+            );
+        }
+        return Ok(());
+    };
+    let answer = match fonts::find(query, &dirs) {
+        Lookup::Found(found) => output::FontQuery {
+            query: query.to_string(),
+            found: Some(found.face.into()),
+            missing: found.missing,
+            similar: Vec::new(),
+        },
+        Lookup::NotFound { similar } => output::FontQuery {
+            query: query.to_string(),
+            found: None,
+            missing: Vec::new(),
+            similar,
+        },
+    };
+    if as_json {
+        output::print(&output::FontsAnswer {
+            ok: Yes,
+            fonts: Vec::new(),
+            query: Some(answer),
+        });
+        return Ok(());
+    }
+    match &answer.found {
+        Some(face) => {
+            let place = if face.project { "project" } else { "installed" };
+            println!("{}: {} {} ({place})", answer.query, face.family, face.style);
+            println!(
+                "  {}{}",
+                face.path,
+                match face.index {
+                    0 => String::new(),
+                    index => format!(" #{index}"),
+                }
+            );
+            if !answer.missing.is_empty() {
+                println!(
+                    "  not exact: it has no {}; the nearest face is drawn",
+                    answer.missing.join(" or ")
+                );
+            }
+            if face.variable {
+                println!("  variable font: drawn at its default instance");
+            }
+        }
+        None => {
+            println!("{}: no such font; the default font is drawn", answer.query);
+            if !answer.similar.is_empty() {
+                println!("  close names: {}", answer.similar.join(", "));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `dukcut schema`.
 pub fn schema_command(ops: bool, transcript: bool, answers: bool) -> Result<()> {
     let schema = if answers {

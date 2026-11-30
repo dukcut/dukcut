@@ -259,6 +259,7 @@ impl<'a> Compositor<'a> {
         let size = (slot.2, slot.3);
         self.refresh_sprite(at, local, size)?;
         let sprite = &self.sprites[&slot].1;
+        let anchor = self.anchors.get(&slot).copied().unwrap_or(0.0);
         self.background.fill_first(surface.picture, cleared);
         let mut layer = sprite.layer();
         let scratch = &mut self.scratch;
@@ -285,7 +286,7 @@ impl<'a> Compositor<'a> {
             layer = scratch.looked.layer();
         }
         let rect_at = |scale: f32, position: [f32; 2]| {
-            let rect = super::sprite::placed(clip, sprite, scale, position, size);
+            let rect = super::sprite::placed(clip, sprite, anchor, scale, position, size);
             widened(rect, (sprite.width, sprite.height), grown)
         };
         let samples = placing.samples(rect_at);

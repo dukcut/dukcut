@@ -3,6 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::number::{Number, PLACEHOLDER};
+use super::reveal::TextAnimate;
 use super::{Animated, Color, black, is_black, is_default, is_white, is_zero, white};
 
 /// Text drawn on the canvas, centered on the clip's `position`. The
@@ -31,6 +33,16 @@ pub struct Text {
     pub line_height: Option<f64>,
     pub words: Vec<Word>,
     pub karaoke: Option<Karaoke>,
+    /// A number written where `content` says `{#}`, as it is on each frame.
+    pub number: Option<Number>,
+    /// Extra space between letters, as a fraction of `size`.
+    pub letter_spacing: f64,
+    /// A shadow under the letters and their outline.
+    pub shadow: Option<TextShadow>,
+    /// How digits are spaced; see [`Text::tabular`] when `None`.
+    pub digits: Option<Digits>,
+    /// How its letters, words or lines come in and go out.
+    pub animate: Option<Box<TextAnimate>>,
     /// Which of the fields with a default value ([`own`]) the text was
     /// written with, so that a style does not take their place. Those that
     /// are an `Option` are the text's own when they are `Some`.
@@ -47,6 +59,8 @@ pub(crate) mod own {
     pub const OUTLINE: u16 = 1 << 5;
     pub const OUTLINE_COLOR: u16 = 1 << 6;
     pub const HIGHLIGHT_COLOR: u16 = 1 << 7;
+    pub const LETTER_SPACING: u16 = 1 << 8;
+    pub const SHADOW: u16 = 1 << 9;
 }
 
 /// Text drawn on the canvas, centered on the clip's `position`. With
@@ -72,7 +86,9 @@ pub struct TextRepr {
     /// Can be animated. White by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<Animated<Color>>,
-    /// A .ttf or .otf file, relative to the project file. A system sans-serif font when omitted.
+    /// A family with a weight and style (`"Inter Bold"`, `"Inter 600
+    /// Italic"`), found among the project's fonts then the installed ones,
+    /// or a .ttf or .otf file, relative to the project file. A system sans-serif font when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     font: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,10 +121,37 @@ pub struct TextRepr {
     /// `line-height`. The font's own spacing when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     line_height: Option<f64>,
-    /// Parts of the text with a style of their own and, for captions, the
-    /// time each is said. Each word is found in `content` after the one
-    /// before it, so they come in the order of the text; parts of
-    /// `content` between them keep the text's own style. With times, every
+    /// Extra space between letters, as a fraction of `size`: `0.05` adds
+    /// 5% of the letter height after each letter, a negative value
+    /// tightens. Not inside a letter and its marks or an emoji, not after
+    /// the last letter of a line, and not between the joined letters of
+    /// Arabic and other cursive scripts. Ligatures are turned off while it
+    /// is not 0. 0 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    letter_spacing: Option<f64>,
+    /// A shadow under the letters and their outline: `true` (or `{}`) for
+    /// a soft drop shadow, an object to set its look, `false` for none
+    /// (over a style's). With `offset` `[0, 0]` it is a glow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shadow: Option<ShadowSetting>,
+    /// `tabular` gives every digit 0-9 the same width, so a counting
+    /// number or a timer does not jitter; `proportional` keeps the font's
+    /// own widths. Tabular when the text has a `number`, proportional
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digits: Option<Digits>,
+    /// How its letters, words or lines come in at the start of the clip
+    /// and go out at its end, one after another: `{"in": "typewriter"}`,
+    /// `{"in": "rise", "out": "fade"}`, or objects with their fields. The
+    /// text is laid out once and each unit moves from its own place. `{}`
+    /// turns off a style's. Cannot be used with `words` or `number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    animate: Option<TextAnimate>,
+    /// Parts of the text with a style of their own (font, color, size,
+    /// box) and, for captions, the time each is said. Each word is found
+    /// in `content` after the one before it, so they come in the order of
+    /// the text; parts of `content` between them keep the text's own
+    /// style. The text is still laid out as one paragraph. With times, every
     /// word must have both `start` and `end`, and `karaoke` styles them as
     /// they are said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -117,6 +160,14 @@ pub struct TextRepr {
     /// already said and those still to come. Needs `words` with times.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     karaoke: Option<Karaoke>,
+    /// A number, fixed or animated, written into `content` where it says
+    /// `{#}` (only there: other braces are shown as they are), as it is
+    /// on each frame: a counter, a percentage, a countdown or a timer.
+    /// `content` may be left out to show the number alone. A word of
+    /// `words` may hold the whole `{#}` to style the number; not with
+    /// words that have times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<Number>,
 }
 
 impl From<TextRepr> for Text {
@@ -135,6 +186,8 @@ impl From<TextRepr> for Text {
         take(own::OUTLINE, repr.outline.is_some());
         take(own::OUTLINE_COLOR, repr.outline_color.is_some());
         take(own::HIGHLIGHT_COLOR, repr.highlight_color.is_some());
+        take(own::LETTER_SPACING, repr.letter_spacing.is_some());
+        take(own::SHADOW, repr.shadow.is_some());
         Text {
             style: repr.style,
             content: repr.content,
@@ -154,6 +207,11 @@ impl From<TextRepr> for Text {
             line_height: repr.line_height,
             words: repr.words,
             karaoke: repr.karaoke,
+            number: repr.number,
+            letter_spacing: repr.letter_spacing.unwrap_or(0.0),
+            shadow: repr.shadow.and_then(ShadowSetting::shadow),
+            digits: repr.digits,
+            animate: repr.animate.map(Box::new),
             own: mine,
         }
     }
@@ -181,6 +239,12 @@ impl From<Text> for TextRepr {
                 .then_some(text.outline_color),
             highlight_color: kept(own::HIGHLIGHT_COLOR, is_yellow(&text.highlight_color))
                 .then_some(text.highlight_color),
+            letter_spacing: kept(own::LETTER_SPACING, is_zero(&text.letter_spacing))
+                .then_some(text.letter_spacing),
+            shadow: kept(own::SHADOW, text.shadow.is_none())
+                .then(|| ShadowSetting::from(text.shadow)),
+            digits: text.digits,
+            animate: text.animate.map(|animate| *animate),
             style: text.style,
             content: text.content,
             font: text.font,
@@ -189,6 +253,7 @@ impl From<Text> for TextRepr {
             line_height: text.line_height,
             words: text.words,
             karaoke: text.karaoke,
+            number: text.number,
         }
     }
 }
@@ -225,7 +290,9 @@ pub struct TextStyle {
     /// the style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Animated<Color>>,
-    /// A .ttf or .otf file, relative to the project file.
+    /// A family with a weight and style (`"Inter Bold"`, `"Inter 600
+    /// Italic"`), found among the project's fonts then the installed ones,
+    /// or a .ttf or .otf file, relative to the project file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,6 +317,20 @@ pub struct TextStyle {
     /// Distance from one line to the next as a multiple of `size`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_height: Option<f64>,
+    /// Extra space between letters, as a fraction of the letter height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f64>,
+    /// A shadow under the letters: `true` or an object; `false` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<ShadowSetting>,
+    /// `tabular` or `proportional` digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digits: Option<Digits>,
+    /// How the letters, words or lines of its clips come in and go out.
+    /// Taken whole by the clips with no `animate` of their own (`{}` on a
+    /// clip turns it off) and without `words` or `number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animate: Option<TextAnimate>,
     /// How a caption's words look as they are said. Taken whole by the
     /// clips whose words have times and that have no `karaoke` of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,11 +375,27 @@ impl Text {
             &mut self.highlight_color,
             &style.highlight_color,
         );
+        take(
+            mine,
+            own::LETTER_SPACING,
+            &mut self.letter_spacing,
+            &style.letter_spacing,
+        );
+        take(
+            mine,
+            own::SHADOW,
+            &mut self.shadow,
+            &style.shadow.clone().map(ShadowSetting::shadow),
+        );
+        fill(&mut self.digits, &style.digits);
         fill(&mut self.font, &style.font);
         fill(&mut self.background, &style.background);
         fill(&mut self.line_height, &style.line_height);
         if self.is_timed() {
             fill(&mut self.karaoke, &style.karaoke);
+        }
+        if self.words.is_empty() && self.number.is_none() && self.animate.is_none() {
+            self.animate = style.animate.clone().map(Box::new);
         }
     }
 }
@@ -328,6 +425,22 @@ impl std::fmt::Debug for Text {
         if let Some(karaoke) = &self.karaoke {
             out.field("karaoke", karaoke);
         }
+        if let Some(number) = &self.number {
+            out.field("number", number);
+        }
+        // Only when they change how it looks, so other text keeps its keys.
+        if self.letter_spacing != 0.0 {
+            out.field("letter_spacing", &self.letter_spacing);
+        }
+        if let Some(shadow) = &self.shadow {
+            out.field("shadow", shadow);
+        }
+        if self.tabular() {
+            out.field("digits", &Digits::Tabular);
+        }
+        if let Some(animate) = &self.animate {
+            out.field("animate", animate);
+        }
         out.finish()
     }
 }
@@ -343,6 +456,75 @@ impl Text {
         match self.content.is_empty() && !self.words.is_empty() {
             true => joined(&self.words).into(),
             false => self.content.as_str().into(),
+        }
+    }
+
+    /// The text as drawn `seconds` into its clip: [`Text::shown`] with its
+    /// number, as it is then, where it says `{#}`.
+    pub fn shown_at(&self, seconds: f64) -> std::borrow::Cow<'_, str> {
+        match &self.number {
+            Some(number) => self.with_number(&number.at(seconds)).into(),
+            None => self.shown(),
+        }
+    }
+
+    /// The text as drawn with its number written `number`: `content`
+    /// with `{#}` replaced, or the number alone when there is no content.
+    pub fn with_number(&self, number: &str) -> String {
+        match self.content.is_empty() {
+            true => number.to_string(),
+            false => self.content.replace(PLACEHOLDER, number),
+        }
+    }
+
+    /// What the text may be drawn as over its clip, among which is the
+    /// widest it gets: the text itself without a number.
+    pub fn widest(&self) -> Vec<String> {
+        match &self.number {
+            Some(number) => number
+                .widest()
+                .iter()
+                .map(|written| self.with_number(written))
+                .collect(),
+            None => vec![self.shown().into_owned()],
+        }
+    }
+
+    /// Its animation, when it moves anything.
+    pub fn animation(&self) -> Option<&TextAnimate> {
+        self.animate
+            .as_deref()
+            .filter(|animate| animate.moves_anything())
+    }
+
+    /// The same text without `animate`: how it looks when every unit is
+    /// in its place.
+    pub fn at_rest(&self) -> Text {
+        Text {
+            animate: None,
+            ..self.clone()
+        }
+    }
+
+    /// The same text without its number, as it looks apart from what it
+    /// shows of it (its digits spaced as they are with the number).
+    pub fn without_number(&self) -> Text {
+        Text {
+            number: None,
+            digits: Some(match self.tabular() {
+                true => Digits::Tabular,
+                false => Digits::Proportional,
+            }),
+            ..self.clone()
+        }
+    }
+
+    /// Whether its digits all have the same width: as `digits` says, or
+    /// when it does not say, when the text has a number.
+    pub fn tabular(&self) -> bool {
+        match self.digits {
+            Some(digits) => digits == Digits::Tabular,
+            None => self.number.is_some(),
         }
     }
 
@@ -437,7 +619,11 @@ impl Text {
         text
     }
 
-    pub(super) fn shift_words(&mut self, seconds: f64) {
+    /// Moves the times of its number's keys and of its words by `seconds`.
+    pub(super) fn shift_keys(&mut self, seconds: f64) {
+        if let Some(number) = &mut self.number {
+            number.shift(seconds);
+        }
         let moved = |time: &mut Option<f64>| {
             if let Some(time) = time {
                 *time = ((*time + seconds) * 1e6).round() / 1e6;
@@ -472,7 +658,7 @@ pub fn joined(words: &[Word]) -> String {
 
 /// A part of a text clip's words: one word of a caption with the time it
 /// is said, or any part with a style of its own.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Word {
     /// As it is written in `content`, matched exactly. A text that ends
@@ -495,6 +681,30 @@ pub struct Word {
     /// Color of a rounded box behind just this part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Color>,
+    /// Its own font, named like the text's `font`: a family with a weight
+    /// and style (`"Inter Black"`, `"DejaVu Serif Italic"`), or a font
+    /// file relative to the project file. The text's font when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+}
+
+/// Written like the derived one, with `font` only when set, so the words
+/// of text written before it describe themselves as they always have
+/// (render cache keys are made of them).
+impl std::fmt::Debug for Word {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Word");
+        out.field("text", &self.text)
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("color", &self.color)
+            .field("size", &self.size)
+            .field("background", &self.background);
+        if let Some(font) = &self.font {
+            out.field("font", font);
+        }
+        out.finish()
+    }
 }
 
 /// How a caption's words look as they are said. `{}` draws the word being
@@ -611,6 +821,116 @@ fn is_default_background_opacity(opacity: &f64) -> bool {
     *opacity == default_background_opacity()
 }
 
+/// A shadow under a text's letters and their outline, not under its
+/// `background` box. Its measures are fractions of the text's `size`, like
+/// `outline`, so it can be part of a style. (A clip's own `shadow` is cast
+/// by its whole picture, box included, in fractions of the canvas.)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextShadow {
+    /// Black by default.
+    #[serde(default = "black", skip_serializing_if = "is_black")]
+    pub color: Color,
+    /// From 0 to 1. 0.6 by default.
+    #[serde(
+        default = "default_text_shadow_opacity",
+        skip_serializing_if = "is_default_text_shadow_opacity"
+    )]
+    pub opacity: f64,
+    /// How far right and down it falls, as fractions of the letter height
+    /// (rounded to whole pixels), each from -1 to 1. `[0.05, 0.05]` by
+    /// default; `[0, 0]` makes a glow.
+    #[serde(
+        default = "default_text_shadow_offset",
+        skip_serializing_if = "is_default_text_shadow_offset"
+    )]
+    pub offset: [f64; 2],
+    /// How far its edge fades out, as a fraction of the letter height,
+    /// from 0 (a hard edge) to 1. 0.1 by default.
+    #[serde(
+        default = "default_text_shadow_blur",
+        skip_serializing_if = "is_default_text_shadow_blur"
+    )]
+    pub blur: f64,
+}
+
+impl Default for TextShadow {
+    fn default() -> Self {
+        TextShadow {
+            color: black(),
+            opacity: default_text_shadow_opacity(),
+            offset: default_text_shadow_offset(),
+            blur: default_text_shadow_blur(),
+        }
+    }
+}
+
+fn default_text_shadow_opacity() -> f64 {
+    0.6
+}
+
+fn is_default_text_shadow_opacity(value: &f64) -> bool {
+    *value == default_text_shadow_opacity()
+}
+
+fn default_text_shadow_offset() -> [f64; 2] {
+    [0.05, 0.05]
+}
+
+fn is_default_text_shadow_offset(value: &[f64; 2]) -> bool {
+    *value == default_text_shadow_offset()
+}
+
+fn default_text_shadow_blur() -> f64 {
+    0.1
+}
+
+fn is_default_text_shadow_blur(value: &f64) -> bool {
+    *value == default_text_shadow_blur()
+}
+
+/// A text's `shadow` as written: `true` for the default one, `false` for
+/// none, or its fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ShadowSetting {
+    /// `true`: a soft drop shadow; `false`: none.
+    On(bool),
+    Shadow(TextShadow),
+}
+
+impl ShadowSetting {
+    /// The shadow it stands for, if any.
+    pub fn shadow(self) -> Option<TextShadow> {
+        match self {
+            ShadowSetting::On(true) => Some(TextShadow::default()),
+            ShadowSetting::On(false) => None,
+            ShadowSetting::Shadow(shadow) => Some(shadow),
+        }
+    }
+}
+
+impl From<Option<TextShadow>> for ShadowSetting {
+    fn from(shadow: Option<TextShadow>) -> Self {
+        match shadow {
+            None => ShadowSetting::On(false),
+            Some(shadow) if shadow == TextShadow::default() => ShadowSetting::On(true),
+            Some(shadow) => ShadowSetting::Shadow(shadow),
+        }
+    }
+}
+
+/// How a text's digits are spaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Digits {
+    /// The font's own widths: a 1 narrower than an 8 in most fonts.
+    Proportional,
+    /// Every digit 0-9 as wide as the widest, so numbers do not jitter as
+    /// they change.
+    Tabular,
+}
+
 /// How lines of text line up with each other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -619,4 +939,60 @@ pub enum Align {
     #[default]
     Center,
     Right,
+}
+
+#[cfg(test)]
+mod typography_tests {
+    use super::*;
+
+    fn text(json: &str) -> Text {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn written(text: &Text) -> String {
+        serde_json::to_string(text).unwrap()
+    }
+
+    #[test]
+    fn spacing_shadow_and_digits_are_written_back_and_styles_give_them() {
+        // Written as they were read; `true` stays `true`, `false` stays.
+        for json in [
+            r#"{"content":"a","letter_spacing":0.05,"shadow":true,"digits":"tabular"}"#,
+            r#"{"content":"a","shadow":false}"#,
+            r##"{"content":"a","shadow":{"color":"#ff0000","offset":[0.0,0.0],"blur":0.3}}"##,
+            r#"{"content":"a","letter_spacing":0.0}"#,
+        ] {
+            assert_eq!(written(&text(json)), json);
+        }
+        assert_eq!(
+            text(r#"{"shadow": {}}"#).shadow,
+            Some(TextShadow::default())
+        );
+
+        let style: TextStyle =
+            serde_json::from_str(r#"{"letter_spacing": 0.1, "shadow": true, "digits": "tabular"}"#)
+                .unwrap();
+        let styled = |json: &str| {
+            let mut text = text(json);
+            text.apply_style(&style);
+            text
+        };
+        let all = styled(r#"{"content": "1"}"#);
+        assert_eq!(all.letter_spacing, 0.1);
+        assert_eq!(all.shadow, Some(TextShadow::default()));
+        assert!(all.tabular());
+        // A clip clears what it sets, even to the default.
+        let own = styled(
+            r#"{"content": "1", "letter_spacing": 0, "shadow": false, "digits": "proportional"}"#,
+        );
+        assert_eq!((own.letter_spacing, own.shadow.clone()), (0.0, None));
+        assert!(!own.tabular());
+
+        // Tabular by default with a number only, and it says so in its key.
+        assert!(!text(r#"{"content": "12"}"#).tabular());
+        let counter = text(r#"{"content": "{#}", "number": {"value": 1}}"#);
+        assert!(counter.tabular());
+        assert!(format!("{:?}", counter.without_number()).contains("digits: Tabular"));
+        assert!(!format!("{:?}", text(r#"{"content": "12"}"#)).contains("digits"));
+    }
 }

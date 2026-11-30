@@ -116,14 +116,18 @@ fn the_word_being_said_is_drawn_in_its_color() {
             }
         }
     }
-    // The words do not move: the same columns hold ink on every frame.
+    // The words do not move: the same columns hold ink on every frame
+    // (give or take the edge column a colored word's chroma reaches).
     let still = Frame::at(&timeline, 40).clusters(lit);
     for frame in [5, 8, 12, 16, 20] {
-        assert_eq!(
-            Frame::at(&timeline, frame).clusters(lit),
-            still,
-            "frame {frame}"
-        );
+        let found = Frame::at(&timeline, frame).clusters(lit);
+        assert_eq!(found.len(), still.len(), "frame {frame}");
+        for (a, b) in found.iter().zip(&still) {
+            assert!(
+                a.start.abs_diff(b.start) <= 1 && a.end.abs_diff(b.end) <= 1,
+                "frame {frame}: {found:?} vs {still:?}"
+            );
+        }
     }
 }
 
@@ -402,4 +406,60 @@ fn the_edge_check_leaves_room_for_a_growing_word() {
     assert_eq!(codes("{}"), Vec::<&str>::new());
     // The same word, doubling in size when said, reaches past the edge.
     assert_eq!(codes(r#"{"active_scale": 2}"#), ["text_clipped"]);
+}
+
+#[test]
+fn a_right_to_left_caption_reads_from_the_right_and_names_its_fonts() {
+    if !has_font() {
+        return;
+    }
+    let dir = workspace("captions-rtl");
+    let hebrew = WORDS
+        .replace("AAA", "אבג")
+        .replace("BBB", "דהו")
+        .replace("CCC", "זחט");
+    let timeline = timeline(
+        &dir,
+        &format!(r#"{{"size": 0.2, "words": {hebrew}, "karaoke": {{}}}}"#),
+        4.0,
+    );
+    // The first word said is the rightmost, the last the leftmost.
+    let words = words(&timeline);
+    for (word, frame) in [(2, 8), (1, 12), (0, 20)] {
+        let picture = Frame::at(&timeline, frame);
+        let inside = picture.count(words[word].clone(), yellow);
+        assert!(inside > 100, "word {word} at frame {frame}: {inside}");
+        assert_eq!(picture.count(0..320, yellow), inside, "frame {frame}");
+    }
+
+    // A character the font lacks is drawn from another font, or shows as a
+    // box: `check` says which.
+    use dukcut_core::project::CheckRule;
+    let codes = |content: &str| -> Vec<(&'static str, String)> {
+        let timeline = self::timeline(&dir, &format!(r#"{{"content": "{content}"}}"#), 4.0);
+        let options = CheckOptions {
+            pictures: false,
+            audio: false,
+            only: Some(vec![CheckRule::FontFallback, CheckRule::MissingGlyph]),
+            ..Default::default()
+        };
+        check(&timeline, &options)
+            .unwrap()
+            .into_iter()
+            .map(|finding| (finding.code, finding.message))
+            .collect()
+    };
+    assert!(codes("Hello שלום").is_empty());
+    let found = codes("Hi \u{10FFFD}");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "missing_glyph");
+    assert!(found[0].1.contains("U+10FFFD"), "{}", found[0].1);
+    // CI has DejaVu alone: there 漢 is missing; with a CJK font it is a
+    // fallback that names the font.
+    let found = codes("Hi 漢");
+    assert_eq!(found.len(), 1, "{found:?}");
+    match found[0].0 {
+        "font_fallback" => assert!(found[0].1.contains("\"漢\" with "), "{}", found[0].1),
+        code => assert_eq!(code, "missing_glyph"),
+    }
 }

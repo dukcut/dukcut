@@ -132,12 +132,18 @@ pub(in crate::timeline) fn text_issues(
     at: ClipAt,
 ) -> Vec<Issue> {
     let mut issues = Vec::new();
-    if text.shown().trim().is_empty() {
+    if text.number.is_none() && text.shown().trim().is_empty() {
         issues.push(at.issue("invalid_value", "text/content", "text is empty"));
     }
     words_issues(text, clip, at.path, &mut issues);
+    if let Some(number) = &text.number {
+        number_issues(text, number, at, &mut issues);
+    }
     let (path, who) = (format!("{}/text", at.path), format!("clip {}", at.id));
     issues.extend(look_issues(text, &path, &who));
+    if let Some(animate) = text.animation() {
+        animate_issues(text, animate, clip, at, &mut issues);
+    }
     if let Some(part) = text
         .highlight
         .as_ref()
@@ -153,6 +159,109 @@ pub(in crate::timeline) fn text_issues(
         );
     }
     issues
+}
+
+/// What is wrong with the `animate` of a text clip.
+fn animate_issues(
+    text: &Text,
+    animate: &project::TextAnimate,
+    clip: &project::Clip,
+    at: ClipAt,
+    issues: &mut Vec<Issue>,
+) {
+    if !text.words.is_empty() {
+        issues.push(
+            at.issue(
+                "animate_with_words",
+                "text/animate",
+                "animate and words cannot be used together",
+            )
+            .hint(r#"a caption's words come in with karaoke, as in "karaoke": {"entrance": "pop"}; or remove words"#),
+        );
+    }
+    if text.number.is_some() {
+        issues.push(
+            at.issue(
+                "animate_with_number",
+                "text/animate",
+                "animate and number cannot be used together",
+            )
+            .hint("bring the number in with the clip's own keyframes (opacity, position, scale), or show the text around it in a clip of its own"),
+        );
+    }
+    let (enter, out) = animate.durations();
+    if enter + out > clip.duration + 1e-9 {
+        issues.push(
+            at.issue(
+                "animate_too_long",
+                "text/animate",
+                format!(
+                    "its entrance ({enter}s) and exit ({out}s) take longer than the clip ({}s)",
+                    clip.duration
+                ),
+            )
+            .hint("shorten animate.in.duration or animate.out.duration, or lengthen the clip"),
+        );
+    }
+}
+
+/// What is wrong with the numbers of an `animate`, of the text or style at
+/// JSON pointer `path`, said of `who`.
+fn animate_value_issues(animate: &project::TextAnimate, path: &str, who: &str) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    for (name, reveal) in [("in", &animate.enter), ("out", &animate.out)] {
+        if let Some((field, message)) = reveal.as_ref().and_then(|r| r.problem()) {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/animate/{name}/{field}"),
+                    format!("{who}: {name} {message}"),
+                )
+                .hint(r#"see "Animating text" in docs/text-and-captions.md"#),
+            );
+        }
+    }
+    issues
+}
+
+/// What is wrong with the `number` of a text clip.
+fn number_issues(text: &Text, number: &project::Number, at: ClipAt, issues: &mut Vec<Issue>) {
+    if let Some((field, message)) = number.problem() {
+        issues.push(at.issue("invalid_value", &format!("text/number/{field}"), message));
+    }
+    if text.is_timed() {
+        issues.push(
+            at.issue(
+                "number_with_words",
+                "text/number",
+                "a number and words said at times (a caption) cannot be used together",
+            )
+            .hint("show the number in a text clip of its own, next to the caption; words without times, to style the number, are fine"),
+        );
+    } else if let Some(index) = text.word_cutting_number() {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                &format!("text/words/{index}/text"),
+                format!(
+                    "word {index} {:?} holds part of {{#}} but not all of it",
+                    text.words[index].text
+                ),
+            )
+            .hint(
+                r#"a word styles the number when it holds the whole {#}, as in {"text": "{#}%"}"#,
+            ),
+        );
+    } else if !text.shown().is_empty() && !text.shown().contains(project::PLACEHOLDER) {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "text/content",
+                format!("content {:?} has no {{#}} for its number", text.shown()),
+            )
+            .hint(r#"write {#} where the number goes, as in "{#} users", or leave content out to show the number alone"#),
+        );
+    }
 }
 
 /// What is wrong with the `words` and `karaoke` of a text clip.
@@ -321,6 +430,7 @@ pub(in crate::timeline) fn style_issues(
     if let Some(karaoke) = &style.karaoke {
         issues.extend(karaoke_issues(karaoke, &path, &who));
     }
+
     if let Some(problem) = style.color.as_ref().and_then(|color| color.problem()) {
         issues.push(
             Issue::new(
@@ -331,7 +441,11 @@ pub(in crate::timeline) fn style_issues(
             .hint(r#"use a number, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
         );
     }
-    if let Some(font) = &style.font {
+    if let Some(font) = style
+        .font
+        .as_deref()
+        .filter(|font| crate::timeline::font_is_path(font, base))
+    {
         let file = base.join(font);
         if !file.is_file() {
             issues.push(
@@ -340,12 +454,15 @@ pub(in crate::timeline) fn style_issues(
                     format!("{path}/font"),
                     format!("{who}: no font file at {}", file.display()),
                 )
-                .hint("paths are relative to the project file; omit font to use a system font"),
+                .hint(FONT_HINT),
             );
         }
     }
     issues
 }
+
+/// What to do about a font file that is not there.
+pub(in crate::timeline) const FONT_HINT: &str = "paths are relative to the project file; name a font by family instead (\"DejaVu Sans Bold\", see `dukcut fonts`), or omit font to use a system font";
 
 /// What is wrong with the numbers of `text`'s look, found at JSON pointer
 /// `path` (that of the text, or of a style) and said of `who`.
@@ -380,6 +497,44 @@ pub(in crate::timeline) fn look_issues(text: &Text, path: &str, who: &str) -> Ve
             "background_opacity",
             "background_opacity must be between 0 and 1".into(),
         );
+    }
+    if !(-0.5..=1.0).contains(&text.letter_spacing) {
+        wrong(
+            "letter_spacing",
+            format!(
+                "letter_spacing is {}, must be from -0.5 to 1 (a fraction of the size)",
+                text.letter_spacing
+            ),
+        );
+    }
+    if let Some(shadow) = &text.shadow {
+        if !(0.0..=1.0).contains(&shadow.opacity) {
+            wrong(
+                "shadow/opacity",
+                "shadow opacity must be between 0 and 1".into(),
+            );
+        }
+        if !shadow.offset.iter().all(|v| (-1.0..=1.0).contains(v)) {
+            wrong(
+                "shadow/offset",
+                format!(
+                    "shadow offset is {:?}, each must be from -1 to 1 (fractions of the size)",
+                    shadow.offset
+                ),
+            );
+        }
+        if !(0.0..=1.0).contains(&shadow.blur) {
+            wrong(
+                "shadow/blur",
+                format!(
+                    "shadow blur is {}, must be from 0 to 1 (a fraction of the size)",
+                    shadow.blur
+                ),
+            );
+        }
+    }
+    if let Some(animate) = &text.animate {
+        issues.extend(animate_value_issues(animate, path, who));
     }
     issues
 }

@@ -19,6 +19,7 @@ relative to the project file, and unknown fields are rejected.
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`; a path with `%04d` is an image sequence, with `fps` (see [Images](#images)). `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `styles` | Looks for text clips by id, used with `text.style` (see [Styles](#styles)) |
+| `fonts` | Font folders and files, relative to the project file, searched for fonts named by family after the `fonts` folder beside the project and before the installed ones: `["../../media/fonts"]` |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
 | `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
 | `note` | Free text about the project, for whoever works on it next |
@@ -267,7 +268,7 @@ Replacing a file renders again. `fps` on a single file is `invalid_value`.
 | `text.content` | The words. `\n` breaks a line; long lines wrap. May be left out when `words` is given |
 | `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
 | `text.color` | `"#rrggbb"`, default white. Can be animated |
-| `text.font` | A `.ttf` or `.otf` file relative to the project. A system sans-serif font when omitted |
+| `text.font` | A font by name, `"Inter Bold"`, `"Inter 600 Italic"`, `"DejaVu Sans Mono"`, `"Inter-Bold"` (family first, longest that exists, then weight, `Italic`, width), looked for in the project's `fonts` folder, then its `fonts` list, then the installed fonts; or a `.ttf`/`.otf` file relative to the project (a value with an extension or a `/` is a file). A system sans-serif font when omitted. A missing name draws the default font (`check`: `font_not_found`), a missing weight the nearest (`font_substituted`); a variable font draws its default instance. Characters it lacks, and emoji (in color), come from other installed fonts (`check`: `font_fallback`) |
 | `text.align` | `left`, `center` (default) or `right`: how lines line up with each other |
 | `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
 | `text.background` | Color of a box behind the text, for legibility over footage |
@@ -276,9 +277,14 @@ Replacing a file renders again. `fps` on a single file is `invalid_value`.
 | `text.outline_color` | Color of the contour, default black |
 | `text.highlight` | A part of `content` drawn in `text.highlight_color` (default `#ffd400`). Must match exactly |
 | `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`. Display fonts often need `1` |
+| `text.letter_spacing` | Extra space between letters as a fraction of `size` (`0.05` = 5%; negative tightens; `-0.5` to `1`). Between clusters only, not after a line's last letter, not between joined Arabic letters; ligatures off while set. Default `0` |
+| `text.shadow` | A shadow under the letters and outline (not the box): `true` = soft drop shadow, `false` = none (over a style's), or `{"color", "opacity" (0.6), "offset" ([0.05, 0.05]), "blur" (0.1)}`, lengths as fractions of `size`; offset `[0, 0]` is a glow. Unlike `clip.shadow`, it can be in a style and `check` ignores it for edges |
+| `text.digits` | `tabular` (every digit as wide: counters do not jitter) or `proportional`. Default tabular with a `number`, proportional otherwise |
 | `text.words` | Parts of the text with their own style, and for captions when each is said (below) |
 | `text.karaoke` | How timed `words` look as they are said (below) |
 | `text.style` | Id of one of the project's `styles`: its fields apply where the text leaves them out (below) |
+| `text.number` | A number, fixed or animated, written where `content` says `{#}` (below) |
+| `text.animate` | Letters, words or lines that come in (`in`) and go out (`out`) one after another (below) |
 
 The whole block of text is centered on `position`, whatever `align` is. Text
 clips go on a `video` track. `dukcut check` reports text that is cut off or
@@ -299,7 +305,7 @@ Define a look once and use it on any text clip, those in compositions too:
 
 - A style holds `size`, `color`, `font`, `align`, `max_width`,
   `background`, `background_opacity`, `outline`, `outline_color`,
-  `highlight_color`, `line_height` and `karaoke`; not `content`, `words` or
+  `highlight_color`, `line_height`, `letter_spacing`, `shadow`, `digits` and `karaoke`; not `content`, `words` or
   `highlight`. Unknown fields are refused.
 - A field the clip's `text` sets wins, even at its default (`"outline": 0`
   turns the style's off); left out or `null` takes the style's.
@@ -326,14 +332,80 @@ Define a look once and use it on any text clip, those in compositions too:
 | `word.color` | Its letters' color |
 | `word.size` | Letter height as a multiple of the text's `size`, `0.25`–`4` |
 | `word.background` | Color of a rounded box behind just this part |
+| `word.font` | Its own font, named like `text.font` (`"Inter Black"`, `"DejaVu Serif Italic"`, or a file); the text's when omitted |
 | `word.start`, `word.end` | Seconds from the clip's start when it is said: on every word or none |
 
 - Without `content` the text is the words joined by spaces; a word ending
   in `\n` ends its line. Write `content` when the words are not separated
   by spaces (Chinese, Japanese) or need other punctuation between them.
 - `highlight` and `words` cannot be combined (`highlight_with_words`).
-- One font per clip. The text is laid out once: a larger word or a box
-  never moves the others.
+- The text is laid out once, as one paragraph: a larger word or a box
+  never moves the others. Each part is shaped in its own font (no ligature
+  across a part's edge); lines wrap and align over the whole text, parts
+  share the baseline, a line is as tall as its tallest part (`line_height`
+  multiplies that). Outline, shadow, box, `letter_spacing` and tabular
+  digits are the text's, across every part.
+- To style the second of two equal parts, list the first too, with
+  nothing set. Weight and italic come with the font name, not flags. A
+  part's font is not in a style; restyle it with `set`
+  `"text.words.N.font"` (N counted from 0).
+- `check` reports a word's font (`font_not_found`, `font_substituted`,
+  `font_fallback`, `missing_glyph`: `text t word 1 "50%": ...`; a name no
+  font has draws with the text's font), and a word with `size` under 1 by
+  its own size (`text_too_small`).
+
+### Numbers that count (`number`)
+
+```json
+"text": {"content": "{#} users", "number": {"value": [{"t": 0, "v": 0, "ease": "out"}, {"t": 1.5, "v": 12500}], "separator": ","}}
+```
+
+- `value`: fixed or keyframes (seconds in a time form). `decimals` (0-6,
+  all written), `separator` (`","`, `"."`, `" "`; none by default),
+  `decimal_mark` (`"."`), `pad` (fewest whole digits, zeros in front),
+  `sign` (`auto`, `always`), `form` (`plain`, `compact` for `1.2K`/`3.4M`,
+  `mm:ss`, `h:mm:ss`), `round` (`nearest`, `down`, `up`).
+- Only `{#}` is replaced (other braces are literal; no clash with
+  `{{template}}` or `${param}`). Without `content` the number is alone.
+  Content without `{#}` is refused. A word without times may hold the
+  whole `{#}` to style the number alone (`{"text": "{#}%", "font": "Inter
+  Black"}`); `number` with timed words (a caption) is `number_with_words`.
+- Between keys whose ease does not overshoot, rounding never shows past
+  them: a count to 100 ends on exactly `100`.
+- `align` `left`/`right` grows the text from that edge (no jitter); centered
+  it grows both ways. `check` measures the widest value.
+
+### Text that comes in by letter, word or line (`animate`)
+
+```json
+"text": {"content": "Stop scrolling", "animate": {"in": "pop", "out": "fade"}}
+"text": {"content": "Jane Doe\nDirector", "animate": {"in": {"preset": "rise", "by": "line", "duration": 0.6}}}
+```
+
+- `in` (from the clip's start) and `out` (ending on its last frame): a
+  preset or an object. Presets: `typewriter` = `{"by": "letter",
+  "duration": 1, "stagger": 1, "ease": "linear", "opacity": 0}`; `fade` =
+  `{"by": "word", "duration": 0.8, "stagger": 0.5, "ease": "out_cubic",
+  "opacity": 0}`; `rise` = `fade` + `"offset": [0, 0.5]`; `pop` = `fade` +
+  `"duration": 0.6, "ease": "out_back", "scale": 0`. An object's fields
+  left out are its `preset`'s (`fade` without one).
+- `by`: `letter` (a letter with its accents, an emoji, a ligature; a
+  joined Arabic word stays whole), `word`, `line`. `duration`: seconds for
+  the whole entrance, not per unit. `stagger` 0-1: share of it spent
+  starting units in turn (0 together, 1 each at once = typewriter).
+  `order`: `forward` (reading order; RTL starts right), `backward`,
+  `center`, `random` (+ `seed`); default `forward` in, `backward` out, so
+  `out` written like `in` is the entrance reversed. `ease`: any ease.
+  From-values: `opacity` (0-1), `offset` `[x, y]` in multiples of `size`
+  (-4 to 4), `scale` (0-4), `rotation` (degrees).
+- Laid out once: units move from their final places with their outline
+  and shadow; the box is there from the start. Once all are in place the
+  frame (and its cache) is the same text without `animate`. The clip's
+  own keyframes apply on top. No cursor.
+- Refused: with `words` (`animate_with_words`), with `number`
+  (`animate_with_number`), in + out longer than the clip
+  (`animate_too_long`). `{}` turns off a style's. `check`'s
+  `text_too_brief` counts reading time while all of it is in place.
 
 ### Captions word by word (`karaoke`)
 

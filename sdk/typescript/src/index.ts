@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -567,6 +567,18 @@ export class Dukcut {
   /** The export presets `render` and `check` take with `for`: what each sets and the limits of its platform. */
   async presets(): Promise<Preset[]> {
     return (await this.ask<PresetsResult>(["presets"])).presets;
+  }
+
+  /** The fonts a text can name by family, the project's first when `project` is given: every face with its weight, style and file. */
+  async fonts(options: { project?: string } = {}): Promise<FontFace[]> {
+    const project = options.project ? ["--project", options.project] : [];
+    return (await this.ask<FontsResult>(["fonts", ...project])).fonts;
+  }
+
+  /** The face a font name (`"Inter Semi Bold"`) finds, what of it is missing, or the closest family names when none has it. */
+  async findFont(query: string, options: { project?: string } = {}): Promise<FontQuery> {
+    const project = options.project ? ["--project", options.project] : [];
+    return (await this.ask<FontsResult>(["fonts", query, ...project])).query!;
   }
 
   /** The video encoders this dukcut has, software and hardware, and whether each hardware one works on this machine (tried with one frame at 1920x1080). */

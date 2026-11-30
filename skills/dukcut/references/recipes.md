@@ -244,6 +244,57 @@ A band, and a name over it, on two tracks above the footage:
    "start": 1.4, "duration": 3.6, "position": [-0.42, 0.7], "fade_in": 0.2, "fade_out": 0.3}]}
 ```
 
+## Stat reveal, countdown, timer
+
+One text clip counts; `{#}` is where the number goes:
+
+```json
+{"id": "stat", "start": 1, "duration": 3, "text": {"content": "{#} users", "size": 0.12,
+ "number": {"value": [{"t": 0, "v": 0, "ease": "out_expo"}, {"t": 1.5, "v": 12500}], "separator": ","}}}
+```
+
+`"form": "compact", "decimals": 1` shows `1.2M`; a countdown is
+`{"value": [{"t": 0, "v": 10}, {"t": 10, "v": 0}], "round": "up"}`; a timer
+`{"value": [{"t": 0, "v": 0}, {"t": 90, "v": 90}], "form": "mm:ss", "round": "down"}`.
+Set `"align": "left"` (or `right`) so the number grows from that edge.
+Its digits are tabular by default, so while the count of digits holds the
+text around it does not move.
+
+## A price or a stat emphasised inside a sentence
+
+One text, one paragraph: the part in a heavier face and an accent color,
+wrapping and aligning with the rest. A word holding `{#}` styles a counting
+number alone:
+
+```json
+"text": {"content": "Save {#}% today", "size": 0.08, "font": "Inter",
+         "number": {"value": [{"t": 0, "v": 0, "ease": "out"}, {"t": 1, "v": 50}]},
+         "words": [{"text": "{#}%", "font": "Inter Black", "color": "#ffd400", "size": 1.3}]}
+```
+
+Without a number, name the part itself: `{"content": "Only $19 a month",
+"words": [{"text": "$19", "font": "Inter Black", "color": "#ffd400"}]}`. A
+serif italic word in a sans title is the same with `"font": "DejaVu Serif
+Italic"`. Change it later with `{"op": "set", "clip": "promo", "fields":
+{"text.words.0.color": "#ff3b30"}}`.
+
+## Typewriter title, words popping in, a lower third rising
+
+One text clip each; units come in from where they end up:
+
+```json
+{"id": "title", "start": 0, "duration": 3, "text": {"content": "Day one", "size": 0.12,
+ "animate": {"in": {"preset": "typewriter", "duration": 0.8}, "out": "fade"}}}
+{"id": "hook", "start": 0, "duration": 2.5, "text": {"content": "Nobody tells you this", "size": 0.09,
+ "outline": 0.12, "animate": {"in": {"preset": "pop", "duration": 0.9}}}}
+{"id": "who", "start": 1, "duration": 4, "position": [-0.45, 0.7], "text": {"content": "Jane Doe\nDirector",
+ "align": "left", "background": "#101418", "animate": {"in": {"preset": "rise", "by": "line", "duration": 0.6}, "out": "fade"}}}
+```
+
+`duration` is the whole entrance, however many letters; `"stagger": 1`
+makes each unit appear at once (typewriter), `0` moves them all together.
+Put `animate` in a style to give every title the same entrance.
+
 ## The same lower third for several people
 
 Define it once as a composition with the words as params, then play it
@@ -406,6 +457,11 @@ word being said), `plain` (times only); `--active-color`, `--font`,
 flags given land on the clips and win over the style; `--style` or
 `--active-color` gives them a `karaoke` of their own that replaces the
 style's.
+
+Readable over busy footage: an outline plus a soft shadow, in the style
+(`"outline": 0.1, "shadow": {"blur": 0.15, "opacity": 0.7}`); a wide
+uppercase title also takes `"letter_spacing": 0.05`. A clip that should not
+have the style's shadow says `"shadow": false`.
 
 Restyle them all afterwards with one `set_style`: every clip that uses
 the style changes, and only their frames are rendered again. Dotted names

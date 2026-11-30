@@ -126,11 +126,77 @@ pub(crate) fn text_summary(text: &crate::project::Text) -> String {
         Some(style) => format!(" style {style}"),
         None => String::new(),
     };
-    format!("{shown}{style}{}", words_summary(text))
+    format!(
+        "{shown}{style}{}{}{}",
+        words_summary(text),
+        number_summary(text),
+        animate_summary(text)
+    )
 }
 
-/// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` 2 styled
-/// words` after one with parts in their own style; empty otherwise.
+/// ` animate in rise, out fade` after a text that animates; empty otherwise.
+fn animate_summary(text: &crate::project::Text) -> String {
+    let Some(animate) = text.animation() else {
+        return String::new();
+    };
+    let parts: Vec<String> = [("in", &animate.enter), ("out", &animate.out)]
+        .into_iter()
+        .filter_map(|(name, reveal)| reveal.as_ref().map(|r| format!("{name} {}", r.summary())))
+        .collect();
+    format!(" animate {}", parts.join(", "))
+}
+
+/// `letter_spacing 0.05, shadow #000000 0.6 offset 0.05,0.05 blur 0.1,
+/// digits tabular`: those of a text's spacing, shadow and digits that are
+/// set.
+fn typography(text: &crate::project::Text) -> Option<String> {
+    let mut parts = Vec::new();
+    if text.letter_spacing != 0.0 {
+        parts.push(format!("letter_spacing {}", text.letter_spacing));
+    }
+    if let Some(shadow) = &text.shadow {
+        parts.push(format!(
+            "shadow {} {} offset {},{} blur {}",
+            String::from(shadow.color),
+            shadow.opacity,
+            shadow.offset[0],
+            shadow.offset[1],
+            shadow.blur
+        ));
+    }
+    if let Some(digits) = text.digits {
+        parts.push(format!("digits {}", format!("{digits:?}").to_lowercase()));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// ` number "0 users".."12,500 users" 0.000-2.000` after a text with a
+/// number that moves, ` number "73%"` after one that holds; empty without one.
+fn number_summary(text: &crate::project::Text) -> String {
+    number_shown(text).map_or(String::new(), |shown| format!(" number {shown}"))
+}
+
+/// `"0 users".."12,500 users" 0.000-2.000`: what a text with a number shows
+/// at its first and last keys, and when; `"73%"` when it holds.
+pub(crate) fn number_shown(text: &crate::project::Text) -> Option<String> {
+    let number = text.number.as_ref()?;
+    Some(match &number.value {
+        crate::project::Animated::Keys(keys) if keys.len() > 1 => {
+            let (first, last) = (keys[0].t, keys[keys.len() - 1].t);
+            format!(
+                "{:?}..{:?} {first:.3}-{last:.3}",
+                text.shown_at(first),
+                text.shown_at(last)
+            )
+        }
+        _ => format!("{:?}", text.shown_at(0.0)),
+    })
+}
+
+/// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` styled
+/// "50%" font "Inter Black" color #ffd400; "today" size 1.2` after one
+/// with parts in their own style (the first three, then how many more);
+/// empty otherwise.
 fn words_summary(text: &crate::project::Text) -> String {
     let count = text.words.len();
     if count == 0 {
@@ -138,7 +204,11 @@ fn words_summary(text: &crate::project::Text) -> String {
     }
     let plural = if count == 1 { "" } else { "s" };
     if !text.is_timed() {
-        return format!(" {count} styled word{plural}");
+        let mut parts: Vec<String> = text.words.iter().take(3).map(word_look).collect();
+        if count > 3 {
+            parts.push(format!("{} more", count - 3));
+        }
+        return format!(" styled {}", parts.join("; "));
     }
     let first = text
         .words
@@ -158,6 +228,25 @@ fn words_summary(text: &crate::project::Text) -> String {
         None => String::new(),
     };
     format!(" {count} word{plural} {first:.3}-{last:.3}{style}")
+}
+
+/// `"50%" font "Inter Black" color #ffd400 size 1.2 background #000000`:
+/// a word of a text and those of its looks that it sets.
+fn word_look(word: &crate::project::Word) -> String {
+    let mut line = format!("{:?}", word.text);
+    if let Some(font) = &word.font {
+        line.push_str(&format!(" font {font:?}"));
+    }
+    if let Some(color) = word.color {
+        line.push_str(&format!(" color {}", String::from(color)));
+    }
+    if word.size != 1.0 {
+        line.push_str(&format!(" size {}", word.size));
+    }
+    if let Some(color) = word.background {
+        line.push_str(&format!(" background {}", String::from(color)));
+    }
+    line
 }
 
 /// The karaoke settings that differ from the defaults.
@@ -1105,20 +1194,17 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
                 Some(style) => writeln!(out, " style {style}").unwrap(),
                 None => writeln!(out).unwrap(),
             }
+            if let Some(shown) = number_shown(text) {
+                writeln!(out, "number    {shown}").unwrap();
+            }
+            if let Some(look) = typography(text) {
+                writeln!(out, "type      {look}").unwrap();
+            }
             for word in &text.words {
-                let mut line = match (word.start, word.end) {
-                    (Some(start), Some(end)) => format!("{start:.3}-{end:.3}  {:?}", word.text),
-                    _ => format!("{:?}", word.text),
+                let line = match (word.start, word.end) {
+                    (Some(start), Some(end)) => format!("{start:.3}-{end:.3}  {}", word_look(word)),
+                    _ => word_look(word),
                 };
-                if let Some(color) = word.color {
-                    line.push_str(&format!(" color {}", String::from(color)));
-                }
-                if word.size != 1.0 {
-                    line.push_str(&format!(" size {}", word.size));
-                }
-                if let Some(color) = word.background {
-                    line.push_str(&format!(" background {}", String::from(color)));
-                }
                 writeln!(out, "word      {line}").unwrap();
             }
             if let Some(karaoke) = &text.karaoke {

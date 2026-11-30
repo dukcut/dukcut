@@ -337,7 +337,7 @@ cut first and add music, titles and logos afterwards.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
   between them, punching in on the key phrases, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
-  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
+  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), stat reveals, countdowns and timers, popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   a looping sticker GIF over footage, an After Effects PNG sequence as an overlay,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
@@ -397,15 +397,42 @@ every command's `--json` answer.
   (motion-compensated slow motion: a moving thing shows once, not twice
   faded; slower to render, and it smears on smoke, water, repeating
   patterns and very large motion, where `blend` is safer).
-- Text has one font per clip; `words` give parts of it their own color,
-  size or box, and with times (`dukcut subtitles --words`) a `karaoke`
+- `words` give parts of a text their own font, color, size or box (a
+  price in a heavier face: `{"text": "$19", "font": "Inter Black",
+  "color": "#ffd400"}`; a word holding `{#}` styles a counting number),
+  still one paragraph that wraps as a whole; `set` one part with
+  `"text.words.N.font"`. With times (`dukcut subtitles --words`) a `karaoke`
   style highlights, pops in or builds up the words as they are said.
   Define a look shared by many text clips once, in the project's
   `styles` (`add_style`), and use it with `"text": {"style": "caption"}`
   (`dukcut subtitles --use caption`): a field set on the clip wins, and
   `set_style` restyles every clip that uses it.
-  Letters are placed left to right without complex shaping, so Arabic,
-  Hebrew and other joined or right-to-left scripts do not render correctly.
+  A counting number (stat reveal, percentage, countdown, `mm:ss` timer)
+  is one clip: `"content": "{#} users"` with `"number": {"value": [keyframes]}`
+  (its digits are tabular, so the text around it stays still).
+  `letter_spacing` (fraction of `size`), `shadow` (`true` for a soft drop
+  shadow under the letters; offset `[0, 0]` is a glow) and `digits`
+  (`tabular`) are text fields a style can carry. Readable caption over
+  busy footage: `outline` plus a soft `shadow`.
+  Titles that come in by letter, word or line are one clip:
+  `"animate": {"in": "typewriter"}` (presets `typewriter`, `pop`, `rise`,
+  `fade`, or an object: `by`, total `duration`, `stagger` 0-1, `order`,
+  `ease`, and the `opacity`/`offset`/`scale`/`rotation` each unit comes
+  from); `out` the same at the end, written like `in` it plays it
+  backward. Not with `words` (captions use `karaoke.entrance`) or
+  `number`; a style can carry it.
+  Text is shaped (kerning, joined Arabic, Indic clusters) and ordered
+  right to left where the script is; characters the font lacks and
+  emoji (in color) come from installed fonts, which `check` reports as
+  `font_fallback` (or `missing_glyph`, empty boxes): for the same picture
+  on any machine give a `text.font` that has every character.
+  Name a font by family, weight and style (`"font": "Inter Semi Bold"`,
+  `"Inter 600 Italic"`) or by file; `dukcut fonts [NAME] --project P`
+  lists what is there and which face a name finds. For the same text
+  everywhere, put the font files in a `fonts` folder beside the project
+  (searched first; more folders in the project's `fonts` list). `check`
+  says `font_not_found` (default font drawn; lists close names) or
+  `font_substituted` (nearest weight or style drawn).
 - Shapes are rectangles, ellipses, regular polygons, stars, lines, arrows
   and filled SVG path data (`shape.path`), in one color or a linear or
   radial `gradient` (stops can fade to clear: a scrim behind captions);

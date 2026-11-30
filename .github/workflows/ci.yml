@@ -61,18 +61,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The engine's tests run in two halves (see ENGINE_FIRST_HALF), which
-          # build the same and so share a cache.
-          - name: the engine, first half
+          # The engine's tests run in three parts (see ENGINE_FIRST and
+          # ENGINE_SECOND), which build the same and so share a cache.
+          - name: the engine, first part
             cache: engine
             libs: -p dukcut-engine
             packages: -p dukcut-engine
-            half: first
-          - name: the engine, second half
+            part: first
+          - name: the engine, second part
             cache: engine
             libs: -p dukcut-engine
             packages: -p dukcut-engine
-            half: second
+            part: second
+          - name: the engine, third part
+            cache: engine
+            libs: -p dukcut-engine
+            packages: -p dukcut-engine
+            part: third
           - name: the CLI and the SDK
             cache: cli
             libs: -p dukcut-engine
@@ -140,18 +145,19 @@ jobs:
       - name: Run the tests
         env:
           PACKAGES: ${{ matrix.packages }}
-          HALF: ${{ matrix.half }}
-          # The tests whose names contain one of these run in the first half,
-          # all others in the second, so every test runs exactly once.
-          ENGINE_FIRST_HALF: "transitions:: flow:: effects:: motion_blur:: composition:: shake:: formats:: joins:: alpha:: animation::"
+          PART: ${{ matrix.part }}
+          # The tests whose names contain one of these run in the first and
+          # in the second part, all others in the third, so every test runs
+          # exactly once. Each part takes about as long as the others.
+          ENGINE_FIRST: "transitions:: flow:: motion_blur::"
+          ENGINE_SECOND: "effects:: mixing:: formats:: sound:: speed:: render:: cache:: reverse::"
         run: |
           filters=()
-          for f in $ENGINE_FIRST_HALF; do
-            case $HALF in
-              first) filters+=("$f") ;;
-              second) filters+=(--skip "$f") ;;
-            esac
-          done
+          case $PART in
+            first) for f in $ENGINE_FIRST; do filters+=("$f"); done ;;
+            second) for f in $ENGINE_SECOND; do filters+=("$f"); done ;;
+            third) for f in $ENGINE_FIRST $ENGINE_SECOND; do filters+=(--skip "$f"); done ;;
+          esac
           cargo test --locked $PACKAGES -- "${filters[@]}"
 
       - name: Smoke test the binary

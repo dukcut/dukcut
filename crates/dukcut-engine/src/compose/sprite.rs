@@ -7,11 +7,12 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use dukcut_core::caption::{Timing, WordsAt};
 use dukcut_core::project::{
-    Align, Entrance, FillRule, Gradient, GradientKind, Shape, ShapeKind, Text,
+    Align, Entrance, FillRule, Gradient, GradientKind, Phase, Shape, ShapeKind, Text, Unit,
+    UnitPose,
 };
-use dukcut_core::{Clip, FrameRate, Source};
+use dukcut_core::{Clip, Font, FrameRate, Source};
 use dukcut_render::cpu::Rect;
-use dukcut_render::{caption, gradient, shape, text};
+use dukcut_render::{caption, gradient, reveal, shape, text};
 
 use super::Compositor;
 use super::clip::{ClipAt, centered};
@@ -44,26 +45,123 @@ impl Compositor<'_> {
                 .map(|gradient| gradient_at(gradient, local)),
             _ => None,
         };
-        let drawn = (color, words, fill);
+        // What a text's number shows now.
+        let shown = match &clip.source {
+            Source::Text { text, .. } if text.number.is_some() => {
+                Some(text.shown_at(local).into_owned())
+            }
+            _ => None,
+        };
+        // Where its units are while they come in or go out.
+        let moving = match &clip.source {
+            Source::Text { text, font, .. } if text.words.is_empty() => self
+                .unit_poses(
+                    key,
+                    at,
+                    text,
+                    font.as_ref().and_then(dukcut_core::Font::face),
+                    color,
+                    size,
+                )
+                .with_context(|| format!("clip {}", clip.id))?,
+            _ => None,
+        };
+        let drawn = (
+            color,
+            words,
+            fill,
+            shown,
+            moving.as_ref().map(|(poses, _)| poses.clone()),
+        );
         if let Entry::Occupied(slot) = self.sprites.entry(key)
             && slot.get().0 == drawn
         {
             return Ok(());
         }
         let sprite = match &clip.source {
-            // Laid out once; then only put together again.
-            Source::Text { text, font } if !text.words.is_empty() => {
+            // Put together from its units, each where it is now.
+            Source::Text { .. } if let Some((poses, room)) = &moving => {
+                self.units[&key].1.draw(poses, *room)
+            }
+            // Laid out once; then only put together again. With a
+            // number, laid out again for each value it shows.
+            Source::Text {
+                text,
+                font,
+                word_fonts,
+            } if !text.words.is_empty() => {
+                if text.number.is_some() {
+                    self.captions.remove(&key);
+                }
+                let fonts = Fonts::of(font, word_fonts);
                 let caption = match self.captions.entry(key) {
                     Entry::Occupied(slot) => slot.into_mut(),
                     Entry::Vacant(slot) => slot.insert(
-                        caption_for(text, font.as_deref(), size)
-                            .with_context(|| format!("clip {}", clip.id))?,
+                        caption_for(
+                            text,
+                            &fonts,
+                            size,
+                            text.number
+                                .as_ref()
+                                .map(|number| number.at(local))
+                                .as_deref(),
+                        )
+                        .with_context(|| format!("clip {}", clip.id))?,
                     ),
                 };
-                caption.draw(color, &word_looks(text, drawn.1.as_ref(), fps))
+                let sprite = caption.draw(color, &word_looks(text, drawn.1.as_ref(), fps));
+                if text.number.is_some() && text.align != Align::Center {
+                    let widest = match self.widest.entry(key) {
+                        Entry::Occupied(slot) => *slot.get(),
+                        Entry::Vacant(slot) => *slot.insert(
+                            widest_caption(text, &fonts, size)
+                                .with_context(|| format!("clip {}", clip.id))?
+                                .width,
+                        ),
+                    };
+                    let side = match text.align {
+                        Align::Left => -1.0,
+                        _ => 1.0,
+                    };
+                    let room = widest.saturating_sub(sprite.width) as f32;
+                    self.anchors.insert(key, side * room / 2.0);
+                }
+                sprite
             }
-            Source::Text { text, font } => text_sprite(text, color, font.as_deref(), size)
-                .with_context(|| format!("clip {}", clip.id))?,
+            Source::Text { text, font, .. } => {
+                let content = drawn.3.as_deref().unwrap_or(&text.content);
+                let sprite = text_sprite(
+                    text,
+                    content,
+                    color,
+                    font.as_ref().and_then(dukcut_core::Font::face),
+                    size,
+                )
+                .with_context(|| format!("clip {}", clip.id))?;
+                // A number that changes width grows from the edge its
+                // text is aligned to, as wide as it ever gets.
+                if text.number.is_some() && text.align != Align::Center {
+                    let widest = match self.widest.entry(key) {
+                        Entry::Occupied(slot) => *slot.get(),
+                        Entry::Vacant(slot) => *slot.insert(
+                            widest_text(
+                                text,
+                                font.as_ref().and_then(dukcut_core::Font::face),
+                                size,
+                            )
+                            .with_context(|| format!("clip {}", clip.id))?
+                            .width,
+                        ),
+                    };
+                    let side = match text.align {
+                        Align::Left => -1.0,
+                        _ => 1.0,
+                    };
+                    let room = widest.saturating_sub(sprite.width) as f32;
+                    self.anchors.insert(key, side * room / 2.0);
+                }
+                sprite
+            }
             Source::Shape(shape) => shape_sprite(shape, color, drawn.2.as_ref(), size),
             _ => unreachable!(),
         };
@@ -72,17 +170,147 @@ impl Compositor<'_> {
     }
 }
 
+impl Compositor<'_> {
+    /// How each unit of the text of the clip `at`, whose letters are in
+    /// `color`, looks at its frame while its `animate` moves them, and
+    /// the room its picture needs around it for that: `None` when every
+    /// unit is in its place, where the text is drawn as it is without
+    /// `animate`.
+    fn unit_poses(
+        &mut self,
+        key: super::Slot,
+        at: ClipAt<'_>,
+        text: &Text,
+        font: Option<(&Path, u32)>,
+        color: [u8; 3],
+        size: (u32, u32),
+    ) -> Result<Option<(Vec<reveal::Pose>, [u32; 2])>> {
+        let Some(animate) = text.animation() else {
+            return Ok(None);
+        };
+        let phase = at.clip.text_phase(at.frame, self.timeline.fps);
+        let reveal = match phase {
+            Phase::Rest => return Ok(None),
+            Phase::In(_) => animate.enter.as_ref(),
+            Phase::Out(_) => animate.out.as_ref(),
+        };
+        let Some(moves) = reveal.map(|reveal| reveal.moves()) else {
+            return Ok(None);
+        };
+        let split = match moves.by {
+            Unit::Letter => reveal::Split::Letter,
+            Unit::Word => reveal::Split::Word,
+            Unit::Line => reveal::Split::Line,
+        };
+        if self
+            .units
+            .get(&key)
+            .is_none_or(|(made, _)| *made != (split, color))
+        {
+            let units = reveal::split(&text_style(text, &text.content, color, font, size), split)?;
+            self.units.insert(key, ((split, color), units));
+        }
+        let units = &self.units[&key].1;
+        let Some((_, poses)) = animate.poses(phase, |_| units.len()) else {
+            return Ok(None);
+        };
+        if poses.iter().all(|pose| *pose == UnitPose::REST) {
+            return Ok(None);
+        }
+        let em = text.size * size.1 as f64;
+        let poses = poses
+            .iter()
+            .map(|pose| reveal::Pose {
+                opacity: pose.opacity as f32,
+                offset: pose.offset.map(|v| (v * em) as f32),
+                scale: pose.scale as f32,
+                angle: pose.rotation.to_radians() as f32,
+            })
+            .collect();
+        // As far as the ease takes them, past their place included.
+        let (mut farthest, mut largest) = (0f64, moves.scale.max(1.0));
+        for step in 0..=64 {
+            let eased = moves.ease.apply(step as f64 / 64.0);
+            farthest = farthest.max((1.0 - eased).abs());
+            largest = largest.max(moves.scale + (1.0 - moves.scale) * eased);
+        }
+        let room = units.room(
+            moves.offset.map(|v| (v * em * farthest) as f32),
+            largest as f32,
+            moves.rotation != 0.0,
+        );
+        Ok(Some((poses, room)))
+    }
+}
+
+/// The widest picture a text clip shows over its clip: with its number at
+/// the widest it is written.
+fn widest_text(
+    text: &Text,
+    font: Option<(&Path, u32)>,
+    canvas: (u32, u32),
+) -> Result<text::Sprite> {
+    let mut widest: Option<text::Sprite> = None;
+    for content in text.widest() {
+        let sprite = text_sprite(text, &content, [255; 3], font, canvas)?;
+        if widest
+            .as_ref()
+            .is_none_or(|w| (sprite.width, sprite.height) > (w.width, w.height))
+        {
+            widest = Some(sprite);
+        }
+    }
+    widest.ok_or_else(|| anyhow::anyhow!("text has nothing to show"))
+}
+
+/// The fonts of a text clip: its own and its words', as files and faces.
+pub(crate) struct Fonts<'a> {
+    text: Option<(&'a Path, u32)>,
+    words: Vec<Option<(&'a Path, u32)>>,
+}
+
+impl<'a> Fonts<'a> {
+    pub(crate) fn of(font: &'a Option<Font>, words: &'a [Option<Font>]) -> Self {
+        Fonts {
+            text: font.as_ref().and_then(Font::face),
+            words: words
+                .iter()
+                .map(|font| font.as_ref().and_then(Font::face))
+                .collect(),
+        }
+    }
+}
+
+/// The widest picture a text clip with words and a number shows over its
+/// clip, as [`widest_text`].
+fn widest_caption(text: &Text, fonts: &Fonts<'_>, canvas: (u32, u32)) -> Result<text::Sprite> {
+    let mut widest: Option<text::Sprite> = None;
+    for number in text.number.iter().flat_map(|number| number.widest()) {
+        let sprite = caption_for(text, fonts, canvas, Some(&number))?.draw([255; 3], &[]);
+        if widest
+            .as_ref()
+            .is_none_or(|w| (sprite.width, sprite.height) > (w.width, w.height))
+        {
+            widest = Some(sprite);
+        }
+    }
+    widest.ok_or_else(|| anyhow::anyhow!("text has nothing to show"))
+}
+
 /// Where the sprite of a text or shape clip lands on a canvas of the given
-/// size: as [`sprite_rect`] has it, but a line is where its points are and
-/// `position` moves it from there.
+/// size: as [`sprite_rect`] has it, but moved sideways by `anchor` pixels
+/// (at scale 1), and a line is where its points are and `position` moves
+/// it from there.
 pub(super) fn placed(
     clip: &Clip,
     sprite: &text::Sprite,
+    anchor: f32,
     scale: f32,
     position: [f32; 2],
     canvas: (u32, u32),
 ) -> Rect {
     let mut rect = sprite_rect(sprite, scale, position, canvas);
+    rect.x += anchor * scale;
     if let Source::Shape(shape) = &clip.source
         && is_stroke(shape)
     {
@@ -230,31 +458,39 @@ fn shape_sprite(
 
 /// The picture a text clip shows with its letters in `color` for a canvas
 /// of the given size, its words (if it has any) as they look before the
-/// first is said.
+/// first is said, its number (if it has one) at its widest, in white.
 pub(crate) fn text_picture(
     text: &Text,
     color: [u8; 3],
-    font: Option<&Path>,
+    fonts: &Fonts<'_>,
     canvas: (u32, u32),
     fps: FrameRate,
 ) -> Result<text::Sprite> {
+    let font = fonts.text;
     match text.words.is_empty() {
-        true => text_sprite(text, color, font, canvas),
+        // Its number at its widest: where it reaches farthest.
+        true if text.number.is_some() => widest_text(text, font, canvas),
+        true => text_sprite(text, &text.content, color, font, canvas),
+        false if text.number.is_some() => widest_caption(text, fonts, canvas),
         false => {
             let words = Timing::of(text, fps).map(|timing| timing.at(-1));
-            Ok(
-                caption_for(text, font, canvas)?
-                    .draw(color, &word_looks(text, words.as_ref(), fps)),
-            )
+            Ok(caption_for(text, fonts, canvas, None)?
+                .draw(color, &word_looks(text, words.as_ref(), fps)))
         }
     }
 }
 
-/// Lays out a text clip that has `words` for a canvas of the given size:
-/// every word's place is fixed from then on, whatever it looks like.
-fn caption_for(text: &Text, font: Option<&Path>, canvas: (u32, u32)) -> Result<caption::Caption> {
-    let ranges = text
-        .word_ranges()
+/// Lays out a text clip that has `words` for a canvas of the given size,
+/// its number (if it has one) written `number`: every word's place is
+/// fixed from then on, whatever it looks like.
+fn caption_for(
+    text: &Text,
+    fonts: &Fonts<'_>,
+    canvas: (u32, u32),
+    number: Option<&str>,
+) -> Result<caption::Caption> {
+    let (content, ranges) = text
+        .drawn_words(number)
         .map_err(|index| anyhow::anyhow!("word {index} is not part of the text"))?;
     let spans: Vec<caption::Span> = text
         .words
@@ -285,9 +521,10 @@ fn caption_for(text: &Text, font: Option<&Path>, canvas: (u32, u32)) -> Result<c
             pills: karaoke.active_background.is_some(),
         }
     });
-    caption::lay_out(
-        &text_style(text, [255; 3], font, canvas),
+    caption::lay_out_with_fonts(
+        &text_style(text, &content, [255; 3], fonts.text, canvas),
         &spans,
+        &fonts.words,
         &owners,
         room,
     )
@@ -344,12 +581,13 @@ fn back_out(progress: f32) -> f32 {
 
 fn text_style<'a>(
     text: &'a Text,
+    content: &'a str,
     color: [u8; 3],
-    font: Option<&'a Path>,
+    font: Option<(&'a Path, u32)>,
     canvas: (u32, u32),
 ) -> text::Style<'a> {
     text::Style {
-        content: &text.content,
+        content,
         size: (text.size * canvas.1 as f64) as f32,
         color,
         align: match text.align {
@@ -371,17 +609,30 @@ fn text_style<'a>(
             (text.outline * text.size * canvas.1 as f64) as f32,
         )),
         font,
+        letter_spacing: (text.letter_spacing * text.size * canvas.1 as f64) as f32,
+        shadow: text.shadow.as_ref().map(|shadow| {
+            let size = text.size * canvas.1 as f64;
+            text::Shadow {
+                color: shadow.color.0,
+                opacity: shadow.opacity as f32,
+                offset: shadow.offset.map(|v| (v * size) as f32),
+                blur: (shadow.blur * size) as f32,
+            }
+        }),
+        tabular: text.tabular(),
     }
 }
 
-/// Renders a text clip with its letters in `color` for a canvas of the given size.
+/// Renders a text clip showing `content` with its letters in `color` for
+/// a canvas of the given size.
 fn text_sprite(
     text: &Text,
+    content: &str,
     color: [u8; 3],
-    font: Option<&Path>,
+    font: Option<(&Path, u32)>,
     canvas: (u32, u32),
 ) -> Result<text::Sprite> {
-    text::rasterize(&text_style(text, color, font, canvas))
+    text::rasterize(&text_style(text, content, color, font, canvas))
 }
 
 /// Where a text or shape sprite lands: centered on `position`, at its own size times `scale`.

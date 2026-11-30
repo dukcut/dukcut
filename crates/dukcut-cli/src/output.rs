@@ -60,6 +60,7 @@ pub fn schema() -> Schema {
         ("render", generator.subschema_for::<Rendered>()),
         ("presets", generator.subschema_for::<PresetsAnswer>()),
         ("encoders", generator.subschema_for::<EncodersAnswer>()),
+        ("fonts", generator.subschema_for::<FontsAnswer>()),
         ("bench", generator.subschema_for::<Benched>()),
         ("template", generator.subschema_for::<Made>()),
         ("template --list", generator.subschema_for::<Variables>()),
@@ -694,6 +695,71 @@ pub struct EncoderEntry {
     pub available: bool,
     /// Why not, when it is not available.
     pub reason: Option<String>,
+}
+
+/// `dukcut fonts`.
+#[derive(Serialize, JsonSchema)]
+pub struct FontsAnswer {
+    pub ok: Yes,
+    /// Without a query: every face, the project's first, then the
+    /// installed ones, each by family, stretch, weight and slope. With
+    /// one: empty.
+    pub fonts: Vec<FontFace>,
+    /// With a query: how it was found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<FontQuery>,
+}
+
+/// What `dukcut fonts QUERY` found for QUERY.
+#[derive(Serialize, JsonSchema)]
+pub struct FontQuery {
+    pub query: String,
+    /// The face drawn; `null` when no family has that name, and the
+    /// default font is drawn instead.
+    pub found: Option<FontFace>,
+    /// What was asked and the face does not have, such as `weight 600
+    /// (Semi Bold)` or `italic`; empty when it is exact.
+    pub missing: Vec<String>,
+    /// When nothing is found: the closest family names.
+    pub similar: Vec<String>,
+}
+
+/// One face of a font file.
+#[derive(Serialize, JsonSchema)]
+pub struct FontFace {
+    pub family: String,
+    /// Weight and slope in words, such as `Semi Bold Italic`.
+    pub style: String,
+    /// 100 (thin) to 900 (black); 400 is regular, 700 bold.
+    pub weight: u16,
+    pub italic: bool,
+    /// Condensed, Expanded and so on; `null` when normal.
+    pub stretch: Option<String>,
+    pub post_script_name: String,
+    pub path: String,
+    /// Its place in a font collection (`.ttc`); 0 in other files.
+    pub index: u32,
+    /// A variable font: only its default instance is drawn.
+    pub variable: bool,
+    /// One of the project's fonts rather than an installed one.
+    pub project: bool,
+}
+
+impl From<dukcut_engine::fonts::Face> for FontFace {
+    fn from(face: dukcut_engine::fonts::Face) -> Self {
+        FontFace {
+            family: face.family,
+            style: face.style,
+            weight: face.weight,
+            italic: face.italic,
+            stretch: face.stretch,
+            post_script_name: face.post_script_name,
+            path: face.path.display().to_string(),
+            index: face.index,
+            variable: face.variable,
+            project: face.project,
+        }
+    }
 }
 
 /// `dukcut presets`.

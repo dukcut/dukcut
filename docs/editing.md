@@ -69,7 +69,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](beats.md)) |
 | `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
 | `punch_in` | Push the picture of the clips of a `track` (or one `clip`) in on a `range`, hold it and bring it back, as `scale` keyframes (see [Animation](animation.md#punch-ins)) |
-| `set_project` | Set the project's `note`, `check` or `metadata` |
+| `set_project` | Set the project's `note`, `check`, `fonts` or `metadata` |
 
 ### Setting fields
 
@@ -87,9 +87,13 @@ dukcut edit project.json '{"op":"set","clip":"c1","fields":{"grade.saturation":0
 ```
 
 Objects on the way are made when missing (`"audio.highpass": 80` on a clip
-with no `audio` yet), `null` at the end removes only that field, and arrays
-(keyframes, `words`) are values like any other, set whole: a path does not
-go into them (`"text.words.0"` is refused). To change the kind of a tagged
+with no `audio` yet), and `null` at the end removes only that field. A
+number in the path picks an item of a list that is there, counted from 0:
+`"text.words.1.font": "Inter Black"` restyles the second styled part of a
+text and leaves the others, and `"text.words.1": {...}` replaces that item
+whole. An item cannot be added or removed this way (`null` on it is
+refused), nor one past the end: set the list whole for that, as with
+keyframes. To change the kind of a tagged
 object, such as a transition from `zoom` to `whip`, set it whole, since its
 other fields belong to the old kind. With `"track"` instead of `"clip"`,
 `set` applies the same fields to every clip of that track: one operation

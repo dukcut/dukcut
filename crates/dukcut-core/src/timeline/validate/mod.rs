@@ -16,7 +16,7 @@ pub(super) use clip::{
     loop_issue, mask_issues, overlap_issues, overrun_issue, shadow_issues, shutter_issue,
     speed_issue, time_issues,
 };
-pub(super) use drawn::{gradient_issues, shape_issues, style_issues, text_issues};
+pub(super) use drawn::{FONT_HINT, gradient_issues, shape_issues, style_issues, text_issues};
 pub(super) use transition::transition_issues;
 
 /// A clip's JSON pointer and id, to word the issues found in it.

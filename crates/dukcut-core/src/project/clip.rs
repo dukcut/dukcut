@@ -267,7 +267,7 @@ impl Clip {
         }
         if let Some(text) = &mut self.text {
             text.color.shift(seconds);
-            text.shift_words(seconds);
+            text.shift_keys(seconds);
         }
         if let Some(shape) = &mut self.shape {
             shape.color.shift(seconds);

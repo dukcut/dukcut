@@ -182,6 +182,9 @@ fn run(cli: &Cli) -> Result<()> {
         ),
         Command::Presets => info::presets_command(as_json),
         Command::Encoders => info::encoders_command(as_json),
+        Command::Fonts { query, project } => {
+            info::fonts_command(query.as_deref(), project.as_deref(), as_json)
+        }
         Command::Schema {
             ops,
             transcript,

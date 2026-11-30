@@ -438,21 +438,26 @@ impl CopySource {
         })
     }
 
-    /// How many frames the first packet's decode time comes before its
-    /// presentation time (`fps` is the stream's rate): the reorder delay
-    /// of an encoded piece, which counts its packets from there. Reads the
-    /// first packet, so it is for a piece opened only to ask.
+    /// How many frames a packet of this encoded piece comes before its
+    /// picture is shown, at most (`fps` is the stream's rate): the reorder
+    /// delay that decode times counted from its packets must allow for.
+    /// Found from the presentation times alone, in decode order, since an
+    /// encoder's own decode times cannot be trusted: x265 3.5 leaves those
+    /// of a piece shorter than its reorder delay unset (whatever its memory
+    /// held). Reads every packet, so it is for a piece opened only to ask.
     pub fn lead(&mut self, fps: FrameRate) -> Result<i64> {
-        let packet = self.next_packet()?.context("an encoded piece is empty")?;
-        let (Some(pts), Some(dts)) = (packet.pts(), packet.dts()) else {
-            return Ok(0);
-        };
-        let at = |ts| {
-            self.clock
-                .time(Some(ts))
-                .context("an encoded piece has no clock")
-        };
-        Ok((at(pts)? - at(dts)?).round_to_frame(fps).max(0))
+        let mut origin = None;
+        let mut lead = 0;
+        let mut count = 0;
+        while let Some(packet) = self.next_packet()? {
+            let time = self.info(&packet)?.time;
+            // The first packet, a keyframe, is shown first.
+            let shown = (time - *origin.get_or_insert(time)).round_to_frame(fps);
+            lead = lead.max(count - shown);
+            count += 1;
+        }
+        anyhow::ensure!(count > 0, "an encoded piece is empty");
+        Ok(lead)
     }
 
     /// The video codec of the stream.

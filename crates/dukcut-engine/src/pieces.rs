@@ -15,8 +15,8 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use dukcut_core::caption::{self, Timing};
-use dukcut_core::project::{BlendMode, Entrance, Frames};
-use dukcut_core::{Clip, FrameRate, Playing, Source, Time, Timeline, Track};
+use dukcut_core::project::{Align, BlendMode, Entrance, Frames, Phase, Text};
+use dukcut_core::{Clip, Font, FrameRate, Playing, Source, Time, Timeline, Track};
 use dukcut_media::SoundPackets;
 use dukcut_render::flow;
 
@@ -185,14 +185,38 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                 clip.source_time(frame, fps)
             )
         }
-        Source::Text { text, font } => {
-            let font = font.as_deref().map(identity).transpose()?;
-            match Timing::of(text, fps) {
+        Source::Text {
+            text,
+            font,
+            word_fonts,
+        } => {
+            // The file drawn with, not the name that found it, so a font
+            // installed or replaced draws the text again.
+            let file = |font: &Option<Font>| -> Result<Option<String>> {
+                Ok(match font.as_ref().and_then(Font::face) {
+                    None => None,
+                    Some((path, 0)) => Some(identity(path)?),
+                    Some((path, index)) => Some(format!("{} face {index}", identity(path)?)),
+                })
+            };
+            let font = file(font)?;
+            // Only written when a word has a font, so other text keeps
+            // its keys.
+            let font = match word_fonts.is_empty() {
+                true => format!("{font:?}"),
+                false => format!(
+                    "{font:?} word fonts {:?}",
+                    word_fonts.iter().map(file).collect::<Result<Vec<_>>>()?
+                ),
+            };
+            // How text is shaped and drawn: its version changes every key.
+            let drawn = dukcut_render::text::VERSION;
+            let described = match Timing::of(text, fps) {
                 // How far its words get on each frame of the piece, not
                 // when they are said: a piece after the last word looks
                 // the same wherever the words fall.
                 Some(timing) => format!(
-                    "{:?} {font:?} words {}{}",
+                    "{:?} {font} words {}{}",
                     text.without_times(),
                     caption::runs(&timing, frame - clip.start_frame, end - clip.start_frame),
                     // Words that grow have been spaced apart since
@@ -206,11 +230,34 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                     }
                 ),
                 // Times with no karaoke change nothing.
-                None if !text.words.is_empty() => {
-                    format!("{:?} {font:?}", text.without_times())
+                None if !text.words.is_empty() && text.number.is_none() => {
+                    format!("{:?} {font}", text.without_times())
                 }
-                None => format!("{text:?} {font:?}"),
-            }
+                // What its number shows on each frame of the piece, not
+                // how it gets there: a piece where it holds looks the
+                // same wherever it falls. Grown from an edge, it is also
+                // placed by the widest it gets.
+                None if text.number.is_some() => format!(
+                    "{:?} {font} shows {}{}",
+                    text.without_number(),
+                    shown_runs(fps, clip, text, frame, end),
+                    match text.align {
+                        Align::Center => String::new(),
+                        _ => format!(" widest {:?}", text.widest()),
+                    }
+                ),
+                // Where its units are on each frame of the piece: as the
+                // same text without `animate` where they are all in place.
+                None => match moving_runs(fps, clip, frame, end) {
+                    Some(runs) => format!(
+                        "{:?} {font} animate {} {runs}",
+                        text.at_rest(),
+                        text.animation().map_or(String::new(), |a| a.key())
+                    ),
+                    None => format!("{:?} {font}", text.at_rest()),
+                },
+            };
+            format!("{described} text {drawn}")
         }
         Source::Shape(shape) => format!("{shape:?}"),
         // What it shows at this frame, wherever the composition is
@@ -315,6 +362,49 @@ fn playing(track: &Track, frame: i64) -> Vec<(String, &Clip)> {
             (String::new(), to.1),
         ],
     }
+}
+
+/// What a text with a number shows from `frame` to `end` of the
+/// timeline: each text with the number of frames it lasts, `12x"0 users"`.
+fn shown_runs(fps: FrameRate, clip: &Clip, text: &Text, frame: i64, end: i64) -> String {
+    let mut runs: Vec<(i64, String)> = Vec::new();
+    for at in frame..end {
+        let shown = text.shown_at(clip.local_seconds(at, fps));
+        match runs.last_mut() {
+            Some((count, last)) if *last == shown => *count += 1,
+            _ => runs.push((1, shown.into_owned())),
+        }
+    }
+    runs.iter()
+        .map(|(count, shown)| format!("{count}x{shown:?}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Where the `animate` of a text clip is from `frame` to `end` of the
+/// timeline: `in 3` frames into its entrance, `out 2` frames before its
+/// last, `9xrest` for frames in place; `None` when every frame is.
+fn moving_runs(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Option<String> {
+    let mut runs: Vec<(i64, String)> = Vec::new();
+    let mut moves = false;
+    for at in frame..end {
+        let phase = match clip.text_phase(at, fps) {
+            Phase::Rest => "rest".to_string(),
+            Phase::In(_) => format!("in {}", at - clip.start_frame),
+            Phase::Out(_) => format!("out {}", clip.end_frame - 1 - at),
+        };
+        moves |= phase != "rest";
+        match runs.last_mut() {
+            Some((count, last)) if *last == phase => *count += 1,
+            _ => runs.push((1, phase)),
+        }
+    }
+    moves.then(|| {
+        runs.iter()
+            .map(|(count, phase)| format!("{count}x{phase}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
 }
 
 fn looks_steady(clip: &Clip) -> bool {
@@ -731,6 +821,56 @@ mod tests {
     }
 
     #[test]
+    fn a_number_keys_frames_by_what_it_shows() {
+        // 0 to 10 over the first second at 10 fps, then held to 3 s.
+        let timeline = |number: &str, align: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "n", "start": 0, "duration": 3, "text": {{"content": "{{#}} users",
+                            "number": {number}{align}}}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap()
+        };
+        let counting = timeline(r#"{"value": [{"t": 0, "v": 0}, {"t": 1, "v": 10}]}"#, "");
+        let key = |timeline: &Timeline, frame: i64| frame_key(timeline, frame, "").unwrap();
+        // Each value its own key; a value held, the same key.
+        let keys: Vec<String> = (0..30).map(|frame| key(&counting, frame)).collect();
+        for frame in 1..=10 {
+            assert_ne!(keys[frame - 1], keys[frame], "frame {frame}");
+        }
+        assert!(keys[10..].iter().all(|k| *k == keys[10]), "held at 10");
+        // And the same key as the text written out.
+        let fixed = timeline(r#"{"value": 10}"#, "");
+        assert_eq!(key(&fixed, 0), keys[10]);
+        let pieces = |timeline: &Timeline| -> Vec<String> {
+            split(timeline, &(0..timeline.frames), &[], "")
+                .unwrap()
+                .into_iter()
+                .map(|piece| match piece {
+                    Piece::Encode { key, .. } => key,
+                    Piece::Copy(_) => unreachable!(),
+                })
+                .collect()
+        };
+        // The pieces after the count are the same as a held value's.
+        let (moving, held) = (pieces(&counting), pieces(&fixed));
+        assert_ne!(moving[0], held[0]);
+        assert_eq!(moving[1], held[1]);
+        // Another way of writing it is another picture.
+        let grouped = timeline(r#"{"value": 10, "decimals": 1}"#, "");
+        assert_ne!(key(&grouped, 0), keys[10]);
+        // Both show 10 at 2 s, the second on its way to 9999. Centered,
+        // the same picture; grown from an edge, placed by the widest it gets.
+        let later = r#"{"value": [{"t": 0, "v": 0}, {"t": 1, "v": 10}, {"t": 2, "v": 10}, {"t": 2.5, "v": 9999}]}"#;
+        let short = r#"{"value": [{"t": 0, "v": 0}, {"t": 1, "v": 10}]}"#;
+        assert_eq!(key(&timeline(short, ""), 20), key(&timeline(later, ""), 20));
+        let left = |number: &str| key(&timeline(number, r#", "align": "left""#), 20);
+        assert_ne!(left(short), left(later));
+    }
+
+    #[test]
     fn a_transcript_changes_no_key() {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1134,5 +1274,109 @@ mod tests {
             key(r##", "background": {"stops": ["#000000", "#fffffe"]}"##),
             gradient
         );
+    }
+
+    #[test]
+    fn text_keeps_its_key_unless_spaced_shadowed_or_tabular() {
+        let key = |text: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "t", "start": 0, "duration": 1, "text": {{"content": "12"{text}}}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            frame_key(&timeline, 0, "").unwrap()
+        };
+        let plain = key("");
+        assert!(!plain.contains("letter_spacing") && !plain.contains("digits"));
+        assert_eq!(
+            key(r#", "letter_spacing": 0, "shadow": false, "digits": "proportional""#),
+            plain
+        );
+        for changed in [
+            r#", "letter_spacing": 0.05"#,
+            r#", "shadow": true"#,
+            r#", "digits": "tabular""#,
+        ] {
+            assert_ne!(key(changed), plain, "{changed}");
+        }
+    }
+
+    #[test]
+    fn a_words_font_and_a_number_in_a_word_are_part_of_the_key() {
+        let key = |text: &str, frame: i64| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "t", "start": 0, "duration": 1, "text": {text}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            frame_key(&timeline, frame, "").unwrap()
+        };
+        let styled = |word: &str| key(&format!(r#"{{"content": "a 12", "words": [{word}]}}"#), 0);
+        let plain = styled(r#"{"text": "12"}"#);
+        let mut seen = vec![plain.clone()];
+        // A file is keyed by what it is, so only one that is there.
+        let file = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
+        let words = [
+            r#"{"text": "12", "font": "DejaVu Sans Bold"}"#.to_string(),
+            r#"{"text": "12", "font": "DejaVu Serif"}"#.to_string(),
+            format!(r#"{{"text": "12", "font": "{file}"}}"#),
+        ];
+        let there = usize::from(Path::new(file).is_file());
+        for word in &words[..2 + there] {
+            let found = styled(word);
+            assert!(!seen.contains(&found), "{word}");
+            seen.push(found);
+        }
+        // A number inside a word: keyed by what it shows on each frame.
+        let counter = r#"{"content": "{#} km", "words": [{"text": "{#}", "font": "DejaVu Sans Bold"}],
+            "number": {"value": [{"t": 0, "v": 0}, {"t": 0.5, "v": 50}]}}"#;
+        assert_ne!(key(counter, 0), key(counter, 2));
+        assert_eq!(key(counter, 6), key(counter, 8));
+    }
+
+    #[test]
+    fn animated_text_keys_frames_in_place_as_the_same_text_without_it() {
+        // 3 s at 10 fps: in over the first second, out over the last.
+        let timeline = |animate: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "t", "start": 0, "duration": 3, "text": {{"content": "Hi there"{animate}}}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap()
+        };
+        let keys = |timeline: &Timeline| -> Vec<String> {
+            (0..30)
+                .map(|frame| frame_key(timeline, frame, "").unwrap())
+                .collect()
+        };
+        let plain = keys(&timeline(""));
+        let rise = keys(&timeline(r#", "animate": {"in": "rise", "out": "rise"}"#));
+        // In place from 0.8 s (the preset's duration) to the exit.
+        assert_eq!(rise[8..22], plain[8..22]);
+        for frame in (0..8).chain(22..30) {
+            assert_ne!(rise[frame], plain[frame], "frame {frame}");
+        }
+        // Each moving frame its own key; a preset and its fields written
+        // out share theirs; another setting does not.
+        assert!((1..8).all(|frame| rise[frame] != rise[frame - 1]));
+        let written = keys(&timeline(
+            r#", "animate": {"in": {"by": "word", "duration": 0.8, "stagger": 0.5, "ease": "out_cubic", "opacity": 0, "offset": [0, 0.5]}, "out": "rise"}"#,
+        ));
+        assert_eq!(written, rise);
+        let other = keys(&timeline(
+            r#", "animate": {"in": {"preset": "rise", "by": "letter"}}"#,
+        ));
+        assert_ne!(other[0], rise[0]);
+        assert_eq!(other[8..], plain[8..]);
+        // `{}` (turning a style's off) is the text without animation.
+        assert_eq!(keys(&timeline(r#", "animate": {}"#)), plain);
     }
 }

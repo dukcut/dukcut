@@ -249,6 +249,30 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         if *old_track != track.id {
             changes.insert(0, ("track".into(), old_track.clone(), track.id.clone()));
         }
+        // A text with a number or an animation by its fields, its number
+        // by what it shows.
+        if let (Some(before), Some(after)) = (&old_clip.text, &clip.text)
+            && (before.number.is_some()
+                || after.number.is_some()
+                || before.animate.is_some()
+                || after.animate.is_some())
+            && let Some(at) = changes.iter().position(|(name, _, _)| name == "text")
+        {
+            let fields =
+                changed_fields(before, after)
+                    .into_iter()
+                    .map(|(name, was, now)| match name.as_str() {
+                        "number" => (
+                            "text.number".to_string(),
+                            crate::describe::number_shown(before)
+                                .unwrap_or_else(|| "default".into()),
+                            crate::describe::number_shown(after)
+                                .unwrap_or_else(|| "default".into()),
+                        ),
+                        _ => (format!("text.{name}"), was, now),
+                    });
+            changes.splice(at..=at, fields);
+        }
         match changes.as_slice() {
             [] => {}
             [(name, _, _)] if name == "start" => {
@@ -651,9 +675,16 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                     ),
                     // Its words by how far they have got, not by their
                     // times, so moving one word changes only its frames.
-                    Source::Text { text, font } => match clip.words_at(frame, timeline.fps) {
-                        Some(words) => format!("{:?} {font:?} words {words}", text.without_times()),
-                        None => format!("{:?} {font:?}", text.without_times()),
+                    Source::Text {
+                        text,
+                        font,
+                        word_fonts,
+                    } => match clip.words_at(frame, timeline.fps) {
+                        Some(words) => format!(
+                            "{:?} {font:?} {word_fonts:?} words {words}",
+                            text.without_times()
+                        ),
+                        None => format!("{:?} {font:?} {word_fonts:?}", text.without_times()),
                     },
                     Source::Shape(shape) => format!("{shape:?}"),
                     Source::Composition(nested) => format!(
@@ -752,6 +783,34 @@ mod tests {
                 r#"+ title (subs 2.000-3.000, text "Hello")"#
             ]
         );
+    }
+
+    #[test]
+    fn a_number_is_shown_by_what_it_counts() {
+        let add = r#"{"op": "add_clip", "track": "v1", "clip": {"id": "n", "start": 14, "duration": 2,
+            "text": {"content": "{#} users", "number": {"value": [{"t": 0, "v": 0}, {"t": 1.5, "v": 12500}], "separator": ","}}}}"#;
+        assert_eq!(
+            after(&format!("[{add}]")),
+            [
+                r#"+ n (v1 14.000-16.000, text "{#} users" number "0 users".."12,500 users" 0.000-1.500)"#
+            ]
+        );
+        let mut before = project();
+        apply(&mut before, &serde_json::from_str(add).unwrap()).unwrap();
+        let mut edited = before.clone();
+        let set = r#"{"op": "set", "clip": "n", "fields": {"text": {"content": "{#} users",
+            "number": {"value": [{"t": 0, "v": 0}, {"t": 1.5, "v": 9000}], "separator": ","}}}}"#;
+        apply(&mut edited, &serde_json::from_str(set).unwrap()).unwrap();
+        assert_eq!(
+            diff(&before, &edited),
+            [
+                r#"~ n text.number "0 users".."12,500 users" 0.000-1.500 -> "0 users".."9,000 users" 0.000-1.500"#
+            ]
+        );
+        // Every frame of the clip is redrawn, since another count may
+        // reach the same value at another time.
+        let changed = changed_frames(&resolve(&before), &resolve(&edited));
+        assert_eq!(changed, [420..480]);
     }
 
     #[test]

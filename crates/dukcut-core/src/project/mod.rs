@@ -17,6 +17,9 @@ mod clip;
 mod color;
 mod look;
 mod motion_blur;
+mod number;
+mod parts;
+mod reveal;
 mod shake;
 mod shape;
 mod text;
@@ -35,9 +38,14 @@ pub use look::{
     ZoomBlur, is_identity_curve,
 };
 pub use motion_blur::{MotionBlur, SHUTTER_RANGE};
+pub use number::{Form, Number, PLACEHOLDER, Round, Sign};
+pub use reveal::{Motion, Moves, Order, Phase, Preset, Reveal, TextAnimate, Unit, UnitPose};
 pub use shake::{Jolt, Shake, shake_range};
 pub use shape::{FillRule, Mask, MaskKind, Shape, ShapeKind};
-pub use text::{Align, Entrance, Karaoke, Text, TextRepr, TextStyle, Word, joined};
+pub use text::{
+    Align, Digits, Entrance, Karaoke, ShadowSetting, Text, TextRepr, TextShadow, TextStyle, Word,
+    joined,
+};
 pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };
@@ -63,6 +71,12 @@ pub struct Project {
     /// clip (those of compositions included) with `text.style`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub styles: BTreeMap<String, TextStyle>,
+    /// Font folders and files, relative to the project file, where a font
+    /// named by family (`"font": "Inter Bold"`) is looked for first, after
+    /// the `fonts` folder beside the project file and before the installed
+    /// fonts: `["../../media/fonts"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<String>,
     /// Bottom to top: later video tracks draw over earlier ones.
     #[serde(default)]
     pub tracks: Vec<Track>,

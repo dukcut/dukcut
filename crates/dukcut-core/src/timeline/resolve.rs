@@ -10,7 +10,7 @@ use super::validate::{
     overlap_issues, overrun_issue, shadow_issues, shape_issues, shutter_issue, speed_issue,
     style_issues, text_issues, time_issues, transition_issues,
 };
-use super::{Clip, Duck, Entering, Issue, Media, Nested, Source, Timeline, Track, pointer};
+use super::{Clip, Duck, Entering, Font, Issue, Media, Nested, Source, Timeline, Track, pointer};
 use crate::cube::Cube;
 use crate::project::{self, Animated, Project, Text};
 use crate::transcript::Transcript;
@@ -110,6 +110,18 @@ pub fn resolve(
             broken_styles.insert(id.as_str());
         }
         issues.extend(found);
+    }
+    for (index, entry) in project.fonts.iter().enumerate() {
+        if !base.join(entry).exists() {
+            issues.push(
+                Issue::new(
+                    "font_unreadable",
+                    format!("/fonts/{index}"),
+                    format!("no font folder or file at {}", base.join(entry).display()),
+                )
+                .hint("paths are relative to the project file; remove the entry or fix the path"),
+            );
+        }
     }
     let (order, looping, cycles) = composition_order(project);
     issues.extend(cycles);
@@ -779,22 +791,53 @@ fn drawn_source<'p>(
                 );
             }
             env.issues.extend(text_issues(&text, clip, at));
-            let font = text.font.as_ref().map(|font| env.base.join(font));
-            if let Some(missing) = font.as_ref().filter(|font| !font.is_file()) {
-                env.issues.push(
-                    at.issue(
-                        "font_unreadable",
-                        "text/font",
-                        format!("no font file at {}", missing.display()),
-                    )
-                    .hint("paths are relative to the project file; omit font to use a system font"),
-                );
+            let named = |font: &str| match crate::timeline::font_is_path(font, env.base) {
+                true => Font::File(env.base.join(font)),
+                false => Font::Named {
+                    query: font.to_string(),
+                    dirs: crate::timeline::font_dirs(env.project, env.base),
+                    found: None,
+                },
+            };
+            let font = text.font.as_deref().map(named);
+            let word_fonts: Vec<Option<Font>> = match text.has_word_fonts() {
+                true => text
+                    .words
+                    .iter()
+                    .map(|word| word.font.as_deref().map(named))
+                    .collect(),
+                false => Vec::new(),
+            };
+            let fields = std::iter::once(("text/font".to_string(), &font)).chain(
+                word_fonts
+                    .iter()
+                    .enumerate()
+                    .map(|(index, font)| (format!("text/words/{index}/font"), font)),
+            );
+            for (field, font) in fields {
+                if let Some(Font::File(missing)) = font
+                    .as_ref()
+                    .filter(|font| matches!(font, Font::File(file) if !file.is_file()))
+                {
+                    env.issues.push(
+                        at.issue(
+                            "font_unreadable",
+                            &field,
+                            format!("no font file at {}", missing.display()),
+                        )
+                        .hint(super::validate::FONT_HINT),
+                    );
+                }
             }
             // Everything after this reads the words as `content`.
             if text.content.is_empty() {
                 text.content = text.shown().into_owned();
             }
-            Some(Source::Text { text, font })
+            Some(Source::Text {
+                text,
+                font,
+                word_fonts,
+            })
         }
         _ => {
             env.issues.push(invalid_clip(clip, at.path));

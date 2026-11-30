@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
-use dukcut_core::{Issue, Project, Source, Timeline};
+use dukcut_core::{Font, Issue, Project, Source, Timeline};
 
 pub use compose::ClipTime;
 pub use dukcut_media::{
@@ -34,6 +34,8 @@ pub use dukcut_media::{
     OutputFormat, ProresProfile, VIDEO_CODECS, VideoCodec, available_codecs, hardware_encoders,
     output_format,
 };
+/// Fonts named by family: how a name is found, and those there are.
+pub use dukcut_render::family as fonts;
 pub use render::{RenderOptions, RenderStats, Timings, render};
 
 /// Reads and parses the project file at `path`.
@@ -65,10 +67,11 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
         Ok(info)
     })?;
     play_drawn(&mut timeline, &drawn);
+    find_fonts(&mut timeline);
     let needs_system_font = timeline
         .all_clips()
         .into_iter()
-        .any(|(_, clip)| matches!(&clip.source, Source::Text { font: None, .. }));
+        .any(|(_, clip)| matches!(&clip.source, Source::Text { font, .. } if font.as_ref().and_then(Font::face).is_none()));
     if needs_system_font && !dukcut_render::text::has_system_font() {
         let issue = Issue::new(
             "no_font",
@@ -112,6 +115,37 @@ fn play_drawn(timeline: &mut Timeline, drawn: &HashMap<PathBuf, PathBuf>) {
             }
             Source::Composition(nested) => play_drawn(&mut nested.timeline, drawn),
             Source::Text { .. } | Source::Shape(_) | Source::Adjustment => {}
+        }
+    }
+}
+
+/// Finds the file of each font named by family: the nearest face of the
+/// project's fonts or of the installed ones. A name no font has is drawn
+/// with the default font (a word's, with its text's), and `dukcut check`
+/// says so.
+fn find_fonts(timeline: &mut Timeline) {
+    let find = |font: &mut Option<Font>| {
+        if let Some(Font::Named { query, dirs, found }) = font {
+            *found = match dukcut_render::family::find(query, dirs) {
+                dukcut_render::family::Lookup::Found(it) => Some((it.face.path, it.face.index)),
+                dukcut_render::family::Lookup::NotFound { .. } => None,
+            };
+        }
+    };
+    for clip in timeline
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.clips)
+    {
+        match &mut clip.source {
+            Source::Text {
+                font, word_fonts, ..
+            } => {
+                find(font);
+                word_fonts.iter_mut().for_each(find);
+            }
+            Source::Composition(nested) => find_fonts(&mut nested.timeline),
+            _ => {}
         }
     }
 }

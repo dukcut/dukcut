@@ -24,6 +24,7 @@ Every command at a glance, with a link to where it is explained.
 | `render PROJECT [-o OUT]` | Render to a video, a GIF or a sound file; `--for PRESET` picks encoder settings for a platform; `--encoder auto` uses the machine's hardware encoder; without `-o`, `<project>.mp4` beside the project; an overlay with alpha for a transparent background | [Rendering](rendering.md), [Presets](variants.md#export-presets), [Hardware encoders](rendering.md#hardware-encoders), [Transparent output](rendering.md#transparent-output) |
 | `presets` | The export presets `--for` takes, with their settings and limits | [Export presets](variants.md#export-presets) |
 | `encoders` | The video encoders this dukcut has, software and hardware, and whether each hardware one works on this machine | [Hardware encoders](rendering.md#hardware-encoders) |
+| `fonts [QUERY] [--project P]` | The fonts a text can name by family, with their weights, styles and files, the project's own first; with QUERY, the face a name finds and what of it is missing, or the closest family names | [Fonts](text-and-captions.md#fonts) |
 | `bench [PROJECT]` | How fast a project renders, and where the time goes; a standard project without one | [Benchmarking](rendering.md#benchmarking) |
 | `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |
 | `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |

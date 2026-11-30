@@ -5,7 +5,8 @@ list of keyframes instead of a single value, and pick an ease for the
 motion between them.
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's `gradient.angle` and the
+`gain_db`, `audio.pan`, `text.color`, the `value` of a text's
+[`number`](text-and-captions.md#numbers-that-count), `shape.color`, a shape's `gradient.angle` and the
 `color` and `opacity` of its stops, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
 included, the points of `grade.curves` not; in `effects`, `lens`, `sharpen`,
@@ -16,6 +17,11 @@ and `spill` of a `chroma_key`, the `amount`, `rotation` and `scale` of a
 keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
 key (the default is `linear`).
+
+A text can also come in and go out by letter, word or line, one after
+another, with [`text.animate`](text-and-captions.md#animating-text)
+(`{"in": "typewriter"}`, `{"in": "rise", "out": "fade"}`); those units take
+the same eases, and the clip's keyframes apply over them.
 
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out_back"}, {"t": 0.8, "v": [0, 0]}],

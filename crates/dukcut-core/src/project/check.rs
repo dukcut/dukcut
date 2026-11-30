@@ -57,6 +57,10 @@ rules! {
     TextTooSmall = "text_too_small",
     TextTooBrief = "text_too_brief",
     LowContrastText = "low_contrast_text",
+    FontNotFound = "font_not_found",
+    FontSubstituted = "font_substituted",
+    FontFallback = "font_fallback",
+    MissingGlyph = "missing_glyph",
     // Sound.
     Clipping = "clipping",
     Silence = "silence",

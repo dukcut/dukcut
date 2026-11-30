@@ -71,7 +71,7 @@ export interface Text {
   /** Letter height as a fraction of the canvas height. Default 0.06. */
   size?: number;
   color?: Animated<Color>;
-  /** A .ttf or .otf file, relative to the project file. */
+  /** A family with a weight and style (`"Inter Bold"`, `"Inter 600 Italic"`), found among the project's fonts then the installed ones, or a .ttf/.otf file relative to the project file. */
   font?: string;
   align?: "left" | "center" | "right";
   /** Widest a line may be, as a fraction of the canvas width. Default 0.9. */
@@ -87,10 +87,90 @@ export interface Text {
   highlight_color?: Color;
   /** Distance between lines as a multiple of `size`. */
   line_height?: number;
+  /**
+   * Extra space between letters as a fraction of `size` (`0.05` = 5%; negative tightens), -0.5 to 1.
+   * Not inside a letter and its marks, not after a line's last letter, not between joined Arabic
+   * letters. Ligatures are off while it is not 0. Default 0.
+   */
+  letter_spacing?: number;
+  /** A shadow under the letters and their outline (not the box): `true` for a soft drop shadow, `false` for none. */
+  shadow?: boolean | TextShadow;
+  /** `tabular`: every digit 0-9 as wide; `proportional`: the font's widths. Tabular with a `number`, else proportional. */
+  digits?: "proportional" | "tabular";
   /** Parts of the text with a style of their own and, for captions, when each is said. Found in `content` in order. */
   words?: Word[];
   /** Styles timed `words` as they are said. `{}` draws the word being said in yellow. */
   karaoke?: Karaoke;
+  /**
+   * A number written into `content` where it says `{#}`, as it is on each frame: a counter, a
+   * percentage, a countdown or a timer. `content` may be left out to show it alone. A word (without
+   * times) may hold the `{#}` to style the number; not with timed `words` (captions).
+   */
+  number?: TextNumber;
+  /**
+   * How its letters, words or lines come in at the start of the clip and go out at its end, one
+   * after another. Laid out once; each unit moves from its own place. `{}` turns off a style's.
+   * Not with `words` or `number`.
+   */
+  animate?: TextAnimate;
+}
+
+/** How a text comes in (`in`) and goes out (`out`) unit by unit. */
+export interface TextAnimate {
+  /** From the start of the clip. */
+  in?: TextReveal;
+  /** Ending on the clip's last frame; written like `in`, it plays the entrance backward. */
+  out?: TextReveal;
+}
+
+/** Shorthands for the fields of a {@link TextMotion}. */
+export type TextRevealPreset = "typewriter" | "pop" | "rise" | "fade";
+
+/** An entrance or an exit: a preset, or its fields (those left out are the `preset`'s, or `fade`'s). */
+export type TextReveal = TextRevealPreset | TextMotion;
+
+export interface TextMotion {
+  /** The preset whose fields apply where this leaves them out. */
+  preset?: TextRevealPreset;
+  /** `letter` (a cursive script's joined word stays whole), `word` or `line`. */
+  by?: "letter" | "word" | "line";
+  /** Seconds the whole entrance or exit takes, first unit starting to last arriving. */
+  duration?: number;
+  /** Share of `duration` spent starting units one after another, 0 (together) to 1 (each at once, in turn). */
+  stagger?: number;
+  /** Which unit moves first. `forward` for `in`, `backward` for `out` by default. */
+  order?: "forward" | "backward" | "center" | "random";
+  /** Which `random` order; the same seed gives the same order. Default 0. */
+  seed?: number;
+  ease?: Ease;
+  /** Opacity a unit comes from (and goes to), 0 to 1. */
+  opacity?: number;
+  /** `[right, down]` a unit comes from, in multiples of `size`, each -4 to 4. */
+  offset?: [number, number];
+  /** Size a unit grows from, as a multiple of its own, 0 to 4. */
+  scale?: number;
+  /** Degrees clockwise a unit turns from, -360 to 360. */
+  rotation?: number;
+}
+
+/** A number in a text clip, fixed or animated, and how it is written. */
+export interface TextNumber {
+  /** The value; seconds in a time form. Keyframes with eases like any animated property. */
+  value: Animated<number>;
+  /** Digits after the decimal mark, always all written. Default 0, at most 6. */
+  decimals?: number;
+  /** Between groups of three digits: `","`, `"."`, `" "`. None by default. */
+  separator?: string;
+  /** Before the decimals. Default `"."`. */
+  decimal_mark?: string;
+  /** The fewest digits of the whole part (of the first field in a time form), zeros in front. At most 12. */
+  pad?: number;
+  /** `auto` (default): a minus below zero; `always`: also a plus above zero. */
+  sign?: "auto" | "always";
+  /** `plain` (default), `compact` (`1.2K`, `3.4M`), or seconds as `mm:ss` or `h:mm:ss`. */
+  form?: "plain" | "compact" | "mm:ss" | "h:mm:ss";
+  /** `nearest` (default, halves away from zero), `down` or `up`. */
+  round?: "nearest" | "down" | "up";
 }
 
 /**
@@ -102,7 +182,7 @@ export interface TextStyle {
   size?: number;
   /** Can be animated: keyframe times are seconds of each clip that uses the style. */
   color?: Animated<Color>;
-  /** A .ttf or .otf file, relative to the project file. */
+  /** A family with a weight and style (`"Inter Bold"`, `"Inter 600 Italic"`), found among the project's fonts then the installed ones, or a .ttf/.otf file relative to the project file. */
   font?: string;
   align?: "left" | "center" | "right";
   max_width?: number;
@@ -112,7 +192,24 @@ export interface TextStyle {
   outline_color?: Color;
   highlight_color?: Color;
   line_height?: number;
+  letter_spacing?: number;
+  shadow?: boolean | TextShadow;
+  digits?: "proportional" | "tabular";
   karaoke?: Karaoke;
+  /** Taken whole by clips with no `animate` of their own and without `words` or `number`. */
+  animate?: TextAnimate;
+}
+
+/** A shadow under a text's letters, measured in fractions of its `size`. With `offset` `[0, 0]`, a glow. */
+export interface TextShadow {
+  /** Default black. */
+  color?: Color;
+  /** 0 to 1. Default 0.6. */
+  opacity?: number;
+  /** `[right, down]` as fractions of the letter height, each -1 to 1, rounded to whole pixels. Default `[0.05, 0.05]`. */
+  offset?: [number, number];
+  /** How far its edge fades, as a fraction of the letter height, 0 (hard) to 1. Default 0.1. */
+  blur?: number;
 }
 
 /** A word of a caption, or any part of a text with a style of its own. */
@@ -128,6 +225,11 @@ export interface Word {
   size?: number;
   /** Color of a rounded box behind this part. */
   background?: Color;
+  /**
+   * Its own font, named like the text's `font`: a family with weight and style
+   * (`"Inter Black"`), or a font file relative to the project. The text's font when omitted.
+   */
+  font?: string;
 }
 
 /** How a caption's words look as they are said. */
@@ -700,6 +802,8 @@ export interface Project {
   compositions?: Record<string, Composition>;
   /** Looks for text clips by id, used by any text clip (those of compositions included) with `text.style`. */
   styles?: Record<string, TextStyle>;
+  /** Font folders and files, relative to the project file, searched for fonts named by family after the `fonts` folder beside it and before the installed fonts. */
+  fonts?: string[];
   /** Bottom to top: later video tracks draw over earlier ones. */
   tracks: Track[];
   /** Named moments and stretches of the timeline. They follow cuts and ripple edits. */
@@ -792,7 +896,7 @@ export type Op =
   /** Moves, lengthens, renames or re-notes a marker; `note: ""` removes the note. */
   | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; chapter?: string; rename?: string }
   /** `{"note": null}` removes the project's note. */
-  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null; metadata?: Metadata | null } }
+  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null; metadata?: Metadata | null; fonts?: string[] | null } }
   /** Marks a clip's beats (bars by default when told apart, else every 4th beat) as markers on that clip: `bar_3`, `beat_12`. Replaces the clip's markers with the same prefix. */
   | { op: "mark_beats"; clip: string; what?: BeatPick; every?: number; prefix?: string; range?: Span }
   /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */

@@ -1097,7 +1097,9 @@ export type Op =
   /** Takes the shake out of a clip's footage, as position, rotation and scale keys combined with its own. `strength` 0 to 1 (0.7), `crop` "auto" or a zoom. */
   | { op: "stabilize"; clip: string; strength?: number; crop?: "auto" | number }
   /** Keeps the subject of the footage in the frame of `variant` (its `focus` keys), or without one in the project's canvas (each clip's `position` keys), shot by shot: held while the subject stays, panned when it walks, cut when it jumps. `smooth` 0 to 1 (0.5). */
-  | { op: "reframe"; variant?: string; clips?: string[]; track?: string; smooth?: number };
+  | { op: "reframe"; variant?: string; clips?: string[]; track?: string; smooth?: number }
+  /** Lines up `clips` that recorded the same moment by their sound: all but the `reference` (the first by default) move (`adjust: "in"` changes what they play instead), to the frame with the rest in `in`. Or, with `asset`, `with` and `track`, every clip of `asset` gets a clip of `with` on `track`. Refused below `min_confidence` (0.4) unless `force`; `drift` also corrects clock drift with a `speed`. */
+  | { op: "sync"; clips?: string[]; reference?: string; asset?: string; with?: string; track?: string; adjust?: "start" | "in"; mute?: "none" | "others" | "reference"; min_confidence?: number; force?: boolean; drift?: boolean };
 
 /** Which moments of a clip's rhythm an edit or `beats` uses. */
 export type BeatPick = "beats" | "bars" | "accents" | "onsets";

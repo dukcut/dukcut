@@ -327,6 +327,113 @@ track's tail stops where the clip that plays the composition ends.
 
 `dukcut check` and `output.loudness` measure the processed mix.
 
+## Syncing recordings
+
+Two recordings of the same moment start at different times: a camera with a
+poor built-in mic and a separate recorder or lavalier with the good sound,
+two or three cameras filming one interview, a screen recording and a webcam
+recorded by different programs. dukcut lines them up by their sound, to the
+sample, and writes the result into the project as ordinary `start` and `in`
+values.
+
+```bash
+dukcut sync recorder.wav cam_a.mp4 cam_b.mp4
+# cam_a.mp4  starts 2.2101 s after recorder.wav (confidence 0.91, 612.0 s shared)
+# cam_b.mp4  starts 0.8350 s before recorder.wav (confidence 0.87, drift +14.2 ppm, 640.3 s shared)
+```
+
+`dukcut sync FILE_A FILE_B [FILE_C …]` measures when each file after the
+first starts against the first (negative: it started earlier), with a
+confidence from 0 to 1. Below 0.4 the files share no sound, and the answer
+says "no match" rather than an offset (`--json` still gives the best guess,
+with `matched: false`). A short clip is found inside a long recording; the
+files may have any sample rate and channels, and one with no audio stream is
+refused (exit 2, `no_sound`).
+
+The `sync` edit does the same on clips and moves them:
+
+```bash
+# Dual-system sound: the recorder stays, the camera moves, its sound is muted.
+dukcut edit project.json '{"op": "sync", "clips": ["cam", "recorder"], "reference": "recorder", "mute": "others"}'
+# Multicam: every camera, each on its own track, lined up to one master sound.
+dukcut edit project.json '{"op": "sync", "clips": ["recorder", "cam_a", "cam_b", "cam_c"], "mute": "others"}'
+```
+
+| Field | Default | What it does |
+|---|---|---|
+| `clips` | | The clips to line up, all on one timeline, each playing a media file forwards at a fixed speed |
+| `reference` | the first of `clips` | The clip that stays where it is |
+| `adjust` | `"start"` | `"start"` moves each other clip on the timeline and keeps what it plays; `"in"` keeps it where it is and changes what it plays. Either way a clip that would begin before its file does, or run past its end, is shortened to what both cover |
+| `mute` | `"none"` | `"others"` mutes every clip but the reference, `"reference"` the reference |
+| `min_confidence` | `0.4` | Below this the edit is refused (exit 2), with the confidence it found |
+| `force` | `false` | Takes the best match however unsure |
+| `drift` | `false` | Also takes out the drift between the clocks (see below) |
+
+Clip `start`s fall on frames; what is left over, up to half a frame, goes into
+the moved clip's `in`, which is not rounded, so its sound lines up to the
+sample and its picture to the frame. The notes give each clip's offset,
+confidence and drift, and what it changed.
+
+**Clips already cut into pieces.** `{"op": "sync", "asset": "cam", "with":
+"recorder", "track": "sound"}` gives every clip that plays the asset `cam` (the
+pieces left by `cut_ranges` or `cut_silences`) a clip of `recorder` on the
+track `sound`, at the same place and length, playing the same moment. Each is
+called `<clip>_recorder`. `"mute": "reference"` mutes the camera's pieces.
+
+The usual order is the other way round: sync first, then cut. Cuts
+(`cut`, `cut_ranges`, `cut_silences`) remove a stretch of time from every
+track at once, so clips lined up on separate tracks stay lined up through
+them:
+
+```bash
+dukcut edit project.json '{"op": "sync", "clips": ["cam", "recorder"], "reference": "recorder", "mute": "others"}'
+dukcut edit project.json '{"op": "cut_silences", "track": "sound"}'    # listens to the recorder, cuts both
+```
+
+### How it is found
+
+Each file's sound is mixed to one channel at 8 kHz and reduced to how its
+loudness rises (the onsets of syllables, steps, claps) in four frequency
+bands, 200 times a second: that is the same in a far camera mic with room
+echo and noise as in a close mic, whatever their gain. This is kept in
+`.dukcut/analysis` beside the file, so syncing it again does not decode it
+again. The two files' onsets are cross-correlated over every possible offset
+at once with an FFT; the best offset is the match, and how far it stands
+above the next best one (at least a tenth of a second away), and above the
+correlation's spread, is its confidence. The offset is then refined on the
+sound itself at 16 kHz, on up to 10 seconds around it, with GCC-PHAT (a
+cross-correlation whitened so the room's colouring drops out), to a fraction
+of a sample.
+
+Syncing two 10-minute files takes a few seconds the first time, mostly to
+decode them; two 60-minute files about half a minute (about 12 seconds once their analysis is kept).
+
+### Limits
+
+- **Drift.** Two devices at a nominal 48 kHz differ by tens of millionths
+  (ppm): over an hour that is several frames. Where the files share at least
+  20 seconds, the offset is measured near the start and near the end of what
+  they share, and the difference is reported as `drift_ppm`. Without `drift`,
+  a moved clip is lined up exactly at its middle and the notes say how many
+  frames apart its ends drift. With `"drift": true` the clip also gets a
+  `speed` such as `1.000014` and `pitch: "shift"`, which resamples its sound
+  (no stretching artefacts) to keep it lined up all along. A clip with a
+  speed other than 1 is never stream-copied, so leave it off for short
+  recordings where the drift is under a frame.
+- **No shared sound.** Files that recorded different moments, or one that
+  is silent, are reported as no match and the edit refuses them. A file
+  whose sound is mostly a steady noise matches poorly.
+- **Repeating sound.** Music that loops, a metronome or a repeated jingle
+  sound the same at each repeat, so a match at the wrong repeat is as good
+  as the right one. The confidence then comes out low; trim the clips to a
+  stretch with speech or other sound that does not repeat, or give the
+  offset by hand.
+- **Clips that cannot be followed.** Clips with a speed ramp, a freeze or
+  played backwards, compositions, and clips on different timelines are
+  refused.
+- Each file's times are those its sound is played at everywhere else in
+  dukcut: from the first sample of its audio stream.
+
 <!-- nav -->
 
 ---

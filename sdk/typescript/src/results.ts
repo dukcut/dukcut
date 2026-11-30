@@ -8,6 +8,7 @@ export interface Answers {
   init: InitResult;
   probe: ProbeResult;
   analyze: AnalyzeResult;
+  sync: SyncResult;
   transcribe: TranscribeResult;
   correct: CorrectResult;
   "correct --unsure": UnsureResult;
@@ -498,6 +499,34 @@ export interface AnalyzeResult {
   loudness: number | null;
   /** Null without sound, or with `noBeats`. */
   rhythm: Rhythm | null;
+}
+
+/** `dukcut sync`: when each file after the first starts against the first, by their sound. */
+export interface SyncResult {
+  ok: true;
+  /** The first file: the others are measured against it. */
+  reference: string;
+  /** Every other file, in the order given. */
+  files: SyncedFile[];
+  /** Seconds it took. */
+  seconds: number;
+}
+
+/** How one file lines up with the reference. */
+export interface SyncedFile {
+  path: string;
+  /** Seconds into the reference at which this file begins; negative when it began earlier. The best guess even without a match. */
+  offset: number;
+  /** 0 to 1: how far the best match stands above the next best. */
+  confidence: number;
+  /** `confidence` is 0.4 or more: the two share their sound. */
+  matched: boolean;
+  /** How much faster this file's clock runs, in millionths; null where the two share less than 20 seconds. */
+  drift_ppm: number | null;
+  /** Seconds of sound the two share. */
+  overlap: number;
+  /** Seconds of this file's sound. */
+  duration: number;
 }
 
 /** A beat or onset where a clip plays it. */

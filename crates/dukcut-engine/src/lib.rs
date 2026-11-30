@@ -22,6 +22,7 @@ mod sound;
 mod space;
 mod speed;
 pub mod stills;
+pub mod sync;
 pub mod transcribe;
 
 use std::collections::HashMap;

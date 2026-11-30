@@ -13,6 +13,7 @@ pub mod path;
 pub mod project;
 pub mod sequence;
 pub mod srt;
+pub mod sync;
 pub mod template;
 pub mod time;
 pub mod timeline;

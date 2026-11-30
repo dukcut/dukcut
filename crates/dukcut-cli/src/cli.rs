@@ -83,6 +83,19 @@ pub enum Command {
     /// Find silences, shot changes, loudness and the rhythm (tempo, beats,
     /// bars, onsets) of a media file.
     Analyze(AnalyzeArgs),
+    /// Find how recordings of the same moment line up, by their sound: a
+    /// camera and a separate sound recorder, or several cameras.
+    ///
+    /// Prints when each file after the first starts against the first, in
+    /// seconds (negative when it started earlier), with a confidence from 0
+    /// to 1 (below 0.4 is no match: they share no sound) and, where they
+    /// share at least 20 seconds, the drift between their clocks in
+    /// millionths. The `sync` edit writes the answer into a project.
+    Sync {
+        /// The reference recording, then the others.
+        #[arg(required = true, num_args = 2..)]
+        files: Vec<PathBuf>,
+    },
     /// Write down what is said in a media file, word by word, as a
     /// transcript next to it (`<media>.transcript.json`).
     ///

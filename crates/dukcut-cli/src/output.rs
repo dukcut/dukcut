@@ -32,6 +32,7 @@ pub fn schema() -> Schema {
         ("init", generator.subschema_for::<Initialized>()),
         ("probe", generator.subschema_for::<Probed>()),
         ("analyze", generator.subschema_for::<Analyzed>()),
+        ("sync", generator.subschema_for::<SyncAnswer>()),
         ("transcribe", generator.subschema_for::<Transcribed>()),
         ("correct", generator.subschema_for::<CorrectedAnswer>()),
         (
@@ -203,6 +204,38 @@ pub struct Analyzed<'a> {
     pub loudness: Option<f64>,
     /// Null without sound, or with `--no-beats`.
     pub rhythm: Option<AnalyzedRhythm<'a>>,
+}
+
+/// `dukcut sync`.
+#[derive(Serialize, JsonSchema)]
+pub struct SyncAnswer {
+    pub ok: Yes,
+    /// The first file: the others are measured against it.
+    pub reference: String,
+    /// Every other file, in the order given.
+    pub files: Vec<SyncedFile>,
+    /// Seconds it took.
+    pub seconds: f64,
+}
+
+/// How one file lines up with the reference.
+#[derive(Serialize, JsonSchema)]
+pub struct SyncedFile {
+    pub path: String,
+    /// Seconds into the reference at which this file begins; negative when
+    /// it began earlier. The best guess even without a match.
+    pub offset: f64,
+    /// From 0 to 1: how far the best match stands above the next best.
+    pub confidence: f64,
+    /// `confidence` is 0.4 or more: the two share their sound.
+    pub matched: bool,
+    /// How much faster this file's clock runs, in millionths; null where
+    /// the two share less than 20 seconds.
+    pub drift_ppm: Option<f64>,
+    /// Seconds of sound the two share.
+    pub overlap: f64,
+    /// Seconds of this file's sound.
+    pub duration: f64,
 }
 
 /// Seconds where something begins and ends.

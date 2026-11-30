@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -443,6 +443,11 @@ export class Dukcut {
       ...(options.noBeats ? ["--no-beats"] : []),
     ];
     return this.ask<AnalyzeResult>(["analyze", file, ...flags]);
+  }
+
+  /** When each recording after the first starts against the first, by their sound, with a confidence and the drift between their clocks. */
+  sync(reference: string, ...others: string[]): Promise<SyncResult> {
+    return this.ask<SyncResult>(["sync", reference, ...others]);
   }
 
   /** The beats (or bars, accents, onsets) of a clip's sound at the timeline times the clip plays them. */

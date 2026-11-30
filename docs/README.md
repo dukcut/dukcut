@@ -25,7 +25,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | [Transitions](transitions.md) | Dissolves, dips, wipes, slides and pushes; zooms, whip pans and spins |
 | [Speed](speed.md) | Slow motion, fast motion, freeze frames, reverse, speed ramps, loops, motion blur of footage |
 | [Compositions](compositions.md) | Reusable blocks of clips, such as a lower third |
-| [Sound](sound.md) | Ducking, loudness, limiter, filters, EQ, gate, compressor, denoise, delay, reverb |
+| [Sound](sound.md) | Ducking, loudness, limiter, filters, EQ, gate, compressor, denoise, delay, reverb, fades and crossfades, syncing recordings by their sound |
 
 ## Working on a project
 

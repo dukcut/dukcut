@@ -27,6 +27,29 @@ For um and uh, the companion is
 The cut removes the time from every track, music and overlays included. Do
 the cutting first and add music, titles and logos afterwards.
 
+## Camera and recorder: sync, mute the camera, then cut both
+
+```sh
+dukcut sync media/recorder.wav media/cam.mp4
+# media/cam.mp4  starts 2.2101 s after media/recorder.wav (confidence 0.91, 612.0 s shared)
+dukcut edit project.json '{"op":"sync","clips":["cam","recorder"],"reference":"recorder","mute":"others"}'
+dukcut edit project.json '{"op":"cut_silences","track":"sound"}' --dry-run
+```
+
+Put the camera clip on a video track and the recorder's on an audio track
+(`sound`), both whole files. `sync` moves the camera so the same moment
+plays at once (to the sample: the rest of a frame goes into `in`) and
+mutes its sound; the recorder stays. Then cut: `cut_silences` listens to
+the `sound` track, and every cut removes the time from every track, so
+picture and sound stay together. For several cameras list them all with
+the recorder (`"clips": ["recorder","cam_a","cam_b"]`, each on its own
+track). If the camera was cut already, `{"op":"sync","asset":"cam","with":
+"recorder","track":"sound","mute":"reference"}` gives each of its pieces
+its stretch of the recorder. A refusal means the confidence was low:
+check both recorded the same take; music that loops can match at the
+wrong repeat. Over long recordings read the drift in the notes:
+`"drift": true` corrects it with a tiny `speed`.
+
 ## Know what is said
 
 ```sh

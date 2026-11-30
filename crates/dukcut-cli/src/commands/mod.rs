@@ -10,6 +10,7 @@ pub mod render;
 pub mod rhythm;
 pub mod skills;
 pub mod stills;
+pub mod sync;
 pub mod template;
 pub mod update;
 pub mod words;

@@ -52,6 +52,7 @@ mod sound;
 mod sound_effects;
 mod speed;
 mod styles;
+mod sync;
 mod text_motion;
 mod tracking;
 mod transitions;

@@ -14,6 +14,7 @@ mod rhythm;
 mod silences;
 mod structure;
 mod styles;
+mod sync;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -31,6 +32,7 @@ use crate::project::{Clip, Curve, Ease, Mask, Project, TrackKind};
 use crate::transcript::Transcript;
 use crate::{FrameRate, Issue};
 pub use motion::FollowWhat;
+pub use sync::{Adjust, Silence};
 
 /// One edit. Times are timeline seconds, or a marker reference such as
 /// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
@@ -463,6 +465,51 @@ pub enum Op {
         #[serde(default)]
         range: Option<Span>,
     },
+    /// Lines up clips that recorded the same moment (a camera and a sound
+    /// recorder, several cameras) by their sound: each clip of `clips` but
+    /// the `reference` (the first by default) moves on the timeline so that
+    /// the same moment plays at the same time, to the frame, with the rest
+    /// (up to half a frame) taken up by its `in`, so its sound lines up to
+    /// the sample. Or, with `asset`, `with` and `track` in place of `clips`,
+    /// every clip that plays `asset` (the pieces of a camera file left by
+    /// cuts) is given a clip of `with` (the recorder's file) on `track`
+    /// playing the same moment. Refused when the sound does not clearly
+    /// match; the notes give each clip's offset, confidence and drift.
+    Sync {
+        #[serde(default)]
+        clips: Vec<String>,
+        /// The clip that stays where it is; the first of `clips` by default.
+        #[serde(default)]
+        reference: Option<String>,
+        /// Every clip of this asset is given a companion of `with`.
+        #[serde(default)]
+        asset: Option<String>,
+        #[serde(default)]
+        with: Option<String>,
+        /// The track the companions go on.
+        #[serde(default)]
+        track: Option<String>,
+        /// `"start"` (the default) moves the clips; `"in"` keeps them where
+        /// they are and changes what they play.
+        #[serde(default)]
+        adjust: Adjust,
+        /// `"others"` silences every clip but the reference (the camera's
+        /// sound once the recorder's is the reference), `"reference"` the
+        /// reference (the clips of `asset`); `"none"` by default.
+        #[serde(default)]
+        mute: Silence,
+        /// The least confidence taken, from 0 to 1; 0.4 by default.
+        #[serde(default)]
+        min_confidence: Option<f64>,
+        /// Takes the best match however unsure it is.
+        #[serde(default)]
+        force: bool,
+        /// Takes out the drift between the two clocks too, with a `speed`
+        /// such as 1.000012 and `pitch: "shift"` (resampled, so the sound
+        /// is not stretched). Only where drift could be measured.
+        #[serde(default)]
+        drift: bool,
+    },
 }
 
 /// Sound below this level, in dB relative to full scale, is silence: what
@@ -494,6 +541,12 @@ pub trait Context {
         Err(format!(
             "cannot read the transcript {path}: only the dukcut command reads files"
         ))
+    }
+    /// How the sound of the media file `other` lines up with that of
+    /// `reference` (both as an asset writes its path).
+    fn sync(&self, reference: &str, other: &str) -> Result<crate::sync::Match, String> {
+        let _ = (reference, other);
+        Err("this needs the sound of the media, which only the dukcut command hears".into())
     }
     /// Where a point of a clip's footage goes, frame by frame.
     fn track(&self, project: &Project, request: &TrackRequest) -> Result<Track, String> {
@@ -626,6 +679,7 @@ pub fn apply_in(
             | Op::Group { .. }
             | Op::Snap { .. }
             | Op::CutSilences { .. }
+            | Op::Sync { .. }
     ) {
         drop_orphan_transitions(project);
     }
@@ -928,6 +982,34 @@ fn apply_op(
                 clips: clips.as_deref(),
                 track: track.as_deref(),
                 smooth: smooth.unwrap_or(crate::motion::SMOOTH),
+            },
+            notes,
+        )?,
+        Op::Sync {
+            clips,
+            reference,
+            asset,
+            with,
+            track,
+            adjust,
+            mute,
+            min_confidence,
+            force,
+            drift,
+        } => sync::sync(
+            project,
+            context,
+            &sync::Sync {
+                clips,
+                reference: reference.as_deref(),
+                asset: asset.as_deref(),
+                with: with.as_deref(),
+                track: track.as_deref(),
+                adjust: *adjust,
+                mute: *mute,
+                min_confidence: min_confidence.unwrap_or(crate::sync::MIN_CONFIDENCE),
+                force: *force,
+                drift: *drift,
             },
             notes,
         )?,

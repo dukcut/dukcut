@@ -67,7 +67,11 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    which is where to cut (`{"op":"cut_silences"}` cuts the silences in one
    edit), and for sound the tempo, beats, bars and accents (these are the
    exact times; if you can hear, also listen, and reject a tempo that came
-   out at half or double). For speech, `dukcut transcribe file.mp4` writes
+   out at half or double). A camera and a separate recorder (or several
+   cameras) of one take: `dukcut sync recorder.wav cam.mp4` says how they
+   line up, and `{"op":"sync","clips":["cam","recorder"],"reference":"recorder","mute":"others"}`
+   moves the camera to the recorder's sound and mutes its own; sync first,
+   then cut (cuts take every track with them). For speech, `dukcut transcribe file.mp4` writes
    what is said, word by word (or `--import` a transcript you were given).
    Names come out wrong unless `--prompt` spells them; fix what is still
    wrong with `dukcut correct file.mp4 --replace 'de grefg=TheGrefg'`

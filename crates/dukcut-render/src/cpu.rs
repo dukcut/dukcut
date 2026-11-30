@@ -1226,7 +1226,11 @@ fn blend_with<F>(
 /// counting what lies past the ends as 0. Each lane adds and takes away
 /// its values in the same order a lone running sum would. `spare` is
 /// scratch.
-fn blur_lanes<const L: usize>(lines: &mut Vec<[f32; L]>, spare: &mut Vec<[f32; L]>, radius: usize) {
+pub(crate) fn blur_lanes<const L: usize>(
+    lines: &mut Vec<[f32; L]>,
+    spare: &mut Vec<[f32; L]>,
+    radius: usize,
+) {
     let n = lines.len();
     let scale = 1.0 / (2 * radius + 1) as f32;
     spare.clear();

@@ -440,6 +440,17 @@ fn text_style<'a>(
             (text.outline * text.size * canvas.1 as f64) as f32,
         )),
         font,
+        letter_spacing: (text.letter_spacing * text.size * canvas.1 as f64) as f32,
+        shadow: text.shadow.as_ref().map(|shadow| {
+            let size = text.size * canvas.1 as f64;
+            text::Shadow {
+                color: shadow.color.0,
+                opacity: shadow.opacity as f32,
+                offset: shadow.offset.map(|v| (v * size) as f32),
+                blur: (shadow.blur * size) as f32,
+            }
+        }),
+        tabular: text.tabular(),
     }
 }
 

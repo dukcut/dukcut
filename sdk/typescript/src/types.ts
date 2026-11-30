@@ -87,6 +87,16 @@ export interface Text {
   highlight_color?: Color;
   /** Distance between lines as a multiple of `size`. */
   line_height?: number;
+  /**
+   * Extra space between letters as a fraction of `size` (`0.05` = 5%; negative tightens), -0.5 to 1.
+   * Not inside a letter and its marks, not after a line's last letter, not between joined Arabic
+   * letters. Ligatures are off while it is not 0. Default 0.
+   */
+  letter_spacing?: number;
+  /** A shadow under the letters and their outline (not the box): `true` for a soft drop shadow, `false` for none. */
+  shadow?: boolean | TextShadow;
+  /** `tabular`: every digit 0-9 as wide; `proportional`: the font's widths. Tabular with a `number`, else proportional. */
+  digits?: "proportional" | "tabular";
   /** Parts of the text with a style of their own and, for captions, when each is said. Found in `content` in order. */
   words?: Word[];
   /** Styles timed `words` as they are said. `{}` draws the word being said in yellow. */
@@ -137,7 +147,22 @@ export interface TextStyle {
   outline_color?: Color;
   highlight_color?: Color;
   line_height?: number;
+  letter_spacing?: number;
+  shadow?: boolean | TextShadow;
+  digits?: "proportional" | "tabular";
   karaoke?: Karaoke;
+}
+
+/** A shadow under a text's letters, measured in fractions of its `size`. With `offset` `[0, 0]`, a glow. */
+export interface TextShadow {
+  /** Default black. */
+  color?: Color;
+  /** 0 to 1. Default 0.6. */
+  opacity?: number;
+  /** `[right, down]` as fractions of the letter height, each -1 to 1, rounded to whole pixels. Default `[0.05, 0.05]`. */
+  offset?: [number, number];
+  /** How far its edge fades, as a fraction of the letter height, 0 (hard) to 1. Default 0.1. */
+  blur?: number;
 }
 
 /** A word of a caption, or any part of a text with a style of its own. */

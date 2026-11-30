@@ -257,6 +257,8 @@ One text clip counts; `{#}` is where the number goes:
 `{"value": [{"t": 0, "v": 10}, {"t": 10, "v": 0}], "round": "up"}`; a timer
 `{"value": [{"t": 0, "v": 0}, {"t": 90, "v": 90}], "form": "mm:ss", "round": "down"}`.
 Set `"align": "left"` (or `right`) so the number grows from that edge.
+Its digits are tabular by default, so while the count of digits holds the
+text around it does not move.
 
 ## The same lower third for several people
 
@@ -420,6 +422,11 @@ word being said), `plain` (times only); `--active-color`, `--font`,
 flags given land on the clips and win over the style; `--style` or
 `--active-color` gives them a `karaoke` of their own that replaces the
 style's.
+
+Readable over busy footage: an outline plus a soft shadow, in the style
+(`"outline": 0.1, "shadow": {"blur": 0.15, "opacity": 0.7}`); a wide
+uppercase title also takes `"letter_spacing": 0.05`. A clip that should not
+have the style's shadow says `"shadow": false`.
 
 Restyle them all afterwards with one `set_style`: every clip that uses
 the style changes, and only their frames are rendered again. Dotted names

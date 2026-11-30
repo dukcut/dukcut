@@ -39,7 +39,10 @@ pub use motion_blur::{MotionBlur, SHUTTER_RANGE};
 pub use number::{Form, Number, PLACEHOLDER, Round, Sign};
 pub use shake::{Jolt, Shake, shake_range};
 pub use shape::{FillRule, Mask, MaskKind, Shape, ShapeKind};
-pub use text::{Align, Entrance, Karaoke, Text, TextRepr, TextStyle, Word, joined};
+pub use text::{
+    Align, Digits, Entrance, Karaoke, ShadowSetting, Text, TextRepr, TextShadow, TextStyle, Word,
+    joined,
+};
 pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };

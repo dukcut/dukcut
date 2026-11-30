@@ -15,7 +15,7 @@ use anyhow::Result;
 
 use crate::cpu::rgb_to_yuv709;
 use crate::layout::{Piece, Placed, Settings};
-use crate::text::{Align, Sprite, Style, dilate, line_factor};
+use crate::text::{Align, Shadow, Sprite, Style, dilate};
 
 type GlyphPosition<U> = Placed<U>;
 
@@ -137,6 +137,7 @@ pub struct Caption {
     color: [u8; 3],
     paper: Option<([u8; 3], f32, Rect)>,
     outline: Option<[u8; 3]>,
+    shadow: Option<Shadow>,
 }
 
 const NONE: u32 = u32::MAX;
@@ -191,7 +192,6 @@ pub fn lay_out(
             }
         })
         .collect();
-    let line_height = line_factor(&face, style.size, style.line_height);
     // Lays the pieces out, starting a line at each byte of `breaks`.
     let fill = |max_width: Option<f32>, breaks: &[usize]| {
         crate::layout::lay_out(
@@ -200,11 +200,8 @@ pub fn lay_out(
             &pieces,
             (NONE, NONE),
             &Settings {
-                size: style.size,
-                max_width,
-                align: style.align,
-                line_height,
                 breaks,
+                ..crate::text::settings(style, &face, max_width)
             },
         )
     };
@@ -362,13 +359,19 @@ pub fn lay_out(
         rects.iter().for_each(|rect| reach_out(rect, center));
     }
     let extra = extra.map(|value| value.max(0.0).ceil());
+    // And for the shadow, on every side so the text stays centered.
+    let shadow = style.shadow.filter(|shadow| shadow.opacity > 0.0);
+    let shade = shadow.map_or([0.0; 2], |shadow| shadow.reach().map(|v| v as f32));
 
     let even = |pixels: f32| (pixels.ceil() as u32).div_ceil(2) * 2;
     let (width, height) = (
-        even(right - left + 2.0 * (padding + extra[0])),
-        even(layout.height + 2.0 * (padding + extra[1])),
+        even(right - left + 2.0 * (padding + extra[0])) + 2 * shade[0] as u32,
+        even(layout.height + 2.0 * (padding + extra[1])) + 2 * shade[1] as u32,
     );
-    let offset = [-left + padding + extra[0], padding + extra[1]];
+    let offset = [
+        -left + padding + extra[0] + shade[0],
+        padding + extra[1] + shade[1],
+    ];
     let moved = |rect: &Rect| {
         [
             rect[0] + offset[0],
@@ -476,10 +479,10 @@ pub fn lay_out(
             color,
             opacity.clamp(0.0, 1.0),
             [
-                extra[0],
-                extra[1],
-                width as f32 - extra[0],
-                height as f32 - extra[1],
+                extra[0] + shade[0],
+                extra[1] + shade[1],
+                width as f32 - extra[0] - shade[0],
+                height as f32 - extra[1] - shade[1],
             ],
         )
     });
@@ -496,6 +499,7 @@ pub fn lay_out(
         color: style.color,
         paper,
         outline: outline.map(|(color, _)| color),
+        shadow,
     })
 }
 
@@ -790,6 +794,34 @@ impl Caption {
                 .and_then(|index| self.owners[index])
                 .map_or([0.0; 2], |rect| middle(&rect))
         };
+        // One shadow for the whole text as it looks now, under every word
+        // and its box: the letters and contours of all the words, each as
+        // large and as opaque as it is drawn.
+        if let Some(shadow) = &self.shadow {
+            let mut cover = vec![0f32; w * h];
+            for part in &self.parts {
+                let look = look(part.owner);
+                if look.opacity <= 0.0 {
+                    continue;
+                }
+                let (middle, scale) = match look.front {
+                    true => (center(part.owner), look.scale),
+                    false => ([0.0; 2], 1.0),
+                };
+                let mask = match self.outline {
+                    Some(_) => &part.contour,
+                    None => &part.ink,
+                };
+                each((w, h), part, mask, middle, scale, |at, value, _| {
+                    cover[at] = cover[at].max(value * look.opacity);
+                });
+            }
+            let color = yuv(shadow.color);
+            let opacity = shadow.opacity.clamp(0.0, 1.0);
+            for (at, value) in shadow.cast(&cover, w, h).into_iter().enumerate() {
+                canvas.over(at, color, value * opacity);
+            }
+        }
         let pills = |canvas: &mut Canvas, owner: Option<usize>, look: &Look| {
             let (middle, scale) = (center(owner), look.scale);
             for (index, rects) in self.span_pills.iter().enumerate() {
@@ -937,6 +969,7 @@ mod tests {
             highlight: None,
             line_height: None,
             font: None,
+            ..Style::default()
         }
     }
 
@@ -1236,5 +1269,74 @@ mod tests {
         );
         assert_eq!((none.width, none.height), (sprite.width, sprite.height));
         assert!((0..none.height).all(|y| (0..none.width).all(|x| none.alpha_at(x, y) == 0)));
+    }
+
+    #[test]
+    fn a_caption_casts_one_shadow_and_keeps_its_box() {
+        if !has_system_font() {
+            return;
+        }
+        let content = "one two";
+        let owners = owners(content);
+        let room = Room {
+            scale: 1.3,
+            ..Room::default()
+        };
+        let boxed = Style {
+            background: Some(([0, 0, 255], 1.0)),
+            ..style(content)
+        };
+        let plain = lay_out(&boxed, &[], &owners, room).unwrap();
+        let shadow = Shadow {
+            color: [255, 0, 0],
+            opacity: 1.0,
+            offset: [4.0, 4.0],
+            blur: 4.0,
+        };
+        let shaded = lay_out(
+            &Style {
+                shadow: Some(shadow),
+                ..boxed.clone()
+            },
+            &[],
+            &owners,
+            room,
+        )
+        .unwrap();
+        let [mx, my] = shadow.reach().map(|v| v as u32);
+        assert_eq!(shaded.width(), plain.width() + 2 * mx);
+        assert_eq!(shaded.height(), plain.height() + 2 * my);
+        // The words sit where they did, moved by the room around them.
+        for (a, b) in plain.word_boxes().iter().zip(shaded.word_boxes()) {
+            let (a, b) = (a.unwrap(), b.unwrap());
+            assert_eq!([a[0] + mx as f32, a[1] + my as f32], [b[0], b[1]]);
+        }
+        // A word being said, grown, casts its shadow with the others.
+        let looks = [
+            Look {
+                scale: 1.3,
+                front: true,
+                ..Look::default()
+            },
+            Look::default(),
+        ];
+        let drawn = shaded.draw([255; 3], &looks);
+        assert_eq!(
+            (drawn.width, drawn.height),
+            (shaded.width(), shaded.height())
+        );
+        // Hidden words cast nothing: all hidden, only the box is left, the
+        // same size and in the same place as without a shadow.
+        let hidden = [Look {
+            opacity: 0.0,
+            ..Look::default()
+        }; 2];
+        let empty = shaded.draw([255; 3], &hidden);
+        let box_only = plain.draw([255; 3], &hidden);
+        for y in 0..box_only.height {
+            for x in 0..box_only.width {
+                assert_eq!(empty.alpha_at(x + mx, y + my), box_only.alpha_at(x, y));
+            }
+        }
     }
 }

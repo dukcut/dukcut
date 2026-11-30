@@ -61,7 +61,7 @@ fn a_count_draws_each_value_as_its_text_written_out() {
         let path = write(
             &written,
             "",
-            &text_clip(&format!(r#""content": "{shown}""#)),
+            &text_clip(&format!(r#""content": "{shown}", "digits": "tabular""#)),
         );
         frame(&path, 0)
     };

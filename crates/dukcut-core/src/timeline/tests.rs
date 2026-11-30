@@ -2245,7 +2245,8 @@ fn styles_are_checked_where_they_are_defined() {
 
     // Each wrong value once, at the style, with the code it has on a clip.
     let broken = r#"{"cap": {"size": 2, "outline": 0.9, "line_height": -1,
-        "karaoke": {"active_scale": 5}, "color": []}}"#;
+        "karaoke": {"active_scale": 5}, "color": [], "letter_spacing": 2,
+        "shadow": {"blur": 3, "offset": [0, 4], "opacity": -1}}}"#;
     let mut found = codes(check_styles(broken, "{}", &tracks("cap")));
     found.sort();
     let mut expected = vec![
@@ -2255,6 +2256,10 @@ fn styles_are_checked_where_they_are_defined() {
             "/styles/cap/karaoke/active_scale".to_string(),
         ),
         ("invalid_value", "/styles/cap/line_height".to_string()),
+        ("invalid_value", "/styles/cap/letter_spacing".to_string()),
+        ("invalid_value", "/styles/cap/shadow/blur".to_string()),
+        ("invalid_value", "/styles/cap/shadow/offset".to_string()),
+        ("invalid_value", "/styles/cap/shadow/opacity".to_string()),
         ("invalid_value", "/styles/cap/outline".to_string()),
         ("invalid_value", "/styles/cap/size".to_string()),
     ];

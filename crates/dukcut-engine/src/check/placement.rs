@@ -43,9 +43,12 @@ pub(super) fn text_edges<'s, 't>(
         let path = shown.path();
         let (from, to) = (seconds(shown.frames.start), seconds(shown.frames.end));
         // The color does not change where the letters fall, and a caption
-        // leaves room for its words as large as they get.
+        // leaves room for its words as large as they get. A soft shadow
+        // may reach past the edge: only the letters count.
+        let mut letters = text.clone();
+        letters.shadow = None;
         let sprite = text_picture(
-            text,
+            &letters,
             [255; 3],
             font.as_ref().and_then(dukcut_core::Font::face),
             canvas,

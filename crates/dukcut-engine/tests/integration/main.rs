@@ -45,4 +45,5 @@ mod sound;
 mod speed;
 mod styles;
 mod transitions;
+mod typography;
 mod variants;

@@ -417,6 +417,41 @@ pub(in crate::timeline) fn look_issues(text: &Text, path: &str, who: &str) -> Ve
             "background_opacity must be between 0 and 1".into(),
         );
     }
+    if !(-0.5..=1.0).contains(&text.letter_spacing) {
+        wrong(
+            "letter_spacing",
+            format!(
+                "letter_spacing is {}, must be from -0.5 to 1 (a fraction of the size)",
+                text.letter_spacing
+            ),
+        );
+    }
+    if let Some(shadow) = &text.shadow {
+        if !(0.0..=1.0).contains(&shadow.opacity) {
+            wrong(
+                "shadow/opacity",
+                "shadow opacity must be between 0 and 1".into(),
+            );
+        }
+        if !shadow.offset.iter().all(|v| (-1.0..=1.0).contains(v)) {
+            wrong(
+                "shadow/offset",
+                format!(
+                    "shadow offset is {:?}, each must be from -1 to 1 (fractions of the size)",
+                    shadow.offset
+                ),
+            );
+        }
+        if !(0.0..=1.0).contains(&shadow.blur) {
+            wrong(
+                "shadow/blur",
+                format!(
+                    "shadow blur is {}, must be from 0 to 1 (a fraction of the size)",
+                    shadow.blur
+                ),
+            );
+        }
+    }
     issues
 }
 

@@ -405,7 +405,12 @@ every command's `--json` answer.
   (`dukcut subtitles --use caption`): a field set on the clip wins, and
   `set_style` restyles every clip that uses it.
   A counting number (stat reveal, percentage, countdown, `mm:ss` timer)
-  is one clip: `"content": "{#} users"` with `"number": {"value": [keyframes]}`.
+  is one clip: `"content": "{#} users"` with `"number": {"value": [keyframes]}`
+  (its digits are tabular, so the text around it stays still).
+  `letter_spacing` (fraction of `size`), `shadow` (`true` for a soft drop
+  shadow under the letters; offset `[0, 0]` is a glow) and `digits`
+  (`tabular`) are text fields a style can carry. Readable caption over
+  busy footage: `outline` plus a soft `shadow`.
   Text is shaped (kerning, joined Arabic, Indic clusters) and ordered
   right to left where the script is; characters the font lacks and
   emoji (in color) come from installed fonts, which `check` reports as

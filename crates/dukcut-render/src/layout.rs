@@ -31,6 +31,94 @@ pub(crate) struct Settings<'a> {
     pub(crate) line_height: f32,
     /// Bytes where a line must start.
     pub(crate) breaks: &'a [usize],
+    /// Extra space between clusters, as a fraction of each one's size.
+    pub(crate) letter_spacing: f32,
+    /// Every digit 0-9 as wide as the widest.
+    pub(crate) tabular: bool,
+}
+
+/// How a paragraph is shaped, apart from its fonts.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Shaping<'a> {
+    /// OpenType features turned on or off.
+    pub(crate) features: &'a [harfrust::Feature],
+    /// Digits 0-9 are given the advance of the widest.
+    pub(crate) tabular: bool,
+}
+
+/// The features `settings` asks for: no optional ligatures while letters
+/// are spaced (as CSS does), and `tnum` for tabular digits.
+fn features(settings: &Settings<'_>) -> Vec<harfrust::Feature> {
+    let feature = |tag: &[u8; 4], value| harfrust::Feature::new(harfrust::Tag::new(tag), value, ..);
+    let mut out = Vec::new();
+    if settings.letter_spacing != 0.0 {
+        out.extend([b"liga", b"clig", b"dlig", b"hlig"].map(|tag| feature(tag, 0)));
+    }
+    if settings.tabular {
+        out.push(feature(b"tnum", 1));
+    }
+    out
+}
+
+/// Whether `c` is of a script whose letters join (Arabic, Syriac, N'Ko,
+/// Mongolian and the like): space between two of them would break the join.
+pub(crate) fn cursive(c: char) -> bool {
+    matches!(c as u32,
+        0x0600..=0x08FF // Arabic, Syriac, Arabic Supplement, Thaana, N'Ko, Samaritan, Mandaic, Arabic Extended
+        | 0x1800..=0x18AF // Mongolian
+        | 0xA840..=0xA877 // Phags-pa
+        | 0xFB50..=0xFDFF // Arabic Presentation Forms-A
+        | 0xFE70..=0xFEFF // Arabic Presentation Forms-B
+        | 0x10D00..=0x10D3F // Hanifi Rohingya
+        | 0x10F30..=0x10FAF // Sogdian, Old Uyghur
+        | 0x1E900..=0x1E95F // Adlam
+    )
+}
+
+/// The advance of the widest digit 0-9 of `face`, in its units, shaped
+/// with `features`.
+fn widest_digit(face: &Arc<Face>, features: &[harfrust::Feature]) -> f32 {
+    let mut buffer = harfrust::Buffer::new();
+    buffer.push_str("0123456789");
+    buffer.set_direction(harfrust::Direction::LeftToRight);
+    buffer.guess_segment_properties();
+    let shaper = harfrust::ShaperFont::new(&face.font);
+    let options = harfrust::ShapeOptions::new().features(features);
+    if harfrust::shape(&shaper, &mut buffer, options).is_err() {
+        return 0.0;
+    }
+    buffer
+        .glyph_positions()
+        .iter()
+        .map(|position| position.x_advance as f32)
+        .fold(0.0, f32::max)
+}
+
+/// Gives each glyph of `glyphs` (in logical order) that alone draws one
+/// digit 0-9 the advance `widest`, its picture centered in it. A font
+/// whose `tnum` already did so is left as it is.
+pub(crate) fn tabulate(text: &str, glyphs: &mut [Shaped], end: usize, widest: f32) {
+    for index in 0..glyphs.len() {
+        let cluster = glyphs[index].cluster;
+        let alone = (index == 0 || glyphs[index - 1].cluster != cluster)
+            && glyphs
+                .get(index + 1)
+                .is_none_or(|next| next.cluster != cluster);
+        let until = glyphs
+            .iter()
+            .map(|g| g.cluster)
+            .filter(|&c| c > cluster)
+            .min()
+            .unwrap_or(end);
+        let digit = text
+            .get(cluster..until)
+            .is_some_and(|chars| chars.len() == 1 && chars.as_bytes()[0].is_ascii_digit());
+        if alone && digit {
+            let g = &mut glyphs[index];
+            g.offset[0] += (widest - g.advance) / 2.0;
+            g.advance = widest;
+        }
+    }
 }
 
 /// A glyph in its place: the top-left corner of its picture, in whole pixels.
@@ -48,6 +136,9 @@ pub(crate) struct Placed<U> {
 pub(crate) struct Line {
     /// Its glyphs, left to right.
     pub(crate) glyphs: Range<usize>,
+    /// Where its pen starts and ends: its advances, whatever their ink.
+    pub(crate) left: f32,
+    pub(crate) right: f32,
     pub(crate) baseline_y: f32,
     pub(crate) max_ascent: f32,
     pub(crate) min_descent: f32,
@@ -76,12 +167,14 @@ pub(crate) struct Shaped {
 /// around it given as context. Glyphs come in logical order (characters
 /// first to last); a character `face` lacks is shaped again with a
 /// fallback font, unless it has been tried.
+#[allow(clippy::too_many_arguments)]
 fn shape_run(
     text: &str,
     range: Range<usize>,
     face: &Arc<Face>,
     rtl: bool,
     piece: usize,
+    shaping: Shaping<'_>,
     tried: &mut Vec<usize>,
     out: &mut Vec<Shaped>,
 ) {
@@ -95,7 +188,8 @@ fn shape_run(
     });
     buffer.guess_segment_properties();
     let shaper = harfrust::ShaperFont::new(&face.font);
-    if harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new()).is_err() {
+    let options = harfrust::ShapeOptions::new().features(shaping.features);
+    if harfrust::shape(&shaper, &mut buffer, options).is_err() {
         return;
     }
     let mut glyphs: Vec<Shaped> = buffer
@@ -113,6 +207,10 @@ fn shape_run(
         .collect();
     if rtl {
         glyphs.reverse();
+    }
+    if shaping.tabular && text[range.clone()].bytes().any(|b| b.is_ascii_digit()) {
+        let widest = widest_digit(face, shaping.features);
+        tabulate(text, &mut glyphs, range.end, widest);
     }
     // Clusters with a missing glyph, as byte ranges, in order.
     let mut starts: Vec<usize> = glyphs.iter().map(|g| g.cluster).collect();
@@ -149,7 +247,16 @@ fn shape_run(
         while next < glyphs.len() && glyphs[next].cluster < gap.end {
             next += 1;
         }
-        shape_run(text, gap, &other, rtl, piece, &mut tried.clone(), out);
+        shape_run(
+            text,
+            gap,
+            &other,
+            rtl,
+            piece,
+            shaping,
+            &mut tried.clone(),
+            out,
+        );
     }
     tried.pop();
     out.extend(glyphs.drain(next..));
@@ -167,6 +274,7 @@ pub(crate) fn shape<'t>(
     text: &'t str,
     main: &Arc<Face>,
     piece_at: &dyn Fn(usize) -> usize,
+    shaping: Shaping<'_>,
 ) -> Paragraph<'t> {
     let bidi = BidiInfo::new(text, None);
     let emoji = font::emoji(text);
@@ -210,6 +318,7 @@ pub(crate) fn shape<'t>(
             &face,
             level.is_rtl(),
             piece,
+            shaping,
             &mut Vec::new(),
             &mut glyphs,
         );
@@ -234,6 +343,11 @@ pub(crate) fn lay_out<U: Copy>(
     };
     let scale_of = |piece: usize| pieces.get(piece).map_or(1.0, |p| p.scale);
     let user_of = |piece: usize| pieces.get(piece).map_or(default, |p| p.user);
+    let features = features(settings);
+    let shaping = Shaping {
+        features: &features,
+        tabular: settings.tabular,
+    };
     let mut glyphs: Vec<Placed<U>> = Vec::new();
     let mut lines: Vec<Line> = Vec::new();
     let mut y = 0.0;
@@ -242,29 +356,65 @@ pub(crate) fn lay_out<U: Copy>(
     for paragraph_text in content.split('\n') {
         let offset = start;
         start += paragraph_text.len() + 1;
-        let paragraph = shape(paragraph_text, main, &|byte| piece_of(offset + byte));
+        let paragraph = shape(
+            paragraph_text,
+            main,
+            &|byte| piece_of(offset + byte),
+            shaping,
+        );
         let px = |g: &Shaped| settings.size * scale_of(g.piece) * g.face.scale(1.0);
-        // Width of the glyphs of each byte, by where their clusters start.
-        let mut before = vec![0f32; paragraph_text.len() + 1];
-        for g in &paragraph.glyphs {
-            before[g.cluster + 1] += g.advance * px(g);
-        }
-        for at in 1..before.len() {
-            before[at] += before[at - 1];
-        }
-        let width = |range: Range<usize>| before[range.end] - before[range.start];
-        let breaks: Vec<usize> = settings
-            .breaks
-            .iter()
-            .filter(|&&b| b > offset && b < offset + paragraph_text.len())
-            .map(|&b| b - offset)
-            .collect();
         let starts: Vec<usize> = {
             let mut s: Vec<usize> = paragraph.glyphs.iter().map(|g| g.cluster).collect();
             s.sort_unstable();
             s.dedup();
             s
         };
+        let is_cursive = |cluster: usize| {
+            paragraph_text[cluster..]
+                .chars()
+                .next()
+                .is_some_and(cursive)
+        };
+        // The space after the cluster starting at each byte, before the
+        // next one in the text: none between two joined letters.
+        let mut space = vec![0f32; paragraph_text.len() + 1];
+        if settings.letter_spacing != 0.0 {
+            for g in &paragraph.glyphs {
+                space[g.cluster] = settings.letter_spacing * settings.size * scale_of(g.piece);
+            }
+            for pair in starts.windows(2) {
+                if is_cursive(pair[0]) && is_cursive(pair[1]) {
+                    space[pair[0]] = 0.0;
+                }
+            }
+        }
+        // Width of the glyphs of each byte, by where their clusters start,
+        // each cluster with the space after it.
+        let mut before = vec![0f32; paragraph_text.len() + 1];
+        for g in &paragraph.glyphs {
+            before[g.cluster + 1] += g.advance * px(g);
+        }
+        for &cluster in &starts {
+            before[cluster + 1] += space[cluster];
+        }
+        for at in 1..before.len() {
+            before[at] += before[at - 1];
+        }
+        // Without the space after its last cluster.
+        let width = |range: Range<usize>| {
+            let last = starts
+                .iter()
+                .rev()
+                .find(|&&c| c < range.end && c >= range.start)
+                .map_or(0.0, |&c| space[c]);
+            before[range.end] - before[range.start] - last
+        };
+        let breaks: Vec<usize> = settings
+            .breaks
+            .iter()
+            .filter(|&&b| b > offset && b < offset + paragraph_text.len())
+            .map(|&b| b - offset)
+            .collect();
         for range in break_lines(paragraph_text, settings.max_width, &breaks, &width, &starts) {
             let shown = trimmed(paragraph_text, range.clone());
             // Glyphs in visual order, left to right.
@@ -297,7 +447,23 @@ pub(crate) fn lay_out<U: Copy>(
             let min_descent = metrics.iter().map(|m| m[1]).fold(0.0, f32::min);
             let new_line = metrics.iter().map(|m| m[2]).fold(0.0, f32::max);
             let baseline_y = y + max_ascent;
-            let line_width: f32 = order.iter().map(|g| g.advance * px(g)).sum();
+            // The space after each glyph: between two clusters, that of
+            // the one before in the text, so none at the line's ends.
+            let gaps: Vec<f32> = (0..order.len())
+                .map(|index| match order.get(index + 1) {
+                    Some(next) if next.cluster != order[index].cluster => {
+                        let (a, b) = (order[index].cluster, next.cluster);
+                        if is_cursive(a) && is_cursive(b) {
+                            0.0
+                        } else {
+                            space[a.min(b)]
+                        }
+                    }
+                    _ => 0.0,
+                })
+                .collect();
+            let line_width: f32 =
+                order.iter().map(|g| g.advance * px(g)).sum::<f32>() + gaps.iter().sum::<f32>();
             let x0 = match settings.max_width {
                 Some(max) => {
                     let factor = match settings.align {
@@ -311,7 +477,7 @@ pub(crate) fn lay_out<U: Copy>(
             };
             let first = glyphs.len();
             let mut pen = x0;
-            for g in order {
+            for (g, gap) in order.into_iter().zip(gaps) {
                 let scale = px(g);
                 let size = settings.size * scale_of(g.piece);
                 let raster = font::raster(&g.face, g.glyph, size);
@@ -323,10 +489,12 @@ pub(crate) fn lay_out<U: Copy>(
                     raster,
                     user: user_of(g.piece),
                 });
-                pen += g.advance * scale;
+                pen += g.advance * scale + gap;
             }
             lines.push(Line {
                 glyphs: first..glyphs.len(),
+                left: x0,
+                right: x0 + line_width,
                 baseline_y,
                 max_ascent,
                 min_descent,
@@ -452,6 +620,8 @@ mod tests {
             align: Align::Left,
             line_height: 1.0,
             breaks: &[],
+            letter_spacing: 0.0,
+            tabular: false,
         }
     }
 
@@ -481,7 +651,7 @@ mod tests {
     }
 
     fn advance(face: &Arc<Face>, text: &str) -> f32 {
-        let shaped = shape(text, face, &|_| 0);
+        let shaped = shape(text, face, &|_| 0, Shaping::default());
         shaped.glyphs.iter().map(|g| g.advance).sum::<f32>() * face.scale(40.0)
     }
 
@@ -498,14 +668,14 @@ mod tests {
         // Arabic letters join: in a word they take other forms (glyphs)
         // than alone, and the first is the rightmost.
         let word = "بيت";
-        let joined: Vec<u32> = shape(word, &face, &|_| 0)
+        let joined: Vec<u32> = shape(word, &face, &|_| 0, Shaping::default())
             .glyphs
             .iter()
             .map(|g| g.glyph)
             .collect();
         let alone: Vec<u32> = word
             .chars()
-            .map(|c| shape(&c.to_string(), &face, &|_| 0).glyphs[0].glyph)
+            .map(|c| shape(&c.to_string(), &face, &|_| 0, Shaping::default()).glyphs[0].glyph)
             .collect();
         assert_eq!(joined.len(), 3);
         assert!(
@@ -532,6 +702,7 @@ mod tests {
             highlight: None,
             line_height: None,
             font: None,
+            ..Style::default()
         };
         let (plain, marked) = (
             rasterize(&style("x")).unwrap(),
@@ -597,6 +768,7 @@ mod tests {
                     highlight: None,
                     line_height: None,
                     font: None,
+                    ..Style::default()
                 };
                 let wide = rasterize(&style("a漢")).unwrap().width;
                 assert!(wide > rasterize(&style("a")).unwrap().width + 20);
@@ -626,6 +798,7 @@ mod tests {
                 highlight,
                 line_height: None,
                 font: None,
+                ..Style::default()
             })
             .unwrap()
         };

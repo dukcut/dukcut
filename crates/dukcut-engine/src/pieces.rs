@@ -1224,4 +1224,32 @@ mod tests {
             gradient
         );
     }
+
+    #[test]
+    fn text_keeps_its_key_unless_spaced_shadowed_or_tabular() {
+        let key = |text: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "t", "start": 0, "duration": 1, "text": {{"content": "12"{text}}}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            frame_key(&timeline, 0, "").unwrap()
+        };
+        let plain = key("");
+        assert!(!plain.contains("letter_spacing") && !plain.contains("digits"));
+        assert_eq!(
+            key(r#", "letter_spacing": 0, "shadow": false, "digits": "proportional""#),
+            plain
+        );
+        for changed in [
+            r#", "letter_spacing": 0.05"#,
+            r#", "shadow": true"#,
+            r#", "digits": "tabular""#,
+        ] {
+            assert_ne!(key(changed), plain, "{changed}");
+        }
+    }
 }

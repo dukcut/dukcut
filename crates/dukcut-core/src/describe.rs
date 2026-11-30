@@ -133,6 +133,30 @@ pub(crate) fn text_summary(text: &crate::project::Text) -> String {
     )
 }
 
+/// `letter_spacing 0.05, shadow #000000 0.6 offset 0.05,0.05 blur 0.1,
+/// digits tabular`: those of a text's spacing, shadow and digits that are
+/// set.
+fn typography(text: &crate::project::Text) -> Option<String> {
+    let mut parts = Vec::new();
+    if text.letter_spacing != 0.0 {
+        parts.push(format!("letter_spacing {}", text.letter_spacing));
+    }
+    if let Some(shadow) = &text.shadow {
+        parts.push(format!(
+            "shadow {} {} offset {},{} blur {}",
+            String::from(shadow.color),
+            shadow.opacity,
+            shadow.offset[0],
+            shadow.offset[1],
+            shadow.blur
+        ));
+    }
+    if let Some(digits) = text.digits {
+        parts.push(format!("digits {}", format!("{digits:?}").to_lowercase()));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 /// ` number "0 users".."12,500 users" 0.000-2.000` after a text with a
 /// number that moves, ` number "73%"` after one that holds; empty without one.
 fn number_summary(text: &crate::project::Text) -> String {
@@ -1134,6 +1158,9 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             }
             if let Some(shown) = number_shown(text) {
                 writeln!(out, "number    {shown}").unwrap();
+            }
+            if let Some(look) = typography(text) {
+                writeln!(out, "type      {look}").unwrap();
             }
             for word in &text.words {
                 let mut line = match (word.start, word.end) {

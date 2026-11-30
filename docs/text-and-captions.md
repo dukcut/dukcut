@@ -23,6 +23,9 @@ ones on short-form video.
 | `text.outline_color` | Color of the contour, default black |
 | `text.highlight` | A part of `content` drawn in `text.highlight_color` (default `#ffd400`), e.g. the key word of a title |
 | `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`; the font's own when omitted |
+| `text.letter_spacing` | Extra space between letters as a fraction of `size`: `0.05` adds 5%, negative tightens, `-0.5` to `1`, default `0`; see [Spacing, shadow and digits](#spacing-shadow-and-digits) |
+| `text.shadow` | A shadow under the letters and their outline: `true` for a soft drop shadow, an object for its look, `false` for none |
+| `text.digits` | `tabular` (every digit 0-9 as wide) or `proportional` (the font's own widths); tabular when the text has a `number`, proportional otherwise |
 | `text.words` | Parts of the text with a style of their own and, for captions, the time each is said; see below |
 | `text.karaoke` | How timed `words` look as they are said; see [Captions word by word](#captions-word-by-word) |
 | `text.style` | Id of one of the project's `styles`, whose fields apply where the text leaves them out; see [Styles](#styles) |
@@ -58,13 +61,13 @@ it, and changing the style changes every clip that uses it.
 
 A style holds any of the fields of `text` that say how it looks: `size`,
 `color`, `font`, `align`, `max_width`, `background`, `background_opacity`,
-`outline`, `outline_color`, `highlight_color`, `line_height` and
-`karaoke`. What a clip says stays on the clip: `content`, `words` and
+`outline`, `outline_color`, `highlight_color`, `line_height`,
+`letter_spacing`, `shadow`, `digits` and `karaoke`. What a clip says stays on the clip: `content`, `words` and
 `highlight`. Any other field is refused, as everywhere in the format.
 
 A field the clip's `text` sets itself wins over the style's, even when it
 is set to its default value: `"outline": 0` on a clip turns off the
-style's outline. A field left out, or set to `null`, takes the style's.
+style's outline, and `"shadow": false` its shadow. A field left out, or set to `null`, takes the style's.
 `karaoke` is one field: a clip's own `karaoke` replaces the style's whole,
 nothing of it is merged, and a style's `karaoke` only applies to clips
 whose words have times, so a caption style also serves plain titles. An
@@ -190,6 +193,63 @@ every machine, set `text.font` to a font kept with the project (see
 [Fonts](#fonts)) that has every character the text uses; emoji always come from the machine's
 emoji font.
 
+## Spacing, shadow and digits
+
+```json
+"text": {"content": "BREAKING", "size": 0.1, "letter_spacing": 0.08,
+         "outline": 0.08, "shadow": {"offset": [0.04, 0.06], "blur": 0.15, "opacity": 0.7}}
+```
+
+`letter_spacing` adds space between letters, as a fraction of `size` (so
+it scales with the text and with a word's own `size`): `0.05` adds 5% of
+the letter height after each letter, a negative value tightens. It goes
+between clusters, never inside one: a letter with its accents, an Indic
+cluster and an emoji sequence stay whole. Nothing is added after the last
+letter of a line, so centered text stays centered. Letters of Arabic and
+the other scripts whose letters join (Syriac, N'Ko, Mongolian, Adlam and
+the like) are not spaced from each other, which would break their joins;
+the spaces between their words are. While it is not `0`, optional
+ligatures (`fi`, `fl`) are turned off, as CSS does, so their letters are
+spaced too. Wrapping, alignment, the background box, the outline and a
+caption's word boxes all follow the spaced letters. It cannot be animated.
+
+`shadow` draws a shadow under the letters and their outline (emoji
+included), from their shape together, in one pass:
+
+| Field | Meaning |
+|---|---|
+| `shadow.color` | `"#rrggbb"`, default black |
+| `shadow.opacity` | `0` to `1`, default `0.6` |
+| `shadow.offset` | `[right, down]` as fractions of `size`, each `-1` to `1`, rounded to whole pixels, default `[0.05, 0.05]` |
+| `shadow.blur` | How far its edge fades, as a fraction of `size`, like the blur radius of a CSS shadow, `0` (a hard, exact copy) to `1`, default `0.1` |
+
+`"shadow": true` (or `{}`) is that soft drop shadow; `false` turns off a
+style's. With `offset` `[0, 0]` it is a glow: `{"color": "#00e5ff",
+"offset": [0, 0], "blur": 0.4, "opacity": 0.9}`. It falls over the
+`background` box but under the letters, and the text keeps its place:
+the picture grows on every side by the shadow's reach. `dukcut check`
+measures the letters, not the shadow, for `text_near_edge` and
+`text_clipped`. A caption has one shadow for the whole text as it looks on
+each frame, so a word being said, grown or in its box, casts its shadow
+with the others and never a second one over its neighbours; a word's box
+covers the shadow under it. The clip's own [`shadow`](compositing.md#shadows)
+is a different thing: it is cast by the whole picture, box included, in
+fractions of the canvas, and turns with the clip; `text.shadow` is
+measured on the letters and can be part of a style.
+
+`digits: "tabular"` gives every digit 0-9 the same width: the font's own
+tabular digits (OpenType `tnum`) when it has them, otherwise each digit
+is centered in the width of the widest. The picture is then as wide as
+the text's advances rather than only its ink, so a number that changes
+while keeping its count of digits leaves the rest of the text exactly
+where it was. A text with a `number` is tabular unless it says
+`"digits": "proportional"`; other text keeps the font's widths unless it
+says `"tabular"`.
+
+Text that sets none of these is drawn, and cached, exactly as before they
+existed. Readable captions over busy footage: an `outline` around the
+letters and a soft `shadow` under them.
+
 ## Styling parts of a text
 
 `words` styles parts of a text, each found in `content` after the one
@@ -264,8 +324,11 @@ styles, outline, background box, wrapping, `highlight` of another part.
 Each frame draws the text exactly as the same text written out would be.
 With `align` `left` or `right`, the text grows from that edge, placed as
 wide as it ever gets, so changing digits do not shift it; centered, it
-grows both ways about its middle. The digits of most fonts are all as wide,
-but a font whose digits differ moves the ones after a changing digit.
+grows both ways about its middle. Its digits are tabular (see [Spacing,
+shadow and digits](#spacing-shadow-and-digits)), so while the number keeps
+its count of digits, the text around it stays still even with a font
+whose digits differ in width; `"digits": "proportional"` keeps the font's
+widths.
 
 Only the text is drawn again when what it shows changes, and the render
 cache keys a piece by what it shows on each frame: once the count holds,

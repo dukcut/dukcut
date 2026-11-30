@@ -277,6 +277,9 @@ Replacing a file renders again. `fps` on a single file is `invalid_value`.
 | `text.outline_color` | Color of the contour, default black |
 | `text.highlight` | A part of `content` drawn in `text.highlight_color` (default `#ffd400`). Must match exactly |
 | `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`. Display fonts often need `1` |
+| `text.letter_spacing` | Extra space between letters as a fraction of `size` (`0.05` = 5%; negative tightens; `-0.5` to `1`). Between clusters only, not after a line's last letter, not between joined Arabic letters; ligatures off while set. Default `0` |
+| `text.shadow` | A shadow under the letters and outline (not the box): `true` = soft drop shadow, `false` = none (over a style's), or `{"color", "opacity" (0.6), "offset" ([0.05, 0.05]), "blur" (0.1)}`, lengths as fractions of `size`; offset `[0, 0]` is a glow. Unlike `clip.shadow`, it can be in a style and `check` ignores it for edges |
+| `text.digits` | `tabular` (every digit as wide: counters do not jitter) or `proportional`. Default tabular with a `number`, proportional otherwise |
 | `text.words` | Parts of the text with their own style, and for captions when each is said (below) |
 | `text.karaoke` | How timed `words` look as they are said (below) |
 | `text.style` | Id of one of the project's `styles`: its fields apply where the text leaves them out (below) |
@@ -301,7 +304,7 @@ Define a look once and use it on any text clip, those in compositions too:
 
 - A style holds `size`, `color`, `font`, `align`, `max_width`,
   `background`, `background_opacity`, `outline`, `outline_color`,
-  `highlight_color`, `line_height` and `karaoke`; not `content`, `words` or
+  `highlight_color`, `line_height`, `letter_spacing`, `shadow`, `digits` and `karaoke`; not `content`, `words` or
   `highlight`. Unknown fields are refused.
 - A field the clip's `text` sets wins, even at its default (`"outline": 0`
   turns the style's off); left out or `null` takes the style's.

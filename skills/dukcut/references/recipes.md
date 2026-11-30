@@ -3,23 +3,28 @@
 ## Remove the silences from a recording
 
 ```sh
-dukcut analyze talk.mp4 --no-scenes --json
-# {"duration": 61.2, "silences": [{"start": 4.1, "end": 6.3}, {"start": 20.0, "end": 23.5}], "scenes": [], "gradual_scenes": []}
-```
-
-With the whole file as one clip starting at 0, timeline times equal source
-times. Cut every silence in one `cut_ranges`, in times from before the
-edit, leaving a little air (0.15 s here) on each side:
-
-```sh
-dukcut edit project.json '{"op":"cut_ranges","ranges":[[4.25,6.15],[20.15,23.35]]}'
+dukcut edit project.json '{"op":"cut_silences","track":"voice"}' --dry-run
+# note  cut 14 silences, 9.840s
+dukcut edit project.json '{"op":"cut_silences","track":"voice"}'
+dukcut check project.json
 dukcut sheet project.json -o cuts.png --cuts
 ```
 
-(An array of `cut` operations works too, ordered from the last range to
-the first: each `cut` moves everything after it.)
+`cut_silences` finds where the voice's file is silent (below `-35` dB),
+follows it through each clip's `in` and `speed` to the timeline and cuts
+every silence of `min` 0.5 s or more, leaving `keep` 0.15 s at each side.
+Dead air at the very start or end goes whole. Without `track`, every
+track that does not `duck` is listened to. Time with no voice clip (a gap,
+b-roll alone) is never cut, nor are words of the asset's transcript.
+Speed ramps and compositions with sound are not cut into; the notes name
+them. Read the dry run's note, then apply. Nothing to cut fails with a
+hint: lower `min`, or raise `threshold_db` (`-30`). Pass `range` to work
+on one stretch (`"range": [10, 60]` or a marker).
 
-`cut` removes the range from every track, music and overlays included. Do
+For um and uh, the companion is
+`dukcut edit project.json "$(dukcut words project.json --fillers --cut)"`.
+
+The cut removes the time from every track, music and overlays included. Do
 the cutting first and add music, titles and logos afterwards.
 
 ## Know what is said
@@ -40,6 +45,27 @@ says it was built without it, ask for a transcript or subtitles and use
 from subtitles have estimated times. Every time `words` prints is a
 timeline time, after the cuts, speeds and compositions already made.
 
+## Fix words recognition got wrong
+
+Pass the names said in the recording to `transcribe --prompt` first.
+Correct what is still wrong before adding captions, since captions keep
+the words they were made with:
+
+```sh
+dukcut correct media/talk.mp4 --unsure                 # doubtful words, with their context
+dukcut correct media/talk.mp4 --replace 'de grefg=TheGrefg' --replace 'maljugada=mala jugada' --dry-run
+dukcut correct media/talk.mp4 --replace 'de grefg=TheGrefg' --replace 'maljugada=mala jugada'
+#     12.340  de Grefg, -> TheGrefg,
+#     48.020  maljugada. -> mala jugada.
+# corrected  media/talk.mp4.transcript.json  2 replacements
+```
+
+FROM matches as `words --find` does (case and punctuation aside); TO is
+written as given. `not found` means a rule matched nothing: check the
+spelling with `dukcut words project.json --find`. Captions added before
+the correction keep the old spelling: remove their track
+(`{"op":"remove_track","id":"subs"}`) and run `dukcut subtitles` again.
+
 ## Cut by what is said
 
 To remove "the part where she talks about pricing", find where it starts
@@ -56,6 +82,38 @@ last one (its `next_start` in `--find --json`), so the pause that follows
 goes too and the next sentence starts cleanly. To find the best quote,
 read `dukcut words` (lines are phrases with their start time) and keep
 the clip with `trim` or `split`.
+
+## Punch in on the key phrases
+
+A push in on the words that matter is the camera work of a talking head.
+Find the phrases, then one `punch_in` per phrase, all in one edit:
+
+```sh
+dukcut words project.json --find "never again" --find "half the price" --json
+# say 41.20-42.10 and 77.85-79.00
+dukcut edit project.json '[{"op":"punch_in","track":"v1","range":[41.2,42.1]},
+  {"op":"punch_in","track":"v1","range":[77.85,79],"scale":1.25,"ramp":0}]'
+dukcut sheet project.json -o punches.png --range 40:44 --count 12
+dukcut frame project.json --at 41.5 -o in.png
+```
+
+`range` is the stretch held pushed in: from the first word's start to the
+last one's end, so the picture is already in when the phrase begins. It
+moves in over `ramp` seconds (0.2) before it and back over `out` after.
+On a talk cut into pieces by `cut_silences`, give the track: across a cut
+the picture stays in. Mark the phrases first (`add_marker` with a
+`duration`) and `"range": "@phrase"` keeps working after later cuts.
+`"to": [0.3, -0.2]` pushes in on a point of the frame, such as a face off
+the centre, which stays where it is.
+
+Taste: 1.1 to 1.25 (`scale`, 1.15 by default); more enlarges the pixels of
+footage the size of the output. A few per minute: a punch on every
+sentence stops meaning anything. Alternate a smooth push with a hard punch
+(`"ramp": 0`). A hard punch on a cut (`range` starting on the cut) hides a
+jump cut: the change of size reads as a new camera angle. Look at the
+result with `sheet` and `frame` before rendering. To redo them, `set`
+`scale` (and `position`, if you used `to`) back to `null` on those clips
+and apply the punches again.
 
 ## Mark the moments, then cut between them
 
@@ -96,23 +154,46 @@ done.
 
 ## Remove filler words
 
+List them first and read them:
+
 ```sh
-dukcut words project.json --find um --find uh --find "you know" --json
+dukcut words project.json --fillers                    # um, uh, eh, mm... by the transcript's language
+dukcut words project.json --fillers --find "you know" --find "like" --json
 ```
 
-Each match has `start`, `end` and `next_start`. Cut each from its `start`
-to `next_start` (or to `end` + 0.05 when the next word follows straight
-on), all in one `cut_ranges` with the times as `words` gave them:
+`--fillers` only has sounds that are never words (`Ummm,` and `uhh`
+match too). Words that are filler only sometimes ("like", "so", "you
+know", "o sea", "bueno", "este") you add with `--find`, after reading the
+matches: each has its `text` and `words` (`probability`: a low one may be
+a misheard word, not a filler), and `dukcut words project.json --range
+40:45` reads the sentence around one. Then turn the same flags into the
+edit and apply it:
 
 ```sh
-dukcut edit project.json '{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5],[41.2,41.6]]}'
-dukcut words project.json --find um          # "not found"
+dukcut words project.json --fillers --find "you know" --cut          # prints the op; how many seconds on stderr
+dukcut edit project.json "$(dukcut words project.json --fillers --find 'you know' --cut --pad 0.03)"
+dukcut words project.json --fillers          # "not found"
+```
+
+Each cut takes the words and the shorter pause around them, so the longer
+one stays and the speech keeps its breathing; `--pad 0.03` keeps a little
+air next to the words that stay, since word times are a few hundredths
+off. The cut comes out of every track, music and captions too. When
+nothing matches, `--cut` exits 1 and prints nothing, so the `edit` fails
+instead of doing nothing. To keep some (fillers between sentences often
+sound natural), take the ranges from `--cut --json` (`op.ranges`, or each
+match's `cut`), leave those out and give the rest to `cut_ranges`.
+
+Then check and listen:
+
+```sh
+dukcut check project.json                    # audio_cut_mid_word: a cut inside a word; jump_cut: the picture jumps
+dukcut render project.json -o check.mp4 --range 38:46
 dukcut sheet project.json -o cuts.png --cuts
 ```
 
-Check `probability`: a low one may be a misheard word, not a filler. Many
-short cuts make the picture jump; over a talking head, put a cutaway or a
-slow zoom over them, or keep the fillers that sit between sentences.
+Many short cuts make the picture jump; over a talking head, put a cutaway
+or a slow zoom over them, or keep the fillers that sit between sentences.
 
 ## Subtitles
 
@@ -140,6 +221,14 @@ dukcut subtitles project.json
 
 Without a transcript or an `.srt` file, and without speech recognition in
 this build, say so.
+
+For a subtitle file to upload with the video instead (YouTube and the like),
+export one once the edit is final; the project is left as it is:
+
+```sh
+dukcut subtitles project.json --export out/video.srt              # from the words on the timeline
+dukcut subtitles project.json --export out/video.vtt --from subs  # the captions on track subs, as corrected
+```
 
 ## Lower third
 
@@ -265,34 +354,43 @@ The gameplay below it is the same asset with `"crop"` on the game area and
 ## Captions, TikTok style
 
 Make them after editing, from the words on the timeline, a few words per
-caption, each word timed:
+caption, each word timed. Define their look once as a style, so every
+caption uses it and one edit restyles them all:
 
 ```sh
-dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07 --y 0.55 \
-  --font fonts/Montserrat-Black.ttf --outline 0.12 --upper
+dukcut edit project.json '{"op":"add_style","id":"caption","fields":{"font":"fonts/Montserrat-Black.ttf","size":0.07,"outline":0.12,"karaoke":{"entrance":"pop","active_scale":1.1}}}'
+dukcut subtitles project.json --words --use caption --max-words 3 --y 0.55 --upper
 dukcut sheet project.json --range 10:14 --count 8 -o captions.png   # look at a few
 ```
 
-Styles: `karaoke` (the line shown, the word being said in yellow), `pop`
-(words pop in one by one as they are said), `pill` (a colored box behind
-the word being said), `plain` (times only). `--active-color '#rrggbb'`
-changes the word being said; `--font`, `--color`, `--outline`,
-`--outline-color` and `--upper` style every caption. Each clip comes out
-like this:
+Each clip comes out with its words and the style's name, and no look of
+its own:
 
 ```json
 {"id": "subs_4", "start": 8.53, "duration": 0.9, "position": [0, 0.55],
- "text": {"size": 0.07, "font": "fonts/Montserrat-Black.ttf", "outline": 0.12,
-          "words": [{"text": "tengo", "start": 0, "end": 0.26}, {"text": "seguro", "start": 0.26, "end": 0.7}],
-          "karaoke": {"entrance": "pop", "active_scale": 1.1}}}
+ "text": {"style": "caption",
+          "words": [{"text": "TENGO", "start": 0, "end": 0.26}, {"text": "SEGURO", "start": 0.26, "end": 0.7}]}}
 ```
 
-Restyle them all afterwards with one `set` on the track; dotted names
-change one field of each caption's `text` and keep its words:
+Without a style, `--style` picks a preset and the look goes on every clip:
+`karaoke` (the line shown, the word being said in yellow), `pop` (words
+pop in one by one as they are said), `pill` (a colored box behind the
+word being said), `plain` (times only); `--active-color`, `--font`,
+`--color`, `--outline`, `--outline-color` and `--size`. With `--use`, the
+flags given land on the clips and win over the style; `--style` or
+`--active-color` gives them a `karaoke` of their own that replaces the
+style's.
+
+Restyle them all afterwards with one `set_style`: every clip that uses
+the style changes, and only their frames are rendered again. Dotted names
+change one field inside `karaoke`:
 
 ```sh
-dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.font":"fonts/Anton.ttf","text.karaoke":{"active_color":"#ffffff","active_background":"#7c3aed","active_scale":1.08}}}'
+dukcut edit project.json '{"op":"set_style","style":"caption","fields":{"font":"fonts/Anton.ttf","karaoke":{"active_color":"#ffffff","active_background":"#7c3aed","active_scale":1.08}}}'
+dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.style":"caption"}}'   # captions made without --use take it
 ```
+
+These karaoke looks go in the style's `karaoke` (or a clip's own):
 
 - Pill: `"karaoke": {"active_color": "#ffffff", "active_background": "#7c3aed", "active_scale": 1.08}`.
 - Karaoke fill: `{"active_color": "#ffd400", "spoken_color": "#ffd400", "unspoken_color": "#ffffff"}`.

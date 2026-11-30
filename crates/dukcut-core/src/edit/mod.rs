@@ -6,8 +6,11 @@ mod compositions;
 mod cuts;
 mod lookup;
 mod markers;
+mod punch;
 mod rhythm;
+mod silences;
 mod structure;
+mod styles;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -18,7 +21,8 @@ use std::collections::BTreeMap;
 use crate::Issue;
 use crate::beats::{Pick, Rhythm};
 use crate::marker::{self, At, Span};
-use crate::project::{Clip, Project, TrackKind};
+use crate::project::{Clip, Curve, Ease, Project, TrackKind};
+use crate::transcript::Transcript;
 
 /// One edit. Times are timeline seconds, or a marker reference such as
 /// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
@@ -139,6 +143,25 @@ pub enum Op {
         composition: String,
         fields: Map<String, Value>,
     },
+    /// Defines a look for text clips under `id`: any of the fields of
+    /// `text` that say how it looks, e.g. `{"font": "fonts/Anton.ttf",
+    /// "size": 0.07, "outline": 0.14}`. Text clips use it with
+    /// `text.style`.
+    AddStyle {
+        id: String,
+        #[serde(default)]
+        fields: Map<String, Value>,
+    },
+    /// Sets fields of a style, as `set` does for a clip: a field replaces
+    /// its value whole (`karaoke` too), `null` removes it, a dotted name
+    /// sets one field inside an object, e.g. `{"karaoke.active_color":
+    /// "#ffd400"}`. Every clip that uses the style changes with it.
+    SetStyle {
+        style: String,
+        fields: Map<String, Value>,
+    },
+    /// Removes a style no clip uses.
+    RemoveStyle { id: String },
     /// Turns clips into a group: moves them into a new composition, which
     /// starts where the first of them did, and puts one clip that plays it
     /// in their place. That clip gets the id `clip` (the composition's own
@@ -234,12 +257,88 @@ pub enum Op {
         #[serde(default)]
         within: Option<f64>,
     },
+    /// Pushes the picture in on a stretch and brings it back: the clips
+    /// of `track` that play in `range` (or the one `clip`) are held
+    /// `scale` times larger from the start of `range` to its end, as
+    /// `scale` keyframes. The push in takes `ramp` seconds and ends at the
+    /// start of `range`; the way back takes `out` seconds and starts at
+    /// its end; 0 is a hard punch, a jump on that frame. Across a cut
+    /// between clips that both play in `range`, both stay pushed in. A
+    /// ramp that does not fit in its clip is shortened, and the notes say
+    /// so. It multiplies the clip's scale where that holds still; where
+    /// the clip's scale (or position) already moves, as in another
+    /// punch_in, it is an error.
+    PunchIn {
+        #[serde(default)]
+        track: Option<String>,
+        #[serde(default)]
+        clip: Option<String>,
+        /// The stretch held pushed in, `[start, end]` in timeline seconds
+        /// or marker references, or `"@id"` for a marker that spans it.
+        range: Span,
+        /// How far in, times the clip's scale outside the punch; 1.15 by
+        /// default. Below 1 pulls out.
+        #[serde(default)]
+        scale: Option<f64>,
+        /// Seconds the push in takes, ending at the start of `range`; 0.2
+        /// by default, 0 for a hard punch.
+        #[serde(default)]
+        ramp: Option<f64>,
+        /// Seconds the way back takes, from the end of `range`; `ramp` by default.
+        #[serde(default)]
+        out: Option<f64>,
+        /// The point of the canvas to push in on, in the coordinates of
+        /// `position` (`[0, 0]` the centre, `[1, 1]` the bottom-right
+        /// corner): it stays where it is on screen, `position` moving with
+        /// `scale`. The clip's own centre by default: only `scale` changes.
+        #[serde(default)]
+        to: Option<[f64; 2]>,
+        /// The ease of both ramps; `in_out_cubic` by default.
+        #[serde(default)]
+        ease: Option<Ease>,
+        /// The ease of the way back, when it differs from `ease`.
+        #[serde(default)]
+        ease_out: Option<Ease>,
+    },
+    /// Cuts the silences inside what the clips of `track` (or the `clips`
+    /// listed) play, as `cut_ranges` would, leaving `keep` seconds of each
+    /// silence at either side. Without `track` or `clips`, every track that
+    /// does not `duck` is listened to, and a stretch is silent where all
+    /// of their clips playing there are. Time where none of them plays is
+    /// left alone. A silence at the start or end of the timeline is cut
+    /// to its edge, keeping `keep` on its inner side only. Clips whose
+    /// sound cannot be followed exactly (a speed ramp, a composition with
+    /// sound) are not cut into, and the notes name them.
+    CutSilences {
+        #[serde(default)]
+        track: Option<String>,
+        #[serde(default)]
+        clips: Vec<String>,
+        /// Shortest silence to cut, in timeline seconds; 0.5 by default.
+        #[serde(default)]
+        min: Option<f64>,
+        /// Seconds of silence left at each side of a cut; 0.15 by default.
+        #[serde(default)]
+        keep: Option<f64>,
+        /// Sound below this level, in dB relative to full scale, is
+        /// silence; -35 by default, as for `dukcut analyze`.
+        #[serde(default)]
+        threshold_db: Option<f64>,
+        /// Only the silences within this stretch of the timeline.
+        #[serde(default)]
+        range: Option<Span>,
+    },
 }
 
+/// Sound below this level, in dB relative to full scale, is silence: what
+/// `cut_silences` and `dukcut analyze` use when not told otherwise.
+pub const SILENCE_DB: f64 = -35.0;
+
 /// What some edits need from outside the project: the rhythm of its media
-/// (`mark_beats`, `snap`) and whether a changed project still holds
-/// together against its media (`snap`). The engine provides it; this
-/// crate does no media I/O.
+/// (`mark_beats`, `snap`), where it is silent and what is said in it
+/// (`cut_silences`), and whether a changed project still holds together
+/// against its media (`snap`). The engine provides it; this crate does no
+/// media I/O.
 pub trait Context {
     /// The rhythm of the media file an asset names, `path` as the asset
     /// writes it.
@@ -247,6 +346,20 @@ pub trait Context {
     /// The problems of `project` against its media, as validation reports
     /// them.
     fn problems(&self, project: &Project) -> Vec<Issue>;
+    /// Every stretch of the media file an asset names (`path` as the asset
+    /// writes it) where its sound stays below `threshold_db`, however
+    /// short, as `(start, end)` seconds of the file in order; `None` when
+    /// the file has no sound.
+    fn silences(&self, path: &str, threshold_db: f64) -> Result<Option<Vec<(f64, f64)>>, String> {
+        let _ = (path, threshold_db);
+        Err("this needs the sound of the media, which only the dukcut command hears".into())
+    }
+    /// The transcript an asset names, `path` as the asset writes it.
+    fn transcript(&self, path: &str) -> Result<Transcript, String> {
+        Err(format!(
+            "cannot read the transcript {path}: only the dukcut command reads files"
+        ))
+    }
 }
 
 /// The context of [`apply`]: no media to ask about.
@@ -337,6 +450,7 @@ pub fn apply_in(
             | Op::CutRanges { .. }
             | Op::Group { .. }
             | Op::Snap { .. }
+            | Op::CutSilences { .. }
     ) {
         drop_orphan_transitions(project);
     }
@@ -431,6 +545,9 @@ fn apply_op(
             composition,
             fields,
         } => compositions::set_composition(project, composition, fields)?,
+        Op::AddStyle { id, fields } => styles::add_style(project, id, fields)?,
+        Op::SetStyle { style, fields } => styles::set_style(project, style, fields)?,
+        Op::RemoveStyle { id } => styles::remove_style(project, id)?,
         Op::Group {
             clips,
             composition,
@@ -508,6 +625,55 @@ fn apply_op(
             within.unwrap_or(0.25),
             notes,
         )?,
+        Op::CutSilences {
+            track,
+            clips,
+            min,
+            keep,
+            threshold_db,
+            range,
+        } => silences::cut_silences(
+            project,
+            context,
+            &silences::Listen {
+                track: track.as_deref(),
+                clips,
+                min: min.unwrap_or(0.5),
+                keep: keep.unwrap_or(0.15),
+                threshold_db: threshold_db.unwrap_or(SILENCE_DB),
+                range: range.as_ref(),
+            },
+            notes,
+        )?,
+        Op::PunchIn {
+            track,
+            clip,
+            range,
+            scale,
+            ramp,
+            out,
+            to,
+            ease,
+            ease_out,
+        } => {
+            let ease = ease.unwrap_or(Ease::Curve(Curve::InOutCubic));
+            let ramp = ramp.unwrap_or(0.2);
+            punch::punch_in(
+                project,
+                &punch::Punch {
+                    track: track.as_deref(),
+                    clip: clip.as_deref(),
+                    range,
+                    scale: scale.unwrap_or(1.15),
+                    ramp,
+                    out: out.unwrap_or(ramp),
+                    to: *to,
+                    ease,
+                    ease_out: ease_out.unwrap_or(ease),
+                },
+                notes,
+            )?
+        }
         Op::SetProject { fields } => structure::set_project(project, fields)?,
     }
     Ok(())

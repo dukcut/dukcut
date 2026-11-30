@@ -6,7 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{run, text, workspace};
+use common::{ok, run, text, workspace};
 use serde_json::{Value, json};
 
 /// 20 s of near silence as a 16 kHz mono WAV file: a source to hang a
@@ -294,6 +294,308 @@ fn find_says_where_and_cut_ranges_removes_it() {
     assert_eq!(answer["matches"], json!([]));
 }
 
+/// Runs `dukcut …` (no `--json`) in `dir`: exit code, stdout and stderr.
+fn plain(dir: &Path, arguments: &[&str]) -> (i32, String, String) {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dukcut"))
+        .current_dir(dir)
+        .env("DUKCUT_LOG", "off")
+        .args(arguments)
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn words_cut_prints_the_edit_that_removes_the_matches() {
+    let dir = linked("words-cut");
+    let (code, stdout, stderr) = plain(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--find",
+            "um",
+            "--find",
+            "uh",
+            "--cut",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    // One line, one op: um (2.0–2.3) with the 0.3 s after it, shorter than
+    // the 0.4 s before; Uh (5.3–5.45) with the 0.05 s after it.
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let op: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        op,
+        json!({"op": "cut_ranges", "ranges": [[2.0, 2.6], [5.3, 5.5]]})
+    );
+    assert!(stderr.contains("2 matches"), "{stderr}");
+    assert!(stderr.contains("0.800s"), "{stderr}");
+
+    // --json: the matches, each with its cut, and the op.
+    let (code, answer) = run(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--find",
+            "um",
+            "--find",
+            "uh",
+            "--cut",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["op"], op);
+    assert_eq!(answer["removed"], json!(0.8));
+    assert_eq!(answer["matches"][0]["cut"], json!([2.0, 2.6]));
+    assert_eq!(answer["matches"][1]["cut"], json!([5.3, 5.5]));
+    // Without --cut the matches carry their cut too, and no op.
+    let (_, listed) = run(&dir, &["words", "project.json", "--find", "um"]);
+    assert_eq!(listed["matches"][0]["cut"], json!([2.0, 2.6]));
+    assert_eq!(listed["op"], Value::Null);
+
+    // --pad keeps air next to the words that stay: 0.1 s before "welcome".
+    let (_, padded) = run(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--find",
+            "um",
+            "--cut",
+            "--pad",
+            "0.1",
+        ],
+    );
+    assert_eq!(padded["op"]["ranges"], json!([[2.0, 2.5]]));
+    // --range keeps the matches within it.
+    let (_, ranged) = run(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--find",
+            "um",
+            "--find",
+            "uh",
+            "--cut",
+            "--range",
+            "4:6",
+        ],
+    );
+    assert_eq!(ranged["op"]["ranges"], json!([[5.3, 5.5]]));
+    let (_, clipped) = run(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--fillers",
+            "--cut",
+            "--clip",
+            "c1",
+        ],
+    );
+    assert_eq!(clipped["op"]["ranges"], json!([[2.0, 2.6]]));
+
+    // Given to edit, it removes them and shortens the timeline by as much.
+    // 6 s at 30 fps, less 0.8 s.
+    let edited = ok(&dir, &["edit", "project.json", stdout.trim()]);
+    assert_eq!(edited["summary"]["frames"], json!(180 - 24));
+    let (code, answer) = run(
+        &dir,
+        &["words", "project.json", "--find", "um", "--find", "uh"],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["matches"], json!([]));
+    let texts: Vec<String> = said(&ok(&dir, &["words", "project.json"]))
+        .into_iter()
+        .map(|word| word.0)
+        .collect();
+    assert_eq!(texts.len(), 13);
+    assert!(!texts.iter().any(|text| text == "um" || text == "Uh,"));
+
+    // Nothing left to cut: an error, and no op on stdout.
+    let (code, stdout, stderr) = plain(&dir, &["words", "project.json", "--find", "um", "--cut"]);
+    assert_eq!(code, 1);
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("nothing to cut"), "{stderr}");
+    let (code, answer) = run(&dir, &["words", "project.json", "--cut"]);
+    assert_eq!(code, 2, "{answer}");
+}
+
+#[test]
+fn words_fillers_finds_hesitations_however_they_are_spelled() {
+    let dir = linked("words-fillers");
+    // The transcript with the fillers written as recognizers write them.
+    let file = dir.join("talk.wav.transcript.json");
+    let mut transcript: Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    transcript["segments"][0]["words"][2]["text"] = json!("Um,");
+    transcript["segments"][1]["words"][5]["text"] = json!("uhh");
+    std::fs::write(&file, transcript.to_string()).unwrap();
+    let answer = ok(&dir, &["words", "project.json", "--fillers"]);
+    let found: Vec<(&str, &str)> = answer["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["phrase"].as_str().unwrap(), m["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(found, [("um", "Um,"), ("uh", "uhh")]);
+    assert_eq!(answer["notes"], json!([]));
+    // With --find, the same word found twice is one match.
+    let answer = ok(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--fillers",
+            "--find",
+            "um",
+            "--find",
+            "pricing matters",
+        ],
+    );
+    assert_eq!(answer["matches"].as_array().unwrap().len(), 3);
+    let (code, stdout, _) = plain(&dir, &["words", "project.json", "--fillers", "--cut"]);
+    assert_eq!(code, 0);
+    let op: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(op["ranges"], json!([[2.0, 2.6], [5.3, 5.5]]));
+
+    // A transcript without a language: the neutral list, said in a note.
+    transcript.as_object_mut().unwrap().remove("language");
+    std::fs::write(&file, transcript.to_string()).unwrap();
+    let answer = ok(&dir, &["words", "project.json", "--fillers"]);
+    assert_eq!(answer["matches"].as_array().unwrap().len(), 2);
+    assert!(
+        answer["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("names no language"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn correct_rewrites_the_transcript_that_words_reads() {
+    let dir = linked("correct-replace");
+    let file = dir.join("talk.wav.transcript.json");
+    let before = std::fs::read(&file).unwrap();
+    // The media file stands for the transcript beside it.
+    let arguments = [
+        "correct",
+        "talk.wav",
+        "--replace",
+        "um=",
+        "--replace",
+        "UH pricing=Pricing",
+        "--replace",
+        "welcome=welcome back",
+        "--replace",
+        "nothing said=x",
+    ];
+    let mut dry = arguments.to_vec();
+    dry.push("--dry-run");
+    let (code, answer) = run(&dir, &dry);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["saved"], json!(false));
+    assert_eq!(answer["replacements"], json!(3));
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+    let (code, answer) = run(&dir, &arguments);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["file"], json!("talk.wav.transcript.json"));
+    assert_eq!(answer["saved"], json!(true));
+    let counts: Vec<u64> = answer["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [1, 1, 1, 0]);
+    assert_eq!(
+        answer["changes"],
+        json!([
+            {"rule": 0, "start": 2.0, "end": 2.3, "from": "um", "to": ""},
+            {"rule": 1, "start": 12.6, "end": 13.4, "from": "Uh, pricing", "to": "Pricing"},
+            {"rule": 2, "start": 2.6, "end": 3.1, "from": "welcome", "to": "welcome back"}
+        ])
+    );
+    assert!(answer["notes"][0].as_str().unwrap().contains("subtitles"));
+    assert_ne!(std::fs::read(&file).unwrap(), before);
+
+    let (_, answer) = run(&dir, &["words", "project.json"]);
+    let words = said(&answer);
+    let texts: Vec<&str> = words.iter().map(|word| word.0.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Hello",
+            "everyone,",
+            "welcome",
+            "back",
+            "to",
+            "the",
+            "show.",
+            "Today",
+            "we",
+            "talk",
+            "about",
+            "pricing.",
+            "Pricing",
+            "matters."
+        ]
+    );
+    // From the start of "Uh," to the end of "pricing", through c2's speed.
+    assert_eq!(words[12], ("Pricing".into(), 5.3, 5.7, "c2".into()));
+
+    let printed = text(&dir, &["correct", "talk.wav", "--replace", "show=show"]);
+    assert!(
+        printed.starts_with("     3.400  show. -> show.\n"),
+        "{printed}"
+    );
+    assert!(printed.contains("corrected  talk.wav.transcript.json  1 replacement\n"));
+    let printed = text(&dir, &["correct", "talk.wav", "--replace", "gone=x"]);
+    assert!(printed.contains("not found  \"gone\""), "{printed}");
+}
+
+#[test]
+fn correct_refuses_a_malformed_rule_and_lists_unsure_words() {
+    let dir = linked("correct-unsure");
+    let file = dir.join("talk.wav.transcript.json");
+    let before = std::fs::read(&file).unwrap();
+    for rule in ["maljugada", "=x", " ,=x"] {
+        let (code, answer) = run(&dir, &["correct", "talk.wav", "--replace", rule]);
+        assert_eq!(code, 2, "{rule}: {answer}");
+        assert_eq!(answer["issues"][0]["code"], json!("invalid_argument"));
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+    let (code, answer) = run(
+        &dir,
+        &["correct", "talk.wav.transcript.json", "--unsure", "0.7"],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["rated"], json!(15));
+    assert_eq!(
+        answer["words"],
+        json!([
+            {"text": "um", "start": 2.0, "end": 2.3, "probability": 0.6,
+             "before": "Hello everyone,", "after": "welcome to the"},
+            {"text": "Uh,", "start": 12.6, "end": 12.9, "probability": 0.5,
+             "before": "talk about pricing.", "after": "pricing matters."}
+        ])
+    );
+    // 0.5 by default, and only words under it.
+    let printed = text(&dir, &["correct", "talk.wav", "--unsure"]);
+    assert_eq!(printed, "no word under 0.5, of 15\n");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
 #[test]
 fn subtitles_come_from_the_words_on_the_timeline() {
     let dir = linked("subtitles-transcript");
@@ -404,6 +706,162 @@ fn subtitles_do_not_lengthen_the_timeline() {
         notes.contains("1 caption(s) cut short and 1 left out"),
         "{notes}"
     );
+}
+
+/// Every file under `dir`, with its bytes: to tell that nothing changed.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => found.extend(files(&path)),
+            false => found.push((path.clone(), std::fs::read(&path).unwrap())),
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn subtitles_export_the_cues_of_the_edited_timeline() {
+    use dukcut_core::srt;
+    let dir = linked("subtitles-export");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "cut_ranges", "ranges": [[2.0, 2.6]]}"#,
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let before = files(&dir);
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "talk.srt",
+            "--upper",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["output"], json!("talk.srt"));
+    assert_eq!(answer["format"], json!("srt"));
+    assert_eq!(answer["cues"], json!(3));
+    // The timeline, cut, ends at 5.4 s; so does the last cue.
+    assert_eq!(answer["end"], json!(5.4));
+    let written = std::fs::read_to_string(dir.join("talk.srt")).unwrap();
+    assert!(
+        written.starts_with("1\n00:00:00,500 --> 00:00:"),
+        "{written}"
+    );
+    // Times follow the cut timeline, not the source.
+    let cues = srt::parse(&written).unwrap();
+    let shown: Vec<(&str, f64)> = cues.iter().map(|c| (c.text.as_str(), c.start)).collect();
+    assert_eq!(
+        shown,
+        [
+            ("HELLO EVERYONE, WELCOME TO THE SHOW.", 0.5),
+            ("TODAY WE TALK ABOUT PRICING.", 3.5),
+            ("UH, PRICING MATTERS.", 4.7)
+        ]
+    );
+    assert!(cues.windows(2).all(|pair| pair[0].end <= pair[1].start));
+    // The project and its history are as they were: only the file is new.
+    let mut after = files(&dir);
+    after.retain(|(path, _)| !path.ends_with("talk.srt"));
+    assert_eq!(after, before);
+
+    // The captions the same flags add are the same cues, and a track of
+    // them exports as it shows them, here after one is corrected by hand.
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "--upper"]);
+    assert_eq!(code, 0, "{answer}");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r#"{"op": "set", "clip": "subs_3", "fields": {"text.content": "Pricing matters."}}"#,
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "subs.vtt",
+            "--from",
+            "subs",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["format"], json!("vtt"));
+    let written = std::fs::read_to_string(dir.join("subs.vtt")).unwrap();
+    assert!(
+        written.starts_with("WEBVTT\n\n00:00:00.500 --> "),
+        "{written}"
+    );
+    let mut expected = cues.clone();
+    expected[2].text = "Pricing matters.".into();
+    assert_eq!(srt::parse_vtt(&written).unwrap(), expected);
+
+    // Within a range, times start at its start.
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "part.srt",
+            "--from",
+            "subs",
+            "--range",
+            "4:6",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    let part = srt::parse(&std::fs::read_to_string(dir.join("part.srt")).unwrap()).unwrap();
+    assert_eq!(part[0].start, 0.0);
+    assert_eq!(part[0].text, "TODAY WE TALK ABOUT PRICING.");
+    assert_eq!(part[1].start, 0.7);
+
+    // A track without text clips, an unknown one, another kind of file.
+    let (code, answer) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "x.srt",
+            "--from",
+            "a",
+        ],
+    );
+    assert_eq!(code, 2, "{answer}");
+    assert_eq!(
+        answer["issues"][0]["hint"],
+        json!("tracks with text clips: subs")
+    );
+    let (code, _) = run(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--export",
+            "x.srt",
+            "--from",
+            "b",
+        ],
+    );
+    assert_eq!(code, 2);
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "--export", "x.txt"]);
+    assert_eq!(code, 2);
+    assert!(answer.to_string().contains(".srt or .vtt"), "{answer}");
+    assert!(!dir.join("x.srt").exists() && !dir.join("x.txt").exists());
 }
 
 #[test]
@@ -708,4 +1166,93 @@ fn whisper_writes_down_the_jfk_sample() {
     assert!((0.2..0.8).contains(&words[0].1), "{:?}", words[0]);
     let ask = words.iter().find(|word| word.0 == "ask").unwrap();
     assert!((3.0..3.6).contains(&ask.1), "{ask:?}");
+}
+
+#[test]
+fn subtitles_can_use_a_style_and_carry_only_the_flags_given() {
+    let dir = linked("subtitles-style");
+    ok(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r##"{"op": "add_style", "id": "caption", "fields": {"size": 0.07, "outline": 0.14, "karaoke": {"entrance": "pop", "active_color": "#00ff00"}}}"##,
+        ],
+    );
+    // A style no clip uses yet is noted by check.
+    let answer = ok(&dir, &["check", "project.json", "--only", "unused_style"]);
+    assert!(
+        answer.to_string().contains("style caption is not used"),
+        "{answer}"
+    );
+
+    // An unknown style fails before anything is written.
+    let before = std::fs::read_to_string(dir.join("project.json")).unwrap();
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "--use", "nope"]);
+    assert_eq!(code, 2, "{answer}");
+    assert!(answer.to_string().contains("caption"), "{answer}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("project.json")).unwrap(),
+        before
+    );
+
+    let clips = |track: &str| -> Vec<Value> {
+        let project: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap())
+                .unwrap();
+        let found = project["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|found| found["id"] == track)
+            .unwrap();
+        found["clips"].as_array().unwrap().clone()
+    };
+    ok(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--use",
+            "caption",
+            "--words",
+            "--color",
+            "#ff0000",
+        ],
+    );
+    for clip in clips("subs") {
+        let text = clip["text"].as_object().unwrap();
+        assert_eq!(text["style"], json!("caption"));
+        assert_eq!(
+            text["color"],
+            json!("#ff0000"),
+            "a flag given is the clip's own"
+        );
+        for field in ["size", "outline", "background", "karaoke"] {
+            assert!(!text.contains_key(field), "{field} is the style's: {clip}");
+        }
+    }
+    // Explicit flags win; --style gives the clips a karaoke of their own.
+    ok(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--use",
+            "caption",
+            "--track",
+            "big",
+            "--size",
+            "0.09",
+            "--words",
+            "--style",
+            "pill",
+        ],
+    );
+    let first = &clips("big")[0]["text"];
+    assert_eq!(first["size"], json!(0.09));
+    assert_eq!(first["karaoke"]["active_background"], json!("#7c3aed"));
+    // The style is used now; the captions resolve and render with it.
+    let answer = ok(&dir, &["check", "project.json", "--only", "unused_style"]);
+    assert!(!answer.to_string().contains("not used"), "{answer}");
 }

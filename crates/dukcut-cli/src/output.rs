@@ -33,6 +33,11 @@ pub fn schema() -> Schema {
         ("probe", generator.subschema_for::<MediaInfo>()),
         ("analyze", generator.subschema_for::<Analyzed>()),
         ("transcribe", generator.subschema_for::<Transcribed>()),
+        ("correct", generator.subschema_for::<CorrectedAnswer>()),
+        (
+            "correct --unsure",
+            generator.subschema_for::<UnsureAnswer>(),
+        ),
         ("validate", generator.subschema_for::<Validated>()),
         ("describe", generator.subschema_for::<Described>()),
         ("beats", generator.subschema_for::<BeatsAnswer>()),
@@ -41,6 +46,7 @@ pub fn schema() -> Schema {
         ("words --find", generator.subschema_for::<Found>()),
         ("edit", generator.subschema_for::<Edited>()),
         ("subtitles", generator.subschema_for::<Edited>()),
+        ("subtitles --export", generator.subschema_for::<Exported>()),
         ("undo", generator.subschema_for::<Stepped>()),
         ("redo", generator.subschema_for::<Stepped>()),
         ("diff", generator.subschema_for::<Compared>()),
@@ -236,6 +242,77 @@ pub struct Transcribed {
     pub end: f64,
 }
 
+/// `dukcut correct`.
+#[derive(Serialize, JsonSchema)]
+pub struct CorrectedAnswer {
+    pub ok: Yes,
+    /// The transcript read.
+    pub file: PathBuf,
+    /// Where the corrected transcript is written, or would be.
+    pub output: PathBuf,
+    /// Written: not a dry run, and something was replaced (or `-o` given).
+    pub saved: bool,
+    /// Replacements made, by every rule.
+    pub replacements: usize,
+    /// Each `--replace`, in order, with how many times it replaced.
+    pub rules: Vec<CorrectionRule>,
+    /// Every replacement, in the order made.
+    pub changes: Vec<Correction>,
+    /// Things worth knowing about the result.
+    pub notes: Vec<String>,
+}
+
+/// One `--replace FROM=TO`.
+#[derive(Serialize, JsonSchema)]
+pub struct CorrectionRule {
+    pub from: String,
+    /// Empty when the words are removed.
+    pub to: String,
+    /// How many times it replaced; 0 when FROM is not said.
+    pub count: usize,
+}
+
+/// One replacement made in a transcript.
+#[derive(Serialize, JsonSchema)]
+pub struct Correction {
+    /// The rule that made it: its index in `rules`.
+    pub rule: usize,
+    /// Seconds in the media file, from the first old word's start to the
+    /// last one's end.
+    pub start: f64,
+    pub end: f64,
+    /// The old words, as the transcript had them.
+    pub from: String,
+    /// The new words, as written; empty when removed.
+    pub to: String,
+}
+
+/// `dukcut correct --unsure`.
+#[derive(Serialize, JsonSchema)]
+pub struct UnsureAnswer {
+    pub ok: Yes,
+    pub file: PathBuf,
+    /// The probability the words listed are under.
+    pub below: f64,
+    /// Words the transcript gives a probability for; 0 when it gives none
+    /// (subtitles imported, say), so none can be listed.
+    pub rated: usize,
+    pub words: Vec<UnsureWord>,
+}
+
+/// A word recognition was unsure of.
+#[derive(Serialize, JsonSchema)]
+pub struct UnsureWord {
+    pub text: String,
+    /// Seconds in the media file.
+    pub start: f64,
+    pub end: f64,
+    pub probability: f64,
+    /// Up to three words said before it, and after it.
+    pub before: String,
+    pub after: String,
+}
+
 /// `dukcut validate`.
 #[derive(Serialize, JsonSchema)]
 pub struct Validated {
@@ -379,6 +456,29 @@ pub struct Unheard {
 pub struct Found {
     pub ok: Yes,
     pub matches: Vec<Match>,
+    /// With `--cut`: the edit that removes the matches, for `dukcut edit`.
+    pub op: Option<CutRanges>,
+    /// With `--cut`: seconds the edit takes out of the timeline.
+    pub removed: Option<f64>,
+    /// Things worth knowing: words with guessed times, cuts `--pad` left
+    /// nothing of, transcripts without a list of fillers.
+    pub notes: Vec<String>,
+}
+
+/// A `cut_ranges` edit operation.
+#[derive(Serialize, JsonSchema)]
+pub struct CutRanges {
+    pub op: CutRangesOp,
+    /// `[start, end]` in timeline seconds from before the edit, in order,
+    /// none overlapping.
+    pub ranges: Vec<[f64; 2]>,
+}
+
+/// The name of the `cut_ranges` operation.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CutRangesOp {
+    CutRanges,
 }
 
 /// Where a phrase is said.
@@ -393,6 +493,9 @@ pub struct Match {
     pub previous_end: Option<f64>,
     /// Where the word after it starts.
     pub next_start: Option<f64>,
+    /// What `--cut` takes out for it: the words and the shorter pause
+    /// around them, less `--pad`; null when the pad leaves nothing.
+    pub cut: Option<[f64; 2]>,
     pub words: Vec<SpokenWord>,
 }
 
@@ -409,6 +512,28 @@ pub struct Edited {
     pub summary: Summary,
     /// Things worth knowing about the result.
     pub notes: Vec<String>,
+}
+
+/// `dukcut subtitles --export`.
+#[derive(Serialize, JsonSchema)]
+pub struct Exported {
+    pub ok: Yes,
+    pub output: PathBuf,
+    pub format: SubtitleFormat,
+    /// Subtitles written.
+    pub cues: usize,
+    /// Where the last one ends, in seconds of the file.
+    pub end: f64,
+    /// Things worth knowing about the result.
+    pub notes: Vec<String>,
+}
+
+/// The kind of subtitle file, picked by its extension.
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleFormat {
+    Srt,
+    Vtt,
 }
 
 /// `dukcut undo` and `dukcut redo`.

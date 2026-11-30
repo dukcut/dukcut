@@ -2047,3 +2047,236 @@ fn motion_blur_comes_from_the_clip_or_the_project_and_is_checked() {
         "clip a: motion_blur shutter must be between 0 and 2"
     );
 }
+
+/// Like [`check_with`], with the project's `styles` too.
+fn check_styles(styles: &str, compositions: &str, tracks: &str) -> Result<Timeline, Vec<Issue>> {
+    let json = format!(
+        r#"{{"version": 1,
+                "output": {{"width": 1920, "height": 1080, "fps": 30}},
+                "styles": {styles},
+                "compositions": {compositions},
+                "tracks": {tracks}}}"#
+    );
+    let project: Project = serde_json::from_str(&json).unwrap();
+    resolve(&project, Path::new("/proj"), &mut |_| {
+        Err("No such file or directory".into())
+    })
+}
+
+/// The resolved text of clip `id`, wherever it is.
+fn text_of<'t>(timeline: &'t Timeline, id: &str) -> &'t Text {
+    let mut all = timeline.all_clips();
+    for nested in timeline.compositions.values() {
+        all.extend(nested.all_clips());
+    }
+    match all.into_iter().find(|(_, clip)| clip.id == id) {
+        Some((
+            _,
+            Clip {
+                source: Source::Text { text, .. },
+                ..
+            },
+        )) => text,
+        _ => panic!("no text clip {id}"),
+    }
+}
+
+#[test]
+fn a_style_gives_its_fields_to_the_text_that_does_not_set_them() {
+    let timeline = check_styles(
+        r##"{"big": {"size": 0.1, "color": "#ff0000", "outline": 0.1, "align": "left",
+                     "background": "#000000", "highlight_color": "#00ff00"}}"##,
+        "{}",
+        r#"[{"id": "v", "kind": "video", "clips": [
+            {"id": "only", "start": 0, "duration": 1, "text": {"style": "big", "content": "a"}},
+            {"id": "mine", "start": 1, "duration": 1, "text": {"style": "big", "content": "b", "size": 0.2}},
+            {"id": "default", "start": 2, "duration": 1,
+             "text": {"style": "big", "content": "c", "size": 0.06, "align": "center", "outline": 0}},
+            {"id": "plain", "start": 3, "duration": 1, "text": {"content": "d"}}]}]"#,
+    )
+    .unwrap();
+    let only = text_of(&timeline, "only");
+    assert_eq!(only.size, 0.1);
+    assert_eq!(only.color, Animated::Fixed(project::Color([255, 0, 0])));
+    assert_eq!((only.outline, only.align), (0.1, project::Align::Left));
+    assert_eq!(only.background, Some(project::Color([0, 0, 0])));
+    assert_eq!(only.highlight_color, project::Color([0, 255, 0]));
+    assert_eq!(only.style.as_deref(), Some("big"));
+    // A field of the clip's own wins, the others still come from the style.
+    let mine = text_of(&timeline, "mine");
+    assert_eq!(mine.size, 0.2);
+    assert_eq!(mine.color, Animated::Fixed(project::Color([255, 0, 0])));
+    // Set to its default on purpose, it still wins.
+    let default = text_of(&timeline, "default");
+    assert_eq!(default.size, 0.06);
+    assert_eq!(
+        (default.outline, default.align),
+        (0.0, project::Align::Center)
+    );
+    assert_eq!(default.color, Animated::Fixed(project::Color([255, 0, 0])));
+    // Without a style nothing changes.
+    let plain = text_of(&timeline, "plain");
+    assert_eq!(
+        (plain.size, plain.outline, plain.background),
+        (0.06, 0.0, None)
+    );
+    assert_eq!(timeline.unused_styles, Vec::<String>::new());
+}
+
+#[test]
+fn a_style_shows_the_same_text_as_its_fields_written_out() {
+    let clip = |text: &str| {
+        format!(
+            r#"[{{"id": "v", "kind": "video", "clips": [
+                {{"id": "t", "start": 0, "duration": 1, "position": [0, 0.8], "text": {text}}}]}}]"#
+        )
+    };
+    let styled = check_styles(
+        r##"{"cap": {"font": "f.ttf", "size": 0.07, "outline": 0.14,
+                     "color": [{"t": 0, "v": "#ffffff"}, {"t": 1, "v": "#ff0000"}],
+                     "karaoke": {"entrance": "pop", "active_color": "#ffd400"}}}"##,
+        "{}",
+        &clip(r#"{"style": "cap", "words": [{"text": "Hi", "start": 0, "end": 0.5}]}"#),
+    );
+    let inline = check_styles(
+        "{}",
+        "{}",
+        &clip(
+            r##"{"font": "f.ttf", "size": 0.07, "outline": 0.14,
+                 "color": [{"t": 0, "v": "#ffffff"}, {"t": 1, "v": "#ff0000"}],
+                 "karaoke": {"entrance": "pop", "active_color": "#ffd400"},
+                 "words": [{"text": "Hi", "start": 0, "end": 0.5}]}"##,
+        ),
+    );
+    // Both fail alike on the missing font only; the style's at the style.
+    assert_eq!(
+        codes(styled),
+        [("font_unreadable", "/styles/cap/font".to_string())]
+    );
+    assert_eq!(
+        codes(inline),
+        [("font_unreadable", "/tracks/0/clips/0/text/font".to_string())]
+    );
+    // Without the font, what is drawn (and keys the render) is the same.
+    let styled = check_styles(
+        r##"{"cap": {"size": 0.07, "outline": 0.14, "karaoke": {"entrance": "pop"}}}"##,
+        "{}",
+        &clip(r#"{"style": "cap", "words": [{"text": "Hi", "start": 0, "end": 0.5}]}"#),
+    )
+    .unwrap();
+    let inline = check_styles(
+        "{}",
+        "{}",
+        &clip(
+            r#"{"size": 0.07, "outline": 0.14, "karaoke": {"entrance": "pop"},
+                "words": [{"text": "Hi", "start": 0, "end": 0.5}]}"#,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        format!("{:?}", text_of(&styled, "t")),
+        format!("{:?}", text_of(&inline, "t"))
+    );
+}
+
+#[test]
+fn a_style_karaoke_is_taken_whole_and_only_by_timed_words() {
+    let timeline = check_styles(
+        r##"{"cap": {"karaoke": {"entrance": "pop", "active_color": "#ff0000"}}}"##,
+        "{}",
+        r#"[{"id": "v", "kind": "video", "clips": [
+            {"id": "timed", "start": 0, "duration": 1,
+             "text": {"style": "cap", "words": [{"text": "a", "start": 0, "end": 0.5}]}},
+            {"id": "own", "start": 1, "duration": 1,
+             "text": {"style": "cap", "words": [{"text": "b", "start": 0, "end": 0.5}],
+                      "karaoke": {"active_scale": 1.2}}},
+            {"id": "title", "start": 2, "duration": 1, "text": {"style": "cap", "content": "c"}}]}]"#,
+    )
+    .unwrap();
+    let timed = text_of(&timeline, "timed").karaoke.clone().unwrap();
+    assert_eq!(timed.entrance, project::Entrance::Pop);
+    assert_eq!(timed.active_color, project::Color([255, 0, 0]));
+    // The clip's own replaces the style's whole: nothing of it is merged.
+    let own = text_of(&timeline, "own").karaoke.clone().unwrap();
+    assert_eq!(own.active_scale, 1.2);
+    assert_eq!(own.entrance, project::Entrance::None);
+    assert_eq!(own.active_color, project::Color([0xff, 0xd4, 0x00]));
+    // A title has no words to say: no karaoke, and no problem either.
+    assert!(text_of(&timeline, "title").karaoke.is_none());
+}
+
+#[test]
+fn clips_inside_compositions_use_the_project_styles() {
+    let timeline = check_styles(
+        r#"{"title": {"size": 0.12}, "spare": {}}"#,
+        r#"{"lower": {"params": {"name": "Ann"}, "tracks": [{"id": "l", "kind": "video", "clips": [
+            {"id": "n", "start": 0, "duration": 1, "text": {"style": "title", "content": "${name}"}}]}]}}"#,
+        r#"[{"id": "v", "kind": "video", "clips": [
+            {"id": "play", "composition": "lower", "start": 0, "duration": 1, "params": {"name": "Bo"}}]}]"#,
+    )
+    .unwrap();
+    let text = text_of(&timeline, "n");
+    assert_eq!((text.size, text.content.as_str()), (0.12, "Bo"));
+    assert_eq!(timeline.unused_styles, ["spare"]);
+}
+
+#[test]
+fn styles_are_checked_where_they_are_defined() {
+    let tracks = |style: &str| {
+        format!(
+            r#"[{{"id": "v", "kind": "video", "clips": [
+                {{"id": "t", "start": 0, "duration": 1, "text": {{"style": "{style}", "content": "a"}}}}]}}]"#
+        )
+    };
+    let issues = check_styles(r#"{"cap": {}, "big": {}}"#, "{}", &tracks("nope")).unwrap_err();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(
+        (issues[0].code, issues[0].path.as_str()),
+        ("unknown_style", "/tracks/0/clips/0/text/style")
+    );
+    assert!(issues[0].hint.as_deref().unwrap().contains("big, cap"));
+
+    // Each wrong value once, at the style, with the code it has on a clip.
+    let broken = r#"{"cap": {"size": 2, "outline": 0.9, "line_height": -1,
+        "karaoke": {"active_scale": 5}, "color": []}}"#;
+    let mut found = codes(check_styles(broken, "{}", &tracks("cap")));
+    found.sort();
+    let mut expected = vec![
+        ("invalid_animation", "/styles/cap/color".to_string()),
+        (
+            "invalid_value",
+            "/styles/cap/karaoke/active_scale".to_string(),
+        ),
+        ("invalid_value", "/styles/cap/line_height".to_string()),
+        ("invalid_value", "/styles/cap/outline".to_string()),
+        ("invalid_value", "/styles/cap/size".to_string()),
+    ];
+    expected.sort();
+    assert_eq!(found, expected);
+    // Unknown fields are refused like anywhere in the format.
+    let json = r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30},
+        "styles": {"cap": {"content": "no"}}}"#;
+    assert!(Project::parse(json).is_err());
+}
+
+#[test]
+fn a_text_written_with_a_default_keeps_it_and_one_without_styles_is_unchanged() {
+    let json = r#"{"style": "cap", "content": "a", "size": 0.06, "outline": 0}"#;
+    let text: Text = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        serde_json::to_string(&text).unwrap(),
+        r#"{"style":"cap","content":"a","size":0.06,"outline":0.0}"#
+    );
+    // `null` is the same as leaving it out.
+    let text: Text = serde_json::from_str(r#"{"content": "a", "size": null}"#).unwrap();
+    assert_eq!(serde_json::to_string(&text).unwrap(), r#"{"content":"a"}"#);
+    // A project without styles writes none.
+    let project = Project::parse(
+        r##"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30}, "tracks": [
+            {"id": "v", "kind": "video", "clips": [{"id": "t", "start": 0, "duration": 1,
+             "text": {"content": "a", "color": "#ff0000", "outline": 0.1}}]}]}"##,
+    )
+    .unwrap();
+    assert!(!project.to_json().contains("styles"));
+    assert!(!project.to_json().contains("style"));
+}

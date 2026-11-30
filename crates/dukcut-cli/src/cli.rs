@@ -82,6 +82,14 @@ pub enum Command {
     /// Recognizes the speech with whisper.cpp in builds with the `whisper`
     /// feature, or converts a transcript made elsewhere with --import.
     Transcribe(TranscribeArgs),
+    /// Correct the words of a transcript, or list those recognition was
+    /// unsure of.
+    ///
+    /// TRANSCRIPT is the transcript file, or the media file whose
+    /// `<media>.transcript.json` is beside it. Each --replace 'FROM=TO'
+    /// writes TO wherever the words FROM are said in a row, matched as
+    /// `dukcut words --find` matches them; an empty TO removes them.
+    Correct(CorrectArgs),
     /// Check a project without rendering it.
     Validate { project: PathBuf },
     /// Summarize a project's timeline, or one part of it.
@@ -140,6 +148,19 @@ pub enum Command {
         /// Repeatable.
         #[arg(long, value_name = "PHRASE")]
         find: Vec<String>,
+        /// Also find hesitation sounds (um, uh, eh, mm, ...) by the
+        /// language of the transcript, however long they are drawn out.
+        #[arg(long)]
+        fillers: bool,
+        /// Print the edit that removes what was found instead: one
+        /// `cut_ranges` operation, each match with the shorter pause
+        /// around it, to give to `dukcut edit`.
+        #[arg(long)]
+        cut: bool,
+        /// Keep at least this many seconds between a cut and the words
+        /// that stay.
+        #[arg(long, value_name = "SECONDS", default_value_t = 0.0)]
+        pad: f64,
     },
     /// Apply edit operations to a project, all or nothing.
     ///
@@ -162,7 +183,12 @@ pub enum Command {
     /// placed on the timeline as they are. Without FILE, the subtitles come
     /// from the transcripts the project's assets name, where the clips
     /// play them: right after any cut.
-    Subtitles(SubtitlesArgs),
+    ///
+    /// With --export, nothing is added: the subtitles of the timeline are
+    /// written to an .srt or .vtt file instead, broken into cues as the
+    /// clips would be, or with --from as the text clips of a track show
+    /// them.
+    Subtitles(Box<SubtitlesArgs>),
     /// Revert a project to its state before the last change.
     Undo { project: PathBuf },
     /// Reapply the change the last undo reverted.
@@ -298,7 +324,7 @@ pub enum Agent {
 pub struct AnalyzeArgs {
     pub file: PathBuf,
     /// Audio below this level, in dB relative to full scale, is silence.
-    #[arg(long, default_value_t = -35.0, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = dukcut_core::edit::SILENCE_DB, allow_negative_numbers = true)]
     pub silence_db: f64,
     /// Shortest silence to report, in seconds.
     #[arg(long, default_value_t = 0.5)]
@@ -352,23 +378,51 @@ pub struct TranscribeArgs {
 }
 
 #[derive(Args)]
+pub struct CorrectArgs {
+    pub transcript: PathBuf,
+    /// Write TO where the words FROM are said, e.g. 'de grefg=TheGrefg'
+    /// or 'um=' to remove them. Repeatable, applied in order.
+    #[arg(long, value_name = "FROM=TO", required_unless_present = "unsure")]
+    pub replace: Vec<String>,
+    /// List the words recognized with a probability under P (0.5 by
+    /// default) instead, with the words around them; changes nothing.
+    #[arg(long, value_name = "P", num_args = 0..=1, default_missing_value = "0.5",
+        conflicts_with_all = ["replace", "dry_run", "output"])]
+    pub unsure: Option<f64>,
+    /// Report what would change without writing it.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Write the corrected transcript here instead of over TRANSCRIPT.
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Args)]
 pub struct SubtitlesArgs {
     pub project: PathBuf,
     pub file: Option<PathBuf>,
     /// Track to put them on; created on top when it does not exist.
     #[arg(long, default_value = "subs")]
     pub track: String,
-    /// Letter height as a fraction of the picture height.
-    #[arg(long, default_value_t = 0.05)]
-    pub size: f64,
+    /// The look of the captions is the project's text style STYLE: they
+    /// use it with `text.style` and carry only the look flags given here
+    /// (--size, --font, --color, --outline, --outline-color, and with
+    /// --words a karaoke of their own only for --style or --active-color).
+    #[arg(long = "use", value_name = "STYLE")]
+    pub use_style: Option<String>,
+    /// Letter height as a fraction of the picture height; 0.05 unless
+    /// --use names a style.
+    #[arg(long)]
+    pub size: Option<f64>,
     /// Vertical position: 0 is the middle, 1 the bottom edge.
     #[arg(long, default_value_t = 0.8, allow_negative_numbers = true)]
     pub y: f64,
     /// Seconds to shift every subtitle by.
     #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
     pub offset: f64,
-    /// Leave out the dark box behind the words.
-    #[arg(long)]
+    /// Leave out the dark box behind the words (with --use, the style
+    /// says whether there is one).
+    #[arg(long, conflicts_with = "use_style")]
     pub no_background: bool,
     /// From a transcript: most characters in one subtitle.
     #[arg(long, default_value_t = 42)]
@@ -386,9 +440,10 @@ pub struct SubtitlesArgs {
     /// With --words: `karaoke` draws the word being said in yellow,
     /// `pop` shows words one by one as they are said, popping in,
     /// `pill` puts a box behind the word being said, `plain` keeps the
-    /// times without styling.
-    #[arg(long, value_enum, default_value_t = CaptionStyle::Karaoke, requires = "words")]
-    pub style: CaptionStyle,
+    /// times without styling. `karaoke` by default; with --use, the
+    /// style's karaoke unless this is given.
+    #[arg(long, value_enum, requires = "words")]
+    pub style: Option<CaptionStyle>,
     /// With --words: color of the word being said, `#rrggbb`.
     #[arg(long, requires = "words")]
     pub active_color: Option<String>,
@@ -414,6 +469,22 @@ pub struct SubtitlesArgs {
     /// Write a before/after picture of what changed to this PNG file.
     #[arg(long)]
     pub preview: Option<PathBuf>,
+    /// Write the subtitles of the timeline to this .srt or .vtt file
+    /// instead, to upload beside the video; the project is left as it is.
+    #[arg(long, value_name = "OUT", conflicts_with_all = [
+        "file", "track", "use_style", "size", "y", "offset", "no_background", "words", "style",
+        "active_color", "font", "color", "outline", "outline_color", "dry_run", "preview",
+    ])]
+    pub export: Option<PathBuf>,
+    /// With --export: the subtitles are the text clips of this track, as
+    /// they are shown, rather than the words on the timeline.
+    #[arg(long, value_name = "TRACK", requires = "export",
+        conflicts_with_all = ["max_chars", "max_words", "pause"])]
+    pub from: Option<String>,
+    /// With --export: only START:END, in seconds or markers. The file's
+    /// times start at START, as in a video made with `render --range`.
+    #[arg(long, requires = "export")]
+    pub range: Option<String>,
 }
 
 #[derive(Args)]

@@ -46,12 +46,21 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 
 1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
    frame rate. `dukcut analyze file.mp4` lists silences and shot changes,
-   which is where to cut, and for sound the tempo, beats, bars and accents
+   which is where to cut (`{"op":"cut_silences"}` cuts the silences in one
+   edit), and for sound the tempo, beats, bars and accents
    (you cannot hear the music: this is how you know where its beats are). For speech, `dukcut transcribe file.mp4` writes
-   what is said, word by word (or `--import` a transcript you were given);
+   what is said, word by word (or `--import` a transcript you were given).
+   Names come out wrong unless `--prompt` spells them; fix what is still
+   wrong with `dukcut correct file.mp4 --replace 'de grefg=TheGrefg'`
+   (`--unsure` lists the doubtful words), before adding captions. Then
    name it in the asset (`"transcript": "file.mp4.transcript.json"`) and
    `dukcut words project.json` shows what is said on the timeline, at
-   timeline times, with `--find "phrase"` to locate it.
+   timeline times, with `--find "phrase"` to locate it and `--fillers`
+   for um, uh and the like; add `--cut` to print the `cut_ranges` edit
+   that removes what was found (`dukcut edit project.json "$(dukcut
+   words project.json --fillers --cut)"`) To underline a phrase, push the picture
+   in on it: `{"op":"punch_in","track":"v1","range":[41.2,43]}` (see
+   "Punch in on the key phrases" in `references/recipes.md`).
 2. **Start the project.** Write the JSON file (format below), then
    `dukcut validate project.json`.
 3. **Edit.** `dukcut edit project.json '<op or array of ops>'`. The answer
@@ -80,6 +89,10 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed. When rendering is slow, `dukcut
    bench project.json` says where the time goes and which clips cost most.
+   For a subtitle file to upload beside the video, `dukcut subtitles
+   project.json --export out/video.srt` (or `.vtt`; `--from subs` for the
+   captions on track `subs` as they are shown); it does not change the
+   project.
 
 To find your place in a long project without reading the file, use
 `dukcut describe project.json` (compact, one line per clip), or narrow it
@@ -108,7 +121,8 @@ dukcut render project.json -o part.mp4 --range @hook_end:@outro
   `@id.end-1` offsets; a range is `@a:@b` (either side may be a number) or
   `@id` for a marker with a `duration`. `--at` and `--range` of every
   command take them, and so do the times of edit operations (`cut`,
-  `cut_ranges`, `split`, `move_clip`, `add_marker`, `set_marker`).
+  `cut_ranges`, `split`, `move_clip`, `add_marker`, `set_marker`, the
+  `range` of `mark_beats`, `cut_silences` and `punch_in`).
 - A clip's marker (`"clip": ...`) is given in timeline seconds and kept in
   seconds of the clip's source. Use it for "the moment she says X": find it
   with `dukcut words --find`, then mark it on the clip.
@@ -220,7 +234,7 @@ cut first and add music, titles and logos afterwards.
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
-  between them, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
+  between them, punching in on the key phrases, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel, playing a
@@ -251,7 +265,7 @@ every command's `--json` answer.
   vignette, and out-of-focus, directional, zoom and spin blurs), or over everything
   beneath an adjustment clip, whose `scale`, `position` and `rotation`
   also zoom, move and turn everything beneath it as one picture (a
-  punch-in). `shake` jitters a clip's picture, or on an adjustment clip
+  punch-in; the `punch_in` edit writes those keys for you on any clip). `shake` jitters a clip's picture, or on an adjustment clip
   everything beneath it, with smooth noise (`amount` a fraction of the
   canvas height, animatable for a hit that dies away; pair it with a
   `scale` a little above 1 so no bare edge shows). `motion_blur` (`{}`, or
@@ -276,6 +290,10 @@ every command's `--json` answer.
 - Text has one font per clip; `words` give parts of it their own color,
   size or box, and with times (`dukcut subtitles --words`) a `karaoke`
   style highlights, pops in or builds up the words as they are said.
+  Define a look shared by many text clips once, in the project's
+  `styles` (`add_style`), and use it with `"text": {"style": "caption"}`
+  (`dukcut subtitles --use caption`): a field set on the clip wins, and
+  `set_style` restyles every clip that uses it.
   Letters are placed left to right without complex shaping, so Arabic,
   Hebrew and other joined or right-to-left scripts do not render correctly.
 - Shapes are rectangles, ellipses, regular polygons, stars, lines, arrows

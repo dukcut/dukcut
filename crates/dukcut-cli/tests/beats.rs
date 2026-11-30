@@ -1,6 +1,7 @@
 //! Beats end to end, run as a caller would run them: found by `analyze`,
 //! placed on the timeline by `beats`, kept in `.dukcut/beats`, written as
-//! markers and used to move cuts, without changing what is rendered.
+//! markers and used to move cuts, without changing what is rendered. And
+//! the silences of the sound, cut by `cut_silences`.
 
 mod common;
 
@@ -392,4 +393,64 @@ fn beat_markers_change_nothing_rendered() {
         std::fs::read(dir.join("one.mp4")).unwrap(),
         std::fs::read(dir.join("two.mp4")).unwrap()
     );
+}
+
+/// A mono 48 kHz WAV file: a tone for 1 s, 2 s of silence, a tone for 1 s.
+fn write_pause(path: &Path) {
+    let rate = 48_000;
+    let samples: Vec<i16> = (0..4 * rate)
+        .map(|i| {
+            let t = i as f64 / rate as f64;
+            match (1.0..3.0).contains(&t) {
+                true => 0,
+                false => ((t * 440.0 * std::f64::consts::TAU).sin() * 0.5 * 32767.0) as i16,
+            }
+        })
+        .collect();
+    write_wav(path, rate, 1, &samples);
+}
+
+#[test]
+fn cut_silences_cuts_the_pause_tried_first_with_dry_run() {
+    let dir = workspace("silences-edit");
+    write_pause(&dir.join("talk.wav"));
+    std::fs::write(
+        dir.join("p.json"),
+        r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 20},
+          "assets": {"talk": {"path": "talk.wav"}},
+          "tracks": [{"id": "a1", "kind": "audio", "clips": [
+            {"id": "talk", "asset": "talk", "start": 0, "duration": 4}]}]}"#,
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(dir.join("p.json")).unwrap();
+    let op = r#"{"op": "cut_silences"}"#;
+    let tried = ok(&dir, &["edit", "p.json", op, "--dry-run"]);
+    assert_eq!(tried["saved"], false);
+    assert_eq!(std::fs::read_to_string(dir.join("p.json")).unwrap(), before);
+    let note = tried["notes"].as_array().unwrap().last().unwrap().clone();
+    // 1-3 is silent: 0.15 s of it is left at each side.
+    let cut: f64 = note
+        .as_str()
+        .unwrap()
+        .strip_prefix("cut 1 silence, ")
+        .and_then(|rest| rest.strip_suffix('s'))
+        .unwrap_or_else(|| panic!("{note}"))
+        .parse()
+        .unwrap();
+    assert!((1.6..=1.75).contains(&cut), "{note}");
+    // Found once, kept beside the file.
+    assert!(dir.join(".dukcut/analysis").is_dir());
+
+    let applied = ok(&dir, &["edit", "p.json", op]);
+    assert_eq!(applied["saved"], true);
+    assert_eq!(applied["notes"].as_array().unwrap().last(), Some(&note));
+    let seconds = applied["summary"]["duration"].as_f64().unwrap();
+    assert!((seconds - (4.0 - cut)).abs() < 0.06, "{applied}");
+
+    // Nothing left to cut: an invalid edit, nothing written.
+    let after = std::fs::read_to_string(dir.join("p.json")).unwrap();
+    let (code, answer) = run(&dir, &["edit", "p.json", op]);
+    assert_eq!(code, 2, "{answer}");
+    assert!(answer.to_string().contains("no silence to cut"), "{answer}");
+    assert_eq!(std::fs::read_to_string(dir.join("p.json")).unwrap(), after);
 }

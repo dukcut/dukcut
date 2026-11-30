@@ -88,6 +88,7 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Probe { file } => info::probe_command(file, as_json),
         Command::Analyze(args) => rhythm::analyze_command(args, as_json),
         Command::Transcribe(args) => words::transcribe_command(args, as_json),
+        Command::Correct(args) => words::correct_command(args, as_json),
         Command::Validate { project } => info::validate_command(project, as_json),
         Command::Describe {
             project,
@@ -115,7 +116,21 @@ fn run(cli: &Cli) -> Result<()> {
             range,
             clip,
             find,
-        } => words::words_command(project, range, clip, find, as_json),
+            fillers,
+            cut,
+            pad,
+        } => words::words_command(
+            project,
+            range,
+            clip,
+            &words::Finding {
+                phrases: find,
+                fillers: *fillers,
+                cut: *cut,
+                pad: *pad,
+            },
+            as_json,
+        ),
         Command::Edit {
             project,
             ops,

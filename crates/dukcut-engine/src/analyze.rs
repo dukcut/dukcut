@@ -134,6 +134,34 @@ pub fn silences(path: &Path, threshold_db: f64, min_seconds: f64) -> Result<Vec<
     Ok(found)
 }
 
+/// [`silences`] of any length, kept in `folder` (`.dukcut/analysis` next to
+/// the file, see [`analysis_folder`]) under a name made of the file's path,
+/// size and modification time and the threshold, so asking again about an
+/// unchanged file is instant. Also says whether the answer came from there.
+pub fn silences_cached(
+    path: &Path,
+    threshold_db: f64,
+    folder: &Path,
+) -> Result<(Vec<(f64, f64)>, bool)> {
+    let key = file_key(
+        path,
+        &format!("silences {SILENCES_VERSION} {threshold_db:?}"),
+    )?;
+    let entry = folder.join(format!("{key}.json"));
+    if let Ok(text) = std::fs::read_to_string(&entry)
+        && let Ok(found) = serde_json::from_str::<Vec<(f64, f64)>>(&text)
+    {
+        return Ok((found, true));
+    }
+    let found = silences(path, threshold_db, 0.0)?;
+    keep(folder, &entry, &serde_json::to_string(&found)?);
+    Ok((found, false))
+}
+
+/// Changes whenever [`silences`] would give another answer for the same
+/// file, so older cached answers are not used.
+const SILENCES_VERSION: u32 = 1;
+
 /// Integrated loudness of the file's sound in LUFS (ITU-R BS.1770),
 /// measured as dukcut plays it: in stereo at 48 kHz, so a mono file counts
 /// in both channels. `None` when it is too short or too quiet to measure.

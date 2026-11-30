@@ -45,6 +45,11 @@ EOF
 "$dukcut" render reuse.json -o reuse.mp4
 "$dukcut" frame reuse.json --at 1 -o frame.png
 [ -s frame.png ]
+# A punch-in: scale keys on the clip, and a frame pushed in.
+"$dukcut" edit reuse.json '{"op": "punch_in", "track": "v", "range": [0.5, 1], "scale": 1.2, "to": [0.5, 0]}'
+grep -q '"v": 1.2' reuse.json
+"$dukcut" frame reuse.json --at 0.75 -o punched.png
+[ -s punched.png ]
 
 # A transcript converted from subtitles, linked to an asset and read back.
 printf '1\n00:00:00,500 --> 00:00:01,000\nHello there\n' >cards.srt
@@ -52,6 +57,39 @@ printf '1\n00:00:00,500 --> 00:00:01,000\nHello there\n' >cards.srt
 [ -s cards.mp4.transcript.json ]
 "$dukcut" edit reuse.json '{"op": "set_asset", "id": "cards", "fields": {"transcript": "cards.mp4.transcript.json"}}'
 "$dukcut" words reuse.json
+# A word corrected in the transcript, which still reads.
+"$dukcut" correct cards.mp4 --replace 'there=world'
+grep -q '"text": "Hello world"' cards.mp4.transcript.json
+"$dukcut" validate reuse.json
+# Subtitles added as text clips, then exported from their track to files
+# beside the video; the project is left as it is.
+"$dukcut" subtitles reuse.json cards.srt
+cp reuse.json reuse.before.json
+"$dukcut" subtitles reuse.json --export reuse.srt --from subs
+"$dukcut" subtitles reuse.json --export reuse.vtt --from subs
+cmp reuse.json reuse.before.json
+grep -q '^00:00:00,500 --> 00:00:01,000$' reuse.srt && grep -q 'Hello there' reuse.srt
+[ "$(head -n 1 reuse.vtt)" = WEBVTT ]
+if "$dukcut" subtitles reuse.json --export styled.srt --font any.ttf 2>/dev/null; then
+  echo "--export took a styling flag" >&2
+  exit 1
+fi
+
+# A text style: captions that use it, restyled in one edit; it cannot be
+# removed while they use it, and an unknown one is refused.
+"$dukcut" edit reuse.json '{"op": "add_style", "id": "cap", "fields": {"size": 0.08, "outline": 0.1}}'
+"$dukcut" subtitles reuse.json cards.srt --track styled --use cap
+grep -q '"style": "cap"' reuse.json
+"$dukcut" edit reuse.json '{"op": "set_style", "style": "cap", "fields": {"color": "#ffd400"}}'
+if "$dukcut" edit reuse.json '{"op": "remove_style", "id": "cap"}' 2>/dev/null; then
+  echo "a style in use was removed" >&2
+  exit 1
+fi
+if "$dukcut" subtitles reuse.json cards.srt --track other --use nope 2>/dev/null; then
+  echo "subtitles took an unknown style" >&2
+  exit 1
+fi
+"$dukcut" validate reuse.json
 
 # The agent skill built in, installed in a home of its own and updated.
 HOME=$work XDG_CONFIG_HOME='' "$dukcut" skills install

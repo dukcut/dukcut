@@ -6,15 +6,16 @@ Every command at a glance, with a link to where it is explained.
 |---|---|---|
 | `init [DIR]` | Lay out a directory to edit videos in with a coding agent (`--video NAME` adds a video) | [Working with an agent](working-with-an-agent.md) |
 | `probe FILE` | Duration and stream properties of a media file, and how its color is read | [Source color](rendering.md#source-color) |
-| `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets | [Beats](beats.md) |
+| `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets (the `cut_silences` edit cuts the silences: [Transcripts](transcripts.md#removing-silences)) | [Beats](beats.md) |
 | `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
+| `correct TRANSCRIPT` | Replace words of a transcript (`--replace 'FROM=TO'`, `--dry-run`, `-o`), or list those recognition was unsure of (`--unsure [P]`) | [Correcting a transcript](transcripts.md#correcting-a-transcript) |
 | `validate PROJECT` | Check a project without rendering it | [Project format](project-format.md) |
 | `describe PROJECT` | The timeline, compactly; or what plays at `--at`, one `--clip`, a `--range` | [Editing](editing.md) |
 | `beats PROJECT --clip ID` | A music clip's beats at their timeline times | [Beats on the timeline](beats.md#beats-on-the-timeline) |
 | `markers PROJECT` | The markers, their notes and what plays there | [Markers and notes](markers-and-notes.md) |
-| `words PROJECT` | What is said on the timeline; `--find` searches it | [Words on the timeline](transcripts.md#words-on-the-timeline) |
+| `words PROJECT` | What is said on the timeline; `--find` searches it, `--fillers` finds hesitation sounds, `--cut` prints the `cut_ranges` edit that removes the matches (`--pad` keeps air) | [Words on the timeline](transcripts.md#words-on-the-timeline) |
 | `edit PROJECT OPS` | Apply edit operations, all or nothing (`--dry-run`, `--preview`) | [Edit operations](editing.md#edit-operations) |
-| `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts; `--font`, `--color`, `--outline`, `--outline-color`, `--upper` style them | [Cutting by words](transcripts.md#cutting-by-words) |
+| `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts; `--font`, `--color`, `--outline`, `--outline-color`, `--upper` style them, `--use STYLE` gives them a project style; `--export OUT.srt` (or `.vtt`) writes a subtitle file of the timeline instead, `--from TRACK` of a track's text clips | [Cutting by words](transcripts.md#cutting-by-words), [Exporting](transcripts.md#exporting-a-subtitle-file) |
 | `undo PROJECT`, `redo PROJECT` | Step back and forward through changes | [Undo and history](editing.md#undo-history-and-schemas) |
 | `diff OLD NEW` | What changed between two versions of a project | [Editing](editing.md) |
 | `frame PROJECT --at T -o F.png` | Render one frame | [Editing](editing.md) |
@@ -38,6 +39,7 @@ dukcut analyze clip.mp4                     # loudness, silences, shot changes, 
 dukcut beats project.json --clip song       # the music's beats at timeline times (see Beats)
 dukcut transcribe talk.mp4                  # what is said, word by word (see Transcripts)
 dukcut words project.json --find "um"       # where it is said on the timeline
+dukcut edit project.json "$(dukcut words project.json --fillers --cut)"   # cut every um and uh
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10

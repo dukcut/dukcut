@@ -296,7 +296,8 @@ fn jumps(timeline: &Timeline, scope: &Scope, track: &Track, findings: &mut Vec<F
     }
 }
 
-/// Assets and compositions nothing plays, markers that point nowhere.
+/// Assets, compositions and styles nothing uses, markers that point
+/// nowhere.
 pub(super) fn hygiene(timeline: &Timeline, options: &CheckOptions, findings: &mut Vec<Finding>) {
     if options.wants(CheckRule::UnusedAsset) {
         unused_assets(timeline, findings);
@@ -312,6 +313,22 @@ pub(super) fn hygiene(timeline: &Timeline, options: &CheckOptions, findings: &mu
                     format!("composition {id} is not played by any clip"),
                     format!(
                         "remove it if it is not needed: {{\"op\":\"remove_composition\",\"id\":\"{id}\"}}"
+                    ),
+                )
+                .info(),
+            );
+        }
+    }
+    if options.wants(CheckRule::UnusedStyle) {
+        for id in &timeline.unused_styles {
+            findings.push(
+                Finding::new(
+                    CheckRule::UnusedStyle,
+                    0.0,
+                    0.0,
+                    format!("style {id} is not used by any text clip"),
+                    format!(
+                        "remove it if it is not needed: {{\"op\":\"remove_style\",\"id\":\"{id}\"}}"
                     ),
                 )
                 .info(),

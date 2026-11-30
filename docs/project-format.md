@@ -35,7 +35,7 @@ Every clip plays exactly one thing:
 | A clip with | Plays | Read more |
 |---|---|---|
 | `asset` | A video, a sound file or an image | [Images](images-and-shapes.md#images), [Speed](speed.md) |
-| `text` | Titles, labels and captions | [Text and captions](text-and-captions.md) |
+| `text` | Titles, labels and captions, with a look of their own or a shared `style` | [Text and captions](text-and-captions.md) |
 | `shape` | Rectangles, ellipses, polygons, stars, lines, arrows, SVG paths | [Shapes](images-and-shapes.md#shapes) |
 | `composition` | A reusable block of clips | [Compositions](compositions.md) |
 | `adjustment` | Nothing of its own: it changes what the tracks beneath it show | [Adjustment clips](compositing.md#adjustment-clips) |
@@ -56,6 +56,7 @@ Every clip plays exactly one thing:
 | `track.audio` | Filters, EQ, noise gate and compressor on the track's summed sound (see [Sound effects](sound.md#sound-effects)) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](transcripts.md)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](compositions.md)) |
+| `styles` | Looks for text clips by id, used with `text.style`; a clip's own fields win (see [Styles](text-and-captions.md#styles)) |
 | `markers` | Named moments and stretches of the timeline, with notes, that edits keep in place (see [Markers and notes](markers-and-notes.md)). Also on compositions and clips |
 | `note` | Free text on the project, a track, a clip or a composition: intent, a to-do. Changes nothing rendered |
 | `check` | What `dukcut check` leaves out: `{"ignore": ["jump_cut", "upscaled:logo"]}` (see [Checking](checking.md)). Changes nothing rendered |

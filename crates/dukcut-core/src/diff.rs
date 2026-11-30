@@ -89,6 +89,39 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         lines.push(format!("- composition {id}"));
     }
 
+    // A style's change shows in every clip that uses it, which are named.
+    let users = |id: &str| {
+        let count = new
+            .clips()
+            .filter(|(_, clip)| {
+                clip.text
+                    .as_ref()
+                    .is_some_and(|text| text.style.as_deref() == Some(id))
+            })
+            .count();
+        match count {
+            1 => " (1 clip)".to_string(),
+            count => format!(" ({count} clips)"),
+        }
+    };
+    for (id, style) in &new.styles {
+        match old.styles.get(id) {
+            None => lines.push(format!("+ style {id}")),
+            Some(before) => {
+                let changes: Vec<String> = changed_fields(before, style)
+                    .into_iter()
+                    .map(|(name, before, after)| format!("{name} {before} -> {after}"))
+                    .collect();
+                if !changes.is_empty() {
+                    lines.push(format!("~ style {id} {}{}", changes.join(", "), users(id)));
+                }
+            }
+        }
+    }
+    for id in old.styles.keys().filter(|id| !new.styles.contains_key(*id)) {
+        lines.push(format!("- style {id}"));
+    }
+
     // Tracks of compositions count for what was added, removed and set;
     // only the project's own are stacked in an order worth reporting.
     let every_id = |project: &Project| {

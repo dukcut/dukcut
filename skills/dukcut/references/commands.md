@@ -49,6 +49,25 @@ Without the `whisper` feature it fails (exit 1) saying so; `--import` always
 works. Models are not downloaded for you: `curl -LO
 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin`.
 
+| Command | Answer |
+|---|---|
+| `dukcut correct T --replace 'FROM=TO'` | Rewrites transcript `T` (or the `T.transcript.json` beside media file `T`): TO wherever the words FROM are said in a row, matched as `words --find` matches; repeatable, applied in order; `'um='` removes. One line `TIME  old -> new` per replacement, `not found  "FROM"` for a rule that matched nothing (still exit 0), then `corrected  PATH  N replacements` |
+| `dukcut correct T --unsure [P]` | Changes nothing: the words recognized with probability under P (0.5), `TIME  PROB  before [word] after` |
+
+`--prompt` is the first remedy for misspelled names, `correct` the second.
+TO is written as given (spelling, capitals); the old words' punctuation
+stays unless TO has its own. As many new words keep the old times one by
+one; one new word spans all the old ones; any other number shares the
+stretch by length, marked `estimated`. New words have no probability.
+`--dry-run` writes nothing, `-o OUT` writes elsewhere. A rule without `=`
+or without a word in FROM is `invalid_argument` (exit 2). `--json`:
+`file`, `output`, `saved`, `replacements`, `rules` (`from`, `to`,
+`count`), `changes` (`rule` index, `start`, `end` in media seconds,
+`from`, `to`), `notes`; with `--unsure`: `file`, `below`, `rated`,
+`words` (`text`, `start`, `end`, `probability`, `before`, `after`).
+Captions already added keep the old spelling: `remove_track` their track
+and run `dukcut subtitles` again.
+
 `analyze` options: `--silence-db -35` (level below which sound is silence),
 `--min-silence 0.5` (shortest silence reported), `--scene-threshold 0.3`
 (lower finds more shot changes), `--no-silence`, `--no-scenes`,
@@ -94,6 +113,8 @@ drop, a new section.
 | `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
 | `dukcut words PROJECT` | What is said on the timeline: one line per phrase, `TIME  CLIP  words`, from the transcripts the assets name |
 | `dukcut words PROJECT --find "um" --find "the pricing"` | Each place a phrase is said, `START-END  CLIP  text`, then how many |
+| `dukcut words PROJECT --fillers` | The hesitation sounds of the transcript's language (um, uh, eh, mm, ...), listed as `--find` lists |
+| `dukcut words PROJECT --fillers --find "you know" --cut` | Only the edit that removes them on stdout, one `cut_ranges` op, for `dukcut edit PROJECT "$(...)"`; `cut  N matches in N range(s), S out of every track` and notes on stderr. Nothing found: exit 1 |
 
 `words` options: `--range START:END`, `--clip ID` (also the clips inside a
 composition it plays), `--find PHRASE` (repeatable; case and punctuation
@@ -107,9 +128,24 @@ clips. With `--json`: `words` (each with `text`, `start`, `end`, `clip`,
 `track`, `asset`, `source_start`, `source_end`, and when they apply `via`,
 `probability`, `estimated`, `partial`), `lines` and `unheard`; with `--find`,
 `matches` with `phrase`, `start`, `end`, `clips`, `text`, `words`,
-`previous_end` and `next_start` (where the words around it end and start:
-cut `[start, next_start]` to take the pause after it too). Without any
+`previous_end` and `next_start` (where the words around it end and start),
+`cut` (the `[start, end]` that `--cut` takes for it, or null), then `op`
+and `removed` (seconds) with `--cut`, null without, and `notes`. Without any
 asset naming a transcript it fails with `no_transcript` (exit 2).
+
+`--fillers` adds, as if each were a `--find`: English (`en`) um, uh, uhm,
+er, erm, hmm, mm; Spanish (`es`) eh, em, ehm, mmm; any other or no
+`language` um, uh, eh, mm, hmm (a note says so). Drawn-out spellings
+match (`Ummm,`, `uhh`, `eeeh`). Real words ("like", "so", "este", "o
+sea") are never in it: add them with `--find` after reading the matches.
+`--cut` takes for each match its words and the shorter of the two pauses
+around it (the pause before on a tie), so the longer one stays; a side
+where the next word is another clip's, or no word, has no pause to take.
+`--pad SECONDS` (0) keeps that much air next to the words that stay,
+shrinking a cut; one left with nothing is dropped, with a note. Notes also
+count the words cut whose times are guesses (`estimated`, `partial`).
+`cut_ranges` takes the time out of every track and closes the gap. `--cut`
+without `--find` or `--fillers` is `invalid_argument` (exit 2).
 
 `beats` options: `--what beats|bars|accents|onsets`, `--every N` (every
 Nth, counted in the file), `--range START:END` (seconds or markers). Times
@@ -176,6 +212,9 @@ with the state before the edit on the top row and after it below.
 | `add_composition` | `id`, `params`? | Adds an empty composition; fill it with `add_track` (`composition`) and `add_clip` |
 | `remove_composition` | `id` | Removes one no clip plays |
 | `set_composition` | `composition`, `fields` | Sets its `params`, e.g. `{"params": {"name": "Name"}}` |
+| `add_style` | `id`, `fields`? | Defines a look for text clips, e.g. `{"font": "fonts/Anton.ttf", "size": 0.07, "outline": 0.14}`; clips use it with `text.style` |
+| `set_style` | `style`, `fields` | Sets its fields like `set`: whole replacement, `null` removes, dotted names (`"karaoke.active_color"`). Every clip using it changes |
+| `remove_style` | `id` | Removes one no text clip uses; names the clips that still do |
 | `group` | `clips`, `composition`, `clip`?, `track`? | Moves those clips into a new composition and leaves one clip playing it: id `clip` (default the composition's id), on `track` (default the topmost track they were on). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its clips |
 | `add_marker` | `id`, `at`, `duration`?, `note`?, `clip`?, `composition`? | Marks a moment (or a stretch of `duration` seconds) on the project's timeline, a composition's, or a clip. Times are timeline seconds; a clip's marker must lie within the clip and is kept in seconds of its source |
 | `remove_marker` | `id` | Removes a marker |
@@ -183,10 +222,13 @@ with the state before the edit on the top row and after it below.
 | `set_project` | `fields` | Sets the project's `note` or `check` (`{"ignore": ["jump_cut"]}`); `null` removes one |
 | `mark_beats` | `clip`, `what`?, `every`?, `prefix`?, `range`? | Marks the music clip's `bars` (default, when told apart; else every 4th of the `beats`), `beats`, `accents` or `onsets` as markers on it, in its source seconds: `bar_N`, `beat_N`, `accent_N`, `onset_N` (numbered in the file; `prefix` changes the name). Replaces that clip's markers with the same prefix |
 | `snap` | `track` or `clips`, `of`, `to`?, `every`?, `within`? | Moves each cut of `track` (or at the edges of the `clips`) to the frame nearest the closest of clip `of`'s `beats` (or `bars`, `accents`, `onsets`) within `within` seconds (0.25): a rolling edit, the clip before the cut changes at its tail and the one after at its head. Cuts that cannot move stay; the notes say why |
+| `cut_silences` | `track`? or `clips`?, `min`?, `keep`?, `threshold_db`?, `range`? | Cuts the silences inside what `track` (or the `clips`; by default every track that does not duck) plays, as one `cut_ranges`: each silence of `min` seconds (0.5) or more below `threshold_db` (-35) keeps `keep` seconds (0.15) at either side, one at the start or end of the timeline is cut to its edge. Never cuts into a transcript's word, a gap with no clip listened to, a speed ramp or a composition with sound (the notes name those). Note `cut N silences, S`; nothing to cut fails (exit 2) |
+| `punch_in` | `track` or `clip`, `range`, `scale`?, `ramp`?, `out`?, `to`?, `ease`?, `ease_out`? | Holds the clips of `track` that play in `range` (or the one `clip`) `scale` times larger (1.15, times their own scale) from its start to its end, as `scale` keys on frames: in over `ramp` seconds (0.2; 0 is a hard punch, a jump) ending at the start of `range`, back over `out` (= `ramp`) from its end, eased `in_out_cubic`. Across a cut both clips stay in. `to` `[x, y]` (as `position`) is the point of the canvas pushed in on, kept where it is by keys on `position`; default the clip's centre. A ramp that does not fit its clip is shortened (noted). Refused where the clip's scale (or position) already moves, as in an overlapping punch; `set` `scale` to `null` removes them |
 
 Times of operations (`cut`'s `start`/`end`, `split`'s `at`, `move_clip`'s
 `start`, `add_marker`/`set_marker`'s `at`) take a marker reference as a
-string, `"@hook_end"`, `"@b_roll.end-0.5"`; a `cut_ranges` range is
+string, `"@hook_end"`, `"@b_roll.end-0.5"`; a `cut_ranges` range (and the
+`range` of `mark_beats`, `cut_silences` and `punch_in`) is
 `[start, end]` (either side a reference) or `"@id"` for a marker that spans
 a stretch. References are read on the timeline the time is for, as it is
 before that operation. Notes go on clips with `set` (`{"note": "…"}`), on
@@ -299,7 +341,7 @@ redraws the frames it changed, with the same findings.
 | `music_over_voice` | warning | While words are said, another track not ducked under the speech is nearly as loud | < 10 dB below the voice, over ≥ 1 s | `duck` (op given) or lower it |
 | `mono_side` | warning | A clip's source has sound on one channel only | other side ≥ 40 dB lower | `audio.channels` `left`/`right` (op given) |
 | `offbeat_cut` | info | With `mark_beats` markers, a cut just missing a beat on a track otherwise cut on them | 0.04–0.25 s off | `snap` |
-| `unused_asset`, `unused_composition` | info | Nothing plays it (whole timeline only) | | `remove_asset`, `remove_composition` |
+| `unused_asset`, `unused_composition`, `unused_style` | info | Nothing plays or uses it (whole timeline only) | | `remove_asset`, `remove_composition`, `remove_style` |
 | `marker_past_end`, `hidden_marker` | info | A marker after the end, or trimmed out of view (whole timeline only) | | `set_marker`, or keep/remove it |
 
 It also prints the loudness (LUFS) and peak of the mix as it will be
@@ -388,6 +430,9 @@ source, and `encode` high calls for a faster `--preset`.
 | `dukcut subtitles PROJECT FILE.srt` | One text clip per subtitle on track `subs`; also `.vtt` or a dukcut transcript (`.json`), placed at their own times |
 | `dukcut subtitles PROJECT` | The same from the words on the timeline (the transcripts the assets name), so it matches the edited video |
 | `dukcut subtitles PROJECT --words --style pop --max-words 3` | Captions that follow the voice word by word: each clip carries its words' times and a `karaoke` style |
+| `dukcut subtitles PROJECT --words --use caption` | The same captions using the project's style `caption`: `"text": {"style": "caption", ...}`, with no look of their own |
+| `dukcut subtitles PROJECT --export out.srt` | No clips: writes the subtitles of the words on the timeline to an `.srt` or `.vtt` file (by its extension), cues made as the clips would be; the project is not changed |
+| `dukcut subtitles PROJECT --export out.vtt --from subs` | The same from the text clips of track `subs`, as they are shown (`content`, or the `words` joined) |
 | `dukcut template TEMPLATE --list` | The variables a template takes |
 | `dukcut template TEMPLATE --set name=Ana -o out.json` | One project |
 | `dukcut template TEMPLATE --vars rows.json -o '{{index}}.json'` | One project per row |
@@ -400,12 +445,23 @@ source, and `encode` high calls for a faster `--preset`.
 middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
 `--font FILE` (relative to the project file), `--color`, `--outline 0.12`,
 `--outline-color`, `--upper` (capitals), `--dry-run`, `--preview out.png`.
+`--use STYLE` gives the clips `text.style` and only the look flags given
+(no default `--size`, no box; not with `--no-background`); with `--words`
+the style's `karaoke` applies unless `--style` or `--active-color` is
+given, which write a `karaoke` of the clip's own. An unknown style fails
+(`unknown_style`) before anything is written.
 From a transcript or the timeline,
 subtitles break at a pause (`--pause 0.8` seconds), after a sentence, and
 at `--max-chars 42`; `--max-words 2` makes captions of a few words. Another
 tool's JSON must be converted with `transcribe --import` first. Captions
 never run past where the timeline ended: the last ones are cut short (or
 left out), and the notes say so.
+`--export OUT` takes `--from TRACK`, `--range START:END` (times then
+start at START, like `render --range`), `--upper` and, without `--from`,
+`--pause`/`--max-chars`/`--max-words`; the flags that style or place
+clips, `--dry-run` and a FILE are refused with it. Cues never overlap: one
+ends where the next begins at the latest. Answer: `{"ok": true, "output":
+"out.srt", "format": "srt", "cues": 42, "end": 183.4, "notes": []}`.
 `--words` (from a transcript or the timeline, not `.srt`/`.vtt`) gives each
 clip its `words` with clip-local times and a `karaoke` by `--style`:
 `karaoke` (default, word being said in yellow), `pop` (words pop in as

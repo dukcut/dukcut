@@ -1,15 +1,14 @@
 //! `edit`, `undo` and `redo`, and applying edit operations for the commands
 //! that make them.
 
-use std::collections::HashMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
-use dukcut_core::beats::Rhythm;
 use dukcut_core::edit::Op;
 use dukcut_core::{Issue, Project, diff, edit};
-use dukcut_engine::{analyze, history};
+use dukcut_engine::edits::Media;
+use dukcut_engine::history;
 use serde_json::Value;
 
 use crate::common::{Invalid, compare_at, summary};
@@ -160,51 +159,4 @@ pub fn apply_ops(
         );
     }
     Ok(())
-}
-
-/// The media of the project at `path`, for the edits that need it: the
-/// rhythm of a file, found once and kept in `.dukcut/beats`, and whether
-/// a changed project still holds together.
-pub struct Media {
-    project: PathBuf,
-    /// Rhythms found during this run, by the asset's path.
-    found: std::cell::RefCell<HashMap<String, Rhythm>>,
-}
-
-impl Media {
-    pub fn new(project: &Path) -> Self {
-        Media {
-            project: project.to_path_buf(),
-            found: Default::default(),
-        }
-    }
-
-    /// The rhythm of the file at `path` (as an asset writes it), and
-    /// whether it was kept from before.
-    pub fn rhythm_of(&self, path: &str) -> Result<(Rhythm, bool)> {
-        if let Some(found) = self.found.borrow().get(path) {
-            return Ok((found.clone(), true));
-        }
-        let file = self.project.parent().unwrap_or(Path::new("")).join(path);
-        let (found, cached) = analyze::rhythm_cached(&file, &analyze::rhythm_folder(&self.project))
-            .with_context(|| format!("cannot find the beats of {}", file.display()))?;
-        self.found
-            .borrow_mut()
-            .insert(path.to_string(), found.clone());
-        Ok((found, cached))
-    }
-}
-
-impl edit::Context for Media {
-    fn rhythm(&self, path: &str) -> Result<Rhythm, String> {
-        self.rhythm_of(path)
-            .map(|(found, _)| found)
-            .map_err(|error| format!("{error:#}"))
-    }
-
-    fn problems(&self, project: &Project) -> Vec<Issue> {
-        dukcut_engine::resolve(project, &self.project)
-            .err()
-            .unwrap_or_default()
-    }
 }

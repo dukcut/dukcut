@@ -9,6 +9,8 @@ export interface Answers {
   probe: ProbeResult;
   analyze: AnalyzeResult;
   transcribe: TranscribeResult;
+  correct: CorrectResult;
+  "correct --unsure": UnsureResult;
   validate: ValidateResult;
   describe: DescribeResult;
   beats: BeatsResult;
@@ -17,6 +19,7 @@ export interface Answers {
   "words --find": FindResult;
   edit: EditResult;
   subtitles: EditResult;
+  "subtitles --export": SubtitlesExportResult;
   undo: HistoryResult;
   redo: HistoryResult;
   diff: DiffResult;
@@ -133,6 +136,19 @@ export interface EditResult {
   notes: string[];
 }
 
+export interface SubtitlesExportResult {
+  ok: true;
+  output: string;
+  /** Picked by the file's extension. */
+  format: "srt" | "vtt";
+  /** Subtitles written. */
+  cues: number;
+  /** Where the last one ends, in seconds of the file. */
+  end: number;
+  /** Things worth knowing about the result, such as captions cut short at the end of the timeline. */
+  notes: string[];
+}
+
 /** What a video stream's numbers mean, as dukcut reads them. Names are FFmpeg's. */
 export interface VideoColor {
   /** Y'CbCr matrix (`bt709`, `smpte170m`, `bt2020nc`, ...), or `gbr` for RGB pictures. */
@@ -175,6 +191,56 @@ export interface TranscribeResult {
   estimated_words: number;
   /** Where the last word ends, in seconds of the media file. */
   end: number;
+}
+
+export interface CorrectResult {
+  ok: true;
+  /** The transcript read. */
+  file: string;
+  /** Where the corrected transcript is written, or would be. */
+  output: string;
+  /** Written: not a dry run, and something was replaced (or `output` given). */
+  saved: boolean;
+  /** Replacements made, by every rule. */
+  replacements: number;
+  /** Each rule, in order, with how many times it replaced; 0 when FROM is not said. */
+  rules: { from: string; to: string; count: number }[];
+  /** Every replacement, in the order made. */
+  changes: Correction[];
+  notes: string[];
+}
+
+/** One replacement made in a transcript. */
+export interface Correction {
+  /** The rule that made it: its index in `rules`. */
+  rule: number;
+  /** Seconds in the media file, from the first old word's start to the last one's end. */
+  start: number;
+  end: number;
+  /** The old words, and the new ones as written (empty when removed). */
+  from: string;
+  to: string;
+}
+
+export interface UnsureResult {
+  ok: true;
+  file: string;
+  /** The probability the words listed are under. */
+  below: number;
+  /** Words the transcript gives a probability for; 0 when it gives none. */
+  rated: number;
+  words: UnsureWord[];
+}
+
+/** A word recognition was unsure of, with up to three words said before and after it. */
+export interface UnsureWord {
+  text: string;
+  /** Seconds in the media file. */
+  start: number;
+  end: number;
+  probability: number;
+  before: string;
+  after: string;
 }
 
 export interface ValidateResult {
@@ -226,13 +292,28 @@ export interface WordMatch {
   /** Where the word before it ends and the one after it starts, to cut the pause along with it. */
   previous_end: number | null;
   next_start: number | null;
+  /** What `--cut` takes out for it, `[start, end]`: the words and the shorter pause around them, less `--pad`; null when the pad leaves nothing. */
+  cut: [number, number] | null;
   words: SpokenWord[];
 }
 
-/** What `dukcut words --find` answers. */
+/** A `cut_ranges` edit operation, ready for `dukcut edit`. */
+export interface CutRangesOp {
+  op: "cut_ranges";
+  /** `[start, end]` in timeline seconds from before the edit, in order, none overlapping. */
+  ranges: [number, number][];
+}
+
+/** What `dukcut words --find` (or `--fillers`) answers. */
 export interface FindResult {
   ok: true;
   matches: WordMatch[];
+  /** With `--cut`: the edit that removes the matches. */
+  op: CutRangesOp | null;
+  /** With `--cut`: seconds the edit takes out of the timeline. */
+  removed: number | null;
+  /** Words with guessed times, cuts `--pad` left nothing of, transcripts without a list of fillers. */
+  notes: string[];
 }
 
 /** A marker as `dukcut markers` lists it. */

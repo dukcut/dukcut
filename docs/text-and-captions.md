@@ -25,12 +25,79 @@ ones on short-form video.
 | `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`; the font's own when omitted |
 | `text.words` | Parts of the text with a style of their own and, for captions, the time each is said; see below |
 | `text.karaoke` | How timed `words` look as they are said; see [Captions word by word](#captions-word-by-word) |
+| `text.style` | Id of one of the project's `styles`, whose fields apply where the text leaves them out; see [Styles](#styles) |
 
 Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
 and animation like any other clip. `dukcut subtitles project.json subs.srt`
 turns an `.srt` file into one text clip per subtitle on its own track;
 without a file it makes them from the transcripts of the project's assets,
-where the clips play them (see [Transcripts](transcripts.md)).
+where the clips play them (see [Transcripts](transcripts.md)). With
+`--export out.srt` (or `.vtt`) it writes those subtitles, or with `--from
+TRACK` the text clips of a track, to a file to upload beside the video
+instead (see [Exporting a subtitle file](transcripts.md#exporting-a-subtitle-file)).
+
+## Styles
+
+A style is a look defined once, in the project's `styles`, and used by any
+text clip with `text.style`. Captions, titles and lower thirds then share
+it, and changing the style changes every clip that uses it.
+
+```json
+"styles": {
+  "caption": {"font": "fonts/Anton.ttf", "size": 0.07, "outline": 0.14,
+              "karaoke": {"entrance": "pop", "active_color": "#ffd400"}},
+  "title":   {"font": "fonts/Inter-Black.ttf", "size": 0.12, "color": "#ffe066"}
+},
+"tracks": [{"id": "subs", "kind": "video", "clips": [
+  {"id": "s1", "start": 0, "duration": 2, "position": [0, 0.8],
+   "text": {"style": "caption", "words": [{"text": "Hello", "start": 0, "end": 0.5}]}},
+  {"id": "t1", "start": 2, "duration": 3,
+   "text": {"style": "title", "content": "Hello", "color": "#ffffff"}}]}]
+```
+
+A style holds any of the fields of `text` that say how it looks: `size`,
+`color`, `font`, `align`, `max_width`, `background`, `background_opacity`,
+`outline`, `outline_color`, `highlight_color`, `line_height` and
+`karaoke`. What a clip says stays on the clip: `content`, `words` and
+`highlight`. Any other field is refused, as everywhere in the format.
+
+A field the clip's `text` sets itself wins over the style's, even when it
+is set to its default value: `"outline": 0` on a clip turns off the
+style's outline. A field left out, or set to `null`, takes the style's.
+`karaoke` is one field: a clip's own `karaoke` replaces the style's whole,
+nothing of it is merged, and a style's `karaoke` only applies to clips
+whose words have times, so a caption style also serves plain titles. An
+animated `color` in a style is allowed; its keyframe times are seconds of
+each clip that uses it. A font path in a style is relative to the project
+file, like `text.font`. Styles are project-wide: clips inside
+`compositions` use the same `styles`. A style cannot be based on another.
+
+What is drawn, and the render cache, only see the merged text: a clip that
+uses a style renders, and reuses cached pieces, exactly like the same clip
+with the style's fields written out. Changing a style encodes again only
+the pieces that show its clips. A style that does not exist is
+`unknown_style` at the clip's `text/style`; a wrong value in a style is
+reported once, at `/styles/<id>/<field>`, with the code it has on a clip.
+`dukcut check` notes a style no clip uses (`unused_style`).
+
+| Operation | Effect |
+|---|---|
+| `add_style` | Define a style: `{"op": "add_style", "id": "caption", "fields": {"size": 0.07, "outline": 0.14}}` |
+| `set_style` | Set its fields as `set` does: a field replaces its value whole, `null` removes it, a dotted name reaches inside (`"karaoke.active_color"`) |
+| `remove_style` | Remove a style no clip uses; it names the clips that still use it |
+
+Restyling every caption is one edit of the style:
+
+```bash
+dukcut edit project.json '{"op":"set_style","style":"caption","fields":{"font":"fonts/Bebas.ttf","karaoke.active_color":"#ff3366"}}'
+dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.style":"caption"}}'   # a track takes a style
+```
+
+`dukcut subtitles --use caption` writes captions that use the style and
+carry only the look flags given on the command line (see [Word-by-word
+captions](transcripts.md#word-by-word-captions)). `describe` shows a
+clip's style after its text (`text "Hello" style caption`), and `diff`
+lists a changed style with the number of clips using it.
 
 ## Styling parts of a text
 
@@ -114,9 +181,10 @@ them, and each part keeps the words whose middle it has (`content` is cut to
 match). A split that leaves one half without any word is refused; a `cut`
 removes a caption it leaves without words. `speed` does not apply to text.
 `dukcut subtitles --words` (with `--font`, `--color`, `--outline`,
-`--outline-color` and `--upper` for their look) writes such captions from
-a transcript; `{"op": "set", "track": "subs", "fields": {"text.font":
-"…"}}` restyles them all at once, keeping each one's words (see
+`--outline-color` and `--upper` for their look, or `--use STYLE` for a
+[style](#styles)) writes such captions from a transcript; `set_style`, or
+`{"op": "set", "track": "subs", "fields": {"text.font": "…"}}`, restyles
+them all at once, keeping each one's words (see
 [Words on the timeline](transcripts.md#words-on-the-timeline)). Inside a composition,
 `${name}` params work in `word.text` too, so one caption composition can show
 other words at the same times; for other times, generate the clips (a

@@ -67,6 +67,7 @@ rules! {
     // Project.
     UnusedAsset = "unused_asset",
     UnusedComposition = "unused_composition",
+    UnusedStyle = "unused_style",
     MarkerPastEnd = "marker_past_end",
     HiddenMarker = "hidden_marker",
 }

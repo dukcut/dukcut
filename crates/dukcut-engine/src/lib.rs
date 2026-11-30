@@ -6,6 +6,7 @@ pub mod bench;
 pub mod check;
 mod compose;
 mod dynamics;
+pub mod edits;
 pub mod history;
 pub mod image;
 mod interpolate;

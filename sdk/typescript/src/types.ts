@@ -64,6 +64,8 @@ export interface Key<T> {
 export type Animated<T> = T | Key<T>[];
 
 export interface Text {
+  /** Id of one of the project's `styles`: its fields apply wherever this text leaves them out (or sets them to `null`). */
+  style?: string;
   /** The words. Line breaks are kept; long lines wrap. May be left out when `words` is given: they are then shown one after the other. */
   content?: string;
   /** Letter height as a fraction of the canvas height. Default 0.06. */
@@ -88,6 +90,28 @@ export interface Text {
   /** Parts of the text with a style of their own and, for captions, when each is said. Found in `content` in order. */
   words?: Word[];
   /** Styles timed `words` as they are said. `{}` draws the word being said in yellow. */
+  karaoke?: Karaoke;
+}
+
+/**
+ * A look for text clips, defined once in the project's `styles` and used with `text.style`: any of the
+ * fields of `text` that say how it looks. A clip's text takes those it does not set itself; `karaoke` is
+ * taken whole, and only by clips whose words have times.
+ */
+export interface TextStyle {
+  size?: number;
+  /** Can be animated: keyframe times are seconds of each clip that uses the style. */
+  color?: Animated<Color>;
+  /** A .ttf or .otf file, relative to the project file. */
+  font?: string;
+  align?: "left" | "center" | "right";
+  max_width?: number;
+  background?: Color;
+  background_opacity?: number;
+  outline?: number;
+  outline_color?: Color;
+  highlight_color?: Color;
+  line_height?: number;
   karaoke?: Karaoke;
 }
 
@@ -667,6 +691,8 @@ export interface Project {
   output: Output;
   assets: Record<string, Asset>;
   compositions?: Record<string, Composition>;
+  /** Looks for text clips by id, used by any text clip (those of compositions included) with `text.style`. */
+  styles?: Record<string, TextStyle>;
   /** Bottom to top: later video tracks draw over earlier ones. */
   tracks: Track[];
   /** Named moments and stretches of the timeline. They follow cuts and ripple edits. */
@@ -709,6 +735,12 @@ export type Op =
   | { op: "add_composition"; id: string; params?: Record<string, string> }
   | { op: "remove_composition"; id: string }
   | { op: "set_composition"; composition: string; fields: { params?: Record<string, string> | null; note?: string | null } }
+  /** Defines a look for text clips; they use it with `text.style`. */
+  | { op: "add_style"; id: string; fields?: TextStyle }
+  /** Sets fields of a style as `set` does: whole replacement, `null` removes, dotted names reach inside (`"karaoke.active_color"`). Every clip that uses it changes with it. */
+  | { op: "set_style"; style: string; fields: Fields<TextStyle> }
+  /** Removes a style no clip uses. */
+  | { op: "remove_style"; id: string }
   /** Moves clips into a new composition and leaves one clip (`clip`, default the composition's id) playing it. */
   | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string }
   /** On the project's timeline, a composition's, or a clip (kept in seconds of its source). `at` and `duration` are timeline seconds either way. */
@@ -721,7 +753,11 @@ export type Op =
   /** Marks a clip's beats (bars by default when told apart, else every 4th beat) as markers on that clip: `bar_3`, `beat_12`. Replaces the clip's markers with the same prefix. */
   | { op: "mark_beats"; clip: string; what?: BeatPick; every?: number; prefix?: string; range?: Span }
   /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */
-  | { op: "snap"; track?: string; clips?: string[]; of: string; to?: BeatPick; every?: number; within?: number };
+  | { op: "snap"; track?: string; clips?: string[]; of: string; to?: BeatPick; every?: number; within?: number }
+  /** Cuts the silences inside what `track` (or `clips`; by default every track that does not duck) plays, as `cut_ranges` would, leaving `keep` seconds (default 0.15) at each side. Silences shorter than `min` (default 0.5) stay; below `threshold_db` (default -35) is silence. */
+  | { op: "cut_silences"; track?: string; clips?: string[]; min?: number; keep?: number; threshold_db?: number; range?: Span }
+  /** Holds the clips of `track` (or the one `clip`) that play in `range` `scale` times larger (default 1.15) as `scale` keyframes: in over `ramp` seconds (default 0.2, 0 a hard punch) ending at the start of `range`, back over `out` (default `ramp`) from its end. `to` is the point of the canvas to push in on, which stays put (default the clip's centre). */
+  | { op: "punch_in"; track?: string; clip?: string; range: Span; scale?: number; ramp?: number; out?: number; to?: [number, number]; ease?: Ease; ease_out?: Ease };
 
 /** Which moments of a clip's rhythm an edit or `beats` uses. */
 export type BeatPick = "beats" | "bars" | "accents" | "onsets";

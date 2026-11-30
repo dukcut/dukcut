@@ -149,6 +149,7 @@ pub(super) fn set_project(
             "assets" => Some("use add_asset, set_asset and remove_asset"),
             "tracks" => Some("use the track and clip operations"),
             "compositions" => Some("use add_composition and set_composition"),
+            "styles" => Some("use add_style, set_style and remove_style"),
             "markers" => Some("use add_marker, set_marker and remove_marker"),
             _ => Some("the project's own fields are note and check"),
         };

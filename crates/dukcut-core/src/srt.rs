@@ -1,4 +1,4 @@
-//! Reads SubRip (.srt) and WebVTT (.vtt) subtitle files.
+//! Reads and writes SubRip (.srt) and WebVTT (.vtt) subtitle files.
 
 /// One subtitle: when it shows, in seconds, and what it says.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +92,14 @@ fn cues(text: &str, vtt: bool, timestamp: fn(&str) -> Option<f64>) -> Result<Vec
         if end <= start {
             return Err(format!("subtitle {} ends before it starts", number + 1));
         }
-        let words: Vec<String> = lines.map(plain).filter(|line| !line.is_empty()).collect();
+        let words: Vec<String> = lines
+            .map(plain)
+            .map(|line| match vtt {
+                true => unescape(&line),
+                false => line,
+            })
+            .filter(|line| !line.is_empty())
+            .collect();
         if !words.is_empty() {
             cues.push(Cue {
                 start,
@@ -104,9 +111,150 @@ fn cues(text: &str, vtt: bool, timestamp: fn(&str) -> Option<f64>) -> Result<Vec
     Ok(cues)
 }
 
+/// The characters WebVTT writes as `&amp;`, `&lt;` and `&gt;`.
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Cues as a file holds them: in time order, on whole milliseconds, none
+/// before 0, each ending where the next begins at the latest, without
+/// blank lines or `-->` in their text, and none left empty.
+pub fn tidy(cues: &[Cue]) -> Vec<Cue> {
+    let ms = |seconds: f64| (seconds.max(0.0) * 1000.0).round() / 1000.0;
+    let mut cues: Vec<Cue> = cues
+        .iter()
+        .map(|cue| Cue {
+            start: ms(cue.start),
+            end: ms(cue.end),
+            text: cue
+                .text
+                .lines()
+                .map(|line| line.replace("-->", "->").trim().to_string())
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        })
+        .filter(|cue| !cue.text.is_empty())
+        .collect();
+    cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+    for index in 1..cues.len() {
+        let next = cues[index].start;
+        let cue = &mut cues[index - 1];
+        cue.end = cue.end.min(next);
+    }
+    cues.retain(|cue| cue.end > cue.start);
+    cues
+}
+
+/// `HH:MM:SS` and the milliseconds after `separator`.
+fn written(seconds: f64, separator: char) -> String {
+    let ms = (seconds * 1000.0).round() as i64;
+    let (hours, minutes) = (ms / 3_600_000, ms / 60_000 % 60);
+    let (seconds, ms) = (ms / 1000 % 60, ms % 1000);
+    format!("{hours:02}:{minutes:02}:{seconds:02}{separator}{ms:03}")
+}
+
+/// An .srt file of the cues, [`tidy`] first: numbered from 1, a blank line
+/// after each.
+pub fn write(cues: &[Cue]) -> String {
+    let mut out = String::new();
+    for (number, cue) in tidy(cues).iter().enumerate() {
+        out.push_str(&format!(
+            "{}\n{} --> {}\n{}\n\n",
+            number + 1,
+            written(cue.start, ','),
+            written(cue.end, ','),
+            cue.text
+        ));
+    }
+    out
+}
+
+/// A WebVTT file of the cues, [`tidy`] first, their text escaped.
+pub fn write_vtt(cues: &[Cue]) -> String {
+    let mut out = String::from("WEBVTT\n\n");
+    for cue in tidy(cues) {
+        out.push_str(&format!(
+            "{} --> {}\n{}\n\n",
+            written(cue.start, '.'),
+            written(cue.end, '.'),
+            escape(&cue.text)
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cue(start: f64, end: f64, text: &str) -> Cue {
+        Cue {
+            start,
+            end,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn writes_srt_and_webvtt() {
+        let cues = [cue(1.0, 2.5, "Hello"), cue(3723.25, 3724.0, "two\nlines")];
+        assert_eq!(
+            write(&cues),
+            "1\n00:00:01,000 --> 00:00:02,500\nHello\n\n2\n01:02:03,250 --> 01:02:04,000\ntwo\nlines\n\n"
+        );
+        assert_eq!(
+            write_vtt(&cues),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello\n\n01:02:03.250 --> 01:02:04.000\ntwo\nlines\n\n"
+        );
+    }
+
+    #[test]
+    fn tidies_cues_before_writing_them() {
+        let cues = [
+            // Out of order, overlapping the next, off the millisecond.
+            cue(2.0, 3.0, "second"),
+            cue(0.0004, 2.5, "first"),
+            // A blank line would end the cue early; `-->` reads as a timing.
+            cue(2.8, 4.0, "a --> b\n\n  c "),
+            // Nothing to show, or no time to show it.
+            cue(5.0, 6.0, " \n "),
+            cue(7.0, 7.0004, "gone"),
+        ];
+        assert_eq!(
+            tidy(&cues),
+            [
+                cue(0.0, 2.0, "first"),
+                cue(2.0, 2.8, "second"),
+                cue(2.8, 4.0, "a -> b\nc"),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_written_reads_back() {
+        let cues = [
+            cue(0.5, 1.75, "Hello, world."),
+            cue(1.75, 4.0, "Fish & chips <3\nsecond line"),
+            cue(59.999, 61.001, "a minute"),
+            cue(3600.0, 3601.5, "an hour"),
+        ];
+        assert_eq!(parse_vtt(&write_vtt(&cues)).unwrap(), cues);
+        // SubRip has no escapes: what looks like markup is read as markup.
+        let plain: Vec<Cue> = cues
+            .iter()
+            .map(|c| cue(c.start, c.end, &c.text.replace(" <3", "")))
+            .collect();
+        assert_eq!(parse(&write(&plain)).unwrap(), plain);
+    }
 
     #[test]
     fn reads_cues_and_strips_markup() {

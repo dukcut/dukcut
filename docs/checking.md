@@ -60,6 +60,7 @@ when it is about one), `audio` and `ignored`.
 | `offbeat_cut` | info | With beat markers from `mark_beats`, a cut that just misses a beat on a track whose other cuts (at least 2) are on them | 0.04 s to a quarter of the beat spacing, at most 0.25 s | `snap` |
 | `unused_asset` | info | An asset no clip plays (whole timeline only) | | `remove_asset` |
 | `unused_composition` | info | A composition no clip plays (whole timeline only) | | `remove_composition` |
+| `unused_style` | info | A style no text clip uses (whole timeline only) | | `remove_style` |
 | `marker_past_end` | info | A marker after the end of the timeline (whole timeline only) | | `set_marker` or `remove_marker` |
 | `hidden_marker` | info | Markers of a clip trimmed out of view, or of the part of a composition that is not played (whole timeline only) | | Keep them, or `remove_marker` |
 

@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, TranscribeResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./results.ts";
@@ -232,6 +232,27 @@ function rangeFlag(range: TimeRange | undefined): string[] {
   return ["--range", Array.isArray(range) ? range.join(":") : range];
 }
 
+export interface FindOptions {
+  /** Only words within this stretch. */
+  range?: TimeRange;
+  /** Only the words of one clip (or of the composition it plays). */
+  clip?: string;
+  /** Also find hesitation sounds (um, uh, eh, mm, ...) by the language of the transcript, however drawn out. */
+  fillers?: boolean;
+  /** Seconds of air a cut keeps next to the words that stay (default 0). */
+  pad?: number;
+}
+
+function findFlags(phrases: string | string[], options: FindOptions): (string | number)[] {
+  return [
+    ...[phrases].flat().flatMap((phrase) => ["--find", phrase]),
+    ...(options.fillers ? ["--fillers"] : []),
+    ...(options.pad !== undefined ? ["--pad", options.pad] : []),
+    ...rangeFlag(options.range),
+    ...(options.clip ? ["--clip", options.clip] : []),
+  ];
+}
+
 export interface RenderOptions {
   /** `[start, end]` in seconds or marker references, or `"@id"` for a marker that spans a stretch. */
   range?: TimeRange;
@@ -282,6 +303,9 @@ export interface TranscribeOptions {
 
 export interface SubtitlesOptions {
   track?: string;
+  /** The project's text style the captions use (`--use`): they carry only the look options given here. */
+  use?: string;
+  /** Letter height; 0.05 unless `use` names a style. */
   size?: number;
   y?: number;
   offset?: number;
@@ -306,6 +330,19 @@ export interface SubtitlesOptions {
   upper?: boolean;
   dryRun?: boolean;
   preview?: string;
+}
+
+export interface SubtitlesExportOptions {
+  /** Take the subtitles from the text clips of this track instead of the words on the timeline. */
+  from?: string;
+  /** Only this stretch; the file's times then start at its start, as `render` with `range` does. */
+  range?: TimeRange;
+  /** From the words: longest subtitle in characters (default 42), most words in one, and the pause in seconds that starts a new one (default 0.8). */
+  maxChars?: number;
+  maxWords?: number;
+  pause?: number;
+  /** Write the words in capitals. */
+  upper?: boolean;
 }
 
 export interface AnalyzeOptions {
@@ -401,23 +438,48 @@ export class Dukcut {
     return this.ask<TranscribeResult>(["transcribe", media, ...flags]);
   }
 
+  /**
+   * Corrects a transcript (or the one beside a media file): each rule `"FROM=TO"` writes TO where the words
+   * FROM are said in a row, matched as `find` matches them; `"um="` removes them. Applied in order.
+   */
+  correct(transcript: string, rules: string | string[], options: { dryRun?: boolean; output?: string } = {}): Promise<CorrectResult> {
+    const flags = [
+      ...[rules].flat().flatMap((rule) => ["--replace", rule]),
+      ...(options.dryRun ? ["--dry-run"] : []),
+      ...(options.output ? ["-o", options.output] : []),
+    ];
+    return this.ask<CorrectResult>(["correct", transcript, ...flags]);
+  }
+
+  /** The words of a transcript recognized with a probability under `below` (default 0.5), with the words around them. */
+  unsure(transcript: string, below?: number): Promise<UnsureResult> {
+    return this.ask<UnsureResult>(["correct", transcript, "--unsure", ...(below === undefined ? [] : [below])]);
+  }
+
   /** What is said on the timeline, from the transcripts the project's assets name. */
   words(project: string, options: { range?: TimeRange; clip?: string } = {}): Promise<WordsResult> {
     const flags = [...rangeFlag(options.range), ...(options.clip ? ["--clip", options.clip] : [])];
     return this.ask<WordsResult>(["words", project, ...flags]);
   }
 
-  /** Where each phrase is said on the timeline, ignoring case and punctuation. */
-  async find(project: string, phrases: string | string[], options: { range?: TimeRange; clip?: string } = {}): Promise<WordMatch[]> {
-    const flags = [...rangeFlag(options.range), ...(options.clip ? ["--clip", options.clip] : [])];
-    const finds = [phrases].flat().flatMap((phrase) => ["--find", phrase]);
-    return (await this.ask<FindResult>(["words", project, ...finds, ...flags])).matches;
+  /** Where each phrase is said on the timeline, ignoring case and punctuation; with `fillers`, hesitation sounds too. */
+  async find(project: string, phrases: string | string[], options: FindOptions = {}): Promise<WordMatch[]> {
+    return (await this.ask<FindResult>(["words", project, ...findFlags(phrases, options)])).matches;
+  }
+
+  /**
+   * The edit that removes what `find` finds: one `cut_ranges` operation (`op`), each match with the shorter
+   * pause around it. It takes the time out of every track. Fails when nothing is found.
+   */
+  cutWords(project: string, phrases: string | string[], options: FindOptions = {}): Promise<FindResult & { op: CutRangesOp; removed: number }> {
+    return this.ask<FindResult & { op: CutRangesOp; removed: number }>(["words", project, ...findFlags(phrases, options), "--cut"]);
   }
 
   /** Adds subtitles as text clips: from an .srt, .vtt or transcript `file`, or without one from the words on the timeline. */
   subtitles(project: string, file?: string, options: SubtitlesOptions = {}): Promise<EditResult> {
     const flags = [
       ...(options.track ? ["--track", options.track] : []),
+      ...(options.use ? ["--use", options.use] : []),
       ...(options.size !== undefined ? ["--size", options.size] : []),
       ...(options.y !== undefined ? ["--y", options.y] : []),
       ...(options.offset !== undefined ? ["--offset", options.offset] : []),
@@ -437,6 +499,23 @@ export class Dukcut {
       ...(options.preview ? ["--preview", options.preview] : []),
     ];
     return this.ask<EditResult>(["subtitles", project, ...(file ? [file] : []), ...flags]);
+  }
+
+  /**
+   * Writes the subtitles of the timeline to an .srt or .vtt `output` (picked by its extension), leaving the
+   * project as it is: from the words on the timeline, broken into cues as `subtitles` would, or with `from`
+   * the text clips of that track as they are shown.
+   */
+  exportSubtitles(project: string, output: string, options: SubtitlesExportOptions = {}): Promise<SubtitlesExportResult> {
+    const flags = [
+      ...(options.from ? ["--from", options.from] : []),
+      ...rangeFlag(options.range),
+      ...(options.maxChars ? ["--max-chars", options.maxChars] : []),
+      ...(options.maxWords ? ["--max-words", options.maxWords] : []),
+      ...(options.pause !== undefined ? ["--pause", options.pause] : []),
+      ...(options.upper ? ["--upper"] : []),
+    ];
+    return this.ask<SubtitlesExportResult>(["subtitles", project, "--export", output, ...flags]);
   }
 
   async validate(project: string): Promise<Summary> {

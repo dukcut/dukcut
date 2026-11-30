@@ -90,6 +90,9 @@ pub struct Timeline {
     /// Ids of the project's assets that no clip plays, in id order. Empty
     /// on the timeline of a composition.
     pub unused_assets: Vec<String>,
+    /// Ids of the project's styles that no text clip uses, in id order.
+    /// Empty on the timeline of a composition.
+    pub unused_styles: Vec<String>,
 }
 
 impl Timeline {

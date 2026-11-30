@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::srt;
+use crate::{srt, words};
 
 /// The transcript format version this build reads and writes.
 pub const VERSION: u32 = 1;
@@ -123,6 +123,215 @@ impl Transcript {
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("a transcript serializes") + "\n"
     }
+
+    /// Writes `rule.to` wherever `rule.from` is said, as `dukcut words
+    /// --find` finds it (case and punctuation aside, words in a row, across
+    /// segments too), and says what it replaced, in order. Matches do not
+    /// overlap: the earlier one wins.
+    ///
+    /// The new words take the times of those they replace: one each when
+    /// there are as many, the whole stretch for a single word, and a share
+    /// of it as long as its text each otherwise, marked estimated. They
+    /// have no probability: the recognizer did not give them. The
+    /// punctuation around the old words stays around the new ones, unless
+    /// `to` has its own. An empty `to` removes the words. New words go to
+    /// the segment of the first word they replace; a segment left without
+    /// words is removed.
+    pub fn replace(&mut self, rule: &Replacement) -> Vec<Corrected> {
+        let mut flat: Vec<(usize, Word)> = Vec::new();
+        let had: Vec<bool> = self.segments.iter().map(|s| !s.words.is_empty()).collect();
+        for (index, segment) in self.segments.iter_mut().enumerate() {
+            flat.extend(
+                std::mem::take(&mut segment.words)
+                    .into_iter()
+                    .map(|w| (index, w)),
+            );
+        }
+        let texts: Vec<&str> = flat.iter().map(|(_, word)| word.text.as_str()).collect();
+        let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+        for range in words::find_in(&texts, &rule.from) {
+            if found.last().is_none_or(|last| range.start >= last.end) {
+                found.push(range);
+            }
+        }
+        let mut touched = vec![false; self.segments.len()];
+        let mut made = Vec::new();
+        let mut kept: Vec<(usize, Word)> = Vec::with_capacity(flat.len());
+        let mut at = 0;
+        for range in found {
+            kept.extend(flat[at..range.start].iter().cloned());
+            let old: Vec<&Word> = flat[range.clone()].iter().map(|(_, w)| w).collect();
+            let segment = flat[range.start].0;
+            flat[range.clone()]
+                .iter()
+                .for_each(|(s, _)| touched[*s] = true);
+            let new = replacement(&old, &rule.to);
+            made.push(Corrected {
+                start: old[0].start,
+                end: old[old.len() - 1].end,
+                from: joined(old.iter().copied()),
+                to: joined(new.iter()),
+            });
+            kept.extend(new.into_iter().map(|word| (segment, word)));
+            at = range.end;
+        }
+        kept.extend(flat[at..].iter().cloned());
+        for (index, word) in kept {
+            self.segments[index].words.push(word);
+        }
+        let mut previous_end: Option<f64> = None;
+        for (index, segment) in self.segments.iter_mut().enumerate() {
+            if let (true, Some(first), Some(last)) =
+                (touched[index], segment.words.first(), segment.words.last())
+            {
+                segment.text = joined(segment.words.iter());
+                // It holds its words, and starts after the segment before
+                // it, which may now hold words that were its own.
+                segment.start = segment.start.min(first.start);
+                if let Some(end) = previous_end {
+                    segment.start = segment.start.max(end).min(first.start);
+                }
+                segment.end = segment.end.max(last.end);
+            }
+            previous_end = Some(segment.end);
+        }
+        let mut index = 0;
+        self.segments.retain(|segment| {
+            let emptied = had[index] && touched[index] && segment.words.is_empty();
+            index += 1;
+            !emptied
+        });
+        made
+    }
+
+    /// The words the recognizer was less sure of than `below` (a
+    /// probability), in order, with a few words of context.
+    pub fn unsure(&self, below: f64) -> Vec<Unsure> {
+        let all: Vec<&Word> = self.words().collect();
+        let around = |range: std::ops::Range<usize>| joined(all[range].iter().copied());
+        all.iter()
+            .enumerate()
+            .filter(|(_, word)| word.probability.is_some_and(|p| p < below))
+            .map(|(index, word)| Unsure {
+                word: (*word).clone(),
+                before: around(index.saturating_sub(CONTEXT)..index),
+                after: around(index + 1..(index + 1 + CONTEXT).min(all.len())),
+            })
+            .collect()
+    }
+}
+
+/// The text of words, joined with spaces, as a segment's `text` is.
+fn joined<'a>(words: impl Iterator<Item = &'a Word>) -> String {
+    words
+        .map(|word| word.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Words of context on each side of an unsure word.
+const CONTEXT: usize = 3;
+
+/// A word the recognizer was unsure of, with the words around it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unsure {
+    pub word: Word,
+    /// Up to three words said before it, and after it.
+    pub before: String,
+    pub after: String,
+}
+
+/// A correction of a transcript: words said in a row, as `dukcut words
+/// --find` matches them, and the words to write instead.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacement {
+    pub from: String,
+    /// Written as given; empty to remove the words.
+    pub to: String,
+}
+
+impl Replacement {
+    /// Reads `FROM=TO`, split at the first `=`.
+    pub fn parse(rule: &str) -> Result<Replacement, String> {
+        let Some((from, to)) = rule.split_once('=') else {
+            return Err(format!("{rule:?} has no `=`: write FROM=TO"));
+        };
+        if words::phrase_words(from).is_empty() {
+            return Err(format!("{rule:?}: FROM has no word to look for"));
+        }
+        Ok(Replacement {
+            from: from.split_whitespace().collect::<Vec<_>>().join(" "),
+            to: to.split_whitespace().collect::<Vec<_>>().join(" "),
+        })
+    }
+}
+
+/// One replacement made in a transcript.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Corrected {
+    /// Seconds in the media file, from the first old word's start to the
+    /// last one's end.
+    pub start: f64,
+    pub end: f64,
+    /// The old words and the new ones, joined with spaces; `to` is empty
+    /// when they were removed.
+    pub from: String,
+    pub to: String,
+}
+
+/// The words that replace `old` (words in a row, starting and ending with
+/// one that has a letter or digit): see [`Transcript::replace`].
+fn replacement(old: &[&Word], to: &str) -> Vec<Word> {
+    let mut texts: Vec<String> = to.split_whitespace().map(String::from).collect();
+    let (Some(first), Some(last)) = (old.first(), old.last()) else {
+        return Vec::new();
+    };
+    if texts.is_empty() {
+        return Vec::new();
+    }
+    let lead: String = first
+        .text
+        .chars()
+        .take_while(|c| !c.is_alphanumeric())
+        .collect();
+    let trail: String = {
+        let mut trail: Vec<char> = last
+            .text
+            .chars()
+            .rev()
+            .take_while(|c| !c.is_alphanumeric())
+            .collect();
+        trail.reverse();
+        trail.into_iter().collect()
+    };
+    if texts[0].starts_with(char::is_alphanumeric) {
+        texts[0].insert_str(0, &lead);
+    }
+    let end = texts.len() - 1;
+    if texts[end].ends_with(char::is_alphanumeric) {
+        texts[end].push_str(&trail);
+    }
+    if texts.len() == old.len() {
+        return texts
+            .into_iter()
+            .zip(old)
+            .map(|(text, word)| Word {
+                text,
+                probability: None,
+                ..(*word).clone()
+            })
+            .collect();
+    }
+    if let [text] = texts.as_slice() {
+        return vec![Word {
+            text: text.clone(),
+            start: first.start,
+            end: last.end,
+            probability: None,
+            estimated: old.iter().any(|word| word.estimated),
+        }];
+    }
+    spread(first.start, last.end.max(first.start), &texts.join(" "))
 }
 
 /// The transcript formats dukcut converts from.
@@ -977,5 +1186,192 @@ mod tests {
                 .unwrap_err()
                 .starts_with("not valid JSON")
         );
+    }
+
+    /// A transcript of segments, each a list of `(text, start, end)`, every
+    /// word with probability 0.4.
+    fn spoken(segments: &[&[(&str, f64, f64)]]) -> Transcript {
+        Transcript {
+            version: VERSION,
+            language: None,
+            origin: None,
+            segments: segments
+                .iter()
+                .map(|words| {
+                    let words: Vec<Word> = words
+                        .iter()
+                        .map(|(text, start, end)| Word {
+                            text: text.to_string(),
+                            start: *start,
+                            end: *end,
+                            probability: Some(0.4),
+                            estimated: false,
+                        })
+                        .collect();
+                    segment(words[0].start, words[words.len() - 1].end, "", words)
+                })
+                .collect(),
+        }
+    }
+
+    fn corrected(transcript: &mut Transcript, rule: &str) -> Vec<(String, String)> {
+        let made = transcript.replace(&Replacement::parse(rule).unwrap());
+        assert!(transcript.problems().is_empty());
+        made.into_iter().map(|c| (c.from, c.to)).collect()
+    }
+
+    fn texts(transcript: &Transcript) -> Vec<&str> {
+        transcript
+            .segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect()
+    }
+
+    const TALK: &[(&str, f64, f64)] = &[
+        ("Hola", 0.0, 0.4),
+        ("de", 0.5, 0.6),
+        ("Grefg,", 0.6, 1.0),
+        ("qué", 1.1, 1.3),
+        ("maljugada.", 2.0, 3.0),
+    ];
+
+    #[test]
+    fn as_many_words_keep_their_own_times() {
+        let mut transcript = spoken(&[TALK]);
+        let made = corrected(&mut transcript, "hola de=Hello the");
+        assert_eq!(made, [("Hola de".into(), "Hello the".into())]);
+        assert_eq!(
+            said(&transcript)[..2],
+            [
+                ("Hello".into(), 0.0, 0.4, false),
+                ("the".into(), 0.5, 0.6, false)
+            ]
+        );
+        // The recognizer did not give the new words.
+        assert_eq!(transcript.segments[0].words[0].probability, None);
+        assert_eq!(transcript.segments[0].words[2].probability, Some(0.4));
+        assert_eq!(texts(&transcript), ["Hello the Grefg, qué maljugada."]);
+    }
+
+    #[test]
+    fn a_merge_spans_the_words_and_keeps_their_punctuation() {
+        let mut transcript = spoken(&[TALK]);
+        // Case and punctuation do not matter in FROM, as in `words --find`.
+        let made = corrected(&mut transcript, "DE, grefg=TheGrefg");
+        assert_eq!(made, [("de Grefg,".into(), "TheGrefg,".into())]);
+        assert_eq!(said(&transcript)[1], ("TheGrefg,".into(), 0.5, 1.0, false));
+        assert_eq!(texts(&transcript), ["Hola TheGrefg, qué maljugada."]);
+        // Punctuation of its own in TO wins.
+        let mut transcript = spoken(&[TALK]);
+        corrected(&mut transcript, "de grefg=TheGrefg!");
+        assert_eq!(transcript.segments[0].words[1].text, "TheGrefg!");
+        // And opening marks stay in front.
+        let mut transcript = spoken(&[&[("¿que?", 0.0, 0.5)]]);
+        corrected(&mut transcript, "que=Qué");
+        assert_eq!(texts(&transcript), ["¿Qué?"]);
+    }
+
+    #[test]
+    fn a_split_shares_the_time_by_length_and_is_estimated() {
+        let mut transcript = spoken(&[TALK]);
+        let made = corrected(&mut transcript, "maljugada=mala jugada");
+        assert_eq!(made, [("maljugada.".into(), "mala jugada.".into())]);
+        // "mala" weighs 5 and "jugada." 8, of 13, over 2–3 s.
+        assert_eq!(
+            said(&transcript)[4..],
+            [
+                ("mala".into(), 2.0, 2.385, true),
+                ("jugada.".into(), 2.385, 3.0, true)
+            ]
+        );
+        assert_eq!(texts(&transcript), ["Hola de Grefg, qué mala jugada."]);
+    }
+
+    #[test]
+    fn an_empty_replacement_removes_every_match() {
+        let mut transcript = spoken(&[
+            &[("So,", 0.0, 0.2), ("um,", 0.3, 0.5), ("the", 0.6, 0.7)],
+            &[("Um", 2.0, 2.2), ("yes.", 2.3, 2.5)],
+        ]);
+        let made = corrected(&mut transcript, "um=");
+        assert_eq!(made, [("um,".into(), "".into()), ("Um".into(), "".into())]);
+        assert_eq!(texts(&transcript), ["So, the", "yes."]);
+        // A segment left without words goes.
+        let mut transcript = spoken(&[&[("Um", 0.0, 0.2)], &[("yes.", 1.0, 1.2)]]);
+        corrected(&mut transcript, "um=");
+        assert_eq!(texts(&transcript), ["yes."]);
+    }
+
+    #[test]
+    fn rules_apply_in_order_and_nothing_found_changes_nothing() {
+        let mut transcript = spoken(&[TALK]);
+        assert!(corrected(&mut transcript, "adiós=bye").is_empty());
+        assert_eq!(transcript, spoken(&[TALK]));
+        corrected(&mut transcript, "de grefg=TheGrefg");
+        // The second rule reads what the first wrote.
+        let made = corrected(&mut transcript, "thegrefg qué=TheGrefg, ¿qué");
+        assert_eq!(made, [("TheGrefg, qué".into(), "TheGrefg, ¿qué".into())]);
+        assert_eq!(texts(&transcript), ["Hola TheGrefg, ¿qué maljugada."]);
+        // Matches do not overlap.
+        let mut transcript = spoken(&[&[("na", 0.0, 0.1), ("na", 0.2, 0.3), ("na", 0.4, 0.5)]]);
+        assert_eq!(corrected(&mut transcript, "na na=x").len(), 1);
+        assert_eq!(texts(&transcript), ["x na"]);
+    }
+
+    #[test]
+    fn a_match_across_segments_joins_the_first() {
+        let mut transcript = spoken(&[
+            &[("Hola", 0.0, 0.4), ("de", 0.5, 0.6)],
+            &[("Grefg,", 0.6, 1.0), ("qué", 1.1, 1.3)],
+        ]);
+        corrected(&mut transcript, "de grefg=TheGrefg");
+        assert_eq!(texts(&transcript), ["Hola TheGrefg,", "qué"]);
+        let [first, second] = &transcript.segments[..] else {
+            panic!()
+        };
+        assert_eq!((first.start, first.end), (0.0, 1.0));
+        assert_eq!((second.start, second.end), (1.0, 1.3));
+    }
+
+    #[test]
+    fn a_rule_needs_an_equals_sign_and_words_to_find() {
+        assert_eq!(
+            Replacement::parse(" maljugada = mala  jugada "),
+            Ok(Replacement {
+                from: "maljugada".into(),
+                to: "mala jugada".into()
+            })
+        );
+        assert_eq!(Replacement::parse("um=").unwrap().to, "");
+        assert_eq!(Replacement::parse("a=b=c").unwrap().to, "b=c");
+        assert!(
+            Replacement::parse("maljugada")
+                .unwrap_err()
+                .contains("no `=`")
+        );
+        assert!(Replacement::parse("=x").unwrap_err().contains("FROM"));
+        assert!(Replacement::parse(" , =x").unwrap_err().contains("FROM"));
+    }
+
+    #[test]
+    fn unsure_words_come_with_their_context() {
+        let mut transcript = spoken(&[TALK]);
+        transcript.segments[0].words[0].probability = Some(0.9);
+        transcript.segments[0].words[3].probability = None;
+        let unsure = transcript.unsure(0.5);
+        let listed: Vec<(&str, &str, &str)> = unsure
+            .iter()
+            .map(|u| (u.before.as_str(), u.word.text.as_str(), u.after.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Hola", "de", "Grefg, qué maljugada."),
+                ("Hola de", "Grefg,", "qué maljugada."),
+                ("de Grefg, qué", "maljugada.", ""),
+            ]
+        );
+        assert!(transcript.unsure(0.4).is_empty());
     }
 }

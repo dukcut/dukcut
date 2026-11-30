@@ -279,6 +279,7 @@ Replacing a file renders again. `fps` on a single file is `invalid_value`.
 | `text.words` | Parts of the text with their own style, and for captions when each is said (below) |
 | `text.karaoke` | How timed `words` look as they are said (below) |
 | `text.style` | Id of one of the project's `styles`: its fields apply where the text leaves them out (below) |
+| `text.number` | A number, fixed or animated, written where `content` says `{#}` (below) |
 
 The whole block of text is centered on `position`, whatever `align` is. Text
 clips go on a `video` track. `dukcut check` reports text that is cut off or
@@ -334,6 +335,26 @@ Define a look once and use it on any text clip, those in compositions too:
 - `highlight` and `words` cannot be combined (`highlight_with_words`).
 - One font per clip. The text is laid out once: a larger word or a box
   never moves the others.
+
+### Numbers that count (`number`)
+
+```json
+"text": {"content": "{#} users", "number": {"value": [{"t": 0, "v": 0, "ease": "out"}, {"t": 1.5, "v": 12500}], "separator": ","}}
+```
+
+- `value`: fixed or keyframes (seconds in a time form). `decimals` (0-6,
+  all written), `separator` (`","`, `"."`, `" "`; none by default),
+  `decimal_mark` (`"."`), `pad` (fewest whole digits, zeros in front),
+  `sign` (`auto`, `always`), `form` (`plain`, `compact` for `1.2K`/`3.4M`,
+  `mm:ss`, `h:mm:ss`), `round` (`nearest`, `down`, `up`).
+- Only `{#}` is replaced (other braces are literal; no clash with
+  `{{template}}` or `${param}`). Without `content` the number is alone.
+  Content without `{#}` is refused; `number` with `words` is
+  `number_with_words`.
+- Between keys whose ease does not overshoot, rounding never shows past
+  them: a count to 100 ends on exactly `100`.
+- `align` `left`/`right` grows the text from that edge (no jitter); centered
+  it grows both ways. `check` measures the widest value.
 
 ### Captions word by word (`karaoke`)
 

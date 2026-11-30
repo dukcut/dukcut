@@ -91,6 +91,31 @@ export interface Text {
   words?: Word[];
   /** Styles timed `words` as they are said. `{}` draws the word being said in yellow. */
   karaoke?: Karaoke;
+  /**
+   * A number written into `content` where it says `{#}`, as it is on each frame: a counter, a
+   * percentage, a countdown or a timer. `content` may be left out to show it alone. Not with `words`.
+   */
+  number?: TextNumber;
+}
+
+/** A number in a text clip, fixed or animated, and how it is written. */
+export interface TextNumber {
+  /** The value; seconds in a time form. Keyframes with eases like any animated property. */
+  value: Animated<number>;
+  /** Digits after the decimal mark, always all written. Default 0, at most 6. */
+  decimals?: number;
+  /** Between groups of three digits: `","`, `"."`, `" "`. None by default. */
+  separator?: string;
+  /** Before the decimals. Default `"."`. */
+  decimal_mark?: string;
+  /** The fewest digits of the whole part (of the first field in a time form), zeros in front. At most 12. */
+  pad?: number;
+  /** `auto` (default): a minus below zero; `always`: also a plus above zero. */
+  sign?: "auto" | "always";
+  /** `plain` (default), `compact` (`1.2K`, `3.4M`), or seconds as `mm:ss` or `h:mm:ss`. */
+  form?: "plain" | "compact" | "mm:ss" | "h:mm:ss";
+  /** `nearest` (default, halves away from zero), `down` or `up`. */
+  round?: "nearest" | "down" | "up";
 }
 
 /**

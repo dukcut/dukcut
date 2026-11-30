@@ -41,8 +41,14 @@ type Slot = (usize, usize, u32, u32);
 type Reading = (PathBuf, Option<FrameRate>);
 
 /// What a text or shape sprite was drawn for: its color, how far the
-/// words of a caption had got, and a shape's gradient.
-type Drawn = ([u8; 3], Option<WordsAt>, Option<gradient::Gradient>);
+/// words of a caption had got, a shape's gradient and the text with its
+/// number as it was.
+type Drawn = (
+    [u8; 3],
+    Option<WordsAt>,
+    Option<gradient::Gradient>,
+    Option<String>,
+);
 
 /// A rounded-corner mask, with the picture width and height and the radius
 /// (as bits) it was made for.
@@ -72,6 +78,11 @@ pub struct Compositor<'a> {
     sprites: HashMap<Slot, (Drawn, text::Sprite)>,
     /// Text clips with words, laid out, by track, clip and canvas size.
     captions: HashMap<Slot, caption::Caption>,
+    /// How wide a text with a number gets at its widest, by track, clip and
+    /// canvas size, and how far its sprite is moved sideways now so that
+    /// it grows from the edge it is aligned to.
+    widest: HashMap<Slot, u32>,
+    anchors: HashMap<Slot, f32>,
     scratch: Scratch,
     /// Threads each decoder may use; 0 for every core.
     decoder_threads: usize,
@@ -230,6 +241,8 @@ impl<'a> Compositor<'a> {
             moved: Default::default(),
             sprites: HashMap::new(),
             captions: HashMap::new(),
+            widest: HashMap::new(),
+            anchors: HashMap::new(),
             scratch: Scratch::default(),
             decoder_threads: 0,
             spent: Spent::of(timeline),

@@ -26,6 +26,7 @@ ones on short-form video.
 | `text.words` | Parts of the text with a style of their own and, for captions, the time each is said; see below |
 | `text.karaoke` | How timed `words` look as they are said; see [Captions word by word](#captions-word-by-word) |
 | `text.style` | Id of one of the project's `styles`, whose fields apply where the text leaves them out; see [Styles](#styles) |
+| `text.number` | A number, fixed or animated, written where `content` says `{#}`: a counter, a percentage, a countdown, a timer; see [Numbers that count](#numbers-that-count) |
 
 Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
 and animation like any other clip. `dukcut subtitles project.json subs.srt`
@@ -156,6 +157,64 @@ The whole text is laid out once, so a larger word or a box never moves the
 others out of place. `highlight` stays the simple way to color one part;
 it cannot be combined with `words` (give that word a `color` instead).
 One font per clip: a word cannot have its own `font`.
+
+## Numbers that count
+
+`text.number` writes a number into `content` where it says `{#}`, as it is
+on each frame. Its `value` is fixed or moves through keyframes with eases,
+like any [animated](animation.md) property, so a stat reveal, a countdown
+or a running timer is one clip:
+
+```json
+"text": {"content": "{#} users", "size": 0.12,
+         "number": {"value": [{"t": 0, "v": 0, "ease": "out_expo"}, {"t": 1.5, "v": 12500}], "separator": ","}}
+```
+
+| Example | `content` | `number` | Shows |
+|---|---|---|---|
+| Stat reveal | `"{#} users"` | `{"value": [{"t": 0, "v": 0, "ease": "out"}, {"t": 1.5, "v": 12500}], "separator": ","}` | `0 users` … `12,500 users` |
+| Money, short | `"${#}"` | `{"value": [{"t": 0, "v": 0}, {"t": 2, "v": 1200000}], "form": "compact", "decimals": 1}` | `$0` … `$1.2M` |
+| Percentage | `"{#}%"` | `{"value": [{"t": 0, "v": 0, "ease": "out"}, {"t": 1, "v": 73}]}` | `0%` … `73%` |
+| Countdown | left out | `{"value": [{"t": 0, "v": 10}, {"t": 10, "v": 0}], "round": "up"}` | `10` … `1`, then `0` |
+| Timer | left out | `{"value": [{"t": 0, "v": 0}, {"t": 90, "v": 90}], "form": "mm:ss", "round": "down"}` | `00:00` … `01:30` |
+| European | `"{#} €"` | `{"value": 12500.5, "separator": ".", "decimal_mark": ",", "decimals": 2}` | `12.500,50 €` |
+
+| Field | Meaning |
+|---|---|
+| `value` | The number: fixed, or keyframes with eases. Seconds with a time `form` |
+| `decimals` | Digits after the decimal mark, all written (`2` shows `3.50`), default `0`, at most `6`. In `compact`, those of the shortened value; in a time form, of the seconds |
+| `separator` | Between groups of three digits: `","` for `12,500`, `"."` for `12.500`, `" "` for `12 500`. None by default |
+| `decimal_mark` | Before the decimals, default `"."` |
+| `pad` | The fewest digits of the whole part, zeros in front: `3` shows `007`. In a time form, of its first field |
+| `sign` | `auto` (default): a minus below zero; `always`: a plus above zero too. Zero has no sign |
+| `form` | `plain` (default); `compact`: `K`, `M`, `B`, `T` from a thousand on (`1.2K`), the whole value below; `mm:ss` (minutes not cut at an hour) or `h:mm:ss`, the value being seconds |
+| `round` | `nearest` (default, halves away from zero), `down` or `up` |
+
+The value is brought to the digits shown by `round`, and between two keys
+whose ease does not overshoot it never shows past them: a count easing to
+100 shows `100` from its last key on, never `101` on the way. An ease that
+overshoots (`out_back`, a spring with bounce) goes past on purpose.
+
+Only `{#}` is replaced; every other brace is written as it is, so `{#}`
+does not clash with `{{placeholders}}` of templates or `${param}` of
+compositions, and both work in the same text. Without `content` the
+number is shown alone. `content` without `{#}` is refused, and so is a
+number with `words`: put the number in a text clip of its own.
+
+Everything else about the text applies to the text with its number:
+styles, outline, background box, wrapping, `highlight` of another part.
+Each frame draws the text exactly as the same text written out would be.
+With `align` `left` or `right`, the text grows from that edge, placed as
+wide as it ever gets, so changing digits do not shift it; centered, it
+grows both ways about its middle. The digits of most fonts are all as wide,
+but a font whose digits differ moves the ones after a changing digit.
+
+Only the text is drawn again when what it shows changes, and the render
+cache keys a piece by what it shows on each frame: once the count holds,
+pieces are reused like those of any still text. `describe` shows
+`text "{#} users" number "0 users".."12,500 users" 0.000-1.500`, `diff` the
+same for a changed number, and `dukcut check` measures the text at its
+widest, so a count that only runs off the edge at its end is reported.
 
 ## Captions word by word
 

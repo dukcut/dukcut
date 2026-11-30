@@ -5,7 +5,8 @@ list of keyframes instead of a single value, and pick an ease for the
 motion between them.
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's `gradient.angle` and the
+`gain_db`, `audio.pan`, `text.color`, the `value` of a text's
+[`number`](text-and-captions.md#numbers-that-count), `shape.color`, a shape's `gradient.angle` and the
 `color` and `opacity` of its stops, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
 included, the points of `grade.curves` not; in `effects`, `lens`, `sharpen`,

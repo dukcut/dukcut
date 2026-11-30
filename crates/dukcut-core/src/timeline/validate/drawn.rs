@@ -132,10 +132,13 @@ pub(in crate::timeline) fn text_issues(
     at: ClipAt,
 ) -> Vec<Issue> {
     let mut issues = Vec::new();
-    if text.shown().trim().is_empty() {
+    if text.number.is_none() && text.shown().trim().is_empty() {
         issues.push(at.issue("invalid_value", "text/content", "text is empty"));
     }
     words_issues(text, clip, at.path, &mut issues);
+    if let Some(number) = &text.number {
+        number_issues(text, number, at, &mut issues);
+    }
     let (path, who) = (format!("{}/text", at.path), format!("clip {}", at.id));
     issues.extend(look_issues(text, &path, &who));
     if let Some(part) = text
@@ -153,6 +156,32 @@ pub(in crate::timeline) fn text_issues(
         );
     }
     issues
+}
+
+/// What is wrong with the `number` of a text clip.
+fn number_issues(text: &Text, number: &project::Number, at: ClipAt, issues: &mut Vec<Issue>) {
+    if let Some((field, message)) = number.problem() {
+        issues.push(at.issue("invalid_value", &format!("text/number/{field}"), message));
+    }
+    if !text.words.is_empty() {
+        issues.push(
+            at.issue(
+                "number_with_words",
+                "text/number",
+                "a number and words cannot be used together",
+            )
+            .hint("show the number in a text clip of its own, next to the caption"),
+        );
+    } else if !text.content.is_empty() && !text.content.contains(project::PLACEHOLDER) {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "text/content",
+                format!("content {:?} has no {{#}} for its number", text.content),
+            )
+            .hint(r#"write {#} where the number goes, as in "{#} users", or leave content out to show the number alone"#),
+        );
+    }
 }
 
 /// What is wrong with the `words` and `karaoke` of a text clip.

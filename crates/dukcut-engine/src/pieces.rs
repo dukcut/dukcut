@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use dukcut_core::caption::{self, Timing};
-use dukcut_core::project::{BlendMode, Entrance, Frames};
+use dukcut_core::project::{Align, BlendMode, Entrance, Frames, Text};
 use dukcut_core::{Clip, FrameRate, Playing, Source, Time, Timeline, Track};
 use dukcut_media::SoundPackets;
 use dukcut_render::flow;
@@ -211,6 +211,19 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                 None if !text.words.is_empty() => {
                     format!("{:?} {font:?}", text.without_times())
                 }
+                // What its number shows on each frame of the piece, not
+                // how it gets there: a piece where it holds looks the
+                // same wherever it falls. Grown from an edge, it is also
+                // placed by the widest it gets.
+                None if text.number.is_some() => format!(
+                    "{:?} {font:?} shows {}{}",
+                    text.without_number(),
+                    shown_runs(fps, clip, text, frame, end),
+                    match text.align {
+                        Align::Center => String::new(),
+                        _ => format!(" widest {:?}", text.widest()),
+                    }
+                ),
                 None => format!("{text:?} {font:?}"),
             };
             format!("{described} text {drawn}")
@@ -318,6 +331,23 @@ fn playing(track: &Track, frame: i64) -> Vec<(String, &Clip)> {
             (String::new(), to.1),
         ],
     }
+}
+
+/// What a text with a number shows from `frame` to `end` of the
+/// timeline: each text with the number of frames it lasts, `12x"0 users"`.
+fn shown_runs(fps: FrameRate, clip: &Clip, text: &Text, frame: i64, end: i64) -> String {
+    let mut runs: Vec<(i64, String)> = Vec::new();
+    for at in frame..end {
+        let shown = text.shown_at(clip.local_seconds(at, fps));
+        match runs.last_mut() {
+            Some((count, last)) if *last == shown => *count += 1,
+            _ => runs.push((1, shown.into_owned())),
+        }
+    }
+    runs.iter()
+        .map(|(count, shown)| format!("{count}x{shown:?}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn looks_steady(clip: &Clip) -> bool {
@@ -731,6 +761,56 @@ mod tests {
         ] {
             assert!(!described(still).contains("layout"), "{still}");
         }
+    }
+
+    #[test]
+    fn a_number_keys_frames_by_what_it_shows() {
+        // 0 to 10 over the first second at 10 fps, then held to 3 s.
+        let timeline = |number: &str, align: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "n", "start": 0, "duration": 3, "text": {{"content": "{{#}} users",
+                            "number": {number}{align}}}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap()
+        };
+        let counting = timeline(r#"{"value": [{"t": 0, "v": 0}, {"t": 1, "v": 10}]}"#, "");
+        let key = |timeline: &Timeline, frame: i64| frame_key(timeline, frame, "").unwrap();
+        // Each value its own key; a value held, the same key.
+        let keys: Vec<String> = (0..30).map(|frame| key(&counting, frame)).collect();
+        for frame in 1..=10 {
+            assert_ne!(keys[frame - 1], keys[frame], "frame {frame}");
+        }
+        assert!(keys[10..].iter().all(|k| *k == keys[10]), "held at 10");
+        // And the same key as the text written out.
+        let fixed = timeline(r#"{"value": 10}"#, "");
+        assert_eq!(key(&fixed, 0), keys[10]);
+        let pieces = |timeline: &Timeline| -> Vec<String> {
+            split(timeline, &(0..timeline.frames), &[], "")
+                .unwrap()
+                .into_iter()
+                .map(|piece| match piece {
+                    Piece::Encode { key, .. } => key,
+                    Piece::Copy(_) => unreachable!(),
+                })
+                .collect()
+        };
+        // The pieces after the count are the same as a held value's.
+        let (moving, held) = (pieces(&counting), pieces(&fixed));
+        assert_ne!(moving[0], held[0]);
+        assert_eq!(moving[1], held[1]);
+        // Another way of writing it is another picture.
+        let grouped = timeline(r#"{"value": 10, "decimals": 1}"#, "");
+        assert_ne!(key(&grouped, 0), keys[10]);
+        // Both show 10 at 2 s, the second on its way to 9999. Centered,
+        // the same picture; grown from an edge, placed by the widest it gets.
+        let later = r#"{"value": [{"t": 0, "v": 0}, {"t": 1, "v": 10}, {"t": 2, "v": 10}, {"t": 2.5, "v": 9999}]}"#;
+        let short = r#"{"value": [{"t": 0, "v": 0}, {"t": 1, "v": 10}]}"#;
+        assert_eq!(key(&timeline(short, ""), 20), key(&timeline(later, ""), 20));
+        let left = |number: &str| key(&timeline(number, r#", "align": "left""#), 20);
+        assert_ne!(left(short), left(later));
     }
 
     #[test]

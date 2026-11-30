@@ -140,7 +140,13 @@ fn too_small(timeline: &Timeline, shown: &Shown, text: &Text) -> Option<Finding>
 fn too_brief(timeline: &Timeline, shown: &Shown, text: &Text) -> Option<Finding> {
     let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
     let clip = shown.clip;
-    let characters = text.shown().chars().filter(|c| !c.is_whitespace()).count();
+    // A number is read as it ends.
+    let last = clip.local_seconds(clip.end_frame - 1, timeline.fps);
+    let characters = text
+        .shown_at(last)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .count();
     let needed = READ_BASE + characters as f64 / READ_CHARS_PER_SECOND;
     let lasts = seconds(clip.end_frame) - seconds(clip.start_frame);
     if characters == 0 || lasts + 1e-6 >= needed {

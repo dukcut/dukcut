@@ -126,7 +126,34 @@ pub(crate) fn text_summary(text: &crate::project::Text) -> String {
         Some(style) => format!(" style {style}"),
         None => String::new(),
     };
-    format!("{shown}{style}{}", words_summary(text))
+    format!(
+        "{shown}{style}{}{}",
+        words_summary(text),
+        number_summary(text)
+    )
+}
+
+/// ` number "0 users".."12,500 users" 0.000-2.000` after a text with a
+/// number that moves, ` number "73%"` after one that holds; empty without one.
+fn number_summary(text: &crate::project::Text) -> String {
+    number_shown(text).map_or(String::new(), |shown| format!(" number {shown}"))
+}
+
+/// `"0 users".."12,500 users" 0.000-2.000`: what a text with a number shows
+/// at its first and last keys, and when; `"73%"` when it holds.
+pub(crate) fn number_shown(text: &crate::project::Text) -> Option<String> {
+    let number = text.number.as_ref()?;
+    Some(match &number.value {
+        crate::project::Animated::Keys(keys) if keys.len() > 1 => {
+            let (first, last) = (keys[0].t, keys[keys.len() - 1].t);
+            format!(
+                "{:?}..{:?} {first:.3}-{last:.3}",
+                text.shown_at(first),
+                text.shown_at(last)
+            )
+        }
+        _ => format!("{:?}", text.shown_at(0.0)),
+    })
 }
 
 /// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` 2 styled
@@ -1104,6 +1131,9 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             match &text.style {
                 Some(style) => writeln!(out, " style {style}").unwrap(),
                 None => writeln!(out).unwrap(),
+            }
+            if let Some(shown) = number_shown(text) {
+                writeln!(out, "number    {shown}").unwrap();
             }
             for word in &text.words {
                 let mut line = match (word.start, word.end) {

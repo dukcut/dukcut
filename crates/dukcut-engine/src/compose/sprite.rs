@@ -44,7 +44,14 @@ impl Compositor<'_> {
                 .map(|gradient| gradient_at(gradient, local)),
             _ => None,
         };
-        let drawn = (color, words, fill);
+        // What a text's number shows now.
+        let shown = match &clip.source {
+            Source::Text { text, .. } if text.number.is_some() => {
+                Some(text.shown_at(local).into_owned())
+            }
+            _ => None,
+        };
+        let drawn = (color, words, fill, shown);
         if let Entry::Occupied(slot) = self.sprites.entry(key)
             && slot.get().0 == drawn
         {
@@ -62,8 +69,30 @@ impl Compositor<'_> {
                 };
                 caption.draw(color, &word_looks(text, drawn.1.as_ref(), fps))
             }
-            Source::Text { text, font } => text_sprite(text, color, font.as_deref(), size)
-                .with_context(|| format!("clip {}", clip.id))?,
+            Source::Text { text, font } => {
+                let content = drawn.3.as_deref().unwrap_or(&text.content);
+                let sprite = text_sprite(text, content, color, font.as_deref(), size)
+                    .with_context(|| format!("clip {}", clip.id))?;
+                // A number that changes width grows from the edge its
+                // text is aligned to, as wide as it ever gets.
+                if text.number.is_some() && text.align != Align::Center {
+                    let widest = match self.widest.entry(key) {
+                        Entry::Occupied(slot) => *slot.get(),
+                        Entry::Vacant(slot) => *slot.insert(
+                            widest_text(text, font.as_deref(), size)
+                                .with_context(|| format!("clip {}", clip.id))?
+                                .width,
+                        ),
+                    };
+                    let side = match text.align {
+                        Align::Left => -1.0,
+                        _ => 1.0,
+                    };
+                    let room = widest.saturating_sub(sprite.width) as f32;
+                    self.anchors.insert(key, side * room / 2.0);
+                }
+                sprite
+            }
             Source::Shape(shape) => shape_sprite(shape, color, drawn.2.as_ref(), size),
             _ => unreachable!(),
         };
@@ -72,17 +101,36 @@ impl Compositor<'_> {
     }
 }
 
+/// The widest picture a text clip shows over its clip: with its number at
+/// the widest it is written.
+fn widest_text(text: &Text, font: Option<&Path>, canvas: (u32, u32)) -> Result<text::Sprite> {
+    let mut widest: Option<text::Sprite> = None;
+    for content in text.widest() {
+        let sprite = text_sprite(text, &content, [255; 3], font, canvas)?;
+        if widest
+            .as_ref()
+            .is_none_or(|w| (sprite.width, sprite.height) > (w.width, w.height))
+        {
+            widest = Some(sprite);
+        }
+    }
+    widest.ok_or_else(|| anyhow::anyhow!("text has nothing to show"))
+}
+
 /// Where the sprite of a text or shape clip lands on a canvas of the given
-/// size: as [`sprite_rect`] has it, but a line is where its points are and
-/// `position` moves it from there.
+/// size: as [`sprite_rect`] has it, but moved sideways by `anchor` pixels
+/// (at scale 1), and a line is where its points are and `position` moves
+/// it from there.
 pub(super) fn placed(
     clip: &Clip,
     sprite: &text::Sprite,
+    anchor: f32,
     scale: f32,
     position: [f32; 2],
     canvas: (u32, u32),
 ) -> Rect {
     let mut rect = sprite_rect(sprite, scale, position, canvas);
+    rect.x += anchor * scale;
     if let Source::Shape(shape) = &clip.source
         && is_stroke(shape)
     {
@@ -230,7 +278,7 @@ fn shape_sprite(
 
 /// The picture a text clip shows with its letters in `color` for a canvas
 /// of the given size, its words (if it has any) as they look before the
-/// first is said.
+/// first is said, its number (if it has one) at its widest, in white.
 pub(crate) fn text_picture(
     text: &Text,
     color: [u8; 3],
@@ -239,7 +287,9 @@ pub(crate) fn text_picture(
     fps: FrameRate,
 ) -> Result<text::Sprite> {
     match text.words.is_empty() {
-        true => text_sprite(text, color, font, canvas),
+        // Its number at its widest: where it reaches farthest.
+        true if text.number.is_some() => widest_text(text, font, canvas),
+        true => text_sprite(text, &text.content, color, font, canvas),
         false => {
             let words = Timing::of(text, fps).map(|timing| timing.at(-1));
             Ok(
@@ -286,7 +336,7 @@ fn caption_for(text: &Text, font: Option<&Path>, canvas: (u32, u32)) -> Result<c
         }
     });
     caption::lay_out(
-        &text_style(text, [255; 3], font, canvas),
+        &text_style(text, &text.content, [255; 3], font, canvas),
         &spans,
         &owners,
         room,
@@ -344,12 +394,13 @@ fn back_out(progress: f32) -> f32 {
 
 fn text_style<'a>(
     text: &'a Text,
+    content: &'a str,
     color: [u8; 3],
     font: Option<&'a Path>,
     canvas: (u32, u32),
 ) -> text::Style<'a> {
     text::Style {
-        content: &text.content,
+        content,
         size: (text.size * canvas.1 as f64) as f32,
         color,
         align: match text.align {
@@ -374,14 +425,16 @@ fn text_style<'a>(
     }
 }
 
-/// Renders a text clip with its letters in `color` for a canvas of the given size.
+/// Renders a text clip showing `content` with its letters in `color` for
+/// a canvas of the given size.
 fn text_sprite(
     text: &Text,
+    content: &str,
     color: [u8; 3],
     font: Option<&Path>,
     canvas: (u32, u32),
 ) -> Result<text::Sprite> {
-    text::rasterize(&text_style(text, color, font, canvas))
+    text::rasterize(&text_style(text, content, color, font, canvas))
 }
 
 /// Where a text or shape sprite lands: centered on `position`, at its own size times `scale`.

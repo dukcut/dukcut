@@ -35,7 +35,7 @@ Every clip plays exactly one thing:
 | A clip with | Plays | Read more |
 |---|---|---|
 | `asset` | A video, a sound file or an image | [Images](images-and-shapes.md#images), [Speed](speed.md) |
-| `text` | Titles, labels and captions, with a look of their own or a shared `style` | [Text and captions](text-and-captions.md) |
+| `text` | Titles, labels and captions, with a look of their own or a shared `style`, and animated numbers (`text.number`) | [Text and captions](text-and-captions.md) |
 | `shape` | Rectangles, ellipses, polygons, stars, lines, arrows, SVG paths | [Shapes](images-and-shapes.md#shapes) |
 | `composition` | A reusable block of clips | [Compositions](compositions.md) |
 | `adjustment` | Nothing of its own: it changes what the tracks beneath it show | [Adjustment clips](compositing.md#adjustment-clips) |

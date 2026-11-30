@@ -337,7 +337,7 @@ cut first and add music, titles and logos afterwards.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
   between them, punching in on the key phrases, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
-  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
+  editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), stat reveals, countdowns and timers, popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   a looping sticker GIF over footage, an After Effects PNG sequence as an overlay,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
@@ -404,6 +404,8 @@ every command's `--json` answer.
   `styles` (`add_style`), and use it with `"text": {"style": "caption"}`
   (`dukcut subtitles --use caption`): a field set on the clip wins, and
   `set_style` restyles every clip that uses it.
+  A counting number (stat reveal, percentage, countdown, `mm:ss` timer)
+  is one clip: `"content": "{#} users"` with `"number": {"value": [keyframes]}`.
   Text is shaped (kerning, joined Arabic, Indic clusters) and ordered
   right to left where the script is; characters the font lacks and
   emoji (in color) come from installed fonts, which `check` reports as

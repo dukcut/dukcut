@@ -244,6 +244,20 @@ A band, and a name over it, on two tracks above the footage:
    "start": 1.4, "duration": 3.6, "position": [-0.42, 0.7], "fade_in": 0.2, "fade_out": 0.3}]}
 ```
 
+## Stat reveal, countdown, timer
+
+One text clip counts; `{#}` is where the number goes:
+
+```json
+{"id": "stat", "start": 1, "duration": 3, "text": {"content": "{#} users", "size": 0.12,
+ "number": {"value": [{"t": 0, "v": 0, "ease": "out_expo"}, {"t": 1.5, "v": 12500}], "separator": ","}}}
+```
+
+`"form": "compact", "decimals": 1` shows `1.2M`; a countdown is
+`{"value": [{"t": 0, "v": 10}, {"t": 10, "v": 0}], "round": "up"}`; a timer
+`{"value": [{"t": 0, "v": 0}, {"t": 90, "v": 90}], "form": "mm:ss", "round": "down"}`.
+Set `"align": "left"` (or `right`) so the number grows from that edge.
+
 ## The same lower third for several people
 
 Define it once as a composition with the words as params, then play it

@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::number::{Number, PLACEHOLDER};
 use super::{Animated, Color, black, is_black, is_default, is_white, is_zero, white};
 
 /// Text drawn on the canvas, centered on the clip's `position`. The
@@ -31,6 +32,8 @@ pub struct Text {
     pub line_height: Option<f64>,
     pub words: Vec<Word>,
     pub karaoke: Option<Karaoke>,
+    /// A number written where `content` says `{#}`, as it is on each frame.
+    pub number: Option<Number>,
     /// Which of the fields with a default value ([`own`]) the text was
     /// written with, so that a style does not take their place. Those that
     /// are an `Option` are the text's own when they are `Some`.
@@ -117,6 +120,13 @@ pub struct TextRepr {
     /// already said and those still to come. Needs `words` with times.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     karaoke: Option<Karaoke>,
+    /// A number, fixed or animated, written into `content` where it says
+    /// `{#}` (only there: other braces are shown as they are), as it is
+    /// on each frame: a counter, a percentage, a countdown or a timer.
+    /// `content` may be left out to show the number alone. Cannot be used
+    /// with `words`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<Number>,
 }
 
 impl From<TextRepr> for Text {
@@ -154,6 +164,7 @@ impl From<TextRepr> for Text {
             line_height: repr.line_height,
             words: repr.words,
             karaoke: repr.karaoke,
+            number: repr.number,
             own: mine,
         }
     }
@@ -189,6 +200,7 @@ impl From<Text> for TextRepr {
             line_height: text.line_height,
             words: text.words,
             karaoke: text.karaoke,
+            number: text.number,
         }
     }
 }
@@ -328,6 +340,9 @@ impl std::fmt::Debug for Text {
         if let Some(karaoke) = &self.karaoke {
             out.field("karaoke", karaoke);
         }
+        if let Some(number) = &self.number {
+            out.field("number", number);
+        }
         out.finish()
     }
 }
@@ -343,6 +358,46 @@ impl Text {
         match self.content.is_empty() && !self.words.is_empty() {
             true => joined(&self.words).into(),
             false => self.content.as_str().into(),
+        }
+    }
+
+    /// The text as drawn `seconds` into its clip: [`Text::shown`] with its
+    /// number, as it is then, where it says `{#}`.
+    pub fn shown_at(&self, seconds: f64) -> std::borrow::Cow<'_, str> {
+        match &self.number {
+            Some(number) => self.with_number(&number.at(seconds)).into(),
+            None => self.shown(),
+        }
+    }
+
+    /// The text as drawn with its number written `number`: `content`
+    /// with `{#}` replaced, or the number alone when there is no content.
+    pub fn with_number(&self, number: &str) -> String {
+        match self.content.is_empty() {
+            true => number.to_string(),
+            false => self.content.replace(PLACEHOLDER, number),
+        }
+    }
+
+    /// What the text may be drawn as over its clip, among which is the
+    /// widest it gets: the text itself without a number.
+    pub fn widest(&self) -> Vec<String> {
+        match &self.number {
+            Some(number) => number
+                .widest()
+                .iter()
+                .map(|written| self.with_number(written))
+                .collect(),
+            None => vec![self.shown().into_owned()],
+        }
+    }
+
+    /// The same text without its number, as it looks apart from what it
+    /// shows of it.
+    pub fn without_number(&self) -> Text {
+        Text {
+            number: None,
+            ..self.clone()
         }
     }
 
@@ -437,7 +492,11 @@ impl Text {
         text
     }
 
-    pub(super) fn shift_words(&mut self, seconds: f64) {
+    /// Moves the times of its number's keys and of its words by `seconds`.
+    pub(super) fn shift_keys(&mut self, seconds: f64) {
+        if let Some(number) = &mut self.number {
+            number.shift(seconds);
+        }
         let moved = |time: &mut Option<f64>| {
             if let Some(time) = time {
                 *time = ((*time + seconds) * 1e6).round() / 1e6;

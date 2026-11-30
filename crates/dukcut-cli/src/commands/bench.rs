@@ -24,6 +24,7 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
         crf,
         reencode,
         workers,
+        encoder,
     } = args;
     let encode = EncodeOptions {
         codec: *codec,
@@ -54,9 +55,13 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
         reencode_all: *reencode,
         cache: None,
         workers: *workers,
+        encoder: encoder.unwrap_or_default(),
         ..Default::default()
     };
     let stats = dukcut_engine::render(&timeline, &output, &options)?;
+    if let Some(note) = &stats.encoder_note {
+        eprintln!("note: {note}");
+    }
 
     let seconds = timeline.fps.frame_time(stats.frames).as_secs_f64();
     let elapsed = stats.elapsed.as_secs_f64();
@@ -83,6 +88,8 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
         height: timeline.height,
         fps: timeline.fps,
         codec: codec.name().to_string(),
+        encoder: stats.encoder.unwrap_or_default().to_string(),
+        encoder_note: stats.encoder_note.clone(),
         frames: stats.frames,
         encoded_frames: stats.frames - stats.copied,
         copied_frames: stats.copied,
@@ -117,6 +124,8 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
         (None, None) => unreachable!("the standard project is generated"),
     };
     let settings = match codec {
+        // A hardware encoder is named, as it has no preset of x264's.
+        _ if stats.encoder != codec.encoder() => answer.encoder.clone(),
         VideoCodec::ProRes | VideoCodec::Gif => codec.name().to_string(),
         _ => format!(
             "{} {}",

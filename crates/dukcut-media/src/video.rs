@@ -3,13 +3,15 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use dukcut_core::Time;
+use dukcut_core::{FrameRate, Time};
 use ffmpeg::format::Pixel;
 use ffmpeg::software::scaling;
 use ffmpeg_next as ffmpeg;
 
 use crate::Clock;
+use crate::alpha::{self, StreamAlpha};
 use crate::color::{Colour, Fixup, Matrix, Tags, ToneMap, sws_table};
+use crate::orient::{Display, Orientation};
 
 /// Decoding forward this far is cheaper than seeking to a keyframe.
 const SEEK_AHEAD: Time = Time(3 * dukcut_core::time::FLICKS_PER_SECOND);
@@ -26,15 +28,18 @@ const WINDOW_BYTES: usize = 256 << 20;
 
 /// Random-access video decoding: the frame shown at any given time, as 8-bit
 /// YUV 4:2:0 (with an alpha plane when the source has transparency) in the
-/// working colour space: BT.709, limited range, SDR (see [`crate::color`]).
+/// working colour space: BT.709, limited range, SDR (see [`crate::color`]),
+/// turned upright as the stream's display matrix asks (see
+/// [`crate::orient`]).
 /// Asking for increasing times decodes sequentially; asking for decreasing
 /// ones with [`frame_at_backward`](Self::frame_at_backward) decodes a window
 /// of frames at a time.
 pub struct VideoReader {
-    input: ffmpeg::format::context::Input,
-    decoder: ffmpeg::decoder::Video,
-    stream: usize,
+    /// Where the decoded pictures come from.
+    feed: Feed,
     clock: Clock,
+    /// Whether the source has transparency this reader decodes; each
+    /// picture keeps it when its own format has an alpha channel.
     transparent: bool,
     /// Threads for tone mapping.
     threads: usize,
@@ -43,6 +48,13 @@ pub struct VideoReader {
     raw: ffmpeg::frame::Video,
     /// Between the two steps of a conversion.
     stage: ffmpeg::frame::Video,
+    /// Between subsampling the chroma of a picture with transparency and
+    /// converting its colour.
+    subsampled: ffmpeg::frame::Video,
+    /// How pictures are turned upright.
+    orientation: Orientation,
+    /// A converted picture before it is turned.
+    unturned: ffmpeg::frame::Video,
     /// The frame at `current_time`, valid once that is set.
     current: ffmpeg::frame::Video,
     current_time: Option<Time>,
@@ -68,6 +80,17 @@ pub struct VideoReader {
     /// Time spent opening, seeking and decoding since
     /// [`take_busy`](Self::take_busy) last took it.
     busy: Duration,
+}
+
+enum Feed {
+    /// A demuxer and the decoder of its video stream `stream`.
+    Demuxer {
+        input: ffmpeg::format::context::Input,
+        decoder: ffmpeg::decoder::Video,
+        stream: usize,
+    },
+    /// The frames of an animated WebP, which FFmpeg cannot decode.
+    Webp(Box<crate::webp::Frames>),
 }
 
 /// A moment of a source between two of its frames: the frame on screen
@@ -117,10 +140,46 @@ impl VideoReader {
     /// Like [`open`](Self::open), limiting the decoder to `threads` threads
     /// (0 lets it use every core). Lower counts suit many readers at once.
     pub fn open_with_threads(path: impl AsRef<Path>, threads: usize) -> Result<Self> {
+        Self::open_at_rate(path, None, threads)
+    }
+
+    /// Like [`open_with_threads`](Self::open_with_threads); a numbered
+    /// image sequence (`frames/shot_%04d.png`) plays at `rate` frames per
+    /// second (30 when `None`).
+    pub fn open_at_rate(
+        path: impl AsRef<Path>,
+        rate: Option<FrameRate>,
+        threads: usize,
+    ) -> Result<Self> {
         let started = Instant::now();
         crate::init();
         let path = path.as_ref();
-        let input = ffmpeg::format::input(path)
+        let sequence = match crate::sequence::pattern(path) {
+            Some(_) => {
+                let first = crate::sequence::find(path)?.first;
+                Some((first, rate.unwrap_or(FrameRate::new(30, 1))))
+            }
+            None => None,
+        };
+        let threads = match threads {
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+            n => n,
+        };
+        if sequence.is_none() && crate::webp::is_animated(path) {
+            let frames = crate::webp::Frames::open(path)?;
+            let transparent = frames.transparent();
+            let reader = Self::with_feed(Feed::Webp(Box::new(frames)), transparent, threads);
+            return Ok(VideoReader {
+                clock: Clock {
+                    time_base: ffmpeg::Rational::new(1, 1000),
+                    start: 0,
+                },
+                frame_step: Time(dukcut_core::time::FLICKS_PER_SECOND / 10),
+                busy: started.elapsed(),
+                ..reader
+            });
+        }
+        let input = crate::open_input(path, sequence)
             .with_context(|| format!("cannot open {}", path.display()))?;
         let stream = input
             .streams()
@@ -135,32 +194,54 @@ impl VideoReader {
         };
 
         let keyframes = keyframes(&stream, &clock);
+        let orientation = Display::of_stream(&stream).orientation;
         let mut context = ffmpeg::codec::Context::from_parameters(stream.parameters())?;
         context.set_threading(ffmpeg::threading::Config {
             kind: ffmpeg::threading::Type::Frame,
             count: threads,
         });
-        let decoder = context.decoder().video()?;
-        // Sources with transparency (PNG logos, for instance) keep it.
-        let transparent = decoder
-            .format()
-            .descriptor()
-            .is_some_and(|format| matches!(format.nb_components(), 2 | 4));
-        let threads = match threads {
-            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
-            n => n,
+        // Sources with transparency (PNG logos, ProRes 4444, for instance)
+        // keep it; VP8 and VP9 keep theirs only through libvpx's decoders.
+        let alpha = StreamAlpha::of(&stream);
+        let decoder = match alpha {
+            StreamAlpha::Side(Some(name)) => {
+                let codec = ffmpeg::decoder::find_by_name(name).context("no libvpx decoder")?;
+                context.decoder().open_as(codec)?.video()?
+            }
+            _ => context.decoder().video()?,
         };
-
-        Ok(VideoReader {
+        let transparent = alpha.present() && !alpha.lost();
+        let feed = Feed::Demuxer {
             input,
             decoder,
             stream: index,
+        };
+        Ok(VideoReader {
             clock,
+            orientation,
+            frame_step,
+            keyframes,
+            busy: started.elapsed(),
+            ..Self::with_feed(feed, transparent, threads)
+        })
+    }
+
+    /// A reader of `feed` that has decoded nothing yet.
+    fn with_feed(feed: Feed, transparent: bool, threads: usize) -> Self {
+        VideoReader {
+            feed,
+            clock: Clock {
+                time_base: ffmpeg::Rational::new(1, 1),
+                start: 0,
+            },
             transparent,
             threads,
             conversion: None,
             raw: ffmpeg::frame::Video::empty(),
             stage: ffmpeg::frame::Video::empty(),
+            subsampled: ffmpeg::frame::Video::empty(),
+            orientation: Orientation::default(),
+            unturned: ffmpeg::frame::Video::empty(),
             current: ffmpeg::frame::Video::empty(),
             current_time: None,
             next: ffmpeg::frame::Video::empty(),
@@ -169,12 +250,12 @@ impl VideoReader {
             ended: false,
             window: Window::default(),
             lost: false,
-            frame_step,
-            keyframes,
+            frame_step: Time(dukcut_core::time::FLICKS_PER_SECOND / 30),
+            keyframes: Vec::new(),
             window_bytes: WINDOW_BYTES,
             decoded: 0,
-            busy: started.elapsed(),
-        })
+            busy: Duration::ZERO,
+        }
     }
 
     /// The time this reader has spent opening its file, seeking and
@@ -294,9 +375,13 @@ impl VideoReader {
     /// window, as many as it holds.
     fn fill_window(&mut self, time: Time) -> Result<()> {
         let reach = time + TOLERANCE;
-        let mut bytes = self.decoder.width() as usize * self.decoder.height() as usize * 3 / 2;
+        let (width, height) = match &self.feed {
+            Feed::Webp(frames) => frames.size(),
+            Feed::Demuxer { decoder, .. } => (decoder.width(), decoder.height()),
+        };
+        let mut bytes = width as usize * height as usize * 3 / 2;
         if self.transparent {
-            bytes += self.decoder.width() as usize * self.decoder.height() as usize;
+            bytes += width as usize * height as usize;
         }
         let most = (self.window_bytes / bytes.max(1)).max(2);
         let mut back = Time(self.frame_step.0 * (most as i64 - 1));
@@ -347,8 +432,14 @@ impl VideoReader {
     /// Moves to the keyframe at or before `time`, for decoding from there.
     fn seek(&mut self, time: Time) -> Result<()> {
         let started = Instant::now();
-        crate::seek(&mut self.input, time)?;
-        self.decoder.flush();
+        match &mut self.feed {
+            // An animation is decoded from its start.
+            Feed::Webp(frames) => frames.rewind(),
+            Feed::Demuxer { input, decoder, .. } => {
+                crate::seek(input, time)?;
+                decoder.flush();
+            }
+        }
         self.busy += started.elapsed();
         (self.current_time, self.next_time) = (None, None);
         (self.draining, self.ended) = (false, false);
@@ -381,8 +472,19 @@ impl VideoReader {
     }
 
     fn decode_one(&mut self) -> Result<Option<Time>> {
+        if let Feed::Webp(frames) = &mut self.feed {
+            let Some(time) = frames.next(&mut self.raw)? else {
+                return Ok(None);
+            };
+            self.decoded += 1;
+            self.convert()?;
+            return Ok(Some(time));
+        }
         loop {
-            match self.decoder.receive_frame(&mut self.raw) {
+            let Feed::Demuxer { decoder, .. } = &mut self.feed else {
+                unreachable!("an animated WebP is decoded above")
+            };
+            match decoder.receive_frame(&mut self.raw) {
                 Ok(()) => {
                     self.decoded += 1;
                     let time = self
@@ -396,20 +498,29 @@ impl VideoReader {
                 Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {}
                 Err(error) => return Err(error.into()),
             }
+            let Feed::Demuxer {
+                input,
+                decoder,
+                stream: index,
+            } = &mut self.feed
+            else {
+                unreachable!("an animated WebP is decoded above")
+            };
+            let index = *index;
             if self.draining {
                 return Ok(None);
             }
             // Feed packets until the decoder has something to give back.
             let mut fed = false;
-            for (stream, packet) in self.input.packets() {
-                if stream.index() == self.stream {
-                    self.decoder.send_packet(&packet)?;
+            for (stream, packet) in input.packets() {
+                if stream.index() == index {
+                    decoder.send_packet(&packet)?;
                     fed = true;
                     break;
                 }
             }
             if !fed {
-                self.decoder.send_eof()?;
+                decoder.send_eof()?;
                 self.draining = true;
             }
         }
@@ -443,6 +554,13 @@ struct Conversion {
     step: Step,
     /// The output format.
     target: Pixel,
+    /// What `scale` writes: `target`, or 4:4:4 with alpha for a picture
+    /// with transparency whose chroma is then subsampled by
+    /// [`alpha::subsample`] before `step`.
+    scaled: Pixel,
+    /// Whether the alpha of the decoded picture is copied over after a
+    /// tone map, which has none.
+    copy_alpha: bool,
 }
 
 enum Step {
@@ -459,9 +577,17 @@ impl Conversion {
         colour: Colour,
         transparent: bool,
     ) -> Result<Self> {
-        let target = match transparent && !colour.needs_linear_light() {
+        let target = match transparent {
             true => Pixel::YUVA420P,
             false => Pixel::YUV420P,
+        };
+        // Subsampled here rather than by swscale, which would let the
+        // colour of transparent pixels into their neighbours.
+        let subsample =
+            transparent && !colour.needs_linear_light() && !matches!(format, Pixel::YUVA420P);
+        let scaled = match subsample {
+            true => Pixel::YUVA444P,
+            false => target,
         };
         let scaler = |to: Pixel, from_matrix, from_full, to_matrix, to_full| -> Result<_> {
             if to == format {
@@ -493,7 +619,7 @@ impl Conversion {
         };
         let (scale, step) = if colour.is_working() {
             (
-                scaler(target, Matrix::Bt709, false, Matrix::Bt709, false)?,
+                scaler(scaled, Matrix::Bt709, false, Matrix::Bt709, false)?,
                 Step::None,
             )
         } else if colour.needs_linear_light() {
@@ -517,7 +643,7 @@ impl Conversion {
             (scale, Step::ToneMap(ToneMap::new(colour)))
         } else if colour.matrix == Matrix::Rgb {
             (
-                scaler(target, Matrix::Rgb, true, Matrix::Bt709, false)?,
+                scaler(scaled, Matrix::Rgb, true, Matrix::Bt709, false)?,
                 Step::None,
             )
         } else {
@@ -526,7 +652,7 @@ impl Conversion {
             let layout = match format {
                 Pixel::YUVJ420P => None,
                 _ => scaler(
-                    target,
+                    scaled,
                     colour.matrix,
                     colour.full_range,
                     colour.matrix,
@@ -540,6 +666,8 @@ impl Conversion {
             scale,
             step,
             target,
+            scaled,
+            copy_alpha: transparent && colour.needs_linear_light(),
         })
     }
 }
@@ -560,13 +688,8 @@ impl VideoReader {
             .is_none_or(|conversion| conversion.source != source)
         {
             let (format, width, height, colour) = source;
-            self.conversion = Some(Conversion::new(
-                format,
-                width,
-                height,
-                colour,
-                self.transparent,
-            )?);
+            let transparent = self.transparent && alpha::has_alpha(format);
+            self.conversion = Some(Conversion::new(format, width, height, colour, transparent)?);
         }
         let conversion = self.conversion.as_mut().unwrap();
         let (width, height) = (raw.width(), raw.height());
@@ -575,6 +698,24 @@ impl VideoReader {
             writable(&mut self.next, conversion.target, width, height);
         }
         match (&mut conversion.scale, &conversion.step) {
+            (scale, step) if conversion.scaled != conversion.target => {
+                let input = match scale {
+                    Some(scale) => {
+                        writable(&mut self.stage, conversion.scaled, width, height);
+                        scale.run(&self.raw, &mut self.stage)?;
+                        &self.stage
+                    }
+                    None => &self.raw,
+                };
+                match step {
+                    Step::Fixup(fixup) => {
+                        writable(&mut self.subsampled, conversion.target, width, height);
+                        alpha::subsample(input, &mut self.subsampled);
+                        fixup.run(&self.subsampled, &mut self.next);
+                    }
+                    _ => alpha::subsample(input, &mut self.next),
+                }
+            }
             (None, Step::None) => std::mem::swap(&mut self.raw, &mut self.next),
             (Some(scale), Step::None) => scale.run(&self.raw, &mut self.next)?,
             (scale, Step::Fixup(fixup)) => {
@@ -599,7 +740,21 @@ impl VideoReader {
                     None => &self.raw,
                 };
                 tone.run(input, &mut self.next, peak, self.threads);
+                if conversion.copy_alpha {
+                    alpha::copy_alpha(&self.raw, &mut self.next);
+                }
             }
+        }
+        if conversion.target == Pixel::YUVA420P {
+            alpha::bleed(&mut self.next);
+        }
+        if !self.orientation.is_upright() {
+            // `next` is turned into a picture of its own; the one it was
+            // is written to next time, unless it is a decoder's.
+            std::mem::swap(&mut self.next, &mut self.unturned);
+            let (width, height) = self.orientation.shown(width, height);
+            writable(&mut self.next, self.unturned.format(), width, height);
+            self.orientation.apply(&self.unturned, &mut self.next);
         }
         Ok(())
     }

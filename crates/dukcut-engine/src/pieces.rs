@@ -157,6 +157,26 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                     _ => speed.push_str(" frames blend"),
                 }
             }
+            // Only written for a source turned upright, so the keys of
+            // the others stay valid; earlier versions drew it as stored.
+            if media.turned != (0, false) {
+                write!(speed, " turned {:?}", media.turned)?;
+            }
+            // Likewise for a source with transparency: earlier versions
+            // drew some opaque (VP8 and VP9 alpha) and let the colour of
+            // clear pixels into their edges.
+            if media.alpha {
+                speed.push_str(" alpha");
+            }
+            // A loop shows frames past the end of its source wrapped
+            // back to its start; a sequence's rate says which of its
+            // files a source time shows.
+            if media.looped {
+                speed.push_str(" loop");
+            }
+            if let Some(rate) = media.rate {
+                write!(speed, " rate {rate:?}")?;
+            }
             format!(
                 "{} {:?} {} {:?}{speed}",
                 identity(&media.path)?,
@@ -196,7 +216,15 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
         // What it shows at this frame, wherever the composition is
         // defined and whatever it is called.
         Source::Composition(nested) => format!(
-            "composition {{{}}}",
+            "composition{} {{{}}}",
+            // Only written for a variant, so older keys stay valid.
+            match nested.fitted {
+                true => format!(
+                    " fitted {}x{}",
+                    nested.timeline.width, nested.timeline.height
+                ),
+                false => String::new(),
+            },
             on_screen(
                 &nested.timeline,
                 frame - clip.start_frame + nested.first,
@@ -305,7 +333,12 @@ fn looks_steady(clip: &Clip) -> bool {
 }
 
 /// A file's path, size and modification time: enough to notice it changed.
+/// For an image sequence, those of all its files together (see
+/// [`dukcut_media::sequence_identity`]).
 fn identity(path: &Path) -> Result<String> {
+    if let Some(sequence) = dukcut_media::sequence_identity(path) {
+        return Ok(sequence);
+    }
     let metadata =
         std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     let modified = metadata
@@ -502,6 +535,27 @@ mod tests {
     /// The keys of the pieces of one clip at the start of the timeline,
     /// with `fields` besides its id, asset and start.
     fn clip_keys(asset: &str, fields: &str) -> Vec<String> {
+        turned_clip_keys(asset, fields, (0, false))
+    }
+
+    /// Like [`clip_keys`], for a source whose file asks to be turned
+    /// `rotation` degrees clockwise and maybe mirrored.
+    fn turned_clip_keys(
+        asset: &str,
+        fields: &str,
+        (rotation, mirrored): (u32, bool),
+    ) -> Vec<String> {
+        source_clip_keys(asset, fields, (rotation, mirrored), false)
+    }
+
+    /// Like [`turned_clip_keys`], for a source with transparency when
+    /// `alpha`.
+    fn source_clip_keys(
+        asset: &str,
+        fields: &str,
+        (rotation, mirrored): (u32, bool),
+        alpha: bool,
+    ) -> Vec<String> {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
         // Written once: its modification time is part of every key.
@@ -526,7 +580,14 @@ mod tests {
                     fps: dukcut_core::FrameRate::new(30, 1),
                     pixel_format: "yuv420p".into(),
                     color: Default::default(),
+                    rotation,
+                    mirrored,
+                    rotation_ignored: false,
+                    variable_frame_rate: false,
+                    alpha,
+                    alpha_undecodable: false,
                 }),
+                sequence: None,
                 audio: None,
             })
         })
@@ -539,6 +600,37 @@ mod tests {
                 Piece::Copy(_) => unreachable!(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_source_with_alpha_has_keys_of_its_own() {
+        // Earlier versions drew some opaque and let the colour of clear
+        // pixels into their edges.
+        let asset = r#"{"path": "a.mp4"}"#;
+        let fields = r#""in": 1, "duration": 4"#;
+        let opaque = source_clip_keys(asset, fields, (0, false), false);
+        assert_eq!(opaque, clip_keys(asset, fields));
+        let alpha = source_clip_keys(asset, fields, (0, false), true);
+        assert!(alpha.iter().all(|key| !opaque.contains(key)));
+    }
+
+    #[test]
+    fn a_turned_source_has_keys_of_its_own() {
+        // Earlier versions drew it as stored, so its pieces from then are
+        // wrong; sources that are not turned keep their keys.
+        let asset = r#"{"path": "a.mp4"}"#;
+        let fields = r#""in": 1, "duration": 4"#;
+        let upright = turned_clip_keys(asset, fields, (0, false));
+        assert_eq!(upright, clip_keys(asset, fields));
+        let others: Vec<_> = [(180, false), (0, true), (180, true)]
+            .into_iter()
+            .map(|turn| turned_clip_keys(asset, fields, turn))
+            .collect();
+        for keys in &others {
+            assert!(keys.iter().all(|key| !upright.contains(key)));
+        }
+        assert_ne!(others[0], others[1]);
+        assert_ne!(others[1], others[2]);
     }
 
     #[test]
@@ -656,11 +748,12 @@ mod tests {
     #[test]
     fn markers_and_notes_change_no_key() {
         // A clip with markers and a note, on a noted track, in a project
-        // with markers and a note, playing a composition that has them too.
+        // with markers (a chapter among them), a note and metadata, playing
+        // a composition that has them too.
         let keys_with = |marked: bool| {
             let (project_extra, clip_extra, track_extra, composition_extra) = match marked {
                 true => (
-                    r#""note": "rough cut", "markers": [{"id": "hook", "at": 1, "note": "hook ends"}, {"id": "span", "at": 2, "duration": 1}],"#,
+                    r#""note": "rough cut", "metadata": {"title": "Cut"}, "markers": [{"id": "hook", "at": 1, "note": "hook ends", "chapter": "Hook"}, {"id": "span", "at": 2, "duration": 1}],"#,
                     r#", "note": "shorter?", "markers": [{"id": "laugh", "at": 2.5}]"#,
                     r#""note": "main","#,
                     r#""note": "lower third", "markers": [{"id": "pop", "at": 0.5}],"#,
@@ -694,7 +787,14 @@ mod tests {
                         fps: dukcut_core::FrameRate::new(30, 1),
                         pixel_format: "yuv420p".into(),
                         color: Default::default(),
+                        rotation: 0,
+                        mirrored: false,
+                        rotation_ignored: false,
+                        variable_frame_rate: false,
+                        alpha: false,
+                        alpha_undecodable: false,
                     }),
+                    sequence: None,
                     audio: None,
                 })
             })

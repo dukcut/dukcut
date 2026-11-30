@@ -13,6 +13,7 @@ dukcut render project.json -o out.mov --codec prores             # for an editor
 dukcut render project.json -o mix.wav                            # the sound alone
 dukcut render project.json -o clip.gif --width 400 --fps 12
 dukcut render project.json -o out.mp4 --reencode                 # never copy source video
+dukcut render project.json -o draft.mp4 --encoder auto           # the GPU's encoder, if any
 ```
 
 ## Output formats
@@ -35,7 +36,9 @@ them. `--crf` is on each codec's own scale (default 23 for `h264`, 28 for
 `hevc`, 33 for `vp9`, 35 for `av1`). `--preset` takes the x264 names,
 `ultrafast` … `veryslow` (default `veryfast`), mapped onto each encoder's
 speed setting. ProRes takes neither; `--profile` picks `proxy`, `lt`,
-`standard` or `hq` (default), all 4:2:2 10-bit. Pictures are tagged BT.709,
+`standard` or `hq` (default), all 4:2:2 10-bit, or `4444` (4:4:4 10-bit).
+A project with a transparent background is written as ProRes 4444 with
+its alpha (see [Transparent output](#transparent-output)). Pictures are tagged BT.709,
 limited range, and sources are converted to that (see
 [Source color](#source-color)).
 
@@ -55,16 +58,31 @@ AAC, FLAC and PCM. Asking for anything else fails before rendering, naming
 what the build can write. A build against the system's FFmpeg usually has
 them all.
 
-Only H.264 in `.mp4`/`.mov`/`.m4v` is encoded in parallel pieces, cached in
-`.dukcut/cache` and stream-copied from sources; the codec and every encoder
-setting are part of a piece's cache key. Everything else is encoded in one
-pass.
+H.264 in `.mp4`/`.mov`/`.m4v`, HEVC in `.mp4`/`.mov` and AV1 (from SVT-AV1)
+in `.mp4` are encoded in parallel pieces and cached in `.dukcut/cache` (see
+[Fast re-renders](#fast-re-renders)); the codec, its encoder and every
+encoder setting are part of a piece's cache key, so a piece of one codec is
+never used for another. Only H.264 is also [stream-copied](#stream-copy) from
+sources. Everything else is encoded in one pass: `.mkv` and `.webm` outputs,
+ProRes, VP9, AV1 from libaom (used when SVT-AV1 is missing), a
+[transparent](#transparent-output) render, and any video a
+[hardware encoder](#hardware-encoders) writes.
 
 ## Fast re-renders
 
-Rendering to `.mp4`, `.mov` or `.m4v` works in pieces of at most two seconds,
-each starting at a keyframe. Pieces are encoded in parallel, one per core, and
-kept in `.dukcut/cache` next to the project.
+Rendering H.264, HEVC or AV1 to `.mp4`, `.mov` or `.m4v` (as
+[Output formats](#output-formats) lists) works in pieces of at most two
+seconds, each starting at a keyframe. Pieces are encoded in parallel, one per
+core, and kept in `.dukcut/cache` next to the project. Each piece's encoder
+runs on a fixed number of threads, so the same project makes the same bytes
+on any machine with the same FFmpeg build.
+
+The pieces are joined by copying their packets into one stream, which works
+because every piece encoded with the same settings starts with a keyframe
+(x264 and x265 with closed GOPs, SVT-AV1 with a key frame) and has the same
+header: H.264 and HEVC parameter sets, AV1 sequence header. The render
+compares each piece's header with the output's byte for byte and stops with
+an error rather than join one that differs.
 
 A piece is identified by what it shows (sources, settings, encoder options),
 not by where it sits on the timeline. After an edit, the next render encodes
@@ -85,7 +103,7 @@ identified by everything that is heard: the media files played (their size
 and modification time), every clip's timing, speed, gain, fades and `audio`
 settings, the tracks' `audio` and `duck`, the loudness target, the limiter,
 the sample rate, the range rendered and the audio bitrate. Ids, notes,
-markers, captions, text, shapes and how clips look are not heard, so an edit
+markers, chapters, metadata, captions, text, shapes and how clips look are not heard, so an edit
 of those copies the sound kept from the render before (a 2-minute video
 re-renders in under 2 s instead of 15 s); anything heard encodes it again. A
 kept sound that cannot be read, or is not as long as the render, is encoded
@@ -95,18 +113,53 @@ The cache is trimmed to 2 GB after each render, least recently used first.
 `--no-cache` renders without reading or keeping it, and `--workers N` limits
 how many pieces are encoded at once.
 
+## Metadata
+
+The project's `metadata` is written into the file as its tags, the way
+players, file browsers and upload pages show them:
+
+```json
+"metadata": {"title": "Spring launch", "artist": "Studio North", "comment": "Cut 3", "date": "2026", "copyright": "© 2026 Studio North"}
+```
+
+| Field | Tag |
+|---|---|
+| `title` | `title` |
+| `artist` | `artist` |
+| `comment` | `comment`, which most players show as the description |
+| `date` | `date`, written as given (`"2026"`, `"2026-11-29"`) |
+| `copyright` | `copyright` |
+
+Every field is optional, and only what is set is written: dukcut adds no
+date, path or name of its own, so renders stay the same bytes from one run
+to the next. The only tags a file has besides these are those FFmpeg always
+writes (`encoder`, and an MP4's brands). A project without `metadata` and
+without [chapters](markers-and-notes.md#chapters) renders exactly the file
+it did before they existed. Like chapters, the tags are written into any
+container FFmpeg keeps them in (not a GIF), when the file is put together,
+so changing them re-encodes no piece and no sound. `dukcut probe` lists a
+file's tags and chapters; set them with `{"op": "set_project", "fields":
+{"metadata": {"title": "Spring launch"}}}` (`null` removes them).
+
 ## Stream copy
 
-When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
-would show a source's frames unchanged are copied instead of re-encoded. A
+When rendering H.264 to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
+would show a source's frames unchanged are copied instead of re-encoded. HEVC
+and AV1 outputs encode every frame (in pieces): another encoder's parameter
+sets could not share a stream with theirs. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
 no crop, rounding, turn, shadow, color correction, effect, chroma key, blend
 mode other than `normal`, change of speed (including playing backwards) or transition in progress, and
 with `"frames": "blend"` only where each output frame asks for a source frame's own time (within 1.4 µs; one
 that falls between two frames would be mixed), and
 nothing drawn over it nor an adjustment clip above it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
-with the same size and constant frame rate as the output, in the output's
-color: BT.709, limited range, SDR (see [Source color](#source-color)).
+with the same size and frame rate as the output, in the output's
+color: BT.709, limited range, SDR (see [Source color](#source-color)),
+and not stored on its side (see [Source orientation](#source-orientation)).
+Every copied frame must fall on an output frame by its own timestamp, so of
+a source with a variable frame rate only the groups of pictures that do are
+copied (see [Variable frame rate](#variable-frame-rate)). A clip with
+`loop` is never copied (see [Looping](speed.md#looping)).
 Untagged HD video counts as that, since it is decoded as BT.709 anyway, so
 copied and re-encoded stretches look the same; untagged SD video is BT.601
 and full-range video is full range, so neither is copied.
@@ -116,6 +169,71 @@ frames between a cut and the nearest keyframe are re-encoded, as are fades and t
 mixed and encoded. Copied video keeps the source's quality, so `--crf` and
 `--preset` only affect the re-encoded parts. `render` reports how many frames
 were copied; `--reencode` turns copying off.
+
+## Hardware encoders
+
+`--encoder` encodes the video with the machine's hardware encoder instead
+of the software one. It is off unless asked for: every render uses the
+software encoders, whose output is the same on every machine.
+
+```bash
+dukcut render project.json -o draft.mp4 --encoder auto      # hardware if there is any, else software
+dukcut render project.json -o out.mp4 --encoder nvenc       # NVIDIA, or an error
+dukcut encoders                                             # what this machine has
+```
+
+| `--encoder` | Encoders | Needs |
+|---|---|---|
+| `software` (default) | libx264, libx265, prores_ks, libvpx-vp9, libsvtav1 or libaom-av1 | nothing |
+| `auto` | the first of the three below that works here, else software | |
+| `videotoolbox` | h264_videotoolbox, hevc_videotoolbox, prores_videotoolbox | a Mac; Apple silicon for H.264 and HEVC |
+| `nvenc` | h264_nvenc, hevc_nvenc, av1_nvenc | an NVIDIA GPU and its driver |
+| `qsv` | h264_qsv, hevc_qsv, av1_qsv | an Intel GPU with Quick Sync and its oneVPL runtime |
+
+An encoder built into FFmpeg does not mean its hardware is there, so before
+a render dukcut encodes one frame at the output's size with it, and
+remembers the answer for the rest of the run. `auto` takes the first family
+that works for the codec, or falls back to software and says why, on
+stderr and in `--json`'s `encoder_note`; the answer's `encoder` names the
+encoder that wrote the video. A family named outright that does not work
+here is an error naming what the machine has instead (exit status 1); one
+that has no encoder for the codec at all, such as `--encoder qsv` with
+`--codec prores`, or any family for a file of sound alone, is an invalid
+argument (exit status 2). GIF and VP9 have no hardware encoder; `auto`
+writes them in software.
+
+`--crf` and `--preset` keep their meaning, mapped onto each family's own
+controls: `--crf` (scaled to 0–51 for AV1) is NVENC's `cq` in VBR mode, Quick
+Sync's `global_quality` (ICQ) and, for VideoToolbox, a `-q:v` of
+100 − 1.5 × CRF (CRF 23 is 66). `--preset` picks NVENC's `p1`…`p7` and Quick
+Sync's own preset names; VideoToolbox has none. ProRes keeps its `--profile`.
+FFmpeg's VideoToolbox encoders take a constant quality only on Apple
+silicon, so on an Intel Mac H.264 and HEVC do not open (`auto` falls back
+to software) and only ProRes is encoded in hardware.
+Pictures go to the encoder as NV12.
+
+What it costs:
+
+- **Larger files.** At the same quality setting a hardware encoder makes a
+  bigger file than x264 or x265, often by half or more. Use it for drafts
+  and long exports on your own machine; keep software for the final upload
+  when size matters.
+- **Not reproducible.** The bytes depend on the GPU, its driver and the
+  operating system, so two machines make different files.
+- **One pass, no cache, no copy.** A hardware encoder's parameter sets
+  cannot be given an id of their own, so its pictures could not share a
+  stream with copied source packets or with pieces encoded elsewhere. The
+  whole output is encoded in one pass, by one encoder session (consumer
+  NVIDIA cards allow only a few at once), with nothing read from or kept in
+  `.dukcut/cache`, and nothing stream-copied. A software render afterwards
+  finds its pieces in the cache as before.
+
+The released binaries have VideoToolbox (macOS) and NVENC (Linux); NVENC
+loads NVIDIA's driver when the binary runs, so it needs driver 530 or
+later and nothing else installed. They have no Quick Sync, which needs
+Intel's libvpl linked in; a build against a system FFmpeg that has it can
+use `qsv`. VAAPI (Linux's AMD and Intel GPUs) is not supported: its
+encoders need pictures uploaded to a device dukcut does not open.
 
 ## Benchmarking
 
@@ -179,8 +297,8 @@ into each other under a rounded box with transparency, and a tone brought
 to -14 LUFS. Its footage and sound are made first, in a few seconds that
 are not part of the render.
 
-`--codec`, `--preset`, `--crf`, `--reencode` and `--workers` are those of
-`render`. The file is an `.mp4`, or a `.mov` for `prores`, a `.webm` for
+`--codec`, `--preset`, `--crf`, `--reencode`, `--workers` and `--encoder` are those of
+`render`; `--encoder auto` shows what the machine's hardware encoder gains. The file is an `.mp4`, or a `.mov` for `prores`, a `.webm` for
 `vp9` and a `.gif` for `gif`. Without the cache, every frame that is not
 copied is encoded: after a small edit, `render` encodes only what changed
 (see [Fast re-renders](#fast-re-renders)).
@@ -231,8 +349,140 @@ decoding (on six cores, about as fast as FFmpeg's filters above); other
 primaries (BT.601's) and SDR transfer curves are not converted, as players
 do not convert them either; and there is no HDR or wide-gamut output.
 
+## Transparent output
+
+A project with `"background": "transparent"` renders overlays (lower
+thirds, animated titles, logos) to put over other video in another editor
+or in another dukcut project. Where no clip covers the canvas the output is
+clear, and text, shapes and pictures keep their soft edges and opacity.
+Only some formats hold transparency:
+
+| Output | What it writes |
+|---|---|
+| `.mov`, `.mkv` | ProRes 4444 with alpha, picked for the transparency (no `--codec` needed) |
+| `.webm` | VP9 with alpha; needs libvpx, which the released binary lacks |
+| `dukcut frame -o still.png` | A PNG with alpha |
+
+```
+dukcut render overlay.json -o overlay.mov
+```
+
+Rendering it into anything else (H.264 or HEVC in `.mp4`, a GIF) fails
+before any work, naming the formats that can hold it; `--profile` other
+than `4444` fails the same way. Colours are written straight (not
+premultiplied by alpha), as ProRes 4444 and VP9 expect, and the colour
+of a clear pixel is black. Such a project is encoded in one pass, never
+in cached pieces. Contact sheets, `compare` and `dukcut check` draw it over
+black.
+
+Audio-only outputs (`.wav`, `.m4a`, ...) work as for any project.
+
+## Sources with transparency
+
+Video and images with an alpha channel show the tracks beneath them where
+they are clear: ProRes 4444, PNG and QuickTime Animation (`qtrle`) in
+`.mov`, GIF, and VP8 or VP9 with alpha in `.webm`. Their colour is taken as
+straight alpha, which is what these formats store; a file written
+premultiplied (some exports from motion graphics tools) shows dark edges.
+Masks, blend modes, opacity, color correction and effects, chroma key,
+transitions and compositions treat that transparency as they treat an
+image's. Where the picture is scaled, its edges mix only its own colours
+with what is beneath, whatever colour the clear pixels hold in the file.
+
+`dukcut probe` says so:
+
+```
+alpha     transparent where the picture is clear: the tracks beneath show through
+```
+
+With `--json`, `alpha` is `true`. VP8 and VP9 keep their transparency in
+a side stream that only libvpx's decoders read, which the released binary
+does not have. There such a file is drawn opaque, black where it should be
+clear: `probe` says so, `alpha_undecodable` is `true`, and `dukcut check`
+reports each clip of it as `undecodable_alpha`, with the command that
+converts the file to ProRes 4444, which keeps it:
+
+```
+ffmpeg -c:v libvpx-vp9 -i in.webm -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le out.mov
+```
+
+A source with transparency is never stream copied, and pieces cached by
+a version of dukcut that drew such sources differently are not reused.
+HEVC with alpha (from Apple devices) is drawn opaque.
+
+## Source orientation
+
+Phones store portrait video as landscape pictures with a display matrix
+(older files: a `rotate` tag) that tells players to turn them. dukcut
+turns them the same way when it reads them, so a source is always upright:
+its `width` and `height` in `dukcut probe` are those of the picture shown
+(1080x1920 for a portrait phone clip stored as 1920x1080), and frames,
+contact sheets, `analyze` and renders all see it upright. `probe` says
+how the file is stored:
+
+```
+rotation  turned 90° clockwise to be shown upright, as the file asks
+```
+
+With `--json`, `rotation` is the turn in degrees clockwise (0, 90, 180 or
+270) and `mirrored` whether the picture is also flipped left to right
+first, as a matrix can ask. A matrix that asks for anything else (a tilt
+of 45°, say) is not applied: the picture is drawn as stored,
+`rotation_ignored` is `true`, and `dukcut check` reports each clip of it
+as `ignored_rotation`.
+
+A turned source is never stream copied (its packets would lose the
+matrix), so its stretches are re-encoded. Pieces cached by a version of
+dukcut that drew such a source as stored are not reused.
+
+## Variable frame rate
+
+Screen recorders and phones often write frames at irregular times: many
+while something moves, few or none while nothing does, or fewer when the
+phone is busy. Their frame rate is only an average. dukcut shows each
+source frame from its own timestamp until the next one starts: at any
+moment of the source, the picture is the last frame that started at or
+before it. Picture and sound stay in sync over the whole recording, and
+playing it backwards, slowed down or with `"frames": "blend"` goes by the
+same times. To fit the output's constant rate, frames are shown more than
+once where they are sparse and skipped where they are dense, which can look
+uneven in motion.
+
+`dukcut probe` says so:
+
+```
+rate      variable: frames at irregular times, 29.871 fps on average; each is shown from its own time (dukcut check reports it)
+```
+
+With `--json`, `variable_frame_rate` is `true` and `fps` is the average.
+The rule looks at the times between frames: every frame's in MP4 and MOV
+(their index lists them, so it costs nothing), the first 300 in other
+containers. A gap is irregular when it is off the median gap by more than a
+tenth of it and by more than one tick of the file's time base, so 29.97 fps
+rounded to milliseconds is not variable. Leaving out the gaps after the
+first frame and before the last (they often differ), the stream is
+variable when at least 2 gaps, and 1% of them, are irregular; a single
+dropped frame does not make it variable.
+
+Animated GIF, PNG and WebP give each frame its own delay by design, and
+are shown the same way, frame by frame by their times, without being
+called variable.
+
+`dukcut check` reports each clip that plays such a source as
+`variable_frame_rate` (info), except a freeze frame, which shows only one
+frame. When exact frame cadence matters, make a constant-rate copy at the
+output's rate and use it instead:
+
+```
+ffmpeg -i in.mp4 -fps_mode cfr -r 30 out.mp4
+```
+
+Stream copy only takes groups of pictures whose every frame falls on an
+output frame by its timestamp, so the regular stretches of such a source
+may be copied and the irregular ones are re-encoded.
+
 <!-- nav -->
 
 ---
 
-[← Beats](beats.md) · [Contents](README.md) · [Generating projects →](templates-and-sdk.md)
+[← Beats](beats.md) · [Contents](README.md) · [Variants and presets →](variants.md)

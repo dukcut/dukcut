@@ -286,6 +286,32 @@ dukcut edit project.json '{"op": "set", "clip": "title", "fields": {"fade_out": 
 The image is first fitted to the canvas, then multiplied by `scale`, so
 `0.12` makes it at most 12% of the canvas wide and high.
 
+## Looping sticker GIF over footage
+
+```json
+"assets": {"party": {"path": "stickers/party.gif"}}
+{"id": "party", "asset": "party", "start": 3, "duration": 5, "loop": true, "scale": 0.25, "position": [0.65, -0.6]}
+```
+
+On a track above the footage. The GIF's transparency is kept and its own
+frame delays are followed; `loop` repeats it for the whole 5 s, silently.
+The same works for an animated PNG or WebP.
+
+## After Effects PNG sequence as an overlay
+
+Export the composition from After Effects as a PNG sequence with alpha
+(RGB + Alpha), then:
+
+```json
+"assets": {"title": {"path": "ae/title_%04d.png", "fps": 24}}
+{"id": "title", "asset": "title", "start": 2, "duration": 3}
+```
+
+On a track above the footage; clear pixels show it. It plays from the
+lowest-numbered file at 24 fps; `dukcut probe 'ae/title_%04d.png' --fps 24`
+says how many frames and how long. Add `"loop": true` for a looping
+animation.
+
 ## Tilted sticker over a card
 
 A white card with a dark border, a slightly turned PNG sticker on top that
@@ -708,6 +734,25 @@ dukcut edit project.json '{"op":"set","clip":"talk","fields":{"audio":{"channels
 picture.
 
 ## Vertical video from horizontal footage
+
+To keep the horizontal edit and make a vertical one beside it, add a
+variant rather than changing the project (see `project-format.md`,
+Variants): the whole picture is cropped with `cover`, `focus` keeps the
+subject in view, and the caption track is overlaid on the vertical canvas
+and moved by the variant's own `ops`:
+
+```json
+"variants": {"vertical": {"width": 1080, "height": 1920, "focus": [0.45, 0.5], "overlay": ["subs"],
+  "ops": [{"op": "set", "track": "subs", "fields": {"position": [0, 0.55], "text.size": 0.035}}]}}
+```
+
+```sh
+dukcut sheet project.json --variant vertical -o vertical.png   # look at it
+dukcut check project.json --variant vertical --for tiktok      # captions under the app's controls, limits
+dukcut render project.json --variant vertical --for tiktok     # project.vertical.mp4
+```
+
+To make the project itself vertical instead:
 
 ```sh
 dukcut edit project.json '{"op":"set_output","fields":{"width":1080,"height":1920}}'

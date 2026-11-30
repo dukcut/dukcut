@@ -38,6 +38,15 @@ one). `--json` gives `findings` (each `code`, `start`, `end`, `message`,
 `hint`, `level`, and `clip` (`outer/inner` inside a composition) and `track`
 when it is about one), `audio` and `ignored`.
 
+A project that is not valid is not checked: `check`, like `validate`,
+lists its issues (exit status 2). Among those about media files,
+`asset_unreadable` is a file that cannot be read, `sequence_gap` an
+[image sequence](images-and-shapes.md#image-sequences) with a file missing
+in the middle (named in the message), `sequence_unreadable` one with no
+files, a frame of another size or a frame that cannot be read, and
+`animation_undecodable` an animated WebP that cannot be decoded; each
+comes with a hint.
+
 ## Rules
 
 | Code | Level | What it means | Threshold | Usual fix |
@@ -46,6 +55,9 @@ when it is about one), `audio` and `ignored`.
 | `black` | warning | The picture is black (one frame a second, counted from where each clip starts and ends; dips to black and pictures fading in or out are left out) | average luma ≤ 22 | Check the clip's `in`, or trim it |
 | `short_clip` | warning | Footage (media or a composition) seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen it |
 | `upscaled` | warning | Media drawn larger than its source after `crop`, `fit` and its largest `scale`, compositions included; not SVG images or blurred clips | under 0.66 source pixels per output pixel (720p on 1080p passes) | A larger source, or less `scale` |
+| `ignored_rotation` | warning | Media whose file asks to be shown turned in a way dukcut does not do (not a quarter turn or a mirror), so it is drawn as stored; compositions included (see [Source orientation](rendering.md#source-orientation)) | any clip of it | `rotation` on the clip, or a copy of the file made upright (`ffmpeg -i in.mp4 out.mp4` does it) |
+| `variable_frame_rate` | info | Media recorded at a variable frame rate (screen recordings, phones), whose frames are shown more than once or skipped to fit the output's rate; compositions included, not freeze frames (see [Variable frame rate](rendering.md#variable-frame-rate)) | any clip of it | Fine for most footage; for exact cadence, a constant-rate copy (`ffmpeg -i in.mp4 -fps_mode cfr -r 30 out.mp4`) |
+| `undecodable_alpha` | warning | Media whose transparency this build cannot decode (VP8 or VP9 alpha without libvpx), drawn opaque: black where it should be clear; compositions included (see [Sources with transparency](rendering.md#sources-with-transparency)) | any clip of it | A ProRes 4444 copy, which keeps it (`ffmpeg -c:v libvpx-vp9 -i in.webm -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le out.mov`) |
 | `jump_cut` | info | Two adjacent clips of one recording, framed alike, without a transition, with a little of it left out between them | 1.5 frames to 0.3 s left out | Intended (a removed word)? Otherwise a short dissolve or a punch-in |
 | `repeated_frames` | warning | The second of two adjacent clips of one recording plays again what the first just played | 1.5 frames to 0.5 s, and under half of the second clip (more is a replay on purpose) | `trim` its `head` with `ripple` |
 | `nothing_beneath` | warning | A `blend` mode or adjustment clip with only the background beneath it | any frame | Move it above the clips it should work on |
@@ -70,6 +82,12 @@ when it is about one), `audio` and `ignored`.
 | `unused_style` | info | A style no text clip uses (whole timeline only) | | `remove_style` |
 | `marker_past_end` | info | A marker after the end of the timeline (whole timeline only) | | `set_marker` or `remove_marker` |
 | `hidden_marker` | info | Markers of a clip trimmed out of view, or of the part of a composition that is not played (whole timeline only) | | Keep them, or `remove_marker` |
+| `invalid_variant` | warning | Without `--variant`: a [variant](variants.md) that cannot be made, because an operation of its `ops` fails or a size, `focus` or `overlay` is wrong; the message gives where | | What the message's hint says |
+| `preset_aspect` | warning | With `--for`: the picture's aspect is not the platform's, so it is shown with bars or cropped | more than 1% off | Add a [variant](variants.md) at that aspect, render it with `--variant` |
+| `preset_duration` | warning | With `--for`: longer than the platform takes | the preset's longest | `cut`, or `render --range` |
+| `preset_fps` | warning | With `--for`: a frame rate above what the platform plays | 60 fps | Lower `output.fps`, or a variant's `fps` |
+| `preset_size` | info | With `--for`: a picture larger than the platform keeps; it scales it down on upload | the preset's largest | A variant at that size |
+| `preset_chapters` | warning | With `--for youtube`: [chapters](markers-and-notes.md#chapters) YouTube would not show, being fewer than 3 or one shorter than 10 s (whole timeline only) | 3 chapters, 10 s each | `set_marker` to move a chapter's marker or remove its `chapter` title |
 
 ## What it looks at
 
@@ -90,6 +108,13 @@ with or without what was kept: an entry that does not match its frame, or is
 damaged, is measured again. It keeps the 50 000 entries used most recently
 (a few megabytes), and deleting the folder is always safe. The frames to draw
 are spread over every core, each taking a run of neighbouring frames.
+
+`--variant NAME` checks a [variant](variants.md) as it renders: overlaid
+tracks on its own canvas, so captions moved for a vertical cut are checked
+against its edges and the controls of short-video apps. `--for PRESET`
+adds the platform's limits (the `preset_*` codes) and measures the sound
+with the preset's loudness target where the project sets none, as
+`render --for` makes it. `dukcut presets` lists the presets.
 
 ## Picking rules and accepting findings
 

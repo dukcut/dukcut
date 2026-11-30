@@ -514,6 +514,7 @@ fn audible(
     heard.compositions.clear();
     heard.markers.clear();
     heard.note = None;
+    heard.metadata = None;
     heard.check_ignore.clear();
     heard.unused_assets.clear();
     heard.unused_styles.clear();

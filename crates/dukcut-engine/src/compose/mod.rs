@@ -15,13 +15,13 @@ mod sprite;
 mod transition;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use dukcut_core::caption::WordsAt;
-use dukcut_core::{Playing, Timeline};
+use dukcut_core::{FrameRate, Media, Playing, Timeline};
 use dukcut_media::VideoReader;
 use dukcut_render::cpu::{self, Yuv420Mut};
 use dukcut_render::look::Picture;
@@ -37,6 +37,8 @@ pub(crate) use sprite::{sprite_rect, text_picture};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
+/// What a decoder reads: a file, or an image sequence at its rate.
+type Reading = (PathBuf, Option<FrameRate>);
 
 /// What a text or shape sprite was drawn for: its color, how far the
 /// words of a caption had got, and a shape's gradient.
@@ -55,7 +57,7 @@ pub struct Compositor<'a> {
     background: Background,
     /// Decoders by track, each with the file it reads and the clip it last
     /// read for. One per track, or two on a track with transitions.
-    pictures: Vec<Vec<(PathBuf, usize, VideoReader)>>,
+    pictures: Vec<Vec<(Reading, usize, VideoReader)>>,
     /// The compositions being played, by track and clip.
     groups: HashMap<(usize, usize), Box<Group<'a>>>,
     /// A second canvas for transitions that combine two pictures, made the
@@ -151,6 +153,8 @@ struct Scratch {
     /// Source frames smeared along their motion, for motion blur of
     /// footage.
     smeared: [Picture; 2],
+    /// What the clips of a frame drawn over nothing cover.
+    cover: [Vec<u8>; 3],
 }
 
 /// What a frame is drawn on: the picture, and when the clips of a
@@ -186,6 +190,29 @@ fn own_colors(picture: &mut [Vec<u8>; 3], cover: &[Vec<u8>; 3]) {
                 let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
                 let own = under + (over + over.signum() * cover / 2) / cover;
                 *value = own.clamp(0, 255) as u8;
+            }
+        }
+    }
+}
+
+/// [`own_colors`] for a picture whose rows are `strides` apart.
+fn own_colors_strided(picture: &mut Yuv420Mut<'_>, cover: &[Vec<u8>; 3]) {
+    for p in 0..3 {
+        let under = UNDER[p] as i32;
+        let (width, height) = match p {
+            0 => (picture.width as usize, picture.height as usize),
+            _ => (picture.width as usize / 2, picture.height as usize / 2),
+        };
+        let stride = picture.strides[p] as usize;
+        for row in 0..height {
+            let values = &mut picture.planes[p][row * stride..][..width];
+            let covers = &cover[p.min(1)][row * width..][..width];
+            for (value, &cover) in values.iter_mut().zip(covers) {
+                if cover != 0 && cover != 255 {
+                    let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
+                    let own = under + (over + over.signum() * cover / 2) / cover;
+                    *value = own.clamp(0, 255) as u8;
+                }
             }
         }
     }
@@ -232,6 +259,58 @@ impl<'a> Compositor<'a> {
         self.draw_on(frame, &mut surface, &mut cleared, [0.0; 2])?;
         self.background.fill_first(canvas, &mut cleared);
         Ok(())
+    }
+
+    /// Paints output frame `frame` over nothing, for an output that keeps
+    /// transparency: `canvas` gets the colours of what is drawn (straight,
+    /// not premultiplied) and `alpha`, a plane of the canvas's size with
+    /// rows `stride` apart, how much of each pixel it covers. The way a
+    /// composition is drawn apart from what is under it.
+    pub fn draw_transparent(
+        &mut self,
+        frame: i64,
+        canvas: &mut Yuv420Mut<'_>,
+        alpha: &mut [u8],
+        stride: usize,
+    ) -> Result<()> {
+        let (width, height) = (canvas.width as usize, canvas.height as usize);
+        let half = (width / 2) * (height / 2);
+        let mut cover = std::mem::take(&mut self.scratch.cover);
+        for (p, size) in [width * height, half, half].into_iter().enumerate() {
+            cover[p].clear();
+            cover[p].resize(size, 0);
+        }
+        cpu::clear(canvas, UNDER);
+        let drawn = {
+            let strides = canvas.strides;
+            let [y, u, v] = &mut canvas.planes;
+            let mut picture = Yuv420Mut {
+                width: canvas.width,
+                height: canvas.height,
+                planes: [&mut **y, &mut **u, &mut **v],
+                strides,
+            };
+            let [y, u, v] = &mut cover;
+            let mut covered = Yuv420Mut {
+                width: canvas.width,
+                height: canvas.height,
+                planes: [y, u, v],
+                strides: [width as u32, (width / 2) as u32, (width / 2) as u32],
+            };
+            let mut surface = Surface {
+                picture: &mut picture,
+                cover: Some(&mut covered),
+            };
+            self.draw_on(frame, &mut surface, &mut true, [0.0; 2])
+        };
+        if drawn.is_ok() {
+            own_colors_strided(canvas, &cover);
+            for row in 0..height {
+                alpha[row * stride..][..width].copy_from_slice(&cover[0][row * width..][..width]);
+            }
+        }
+        self.scratch.cover = cover;
+        drawn
     }
 
     /// Draws the timeline's clips at `frame` over what `surface` holds,
@@ -312,27 +391,28 @@ impl<'a> Compositor<'a> {
     /// `most`), reusing one that reads the same file unless clip `busy`
     /// needs it during this frame.
     fn reader<'s>(
-        slots: &'s mut Vec<(PathBuf, usize, VideoReader)>,
+        slots: &'s mut Vec<(Reading, usize, VideoReader)>,
         most: usize,
         threads: usize,
         clip_index: usize,
-        path: &Path,
+        media: &Media,
         busy: Option<usize>,
     ) -> Result<&'s mut VideoReader> {
+        let path = &(media.path.clone(), media.rate);
         let found = slots
             .iter()
             .position(|slot| slot.1 == clip_index)
             .or_else(|| {
                 // The one that read the latest clip is likely furthest along.
                 (0..slots.len())
-                    .filter(|&at| slots[at].0 == path && Some(slots[at].1) != busy)
+                    .filter(|&at| slots[at].0 == *path && Some(slots[at].1) != busy)
                     .max_by_key(|&at| slots[at].1)
             });
         let at = match found {
             Some(at) => at,
             None => {
-                let reader = VideoReader::open_with_threads(path, threads)?;
-                let opened = (path.to_path_buf(), clip_index, reader);
+                let reader = VideoReader::open_at_rate(&media.path, media.rate, threads)?;
+                let opened = (path.clone(), clip_index, reader);
                 match slots.len() < most {
                     true => {
                         slots.push(opened);

@@ -34,6 +34,24 @@ EOF
 "$dukcut" analyze cards.mp4
 # Where the time of a render goes.
 "$dukcut" bench cards.json
+# The hardware encoders this machine has, and a render that uses the first
+# that opens or, with none, falls back to software.
+"$dukcut" encoders
+"$dukcut" render cards.json -o cards-auto.mp4 --encoder auto
+"$dukcut" probe cards-auto.mp4
+
+# A vertical variant of the same project, rendered for a platform beside
+# the main render (variant.vertical.mp4), and the platform's limits.
+cat >variant.json <<'EOF'
+{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+ "tracks": [{"id": "v", "kind": "video", "clips": [
+   {"id": "red", "start": 0, "duration": 1, "shape": {"size": [1, 1], "color": "#ff0000"}}]}],
+ "variants": {"vertical": {"width": 180, "height": 320, "fit": "contain"}}}
+EOF
+"$dukcut" render variant.json --variant vertical --for tiktok
+[ -s variant.vertical.mp4 ]
+"$dukcut" --json check variant.json --for tiktok --no-pictures | grep -q preset_aspect
+"$dukcut" --json presets | grep -q '"tiktok"'
 
 # The rendered file as a source: decoding, stream copy and a still.
 cat >reuse.json <<'EOF'

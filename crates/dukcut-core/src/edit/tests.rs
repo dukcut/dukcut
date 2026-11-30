@@ -1603,7 +1603,7 @@ impl Context for Music {
             let (seconds, video) = match path.file_name().and_then(|n| n.to_str()) {
                 Some("x.mp4") => (30.0, true),
                 Some("m.mp3") => (60.0, false),
-                _ => return Err("missing".to_string()),
+                _ => return Err("missing".into()),
             };
             Ok(crate::MediaInfo {
                 duration: crate::Time::from_secs_f64(seconds),
@@ -1615,7 +1615,14 @@ impl Context for Music {
                     fps: crate::FrameRate::new(30, 1),
                     pixel_format: "yuv420p".into(),
                     color: Default::default(),
+                    rotation: 0,
+                    mirrored: false,
+                    rotation_ignored: false,
+                    variable_frame_rate: false,
+                    alpha: false,
+                    alpha_undecodable: false,
                 }),
+                sequence: None,
                 audio: Some(crate::AudioStreamInfo {
                     codec: "aac".into(),
                     sample_rate: 48_000,
@@ -2278,6 +2285,7 @@ fn cut_silences_keeps_to_its_range_and_to_the_words_said() {
         at: 1.5,
         duration: 3.0,
         note: None,
+        chapter: None,
     });
     let notes = quietly(&mut p, r#"{"op": "cut_silences", "range": "@middle"}"#).unwrap();
     assert_eq!(notes.last().unwrap(), "cut 1 silence, 0.700s");

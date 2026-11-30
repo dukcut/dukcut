@@ -31,7 +31,7 @@ line from the next run, with `"killed": true` and no `exit`. `DUKCUT_LOG=off` tu
 
 | Command | Answer |
 |---|---|
-| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG) |
+| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG); its orientation (`rotation` 0/90/180/270 clockwise and `mirrored`, from the display matrix phones write: the size is the upright one, and dukcut turns the frames; `rotation_ignored` when the matrix is not a quarter turn, drawn as stored); `variable_frame_rate` when frames come at irregular times (screen recordings, phones: `fps` is the average; each frame is shown from its own timestamp, so sound stays in sync); `alpha` when the pictures have transparency that is kept (ProRes 4444, PNG, QuickTime Animation, GIF, VP8/VP9 with alpha), `alpha_undecodable` when the file's transparency needs a decoder this build lacks (VP8/VP9 alpha without libvpx: drawn opaque). Animated GIF/APNG/WebP are video (one frame: `still`), not called variable rate. `dukcut probe 'frames/shot_%04d.png' --fps 24` probes an image sequence: `sequence` gives its `first` number and `frames` count; its `chapters` (`start`, `end`, `title`) and container `tags` (FFmpeg's own `encoder` and MP4 brands included): check a render's with it |
 | `dukcut analyze FILE` | Its `loudness` in LUFS, its `tempo` (BPM, confidence, whether it varies), `bars`, `beats` (count and the first 16 times), `accents` and `onsets`, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
 | `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
@@ -109,7 +109,8 @@ drop, a new section.
 | `dukcut describe PROJECT --clip c3` | One clip in full: timeline and source range, spare footage before and after, neighbours |
 | `dukcut describe PROJECT --range 10:20` | Only clips touching that range |
 | `dukcut beats PROJECT --clip song` | The music clip's beats at the timeline times it plays them, one line per bar (`bar 20   1.630  2.033 …`, `-` for beats of a bar it does not play), or 8 a line without bars; then its `accents` and counts |
-| `dukcut markers PROJECT` | Every marker in time order: `id  TIME  frame N, plays CLIPS  note "…"`; for a clip's marker `on clip ID (source S)`; one not on the timeline says why (trimmed away, or in a composition not played) |
+| `dukcut markers PROJECT` | Every marker in time order: `id  TIME  frame N, plays CLIPS chapter "…" note "…"`; for a clip's marker `on clip ID (source S)`; one not on the timeline says why (trimmed away, or in a composition not played) |
+| `dukcut markers PROJECT --chapters` | The chapters a render writes, as lines for a video description: `0:00 Intro`, `1:02:05 Q&A` (`H:MM:SS` from an hour on, rounded down). `--range START:END` gives those of a ranged render, from its start. `--json`: `chapters` with `start`, `end` (seconds), `frames`, `title`, `marker` (`null` for the added `Intro`), `timestamp` |
 | `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
 | `dukcut words PROJECT` | What is said on the timeline: one line per phrase, `TIME  CLIP  words`, from the transcripts the assets name |
 | `dukcut words PROJECT --find "um" --find "the pricing"` | Each place a phrase is said, `START-END  CLIP  text`, then how many |
@@ -194,7 +195,7 @@ with the state before the edit on the top row and after it below.
 
 | Operation | Fields | Effect |
 |---|---|---|
-| `add_asset` | `id`, `path`, `transcript`? | Registers a media file, with the transcript of what is said in it |
+| `add_asset` | `id`, `path`, `transcript`?, `fps`? | Registers a media file, with the transcript of what is said in it; `fps` for an image sequence (`frames/shot_%04d.png`) |
 | `set_asset` | `id`, `fields` | Sets `path` or `transcript`, e.g. `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
 | `remove_asset` | `id` | Drops one no clip uses |
 | `add_track` | `id`, `kind`, `index`?, `composition`? | Adds a track on top, or at `index` (0 is the bottom); to that composition when named |
@@ -216,10 +217,10 @@ with the state before the edit on the top row and after it below.
 | `set_style` | `style`, `fields` | Sets its fields like `set`: whole replacement, `null` removes, dotted names (`"karaoke.active_color"`). Every clip using it changes |
 | `remove_style` | `id` | Removes one no text clip uses; names the clips that still do |
 | `group` | `clips`, `composition`, `clip`?, `track`? | Moves those clips into a new composition and leaves one clip playing it: id `clip` (default the composition's id), on `track` (default the topmost track they were on). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its clips |
-| `add_marker` | `id`, `at`, `duration`?, `note`?, `clip`?, `composition`? | Marks a moment (or a stretch of `duration` seconds) on the project's timeline, a composition's, or a clip. Times are timeline seconds; a clip's marker must lie within the clip and is kept in seconds of its source |
+| `add_marker` | `id`, `at`, `duration`?, `note`?, `chapter`?, `clip`?, `composition`? | Marks a moment (or a stretch of `duration` seconds) on the project's timeline, a composition's, or a clip. Times are timeline seconds; a clip's marker must lie within the clip and is kept in seconds of its source |
 | `remove_marker` | `id` | Removes a marker |
-| `set_marker` | `id`, `at`?, `duration`?, `note`?, `rename`? | Moves it, changes its length or note (`""` removes the note), or renames it |
-| `set_project` | `fields` | Sets the project's `note` or `check` (`{"ignore": ["jump_cut"]}`); `null` removes one |
+| `set_marker` | `id`, `at`?, `duration`?, `note`?, `chapter`?, `rename`? | Moves it, changes its length, note or chapter title (`""` removes either), or renames it |
+| `set_project` | `fields` | Sets the project's `note`, `check` (`{"ignore": ["jump_cut"]}`) or `metadata` (`{"title": "…", "artist": "…"}`, replaced whole); `null` removes one |
 | `mark_beats` | `clip`, `what`?, `every`?, `prefix`?, `range`? | Marks the music clip's `bars` (default, when told apart; else every 4th of the `beats`), `beats`, `accents` or `onsets` as markers on it, in its source seconds: `bar_N`, `beat_N`, `accent_N`, `onset_N` (numbered in the file; `prefix` changes the name). Replaces that clip's markers with the same prefix |
 | `snap` | `track` or `clips`, `of`, `to`?, `every`?, `within`? | Moves each cut of `track` (or at the edges of the `clips`) to the frame nearest the closest of clip `of`'s `beats` (or `bars`, `accents`, `onsets`) within `within` seconds (0.25): a rolling edit, the clip before the cut changes at its tail and the one after at its head. Cuts that cannot move stay; the notes say why |
 | `cut_silences` | `track`? or `clips`?, `min`?, `keep`?, `threshold_db`?, `range`? | Cuts the silences inside what `track` (or the `clips`; by default every track that does not duck) plays, as one `cut_ranges`: each silence of `min` seconds (0.5) or more below `threshold_db` (-35) keeps `keep` seconds (0.15) at either side, one at the start or end of the timeline is cut to its edge. Never cuts into a transcript's word, a gap with no clip listened to, a speed ramp or a composition with sound (the notes name those). Note `cut N silences, S`; nothing to cut fails (exit 2) |
@@ -322,6 +323,9 @@ redraws the frames it changed, with the same findings.
 | `black` | warning | The picture is black (dips and pictures fading in/out excluded) | luma ≤ 22, sampled once a second | Check `in`, or trim |
 | `short_clip` | warning | Footage seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen |
 | `upscaled` | warning | Media drawn larger than its source (crop, fit, largest scale, compositions); not SVGs or blurred clips | under 0.66 source px per output px | Larger source or less `scale` |
+| `ignored_rotation` | warning | Media whose file asks for a turn other than a quarter turn or mirror; drawn as stored | any clip of it | `rotation` on the clip, or an upright copy (`ffmpeg -i in.mp4 out.mp4`) |
+| `variable_frame_rate` | info | Media recorded at a variable frame rate; frames repeated or skipped to fit the output's rate (not freeze frames) | any clip of it | Usually fine; for exact cadence a constant-rate copy (`ffmpeg -i in.mp4 -fps_mode cfr -r 30 out.mp4`) |
+| `undecodable_alpha` | warning | Media with transparency this build cannot decode (VP8/VP9 alpha without libvpx), drawn opaque: black where clear | any clip of it | A ProRes 4444 copy: `ffmpeg -c:v libvpx-vp9 -i in.webm -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le out.mov` |
 | `jump_cut` | info | Adjacent clips of one recording, framed alike, no transition, a little left out | 1.5 frames–0.3 s | Intended? else short dissolve or punch-in |
 | `repeated_frames` | warning | The next clip replays what the previous one of the same recording just played | 1.5 frames–0.5 s, under half the clip | `trim` `head` with `ripple` (given) |
 | `nothing_beneath` | warning | A `blend` mode or adjustment clip over nothing but the background | | Move it above the clips it should work on |
@@ -343,6 +347,16 @@ redraws the frames it changed, with the same findings.
 | `offbeat_cut` | info | With `mark_beats` markers, a cut just missing a beat on a track otherwise cut on them | 0.04–0.25 s off | `snap` |
 | `unused_asset`, `unused_composition`, `unused_style` | info | Nothing plays or uses it (whole timeline only) | | `remove_asset`, `remove_composition`, `remove_style` |
 | `marker_past_end`, `hidden_marker` | info | A marker after the end, or trimmed out of view (whole timeline only) | | `set_marker`, or keep/remove it |
+| `invalid_variant` | warning | Without `--variant`: a variant whose `ops` fail or whose size, `focus` or `overlay` is wrong (message gives `/variants/NAME/...`) | | The hint given |
+| `preset_aspect` | warning | With `--for`: aspect is not the platform's (bars or cropping) | > 1% off | Add a variant at that aspect (hint gives it), `--variant` |
+| `preset_duration` | warning | With `--for`: longer than the platform takes | the preset's longest | `cut`, or `render --range` |
+| `preset_fps` | warning | With `--for`: frame rate above what it plays | 60 | Lower `output.fps` or a variant's `fps` |
+| `preset_size` | info | With `--for`: larger than it keeps; scaled down on upload | the preset's largest | A variant at that size |
+| `preset_chapters` | warning | With `--for youtube`: fewer than 3 chapters, or one shorter than 10 s, so YouTube shows none (whole timeline only) | 3, 10 s | `set_marker` (move it, or `"chapter": ""`) |
+
+`--variant NAME` checks a variant as it renders (overlaid captions on its
+own canvas); `--for PRESET` adds the `preset_*` limits and hears the mix at
+the preset's loudness target when the project sets none.
 
 It also prints the loudness (LUFS) and peak of the mix as it will be
 rendered, after ducking, normalization and limiter: `audio  -14.0 LUFS, peak
@@ -371,26 +385,56 @@ dukcut render PROJECT -o hook.mp4 --range @start:@hook_end
 dukcut render PROJECT -o out.mov --codec prores   # for an editor
 dukcut render PROJECT -o mix.wav                  # only the sound
 dukcut render PROJECT -o clip.gif --width 400 --fps 12
+dukcut render PROJECT --variant vertical --for tiktok   # PROJECT.vertical.mp4
+dukcut presets                                          # --for values, settings and limits
+dukcut render PROJECT -o draft.mp4 --encoder auto       # hardware encoder if any, else software
+dukcut encoders                                         # which encoders work on this machine
 ```
+
+Without `-o`, `render` writes `<project>.mp4` beside the project file, or
+`<project>.<variant>.mp4` with `--variant`. `render`, `frame`, `sheet`,
+`check`, `describe`, `markers` and `validate` take `--variant NAME`; an
+unknown name is an `unknown_variant` error listing the names.
+
+`--for PRESET` (`youtube`: crf 18, AAC 384k; `shorts`, `tiktok`, `reels`,
+`x`: crf 20, AAC 192k; all H.264 in `.mp4`/`.mov`/`.m4v`, -14 LUFS) fills in
+settings left open. Flags win over it (`--crf`, `--codec`; with another
+codec its crf is not used), then the project's `output.loudness`/`limiter`,
+then the preset. Another extension without `--codec` is an error. It never
+changes size or fps: use a variant. `dukcut presets --json` answers
+`{"ok": true, "presets": [{"name", "description", "codec", "extensions",
+"crf", "audio_bitrate", "loudness", "aspect", "max_duration", "max_fps",
+"max_size"}]}` (limits `null` when none).
 
 The extension picks the format: `.mp4` (H.264, or `--codec hevc`/`av1`),
 `.mov` (H.264, `hevc`, `prores`), `.mkv` (any), `.webm` (VP9 or `av1`, Opus
 sound), `.gif`, and for the sound alone `.wav`, `.flac`, `.m4a`, `.mp3`,
 `.opus`, `.ogg`. An audio file is exactly the mix of a video render. HEVC,
 VP9, AV1, MP3, Opus and Vorbis depend on the FFmpeg build; when one is
-missing the error lists what this build can write.
+missing the error lists what this build can write. H.264, HEVC and AV1 (from
+SVT-AV1) in `.mp4`/`.mov`/`.m4v` render in cached pieces, so a re-render after
+a small edit encodes only what changed; only H.264 also stream-copies from
+sources. `.mkv`, `.webm` and the other codecs render in one pass, uncached.
+
+A project with `"background": "transparent"` keeps its transparency:
+`.mov` and `.mkv` get ProRes 4444 with alpha (no `--codec` needed),
+`.webm` VP9 with alpha, and `dukcut frame` a PNG with alpha. Any other
+video output is refused, naming those. It is encoded in one pass.
 
 | Option | Meaning |
 |---|---|
 | `--codec C` | `h264`, `hevc`, `prores`, `vp9`, `av1` or `gif` |
+| `--for P` | Settings for a platform: `youtube`, `shorts`, `tiktok`, `reels`, `x` |
+| `--variant V` | Render the project's variant `V` |
 | `--preset veryfast` | `ultrafast` … `veryslow`: slower is smaller at the same quality |
 | `--crf N` | Quality on the codec's scale, lower is better; default 23 (h264), 28 (hevc), 33 (vp9), 35 (av1) |
-| `--profile hq` | ProRes only: `proxy`, `lt`, `standard`, `hq` |
+| `--profile hq` | ProRes only: `proxy`, `lt`, `standard`, `hq`, `4444`; a transparent project is always `4444` |
 | `--width N`, `--fps N` | GIF only; default 480 wide (at most the project's width) at 15 fps |
 | `--keyint N` | Most frames between keyframes |
 | `--reencode` | Encode every frame, even those that could be copied from their source |
 | `--no-cache` | Do not reuse or keep encoded pieces (or the encoded sound) in `.dukcut/cache` |
 | `--workers N` | Pieces encoded at once; one per core by default |
+| `--encoder E` | `software` (default), `auto`, `videotoolbox`, `nvenc`, `qsv` |
 
 Where the output shows a source's frames unchanged (one clip filling the
 canvas, same size and frame rate, H.264 source and H.264 output in
@@ -398,7 +442,25 @@ canvas, same size and frame rate, H.264 source and H.264 output in
 `output` to the main source's size and frame rate when the job is mostly
 cutting.
 Only BT.709, limited-range SDR sources are copied (untagged HD counts as
-that; untagged SD is BT.601 and is re-encoded).
+that; untagged SD is BT.601 and is re-encoded), and never one stored on its
+side (`rotation` or `mirrored` in `probe`). Of a variable-frame-rate
+source only the groups of frames that fall on output frames are copied.
+
+`--encoder` encodes with the machine's hardware: `videotoolbox` (Mac:
+h264, hevc, prores), `nvenc` (NVIDIA: h264, hevc, av1), `qsv` (Intel: h264,
+hevc, av1). It is faster, but files are larger at the same `--crf`, bytes
+differ between machines, and the whole output is encoded in one pass: no
+cached pieces, no stream copy. `auto` takes the first that works for the
+codec, else software, and says which on stderr (`note: …`); `--json` adds
+`encoder` (e.g. `libx264`, `h264_nvenc`; `null` for sound alone) and
+`encoder_note` (`null` without `--encoder`). A named family that does not
+work here is exit 1 with what the machine has; one without the codec
+(`qsv` for prores, any family for a `.wav`) is exit 2, `invalid_argument`.
+Released binaries have VideoToolbox (macOS) and NVENC (Linux, driver 530+);
+no Quick Sync, no VAAPI. `dukcut encoders` lists every codec's software
+encoder and every hardware one with `available` and `reason`; `--json`:
+`{"ok": true, "encoders": [{"codec", "kind", "encoder", "available",
+"reason"}]}` (`kind` is `software` or the family).
 
 Every source is converted to BT.709, limited range, 8-bit SDR before
 compositing, whatever its own matrix, range or bit depth. HDR (PQ or HLG)
@@ -418,7 +480,8 @@ frame of each stage (`prepare`, `decode`, `compose`, `encode`, `audio`,
 `assemble`, added up over the workers, one per core) and the five clips
 that took longest to draw (decoding included; `--json` lists them all,
 with `share` from 0 to 1). Takes `--codec`, `--preset`, `--crf`,
-`--reencode` and `--workers` as `render` does. Use it when a render is
+`--reencode`, `--workers` and `--encoder` as `render` does (`--encoder auto`
+measures what the hardware encoder gains). Use it when a render is
 slow: `decode` high means heavy sources (4K, HEVC, HDR), a clip far above
 the others is its effects (`blur`, `frames: flow`, `motion_blur`) or its
 source, and `encode` high calls for a faster `--preset`.

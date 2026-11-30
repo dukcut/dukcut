@@ -12,17 +12,44 @@ relative to the project file, and unknown fields are rejected.
 | `output.width`, `output.height` | Even numbers of pixels |
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
+| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated. `"transparent"` makes an overlay: rendered to `.mov` (ProRes 4444) or `.webm` (VP9) with alpha, PNG frames with alpha |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `output.motion_blur` | Motion blur for every clip on a video track without its own `motion_blur`: `{}` turns it on for a whole montage. Off by default. See [Motion blur](#motion-blur) |
-| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
+| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`; a path with `%04d` is an image sequence, with `fps` (see [Images](#images)). `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `styles` | Looks for text clips by id, used with `text.style` (see [Styles](#styles)) |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
 | `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
 | `note` | Free text about the project, for whoever works on it next |
 | `check` | `{"ignore": ["jump_cut", "upscaled:logo"]}`: findings of `dukcut check` that were accepted, by code or `code:clip-or-track-id`. Changes nothing rendered |
+| `variants` | The project at other sizes, by name, rendered with `--variant NAME` (see [Variants](#variants)) |
+| `metadata` | Tags of the rendered file: `{"title": "…", "artist": "…", "comment": "…", "date": "2026", "copyright": "…"}`, each optional. Only what is set is written; it changes no picture, sound or cached piece |
+
+### Variants
+
+```json
+"variants": {
+  "vertical": {"width": 1080, "height": 1920, "focus": [0.4, 0.5], "overlay": ["subs"],
+    "ops": [{"op": "remove_track", "id": "lower_third"},
+            {"op": "set", "track": "subs", "fields": {"position": [0, 0.55], "text.size": 0.035}}]},
+  "square": {"width": 1080, "height": 1080, "fit": "contain", "background": "#101010"}
+}
+```
+
+A variant is the whole project drawn into another canvas, without a second
+project file. In order: its `ops` (any edit operations) change a copy of
+the project in memory (a failing one is an error at
+`/variants/NAME/ops/N`); the copy is resolved at the project's size; its
+picture is fitted into `width` × `height` with `fit` `cover` (default,
+crops; `focus` `[x, y]` fractions of the picture, default `[0.5, 0.5]`,
+says what stays in view) or `contain` (all of it, `background` around it,
+the project's by default); the tracks in `overlay` are left out of that
+picture and drawn over it on the variant's canvas, so their `position` and
+text `size` are fractions of the variant's canvas. Use `overlay` for
+captions on a vertical cut so they are not cropped. `fps` sets another
+frame rate. The sound is the project's. There is no edit op for variants:
+edit the project file.
 
 A `video` track's clips show their picture and play their own sound. An
 `audio` track's clips only contribute sound; put music and voice-over there.
@@ -124,6 +151,7 @@ exactly like the full render.
 | `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
+| `loop` | `true` plays the asset over and over for the clip's whole `duration` (past its end it starts again from its beginning; `in` is where the first pass starts), so a short GIF or clip fills any length. Moving pictures only; a looping clip is silent, never reads past its source and is never stream-copied |
 | `audio` | Channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
 | `note` | Free text about the clip. Changes nothing rendered |
 | `markers` | Markers on moments of its source, in seconds of its asset or composition (like `in`). See [Markers and notes](#markers-and-notes) |
@@ -213,6 +241,19 @@ the size that covers the canvas, and kept under `.dukcut/svg` next to the
 project, so it stays sharp at any `fit` up to scale `1`; a larger `scale`
 enlarges that picture. Its size is the `width` and `height` of the SVG (or
 its `viewBox`).
+
+An animated GIF, PNG (APNG) or WebP is a video source: as long as its
+frames add up to, each shown for its own delay, transparency kept. One
+frame is a still. Add `"loop": true` to repeat it for the clip's length.
+An animated WebP dukcut cannot decode is `animation_undecodable`.
+
+A numbered image sequence is an asset whose file name holds `%04d` (or
+`%d`): `{"path": "ae/title_%04d.png", "fps": 24}` plays `title_0001.png`,
+`title_0002.png`, ... from the lowest number present, at `fps` (the
+project's when omitted), as many frames as there are files, transparency
+kept. A missing file in the middle is `sequence_gap` (named in the
+message); a frame of another size or unreadable is `sequence_unreadable`.
+Replacing a file renders again. `fps` on a single file is `invalid_value`.
 
 ## Text
 
@@ -874,7 +915,15 @@ changes anything rendered: no pixel, no sample, no cached piece.
 | `at` | Seconds of the timeline it is on; on a clip, seconds of the clip's source. Not snapped: used as that many seconds would be |
 | `duration` | Seconds it spans; `0` (default) is a moment |
 | `note` | Free text |
+| `chapter` | Title of a chapter of the rendered file starting here; markers without one are not chapters |
 
+- Chapters: each runs from its marker (snapped to its frame) to the next
+  chapter or the end. When none starts at 0, one titled `Intro` is added
+  there (a marker at 0 with a `chapter` names it). Written into
+  MP4/MOV/M4V/M4A and MKV/WebM (MP4 to the millisecond), left out of GIF
+  and WAV; `--range` keeps those of the stretch, from its start; a variant
+  keeps them. Changing one re-encodes nothing. `dukcut markers --chapters`
+  prints them for a video description; `dukcut probe` reads them back.
 - Where: `markers` of the project, of a composition (its own seconds), or
   of a clip. `note` also goes on the project, a track, a clip and a
   composition.

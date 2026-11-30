@@ -21,6 +21,7 @@ mod shake;
 mod shape;
 mod text;
 mod transition;
+mod variant;
 
 pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
 pub use audio::{
@@ -28,7 +29,7 @@ pub use audio::{
 };
 pub use check::{CheckRule, CheckSettings, check_ignore_entry};
 pub use clip::{Adjustment, Clip, Fit, Frames, Pitch, Shadow};
-pub use color::{Background, Color, ColorStop, Gradient, GradientKind, GradientStop};
+pub use color::{Background, Color, ColorStop, Gradient, GradientKind, GradientStop, Transparent};
 pub use look::{
     BlendMode, ChromaKey, Curves, DirectionalBlur, Effects, Glow, Grade, Lut, RgbSplit, SpinBlur,
     ZoomBlur, is_identity_curve,
@@ -40,6 +41,7 @@ pub use text::{Align, Entrance, Karaoke, Text, TextRepr, TextStyle, Word, joined
 pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };
+pub use variant::{Variant, VariantFit};
 
 pub const VERSION: u32 = 1;
 
@@ -77,6 +79,55 @@ pub struct Project {
     /// at and accepted. Changes nothing that is rendered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<CheckSettings>,
+    /// The project at other sizes, by name: `{"vertical": {"width": 1080,
+    /// "height": 1920}}` makes a 9:16 copy of a 16:9 video to render with
+    /// `--variant vertical`, without a second project file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variants: BTreeMap<String, Variant>,
+    /// Tags written into the rendered file (its title, artist and so on),
+    /// as players and sites show them. Nothing is written that is not set
+    /// here. It changes no picture and no sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Metadata>,
+}
+
+/// What the rendered file says about itself. Each field is written as the
+/// container tag of the same name (`comment` as `comment`, and in MP4 also
+/// read as its description by most players).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Metadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    /// As it should read, e.g. `"2026"` or `"2026-11-29"`; written as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copyright: Option<String>,
+}
+
+impl Metadata {
+    /// The tags to write, by FFmpeg's names, in a fixed order; empty
+    /// values left out.
+    pub fn tags(&self) -> Vec<(&'static str, String)> {
+        [
+            ("title", &self.title),
+            ("artist", &self.artist),
+            ("comment", &self.comment),
+            ("date", &self.date),
+            ("copyright", &self.copyright),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let value = value.as_deref()?.trim();
+            (!value.is_empty()).then(|| (name, value.to_string()))
+        })
+        .collect()
+    }
 }
 
 /// A named moment (`duration` 0) or stretch of a timeline, with an
@@ -100,6 +151,11 @@ pub struct Marker {
     /// Free text: why it is marked, what to do there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The title of a chapter of the rendered file that starts here and
+    /// runs to the next chapter or the end. Only markers with one become
+    /// chapters; nothing else of a marker reaches the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter: Option<String>,
 }
 
 impl Marker {
@@ -224,8 +280,16 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Asset {
-    /// Relative to the project file.
+    /// Relative to the project file. A numbered image sequence is a path
+    /// whose file name holds `%d`, or `%04d` for numbers padded to 4
+    /// digits: `frames/shot_%04d.png` plays `shot_0001.png`,
+    /// `shot_0002.png`, ... as video, from the lowest number present.
     pub path: String,
+    /// Frames per second of an image sequence: a number (`24`, `29.97`)
+    /// or an exact fraction (`"30000/1001"`). The project's `fps` when
+    /// omitted. Only for a sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<FrameRate>,
     /// A transcript of what is said in it (a file `dukcut transcribe`
     /// writes), relative to the project file. Read by `dukcut words` and
     /// `dukcut subtitles`; it changes nothing that is rendered.

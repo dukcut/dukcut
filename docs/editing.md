@@ -48,7 +48,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 
 | Operation | Effect |
 |---|---|
-| `add_asset`, `remove_asset` | Register (with its `transcript`, optionally) or drop a media file |
+| `add_asset`, `remove_asset` | Register (with its `transcript`, and the `fps` of an image sequence, optionally) or drop a media file |
 | `set_asset` | Set asset fields, such as `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
 | `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips |
 | `add_clip` | Add a clip to a track; an id is assigned when omitted |
@@ -65,11 +65,11 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
 | `add_style`, `set_style`, `remove_style` | Define a look for text clips, set its fields (every clip using it changes), remove one no clip uses (see [Styles](text-and-captions.md#styles)) |
 | `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](compositions.md)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
-| `add_marker`, `remove_marker`, `set_marker` | Mark a moment or a stretch under an id, with a `note`, on the project, a `composition` or a `clip`; move, lengthen, rename or re-note one (see [Markers and notes](markers-and-notes.md)) |
+| `add_marker`, `remove_marker`, `set_marker` | Mark a moment or a stretch under an id, with a `note` and a `chapter` title, on the project, a `composition` or a `clip`; move, lengthen, rename, re-note or re-title one (`""` removes a note or title) (see [Markers and notes](markers-and-notes.md)) |
 | `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](beats.md)) |
 | `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
 | `punch_in` | Push the picture of the clips of a `track` (or one `clip`) in on a `range`, hold it and bring it back, as `scale` keyframes (see [Animation](animation.md#punch-ins)) |
-| `set_project` | Set the project's `note` or `check` |
+| `set_project` | Set the project's `note`, `check` or `metadata` |
 
 ### Setting fields
 

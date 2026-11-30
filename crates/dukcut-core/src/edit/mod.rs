@@ -18,11 +18,11 @@ use serde_json::{Map, Value};
 
 use std::collections::BTreeMap;
 
-use crate::Issue;
 use crate::beats::{Pick, Rhythm};
 use crate::marker::{self, At, Span};
 use crate::project::{Clip, Curve, Ease, Project, TrackKind};
 use crate::transcript::Transcript;
+use crate::{FrameRate, Issue};
 
 /// One edit. Times are timeline seconds, or a marker reference such as
 /// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
@@ -37,6 +37,10 @@ pub enum Op {
         path: String,
         #[serde(default)]
         transcript: Option<String>,
+        /// Frames per second of an image sequence; the project's when
+        /// omitted.
+        #[serde(default)]
+        fps: Option<FrameRate>,
     },
     /// Sets asset fields, e.g. `{"transcript": "talk.mp4.transcript.json"}`.
     /// `null` removes the transcript.
@@ -177,7 +181,8 @@ pub enum Op {
         track: Option<String>,
     },
     /// Marks a moment (or with `duration`, a stretch) under `id`, with an
-    /// optional note: on the project's timeline, on a composition's, or on
+    /// optional note, and with `chapter` the title of a chapter of the
+    /// rendered file that starts there: on the project's timeline, on a composition's, or on
     /// a clip, where it is kept in seconds of the clip's source so that it
     /// follows that moment of the recording. `at` and `duration` are
     /// timeline seconds either way (the composition's, for a clip in one);
@@ -190,15 +195,17 @@ pub enum Op {
         #[serde(default)]
         note: Option<String>,
         #[serde(default)]
+        chapter: Option<String>,
+        #[serde(default)]
         clip: Option<String>,
         #[serde(default)]
         composition: Option<String>,
     },
     /// Removes a marker.
     RemoveMarker { id: String },
-    /// Moves a marker to `at`, changes its `duration`, its `note` (`""`
-    /// removes it) or its id (`rename`). Times are timeline seconds, as
-    /// for `add_marker`.
+    /// Moves a marker to `at`, changes its `duration`, its `note` or its
+    /// `chapter` title (`""` removes either) or its id (`rename`). Times
+    /// are timeline seconds, as for `add_marker`.
     SetMarker {
         id: String,
         #[serde(default)]
@@ -208,10 +215,13 @@ pub enum Op {
         #[serde(default)]
         note: Option<String>,
         #[serde(default)]
+        chapter: Option<String>,
+        #[serde(default)]
         rename: Option<String>,
     },
     /// Sets project fields: `{"note": "..."}`, `{"check": {"ignore":
-    /// ["jump_cut"]}}` (or `{"check.ignore": ["jump_cut"]}`); `null` removes one.
+    /// ["jump_cut"]}}` (or `{"check.ignore": ["jump_cut"]}`), `{"metadata":
+    /// {"title": "..."}}`; `null` removes one.
     SetProject { fields: Map<String, Value> },
     /// Marks the beats (or bars, accents, onsets) of a clip's sound as
     /// markers on that clip, kept in seconds of its source so they move
@@ -498,7 +508,8 @@ fn apply_op(
             id,
             path,
             transcript,
-        } => structure::add_asset(project, id, path, transcript.as_deref())?,
+            fps,
+        } => structure::add_asset(project, id, path, transcript.as_deref(), *fps)?,
         Op::SetAsset { id, fields } => structure::set_asset(project, id, fields)?,
         Op::RemoveAsset { id } => structure::remove_asset(project, id)?,
         Op::AddTrack {
@@ -565,6 +576,7 @@ fn apply_op(
             at,
             duration,
             note,
+            chapter,
             clip,
             composition,
         } => markers::add_marker(
@@ -573,6 +585,7 @@ fn apply_op(
             at,
             *duration,
             note.as_deref(),
+            chapter.as_deref(),
             clip.as_deref(),
             composition.as_deref(),
         )?,
@@ -582,6 +595,7 @@ fn apply_op(
             at,
             duration,
             note,
+            chapter,
             rename,
         } => markers::set_marker(
             project,
@@ -589,6 +603,7 @@ fn apply_op(
             at.as_ref(),
             *duration,
             note.as_deref(),
+            chapter.as_deref(),
             rename.as_deref(),
         )?,
         Op::MarkBeats {

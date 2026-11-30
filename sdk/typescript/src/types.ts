@@ -514,6 +514,8 @@ export interface Clip extends Placement {
   radius?: Animated<number>;
   gain_db?: Animated<number>;
   mute?: boolean;
+  /** Plays the asset over and over for the clip's whole `duration`, starting again from its beginning past its end (`in` is where the first pass starts). Moving pictures only; a looping clip plays no sound. */
+  loop?: boolean;
   /** Sound processing of the clip's own sound: channels, filters, EQ, gate, compressor, pan. */
   audio?: ClipAudio;
   /** Markers on moments of the clip's source, in seconds of its asset or composition (like `in`): they move with the clip, hide while trimmed away and go with the half that shows them when it is split. */
@@ -532,6 +534,8 @@ export interface Marker {
   /** Seconds it spans from `at`. Default 0: a moment. */
   duration?: number;
   note?: string;
+  /** The title of a chapter of the rendered file that starts here, running to the next chapter or the end. */
+  chapter?: string;
 }
 
 /**
@@ -653,7 +657,8 @@ export interface Output {
   /** A number, or an exact fraction such as `"30000/1001"`. */
   fps: number | string;
   sample_rate?: number;
-  background?: Color | Gradient;
+  /** `"transparent"` renders overlays: kept in ProRes 4444 (`.mov`), VP9 (`.webm`) and PNG frames. */
+  background?: Color | Gradient | "transparent";
   /** Off when omitted, unless `loudness` is set. `{}` uses the defaults. */
   limiter?: Limiter;
   /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */
@@ -680,8 +685,10 @@ export interface Composition {
 
 /** A media file the project uses. */
 export interface Asset {
-  /** Relative to the project file. */
+  /** Relative to the project file. A numbered image sequence has `%d` or `%04d` in its file name: `frames/shot_%04d.png` plays `shot_0001.png`, `shot_0002.png`, ... from the lowest number present. */
   path: string;
+  /** Frames per second of an image sequence; the project's `fps` when omitted. Only for a sequence. */
+  fps?: number | string;
   /** A transcript of what is said in it (`dukcut transcribe` writes one), relative to the project file. Changes nothing rendered. */
   transcript?: string;
 }
@@ -701,6 +708,42 @@ export interface Project {
   note?: string;
   /** How `dukcut check` treats the project. Changes nothing rendered. */
   check?: CheckSettings;
+  /** The project at other sizes, by name, for `--variant NAME`. */
+  variants?: Record<string, Variant>;
+  /** Tags written into the rendered file. Nothing is written that is not set here. */
+  metadata?: Metadata;
+}
+
+/** What the rendered file says about itself, written as container tags of the same names. */
+export interface Metadata {
+  title?: string;
+  artist?: string;
+  comment?: string;
+  /** Written as given, e.g. `"2026"` or `"2026-11-29"`. */
+  date?: string;
+  copyright?: string;
+}
+
+/** The project at another size: its whole picture fitted into `width` × `height`, after its `ops` change a copy of it. */
+export interface Variant {
+  /** Even number of pixels. */
+  width: number;
+  /** Even number of pixels. */
+  height: number;
+  /** Another frame rate; the project's when omitted. */
+  fps?: number | string;
+  /** `cover` (the default) fills the canvas and crops; `contain` shows it all with `background` around it. */
+  fit?: "cover" | "contain";
+  /** With `cover`, the point of the picture kept in view, `[x, y]` fractions of it; `[0.5, 0.5]` by default. */
+  focus?: [number, number];
+  /** Around the picture with `contain`, and wherever the project shows its own background. */
+  background?: Color | Gradient;
+  /** Ids of tracks drawn straight onto the variant's canvas, over the fitted picture, in its coordinates. */
+  overlay?: string[];
+  /** Edit operations applied in order to a copy of the project before it is fitted. */
+  ops?: Op[];
+  /** Free text about the variant. Changes nothing rendered. */
+  note?: string;
 }
 
 /** Settings of `dukcut check` for one project. */
@@ -714,9 +757,9 @@ export type Fields<T> = { [K in keyof T | `${string}.${string}`]?: K extends key
 
 /** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. Times are timeline seconds or marker references (`At`). */
 export type Op =
-  | { op: "add_asset"; id: string; path: string; transcript?: string }
+  | { op: "add_asset"; id: string; path: string; transcript?: string; fps?: number | string }
   /** `{"transcript": null}` removes the transcript. */
-  | { op: "set_asset"; id: string; fields: { path?: string; transcript?: string | null } }
+  | { op: "set_asset"; id: string; fields: { path?: string; transcript?: string | null; fps?: number | string | null } }
   | { op: "remove_asset"; id: string }
   | { op: "add_track"; id: string; kind: TrackKind; index?: number; composition?: string }
   | { op: "remove_track"; id: string }
@@ -744,12 +787,12 @@ export type Op =
   /** Moves clips into a new composition and leaves one clip (`clip`, default the composition's id) playing it. */
   | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string }
   /** On the project's timeline, a composition's, or a clip (kept in seconds of its source). `at` and `duration` are timeline seconds either way. */
-  | { op: "add_marker"; id: string; at: At; duration?: number; note?: string; clip?: string; composition?: string }
+  | { op: "add_marker"; id: string; at: At; duration?: number; note?: string; chapter?: string; clip?: string; composition?: string }
   | { op: "remove_marker"; id: string }
   /** Moves, lengthens, renames or re-notes a marker; `note: ""` removes the note. */
-  | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; rename?: string }
+  | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; chapter?: string; rename?: string }
   /** `{"note": null}` removes the project's note. */
-  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null } }
+  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null; metadata?: Metadata | null } }
   /** Marks a clip's beats (bars by default when told apart, else every 4th beat) as markers on that clip: `bar_3`, `beat_12`. Replaces the clip's markers with the same prefix. */
   | { op: "mark_beats"; clip: string; what?: BeatPick; every?: number; prefix?: string; range?: Span }
   /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */

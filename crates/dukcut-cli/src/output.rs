@@ -30,7 +30,7 @@ pub fn schema() -> Schema {
     let mut generator = SchemaGenerator::new(SchemaSettings::default().for_serialize());
     let answers = [
         ("init", generator.subschema_for::<Initialized>()),
-        ("probe", generator.subschema_for::<MediaInfo>()),
+        ("probe", generator.subschema_for::<Probed>()),
         ("analyze", generator.subschema_for::<Analyzed>()),
         ("transcribe", generator.subschema_for::<Transcribed>()),
         ("correct", generator.subschema_for::<CorrectedAnswer>()),
@@ -42,6 +42,10 @@ pub fn schema() -> Schema {
         ("describe", generator.subschema_for::<Described>()),
         ("beats", generator.subschema_for::<BeatsAnswer>()),
         ("markers", generator.subschema_for::<Markers>()),
+        (
+            "markers --chapters",
+            generator.subschema_for::<ChaptersAnswer>(),
+        ),
         ("words", generator.subschema_for::<WordsAnswer>()),
         ("words --find", generator.subschema_for::<Found>()),
         ("edit", generator.subschema_for::<Edited>()),
@@ -54,6 +58,8 @@ pub fn schema() -> Schema {
         ("sheet", generator.subschema_for::<SheetAnswer>()),
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
+        ("presets", generator.subschema_for::<PresetsAnswer>()),
+        ("encoders", generator.subschema_for::<EncodersAnswer>()),
         ("bench", generator.subschema_for::<Benched>()),
         ("template", generator.subschema_for::<Made>()),
         ("template --list", generator.subschema_for::<Variables>()),
@@ -351,6 +357,50 @@ pub struct BeatsAnswer {
     pub missing: Option<String>,
 }
 
+/// `dukcut probe`: the file's streams, chapters and tags.
+#[derive(Serialize, JsonSchema)]
+pub struct Probed {
+    #[serde(flatten)]
+    pub info: MediaInfo,
+    /// In the file's order; empty when it has none.
+    pub chapters: Vec<FileChapter>,
+    /// The container's tags by name, those FFmpeg writes of its own
+    /// (`encoder`, an MP4's brands) included.
+    pub tags: std::collections::BTreeMap<String, String>,
+}
+
+/// A chapter of a media file.
+#[derive(Serialize, JsonSchema)]
+pub struct FileChapter {
+    /// Seconds from the start of the file.
+    pub start: f64,
+    pub end: f64,
+    pub title: String,
+}
+
+/// `dukcut markers --chapters`: the chapters a render (of `--range`, when
+/// given) writes into the file.
+#[derive(Serialize, JsonSchema)]
+pub struct ChaptersAnswer {
+    pub ok: Yes,
+    pub chapters: Vec<ChapterEntry>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ChapterEntry {
+    /// Seconds from the start of the render.
+    pub start: f64,
+    pub end: f64,
+    /// Its frames in the render, end excluded.
+    pub frames: [i64; 2],
+    pub title: String,
+    /// The marker it starts at; `null` for the opening chapter added at 0.
+    pub marker: Option<String>,
+    /// `start` as a video description writes it: `M:SS`, or `H:MM:SS`
+    /// from an hour on.
+    pub timestamp: String,
+}
+
 /// `dukcut markers`.
 #[derive(Serialize, JsonSchema)]
 pub struct Markers {
@@ -612,6 +662,45 @@ pub struct Rendered {
     pub duration: f64,
     /// Seconds it took, to the millisecond.
     pub elapsed: f64,
+    /// The FFmpeg encoder of the video, e.g. libx264 or h264_nvenc; null
+    /// for a file of sound alone.
+    pub encoder: Option<String>,
+    /// With --encoder: which encoder was used and why, e.g. that no
+    /// hardware one opened and software was used instead.
+    pub encoder_note: Option<String>,
+}
+
+/// `dukcut encoders`.
+#[derive(Serialize, JsonSchema)]
+pub struct EncodersAnswer {
+    pub ok: Yes,
+    /// Every codec's software encoder, then every hardware encoder dukcut
+    /// knows, by codec.
+    pub encoders: Vec<EncoderEntry>,
+}
+
+/// One encoder `dukcut encoders` lists.
+#[derive(Serialize, JsonSchema)]
+pub struct EncoderEntry {
+    /// The `--codec` it writes: h264, hevc, prores, vp9, av1 or gif.
+    pub codec: String,
+    /// software, or the hardware family `--encoder` names: videotoolbox,
+    /// nvenc or qsv.
+    pub kind: String,
+    /// FFmpeg's name for it, e.g. libx264 or h264_nvenc; for software, the
+    /// one this build uses or, if it has none, the ones it looked for.
+    pub encoder: String,
+    /// Whether a render can use it here.
+    pub available: bool,
+    /// Why not, when it is not available.
+    pub reason: Option<String>,
+}
+
+/// `dukcut presets`.
+#[derive(Serialize, JsonSchema)]
+pub struct PresetsAnswer {
+    pub ok: Yes,
+    pub presets: &'static [dukcut_engine::preset::Preset],
 }
 
 /// `dukcut bench`.
@@ -625,6 +714,10 @@ pub struct Benched {
     pub fps: FrameRate,
     /// The video codec it was encoded with.
     pub codec: String,
+    /// The FFmpeg encoder that wrote it, e.g. libx264 or h264_nvenc.
+    pub encoder: String,
+    /// With --encoder: which encoder was used and why.
+    pub encoder_note: Option<String>,
     pub frames: i64,
     pub encoded_frames: i64,
     /// Frames copied from their source without encoding them again.
@@ -638,7 +731,8 @@ pub struct Benched {
     /// Seconds of video made per second.
     pub realtime: f64,
     /// Pieces encoded at once; 0 when the output was written in one pass
-    /// (anything but H.264 in MP4 or MOV), or nothing needed encoding.
+    /// (anything but H.264, HEVC or SVT-AV1 in MP4 or MOV), or nothing
+    /// needed encoding.
     pub workers: usize,
     /// This machine's cores.
     pub cores: usize,

@@ -44,6 +44,9 @@ rules! {
     Black = "black",
     ShortClip = "short_clip",
     Upscaled = "upscaled",
+    IgnoredRotation = "ignored_rotation",
+    VariableFrameRate = "variable_frame_rate",
+    UndecodableAlpha = "undecodable_alpha",
     JumpCut = "jump_cut",
     RepeatedFrames = "repeated_frames",
     NothingBeneath = "nothing_beneath",
@@ -70,6 +73,13 @@ rules! {
     UnusedStyle = "unused_style",
     MarkerPastEnd = "marker_past_end",
     HiddenMarker = "hidden_marker",
+    InvalidVariant = "invalid_variant",
+    // Delivery, with `--for`.
+    PresetAspect = "preset_aspect",
+    PresetDuration = "preset_duration",
+    PresetFps = "preset_fps",
+    PresetSize = "preset_size",
+    PresetChapters = "preset_chapters",
 }
 
 impl CheckRule {

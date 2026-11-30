@@ -46,7 +46,7 @@ Every clip plays exactly one thing:
 |---|---|
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` or a [gradient](images-and-shapes.md#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
+| `output.background` | `"#rrggbb"` or a [gradient](images-and-shapes.md#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated. `"transparent"` makes an overlay, rendered into ProRes 4444 `.mov`, VP9 `.webm` or PNG frames (see [Transparent output](rendering.md#transparent-output)) |
 | `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](sound.md)) |
 | `output.limiter` | A peak limiter on the mix, off by default (see [Sound](sound.md)) |
 | `output.motion_blur` | Motion blur for every clip on a video track without a `motion_blur` of its own: `{}` blurs what moves at a half-frame shutter, in footage too. Off when omitted (see [Motion blur](animation.md#motion-blur)) |
@@ -54,17 +54,20 @@ Every clip plays exactly one thing:
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](sound.md)) |
 | `track.audio` | Filters, EQ, noise gate and compressor on the track's summed sound (see [Sound effects](sound.md#sound-effects)) |
-| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](transcripts.md)) |
+| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](transcripts.md)). A path with `%04d` in its file name is a numbered image sequence, played at the asset's `fps` (the project's when omitted; see [Image sequences](images-and-shapes.md#image-sequences)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](compositions.md)) |
 | `styles` | Looks for text clips by id, used with `text.style`; a clip's own fields win (see [Styles](text-and-captions.md#styles)) |
-| `markers` | Named moments and stretches of the timeline, with notes, that edits keep in place (see [Markers and notes](markers-and-notes.md)). Also on compositions and clips |
+| `markers` | Named moments and stretches of the timeline, with notes, that edits keep in place (see [Markers and notes](markers-and-notes.md)). Also on compositions and clips. Those with a `chapter` title are the chapters of the rendered file (see [Chapters](markers-and-notes.md#chapters)) |
+| `metadata` | Tags written into the rendered file: `title`, `artist`, `comment`, `date`, `copyright`, each optional; nothing else is written (see [Metadata](rendering.md#metadata)) |
 | `note` | Free text on the project, a track, a clip or a composition: intent, a to-do. Changes nothing rendered |
+| `variants` | The project at other sizes, by name: `{"vertical": {"width": 1080, "height": 1920}}`, with how it is fitted and edit `ops` of its own, rendered with `--variant` (see [Variants](variants.md)) |
 | `check` | What `dukcut check` leaves out: `{"ignore": ["jump_cut", "upscaled:logo"]}` (see [Checking](checking.md)). Changes nothing rendered |
 | `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](compositing.md#adjustment-clips) that changes what is beneath it. Exactly one of the five |
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
 | `clip.duration` | How long the clip plays |
 | `clip.speed` | `2` plays the asset twice as fast, `0.5` at half speed, `0` freezes the frame at `in`, `-1` plays it backwards (see [Speed](speed.md)). Can be animated for a speed ramp |
+| `clip.loop` | `true` plays the asset over and over for the clip's whole `duration`, silently (see [Looping](speed.md#looping)) |
 | `clip.pitch` | Whether sped-up sound keeps its pitch (`keep`, default) or follows the speed (`shift`) |
 | `clip.frames` | How pictures are made where source and output frames do not line up: `nearest` (default) repeats or skips source frames, `blend` mixes them, `flow` follows the motion between them (see [Speed](speed.md)) |
 | `clip.crop` | Part of the asset's picture to show, `[x, y, width, height]` as fractions of it: `[0.5, 0, 0.5, 1]` is its right half. Can be animated |

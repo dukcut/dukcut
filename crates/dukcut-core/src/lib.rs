@@ -10,6 +10,7 @@ pub mod marker;
 pub mod media;
 pub mod path;
 pub mod project;
+pub mod sequence;
 pub mod srt;
 pub mod template;
 pub mod time;
@@ -17,7 +18,9 @@ pub mod timeline;
 pub mod transcript;
 pub mod words;
 
-pub use media::{AudioStreamInfo, MediaInfo, VideoColor, VideoStreamInfo};
+pub use media::{
+    AudioStreamInfo, MediaInfo, SequenceInfo, Unreadable, VideoColor, VideoStreamInfo,
+};
 pub use project::{Fit, Project, TrackKind};
 pub use time::{FrameRate, Time};
 pub use timeline::{Clip, Entering, Issue, Media, Playing, Source, Timeline, Track, resolve};

@@ -51,7 +51,12 @@ pub(crate) fn plan(timeline: &Timeline, frames: &Range<i64>) -> CopyPlan {
 
     for (index, track) in timeline.tracks.iter().enumerate() {
         for clip in &track.clips {
-            let Some(media) = clip.media().filter(|_| fills_canvas(clip, canvas)) else {
+            // A loop jumps back to its source's start, which no run of
+            // its packets shows: it is always drawn.
+            let Some(media) = clip
+                .media()
+                .filter(|media| !media.looped && fills_canvas(clip, canvas))
+            else {
                 continue;
             };
             // Only an H.264 source of the canvas's size and frame rate can be

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use dukcut_core::{FrameRate, Timeline};
 use dukcut_media::{
-    AudioWriter, CopySource, EncodeOptions, GifWriter, OutputFormat, SoundPackets, VideoCodec,
-    Writer,
+    AudioWriter, CopySource, EncodeOptions, EncoderChoice, GifWriter, Labels, OutputFormat,
+    SoundPackets, VideoCodec, Writer,
 };
 use dukcut_render::cpu::Yuv420Mut;
 
@@ -33,6 +33,9 @@ pub struct RenderOptions {
     pub cache_limit: u64,
     /// Pieces to encode at once; one per core when `None`.
     pub workers: Option<usize>,
+    /// Software (the default) or a hardware video encoder. A hardware one
+    /// writes the whole output in one pass, as other codecs are written.
+    pub encoder: EncoderChoice,
 }
 
 impl Default for RenderOptions {
@@ -44,6 +47,7 @@ impl Default for RenderOptions {
             cache: None,
             cache_limit: 2 << 30,
             workers: None,
+            encoder: EncoderChoice::Software,
         }
     }
 }
@@ -67,6 +71,11 @@ pub struct RenderStats {
     pub assembling: Duration,
     /// Where the time went, stage by stage and clip by clip.
     pub timings: Timings,
+    /// The FFmpeg encoder of the video, e.g. `libx264` or `h264_nvenc`;
+    /// `None` for a file of sound alone.
+    pub encoder: Option<&'static str>,
+    /// Why that encoder, when one was asked for with `encoder`.
+    pub encoder_note: Option<String>,
 }
 
 /// Where a render's time went. Pieces are encoded side by side, so the
@@ -167,10 +176,64 @@ fn write_frame(
     Ok(())
 }
 
+/// [`write_frame`] for an output that keeps transparency: the frame is
+/// drawn over nothing, with its alpha.
+fn write_transparent_frame(
+    writer: &mut Writer,
+    compositor: &mut Compositor,
+    timeline: &Timeline,
+    frame: i64,
+    timings: &mut Timings,
+) -> Result<()> {
+    let (width, height) = (timeline.width, timeline.height);
+    let started = Instant::now();
+    let mut drawing = Duration::ZERO;
+    writer.write_video_with_alpha(|planes, strides, alpha, alpha_stride| {
+        let mut canvas = Yuv420Mut {
+            width,
+            height,
+            planes,
+            strides: strides.map(|s| s as u32),
+        };
+        let drawn = Instant::now();
+        let result = compositor.draw_transparent(frame, &mut canvas, alpha, alpha_stride);
+        drawing = drawn.elapsed();
+        result
+    })?;
+    timings.picture(started.elapsed(), drawing);
+    Ok(())
+}
+
 /// Threads each piece's encoder and decoders use. Pieces run side by side,
 /// one per core, so each needs few; a fixed number also keeps a piece's
 /// bytes the same from one machine and one render to the next.
 const PIECE_THREADS: u32 = 2;
+
+/// The chapters (from the markers with a `chapter` title) and the tags
+/// (from the project's `metadata`) of a render of `frames`, in seconds
+/// from its start. Only the file put together at the end holds them, so
+/// they are in no piece or sound key: changing them re-encodes nothing.
+pub fn labels(timeline: &Timeline, frames: &Range<i64>) -> Labels {
+    let fps = timeline.fps;
+    Labels {
+        chapters: dukcut_core::marker::chapters(timeline, frames)
+            .into_iter()
+            .map(|chapter| dukcut_media::Chapter {
+                start: fps.frame_time(chapter.start),
+                end: fps.frame_time(chapter.end),
+                title: chapter.title,
+            })
+            .collect(),
+        tags: timeline
+            .metadata
+            .as_ref()
+            .map(|metadata| metadata.tags())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect(),
+    }
+}
 
 /// Renders `timeline` to the media file at `output`.
 pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Result<RenderStats> {
@@ -181,13 +244,55 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         "range must lie within the timeline's {} frames",
         timeline.frames
     );
-    // Settle what to write, and that this build can, before any work.
-    let codec = match dukcut_media::output_format(output, &options.encode)? {
+    // Settle what to write, and that this build can, before any work. A
+    // transparent background is kept, so the output must hold it.
+    let asked = EncodeOptions {
+        alpha: timeline.transparent,
+        ..options.encode.clone()
+    };
+    let codec = match dukcut_media::output_format(output, &asked)? {
         OutputFormat::Audio(_) => None,
         OutputFormat::Video { codec, .. } => Some(codec),
     };
+    // Hardware encoding, when asked for, settles here; it only ever takes
+    // the one-pass path below.
+    let choice = match options.encode.hardware {
+        Some(hardware) => EncoderChoice::Hardware(hardware),
+        None => options.encoder,
+    };
+    // Transparency is only encoded in software.
+    let choice = match (timeline.transparent, choice) {
+        (true, EncoderChoice::Hardware(hardware)) => anyhow::bail!(
+            "a transparent background is encoded in software, which --encoder {hardware} is not; \
+             leave --encoder out"
+        ),
+        (true, _) => EncoderChoice::Software,
+        (false, choice) => choice,
+    };
+    let chosen = match codec {
+        Some(codec) => Some(dukcut_media::choose_encoder(
+            choice,
+            codec,
+            timeline.width,
+            timeline.height,
+        )?),
+        None => {
+            if let EncoderChoice::Hardware(hardware) = choice {
+                anyhow::bail!(
+                    "{} holds only sound, which --encoder {hardware} does not encode",
+                    output.display()
+                );
+            }
+            None
+        }
+    };
+    let hardware = chosen.as_ref().and_then(|chosen| chosen.hardware);
+    let encoder = chosen.as_ref().map(|chosen| chosen.encoder);
+    let encoder_note = chosen.and_then(|chosen| chosen.note);
     let encode = EncodeOptions {
         codec,
+        alpha: timeline.transparent && codec.is_some(),
+        hardware,
         ..options.encode.clone()
     };
     let done = |timings| RenderStats {
@@ -200,23 +305,39 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         encoding: Duration::ZERO,
         assembling: Duration::ZERO,
         timings,
+        encoder,
+        encoder_note: encoder_note.clone(),
     };
-    // Assembling a file from pieces relies on how MP4 stores H.264; other
-    // codecs are encoded in one go (see docs/rendering.md).
+    // Assembling a file from pieces relies on how MP4 stores H.264, HEVC
+    // and AV1; other containers are written in one go (see
+    // docs/rendering.md).
     let mp4 = output
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| ["mp4", "mov", "m4v"].contains(&e.to_lowercase().as_str()));
+    // GIF holds neither chapters nor tags.
+    let labels = labels(timeline, &frames);
     match codec {
-        None => return Ok(done(encode_audio(timeline, &frames, output, &encode)?)),
+        None => {
+            let timings = encode_audio(timeline, &frames, output, &encode, &labels)?;
+            return Ok(done(timings));
+        }
         Some(VideoCodec::Gif) => return Ok(done(encode_gif(timeline, &frames, output, &encode)?)),
-        Some(VideoCodec::H264) if mp4 => {}
-        Some(_) => return Ok(done(encode_directly(timeline, &frames, output, &encode)?)),
+        // Pieces are H.264, HEVC or AV1 (from SVT-AV1), none of which keeps
+        // transparency here, and hardware pieces could not share a stream
+        // with copied packets or with each other (see docs/rendering.md).
+        Some(codec) if pieceable(codec, encoder) && mp4 && !encode.alpha && hardware.is_none() => {}
+        Some(_) => {
+            let timings = encode_directly(timeline, &frames, output, &encode, &labels)?;
+            return Ok(done(timings));
+        }
     }
 
     let mut timings = Timings::of(timeline);
     let preparing = Instant::now();
-    let plan = if options.reencode_all {
+    // Only H.264 is copied from sources (see `CopySource::open`): an
+    // HEVC or AV1 output encodes every frame, in pieces.
+    let plan = if options.reencode_all || codec != Some(VideoCodec::H264) {
         CopyPlan::default()
     } else {
         plan::plan(timeline, &frames)
@@ -227,7 +348,13 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         ..encode
     };
     // Every encoder setting, the codec first among them, shapes the pieces.
-    let settings = format!("{encode:?} {parameter_set_id:?}");
+    let mut settings = format!("{encode:?} {parameter_set_id:?}");
+    // H.264 keys stay as they were; AV1 has more than one encoder.
+    if let (Some(codec), Some(encoder)) = (codec, encoder)
+        && codec != VideoCodec::H264
+    {
+        settings.push_str(&format!(" {encoder}"));
+    }
     let pieces = pieces::split(timeline, &frames, &plan.segments, &settings)?;
     let cache = match &options.cache {
         Some(directory) => Cache::persistent(directory)?,
@@ -332,7 +459,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                     audio_bitrate: encode.audio_bitrate,
                     ..Default::default()
                 };
-                let timings = encode_audio(timeline, &frames, &draft, &alone)?;
+                let timings = encode_audio(timeline, &frames, &draft, &alone, &Labels::default())?;
                 cache.publish_sound(key)?;
                 Ok::<_, anyhow::Error>(timings.audio)
             })
@@ -371,6 +498,21 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         .as_ref()
         .map(|key| SoundPackets::open(cache.sound(key)))
         .transpose()?;
+    // x264 states its reorder delay, which the writer reads from its own
+    // encoder; x265 (as FFmpeg 6 runs it) does not, so the pieces tell:
+    // the deepest of them sets the decode times of all.
+    let mut reorder_delay = plan.reorder_delay;
+    if codec != Some(VideoCodec::H264) {
+        let mut asked = HashSet::new();
+        for piece in &pieces {
+            if let Piece::Encode { key, .. } = piece
+                && asked.insert(key.as_str())
+            {
+                let lead = CopySource::open_piece(cache.path(key))?.lead(fps)?;
+                reorder_delay = reorder_delay.max(lead);
+            }
+        }
+    }
     let mut writer = match &sound {
         Some(sound) => Writer::create_for_copy_with_sound(
             output,
@@ -380,7 +522,8 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             sound,
             &encode,
             &plan.sets,
-            plan.reorder_delay,
+            reorder_delay,
+            &labels,
         )?,
         None => Writer::create_for_copy(
             output,
@@ -390,7 +533,8 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             None,
             &encode,
             &plan.sets,
-            plan.reorder_delay,
+            reorder_delay,
+            &labels,
         )?,
     };
     let mut frame = frames.start;
@@ -405,8 +549,8 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                 (&segment.frames, source, Some(first))
             }
             Piece::Encode { frames, key } => {
-                let source =
-                    CopySource::open(cache.path(key))?.context("an encoded piece is unreadable")?;
+                let source = CopySource::open_piece(cache.path(key))?;
+                writer.check_piece(&source)?;
                 (frames, source, None)
             }
         };
@@ -465,7 +609,22 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         encoding,
         assembling,
         timings,
+        encoder,
+        encoder_note,
     })
+}
+
+/// Whether `codec`, from `encoder`, can be encoded in pieces and joined:
+/// each piece starts on a keyframe, ends with nothing pending, and has the
+/// same header as every other piece encoded with the same settings, its
+/// bytes fixed by a set number of threads. libaom is left out: it is the
+/// fallback when SVT-AV1 is missing and its join was never verified.
+fn pieceable(codec: VideoCodec, encoder: Option<&str>) -> bool {
+    match codec {
+        VideoCodec::H264 | VideoCodec::Hevc => true,
+        VideoCodec::Av1 => encoder == Some("libsvtav1"),
+        _ => false,
+    }
 }
 
 /// Composites and encodes frame by frame into one encoder: the path for
@@ -475,17 +634,19 @@ fn encode_directly(
     frames: &Range<i64>,
     output: &Path,
     encode: &EncodeOptions,
+    labels: &Labels,
 ) -> Result<Timings> {
     let mut timings = Timings::of(timeline);
     let has_audio = Mixer::has_audio(timeline);
     let opening = Instant::now();
-    let mut writer = Writer::create(
+    let mut writer = Writer::create_labelled(
         output,
         timeline.width,
         timeline.height,
         timeline.fps,
         has_audio.then_some(timeline.sample_rate),
         encode,
+        labels,
     )?;
     timings.encode += opening.elapsed();
     let mut compositor = Compositor::new(timeline);
@@ -493,7 +654,16 @@ fn encode_directly(
     let mut mixer = Master::new(timeline)?;
     timings.audio += opening.elapsed();
     for frame in frames.clone() {
-        write_frame(&mut writer, &mut compositor, timeline, frame, &mut timings)?;
+        match encode.alpha {
+            true => write_transparent_frame(
+                &mut writer,
+                &mut compositor,
+                timeline,
+                frame,
+                &mut timings,
+            )?,
+            false => write_frame(&mut writer, &mut compositor, timeline, frame, &mut timings)?,
+        }
         if has_audio {
             let started = Instant::now();
             writer.write_audio(mixer.mix(frame)?)?;
@@ -513,6 +683,7 @@ fn encode_audio(
     frames: &Range<i64>,
     output: &Path,
     encode: &EncodeOptions,
+    labels: &Labels,
 ) -> Result<Timings> {
     anyhow::ensure!(
         Mixer::has_audio(timeline),
@@ -520,7 +691,7 @@ fn encode_audio(
     );
     let started = Instant::now();
     let mut mixer = Master::new(timeline)?;
-    let mut writer = AudioWriter::create(output, timeline.sample_rate, encode)?;
+    let mut writer = AudioWriter::create_labelled(output, timeline.sample_rate, encode, labels)?;
     for frame in frames.clone() {
         writer.write(mixer.mix(frame)?)?;
     }

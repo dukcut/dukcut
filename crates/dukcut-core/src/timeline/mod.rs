@@ -22,6 +22,7 @@ mod resolve;
 #[cfg(test)]
 mod tests;
 mod validate;
+pub mod variant;
 
 pub use resolve::resolve;
 pub use validate::look_range;
@@ -70,6 +71,10 @@ pub struct Timeline {
     pub background: [u8; 3],
     /// A gradient shown instead of `background`.
     pub background_gradient: Option<project::Gradient>,
+    /// The background is transparent: where nothing covers the canvas,
+    /// outputs that hold transparency show nothing, others show
+    /// `background` (black).
+    pub transparent: bool,
     /// Total length in output frames.
     pub frames: i64,
     pub tracks: Vec<Track>,
@@ -85,6 +90,10 @@ pub struct Timeline {
     pub markers: Vec<crate::marker::Placed>,
     /// The project's (or composition's) note. No part in what is rendered.
     pub note: Option<String>,
+    /// The project's `metadata`, written as tags of the rendered file; no
+    /// part in its pictures or sound. `None` on the timeline of a
+    /// composition.
+    pub metadata: Option<project::Metadata>,
     /// The project's `check.ignore`. No part in what is rendered.
     pub check_ignore: Vec<String>,
     /// Ids of the project's assets that no clip plays, in id order. Empty
@@ -397,6 +406,10 @@ pub struct Nested {
     pub picture: bool,
     /// Whether the clip contributes its sound.
     pub audio: bool,
+    /// The whole project fitted into a variant's canvas: drawn at the
+    /// size of its own timeline, then fitted like a picture of that size,
+    /// rather than at the size of the canvas it is drawn on.
+    pub fitted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -413,6 +426,26 @@ pub struct Media {
     pub picture: Option<(u32, u32)>,
     /// A single image rather than moving video.
     pub still: bool,
+    /// How the source's pictures are turned to be shown upright, as its
+    /// file asks: degrees clockwise, and whether they are mirrored first.
+    /// `picture` is the size after it.
+    pub turned: (u32, bool),
+    /// The file asks for a turn dukcut does not do, so the pictures are
+    /// drawn as stored.
+    pub rotation_ignored: bool,
+    /// The source's frames come at irregular times (a variable frame
+    /// rate); each is shown from its own time.
+    pub variable_frame_rate: bool,
+    /// The source's pictures have transparency that is drawn.
+    pub alpha: bool,
+    /// The source has transparency this build cannot decode, so its
+    /// pictures are drawn opaque.
+    pub alpha_undecodable: bool,
+    /// The clip plays its source over and over (`loop`): source times
+    /// wrap around `source_duration`.
+    pub looped: bool,
+    /// The frame rate an image sequence is read at; `None` for a file.
+    pub rate: Option<FrameRate>,
     /// Whether the clip contributes sound.
     pub audio: bool,
     /// Whether the asset has sound at all.
@@ -564,7 +597,24 @@ impl Clip {
     /// Where in its source the clip is `elapsed` after its start: `in` plus
     /// the source played, or, played backwards, the top of its stretch of
     /// source less what has been played. A still stays on its one picture.
+    /// A loop wraps around the end of its source back to its start.
     pub fn source_position(&self, elapsed: Time, fps: FrameRate) -> Time {
+        self.wrapped(self.played_position(elapsed, fps))
+    }
+
+    /// `position` in the source of a loop, which repeats it from its
+    /// start; `position` itself otherwise.
+    fn wrapped(&self, position: Time) -> Time {
+        match self.media() {
+            Some(media) if media.looped && media.source_duration > Time::ZERO => {
+                Time(position.0.rem_euclid(media.source_duration.0))
+            }
+            _ => position,
+        }
+    }
+
+    /// [`Self::source_position`] before a loop wraps it.
+    fn played_position(&self, elapsed: Time, fps: FrameRate) -> Time {
         match self.media() {
             Some(media) if !media.still => match self.reversed() {
                 false => media.source_in + self.source_span(elapsed),
@@ -606,10 +656,14 @@ impl Clip {
     pub fn source_frame_span(&self, frame: i64, fps: FrameRate) -> (Time, Time) {
         let elapsed = |frame: i64| fps.frame_time(frame) - fps.frame_time(self.start_frame);
         let (a, b) = (
-            self.source_position(elapsed(frame), fps),
-            self.source_position(elapsed(frame + 1), fps),
+            self.played_position(elapsed(frame), fps),
+            self.played_position(elapsed(frame + 1), fps),
         );
-        (a.min(b), a.max(b))
+        // A loop's stretch keeps its length across the seam, past the end
+        // of the source, where its last frame holds.
+        let low = a.min(b);
+        let start = self.wrapped(low);
+        (start, start + (a.max(b) - low))
     }
 
     /// Whether the clip mixes source frames into its pictures: it plays
@@ -640,6 +694,7 @@ impl Clip {
             );
         }
         match self.media() {
+            Some(media) if media.looped => (None, None),
             Some(media) if !media.still && !self.is_frozen() => {
                 let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
                 let played = self.source_span(length);

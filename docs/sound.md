@@ -48,6 +48,10 @@ past plain normalization; material whose peaks stand far above the rest
 (clicks, hits over quiet speech) would need more, so it stays under the
 target, and `check` says so with a `loudness` note.
 
+`render --for PRESET` (and `check --for`) brings the mix to -14 LUFS, with
+the limiter, when the project sets no `output.loudness`; a target the
+project sets wins (see [Export presets](variants.md#export-presets)).
+
 ## Limiter
 
 `output.limiter` keeps every sample at or below `ceiling_db`

@@ -56,7 +56,14 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 ## Workflow
 
 1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
-   frame rate. `dukcut analyze file.mp4` lists silences and shot changes,
+   frame rate (the upright size: phone video stored on its side is turned,
+   and `rotation` says how; `variable_frame_rate` marks screen recordings
+   and phone clips whose frames come at irregular times, which dukcut
+   follows by timestamp; `alpha` marks video with transparency, such as
+   ProRes 4444 overlays, which shows the tracks beneath where clear).
+   Animated GIF/PNG/WebP play as video (add `"loop": true` to repeat one
+   for a clip's length), and a numbered image sequence is an asset path
+   with `%04d` and an `fps` (`dukcut probe 'ae/title_%04d.png' --fps 24`). `dukcut analyze file.mp4` lists silences and shot changes,
    which is where to cut (`{"op":"cut_silences"}` cuts the silences in one
    edit), and for sound the tempo, beats, bars and accents (these are the
    exact times; if you can hear, also listen, and reject a tempo that came
@@ -103,6 +110,19 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed. When rendering is slow, `dukcut
    bench project.json` says where the time goes and which clips cost most.
+   For drafts and long exports on the user's own machine, offer
+   `--encoder auto`: the GPU's encoder (Mac, NVIDIA, Intel) is several times
+   faster, falls back to software where there is none, but makes larger
+   files, differs from machine to machine and is never cached, so keep the
+   default for the final file and for anything run on a server;
+   `dukcut encoders` lists what the machine has.
+   For a platform, `--for youtube|shorts|tiktok|reels|x` picks its encoder
+   settings (and -14 LUFS when the project sets no loudness), and `dukcut
+   check project.json --for tiktok` reports its limits (aspect, length,
+   fps, size). For another aspect of the same video (a 9:16 cut of a 16:9
+   edit), add a `variants` entry instead of a second project and render it
+   with `--variant vertical` (writes `project.vertical.mp4` when `-o` is
+   left out; see `references/project-format.md`).
    For a subtitle file to upload beside the video, `dukcut subtitles
    project.json --export out/video.srt` (or `.vtt`; `--from subs` for the
    captions on track `subs` as they are shown); it does not change the
@@ -208,6 +228,12 @@ dukcut render project.json -o part.mp4 --range @hook_end:@outro
   rendered. At the start of a session, `dukcut describe` and `dukcut markers`
   show what was left for you; when you stop with work undone, leave a note
   saying what and where.
+- A marker with `"chapter": "Title"` is a chapter of the rendered file
+  (`Intro` is added at 0 when none starts there); `"metadata": {"title":
+  …}` on the project writes the file's tags. Neither re-encodes anything.
+  `dukcut markers project.json --chapters` prints the `0:00 Intro` lines
+  for a YouTube description; `dukcut probe out.mp4` shows what the file
+  holds; `check --for youtube` warns when YouTube would not show them.
 
 ## Cutting to music
 
@@ -304,7 +330,7 @@ cut first and add music, titles and logos afterwards.
   color correction and effects, chroma key, blend modes, adjustment clips,
   camera shake, motion blur, keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
-  markers and notes,
+  markers and notes, variants (the project at another aspect),
   mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
@@ -312,6 +338,7 @@ cut first and add music, titles and logos afterwards.
   between them, punching in on the key phrases, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
+  a looping sticker GIF over footage, an After Effects PNG sequence as an overlay,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
   color looks, a look over the whole video, glow, an RGB split hit on the beat, an impact shake on a beat, a zoom blur punch, motion blur on gameplay, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
@@ -324,7 +351,15 @@ every command's `--json` answer.
 
 - The output's extension picks its format: `.mp4` is H.264 with AAC sound;
   `.mov --codec prores`, `.webm`, `.gif` and `.wav` (sound only) also work
-  (see `references/commands.md`).
+  (see `references/commands.md`). An overlay for another editor (lower
+  third, animated title) is a project with `"background": "transparent"`
+  rendered to `.mov` (ProRes 4444 with alpha) or `.webm` (VP9, libvpx
+  builds only); `.mp4` cannot hold transparency and is refused. `dukcut
+  frame` of it writes a PNG with alpha.
+- VP8/VP9 `.webm` with alpha is drawn opaque by builds without libvpx
+  (the released binary): `alpha_undecodable` in `probe`, and `check`
+  warns `undecodable_alpha` with the ffmpeg command that converts it to
+  ProRes 4444.
 - Speech recognition (`dukcut transcribe` without `--import`) exists only in
   builds with the `whisper` feature and needs a model file (`--model` or
   `DUKCUT_WHISPER_MODEL`); otherwise it says so. Then convert a transcript

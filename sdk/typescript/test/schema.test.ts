@@ -34,6 +34,8 @@ interface Shape {
   kinds: Set<string>;
   /** Strings an enumeration allows, when the value is one. */
   literals?: Set<string>;
+  /** It can also be any string, whatever `literals` says (TypeScript folds `string | "a"` into `string`). */
+  anyString?: boolean;
   /** The objects it can be: one, or several told apart by a property such as `op`. */
   objects: Obj[];
   list?: () => Shape;
@@ -81,7 +83,10 @@ function fromSchema(root: Schema, node: Schema, name = "schema"): Shape {
     for (const type of types) {
       if (type === "null") continue;
       if (type === "integer" || type === "number") shape.kinds.add("number");
-      else if (type === "string" || type === "boolean") shape.kinds.add(type);
+      else if (type === "string" || type === "boolean") {
+        shape.kinds.add(type);
+        if (type === "string") shape.anyString = true;
+      }
       else if (type === "array") {
         const fixed = node.prefixItems ?? (node.minItems !== undefined && node.minItems === node.maxItems && node.items ? Array(node.minItems).fill(node.items) : undefined);
         if (fixed) {
@@ -210,6 +215,9 @@ function compare(rust: Shape, sdk: Shape, at: string, problems: string[], seen =
     problems.push(`${at}: the schema allows ${kinds(rust)} but types.ts ${kinds(sdk)}`);
   }
   if (rust.kinds.has("string") && sdk.kinds.has("string")) {
+    const own = (shape: Shape) => (shape.anyString ? undefined : shape.literals);
+    rust = { ...rust, literals: own(rust) };
+    sdk = { ...sdk, literals: own(sdk) };
     const list = (set?: Set<string>) => (set ? [...set].sort().map((s) => JSON.stringify(s)).join(", ") : "any string");
     const missing = [...(rust.literals ?? [])].filter((s) => sdk.literals && !sdk.literals.has(s));
     const extra = [...(sdk.literals ?? [])].filter((s) => rust.literals && !rust.literals.has(s));

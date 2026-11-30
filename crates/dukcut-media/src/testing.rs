@@ -40,6 +40,45 @@ pub struct Video<'a> {
 pub fn write_video(
     path: &Path,
     video: &Video,
+    fill: impl FnMut(u32, &mut VideoFrame),
+) -> Result<bool> {
+    write_video_with_matrix(path, video, None, fill)
+}
+
+/// Like [`write_video`], with a display matrix on the stream (nine numbers,
+/// row by row, as FFmpeg keeps them; see
+/// [`Orientation::matrix`](crate::Orientation::matrix)), the way phones
+/// store portrait video: pictures as `fill` draws them, which players turn.
+pub fn write_video_with_matrix(
+    path: &Path,
+    video: &Video,
+    matrix: Option<[i32; 9]>,
+    fill: impl FnMut(u32, &mut VideoFrame),
+) -> Result<bool> {
+    write(path, video, matrix, None, fill)
+}
+
+/// Like [`write_video`], with frames at irregular times, the way screen
+/// recorders and phones write them (a variable frame rate): frame `n` is
+/// shown from `times[n]` (in units of `1 / ticks_per_second`, which is
+/// also the stream's time base) until the next one, and the last lasts as
+/// long as the one before it. `video.frames` is ignored; there are as many
+/// frames as times.
+pub fn write_video_at_times(
+    path: &Path,
+    video: &Video,
+    ticks_per_second: i32,
+    times: &[i64],
+    fill: impl FnMut(u32, &mut VideoFrame),
+) -> Result<bool> {
+    write(path, video, None, Some((ticks_per_second, times)), fill)
+}
+
+fn write(
+    path: &Path,
+    video: &Video,
+    matrix: Option<[i32; 9]>,
+    times: Option<(i32, &[i64])>,
     mut fill: impl FnMut(u32, &mut VideoFrame),
 ) -> Result<bool> {
     crate::init();
@@ -52,7 +91,23 @@ pub fn write_video(
         .format()
         .flags()
         .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
-    let time_base = ffmpeg::Rational::new(1, 30);
+    let time_base = ffmpeg::Rational::new(1, times.map_or(30, |(ticks, _)| ticks));
+    let pts: Vec<i64> = match times {
+        Some((_, times)) => times.to_vec(),
+        None => (0..video.frames as i64).collect(),
+    };
+    // How long each frame lasts, by its timestamp.
+    let lasts = |at: i64| -> i64 {
+        let after = pts.partition_point(|&time| time <= at);
+        match (
+            pts.get(after),
+            after.checked_sub(2).map(|before| pts[before]),
+        ) {
+            (Some(&next), _) => next - at,
+            (None, Some(before)) => at - before,
+            (None, None) => 1,
+        }
+    };
     let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
         .encoder()
         .video()?;
@@ -94,6 +149,9 @@ pub fn write_video(
     let mut stream = output.add_stream(codec)?;
     stream.set_parameters(&encoder);
     stream.set_time_base(time_base);
+    if let Some(matrix) = matrix {
+        crate::orient::set_display_matrix(&mut stream, matrix);
+    }
     output.write_header()?;
     let stream_time_base = output.stream(0).context("no stream")?.time_base();
 
@@ -103,16 +161,17 @@ pub fn write_video(
         let mut packet = ffmpeg::Packet::empty();
         while encoder.receive_packet(&mut packet).is_ok() {
             packet.set_stream(0);
-            packet.set_duration(1);
+            packet.set_duration(packet.pts().map_or(1, lasts));
             packet.rescale_ts(time_base, stream_time_base);
             packet.write_interleaved(output)?;
         }
         Ok(())
     };
-    for n in 0..video.frames {
+    for (n, &at) in pts.iter().enumerate() {
+        let n = n as u32;
         let mut frame = VideoFrame::new(format, video.width, video.height);
         fill(n, &mut frame);
-        frame.set_pts(Some(n as i64));
+        frame.set_pts(Some(at));
         frame.set_color_space(space);
         frame.set_color_range(range);
         frame.set_color_primaries(primaries);
@@ -172,4 +231,59 @@ fn transfer(name: &str) -> Result<TransferCharacteristic> {
         "arib-std-b67" => TransferCharacteristic::ARIB_STD_B67,
         _ => anyhow::bail!("unknown transfer {name}"),
     })
+}
+
+/// Writes an animated WebP of `width`×`height` RGBA pictures (`frames`,
+/// each with how many milliseconds it lasts), lossless and repeating, each
+/// frame replacing the whole canvas. FFmpeg cannot write one, so this
+/// wraps the single pictures `image-webp` encodes in the chunks of an
+/// animation.
+pub fn write_animated_webp(
+    path: &Path,
+    width: u32,
+    height: u32,
+    frames: &[(Vec<u8>, u32)],
+) -> Result<()> {
+    fn chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(name);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(0);
+        }
+    }
+    let u24 = |value: u32| value.to_le_bytes()[..3].to_vec();
+    let mut body = b"WEBP".to_vec();
+    // Alpha and animation; then the canvas size.
+    let mut header = vec![0x10 | 0x02, 0, 0, 0];
+    header.extend(u24(width - 1));
+    header.extend(u24(height - 1));
+    chunk(&mut body, b"VP8X", &header);
+    // A clear background, repeating forever.
+    chunk(&mut body, b"ANIM", &[0, 0, 0, 0, 0, 0]);
+    for (rgba, millis) in frames {
+        let mut still = Vec::new();
+        image_webp::WebPEncoder::new(&mut still).encode(
+            rgba,
+            width,
+            height,
+            image_webp::ColorType::Rgba8,
+        )?;
+        // A simple file: RIFF, its size, WEBP, then its one VP8L chunk.
+        anyhow::ensure!(&still[12..16] == b"VP8L", "image-webp wrote no VP8L chunk");
+        let mut frame = Vec::new();
+        frame.extend(u24(0));
+        frame.extend(u24(0));
+        frame.extend(u24(width - 1));
+        frame.extend(u24(height - 1));
+        frame.extend(u24(*millis));
+        // Not blended with the canvas, which is kept afterwards.
+        frame.push(0x02);
+        frame.extend_from_slice(&still[12..]);
+        chunk(&mut body, b"ANMF", &frame);
+    }
+    let mut file = b"RIFF".to_vec();
+    file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    file.extend(body);
+    std::fs::write(path, file).with_context(|| format!("cannot write {}", path.display()))
 }

@@ -269,6 +269,9 @@ pub(super) fn enlarged(
                     Some(size) => size,
                     None => continue,
                 },
+                Source::Composition(nested) if nested.fitted => {
+                    (nested.timeline.width, nested.timeline.height)
+                }
                 Source::Composition(_) => canvas,
                 _ => continue,
             };
@@ -326,6 +329,151 @@ pub(super) fn enlarged(
                         )
                         .about(format!("{prefix}{}", clip.id), &track.id),
                     );
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Reports clips of a source whose file asks to be turned in a way
+/// dukcut does not do (anything but quarter turns and mirrors), so it is
+/// drawn as stored; compositions included.
+pub(super) fn ignored_rotation(
+    timeline: &Timeline,
+    within: Range<i64>,
+    findings: &mut Vec<Finding>,
+) {
+    media_clips(
+        timeline,
+        0,
+        within,
+        "",
+        &mut |clip, media, seconds| {
+            media.rotation_ignored.then(|| {
+            Finding::new(
+                CheckRule::IgnoredRotation,
+                seconds.0,
+                seconds.1,
+                format!(
+                    "clip {} plays asset {}, whose file asks to be shown turned by other than a quarter turn; dukcut draws it as stored, which may be sideways or tilted",
+                    clip.id, media.asset
+                ),
+                "turn the clip with rotation if it looks wrong, or use a copy of the file made upright, such as ffmpeg -i in.mp4 out.mp4 makes",
+            )
+        })
+        },
+        findings,
+    );
+}
+
+/// Reports clips that play moving pictures of a source with a variable
+/// frame rate (frames at irregular times), whose frames are repeated or
+/// dropped to fit the output's rate; not a freeze frame, which shows one.
+/// Compositions included.
+pub(super) fn variable_frame_rate(
+    timeline: &Timeline,
+    within: Range<i64>,
+    findings: &mut Vec<Finding>,
+) {
+    let fps = timeline.fps;
+    media_clips(
+        timeline,
+        0,
+        within,
+        "",
+        &mut |clip, media, seconds| {
+            (media.variable_frame_rate && clip.speed != Animated::Fixed(0.0)).then(|| {
+            Finding::new(
+                CheckRule::VariableFrameRate,
+                seconds.0,
+                seconds.1,
+                format!(
+                    "clip {} plays asset {}, recorded at a variable frame rate (as screen recorders and phones do): each frame is shown from its own time, so sound stays in sync, but frames are repeated or dropped to fit {} fps, which can look uneven",
+                    clip.id, media.asset, number(fps.as_f64())
+                ),
+                format!(
+                    "fine for most footage; if exact frame cadence matters, use a constant-rate copy, such as ffmpeg -i in.mp4 -fps_mode cfr -r {} out.mp4 makes",
+                    number(fps.as_f64())
+                ),
+            )
+            .info()
+        })
+        },
+        findings,
+    );
+}
+
+/// Reports clips that play a source whose transparency this build cannot
+/// decode (VP8 or VP9 alpha without libvpx), so it is drawn as an opaque
+/// picture, black where it should be clear; compositions included.
+pub(super) fn undecodable_alpha(
+    timeline: &Timeline,
+    within: Range<i64>,
+    findings: &mut Vec<Finding>,
+) {
+    media_clips(
+        timeline,
+        0,
+        within,
+        "",
+        &mut |clip, media, seconds| {
+            media.alpha_undecodable.then(|| {
+                Finding::new(
+                    CheckRule::UndecodableAlpha,
+                    seconds.0,
+                    seconds.1,
+                    format!(
+                        "clip {} plays asset {}, whose file has transparency (VP8 or VP9 alpha) this dukcut cannot decode, so it is drawn opaque: black where it should be clear",
+                        clip.id, media.asset
+                    ),
+                    "convert it to ProRes 4444, which keeps the transparency: ffmpeg -c:v libvpx-vp9 -i in.webm -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le out.mov (use -c:v libvpx before -i for VP8)",
+                )
+            })
+        },
+        findings,
+    );
+}
+
+/// What [`media_clips`] asks of each clip: the clip, its source and the
+/// seconds of the output it is shown, and the finding about it, if any.
+type MediaRule<'a> =
+    dyn FnMut(&Clip, &dukcut_core::timeline::Media, (f64, f64)) -> Option<Finding> + 'a;
+
+/// Calls `found` for each clip of a media source shown within `within`
+/// (output frames), compositions followed down, with the seconds of the
+/// output it is shown; what it returns is reported about the clip.
+fn media_clips(
+    timeline: &Timeline,
+    offset: i64,
+    within: Range<i64>,
+    prefix: &str,
+    found: &mut MediaRule,
+    findings: &mut Vec<Finding>,
+) {
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    for track in &timeline.tracks {
+        for clip in &track.clips {
+            let shown = (clip.start_frame + offset).max(within.start)
+                ..(clip.end_frame + offset).min(within.end);
+            if shown.start >= shown.end || !clip.shows_picture() {
+                continue;
+            }
+            match &clip.source {
+                Source::Composition(nested) => media_clips(
+                    &nested.timeline,
+                    offset + clip.start_frame - nested.first,
+                    shown,
+                    &format!("{prefix}{}/", clip.id),
+                    found,
+                    findings,
+                ),
+                Source::Media(media) => {
+                    if let Some(finding) =
+                        found(clip, media, (seconds(shown.start), seconds(shown.end)))
+                    {
+                        findings.push(finding.about(format!("{prefix}{}", clip.id), &track.id));
+                    }
                 }
                 _ => {}
             }

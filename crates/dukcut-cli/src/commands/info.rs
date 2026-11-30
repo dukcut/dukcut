@@ -6,19 +6,47 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use dukcut_core::edit::Op;
 use dukcut_core::transcript::Transcript;
-use dukcut_core::{Project, Time, Timeline, describe};
+use dukcut_core::{FrameRate, Project, Time, Timeline, describe};
 
-use crate::common::{frame_at, frames, load, optional_range, summary, time_arg};
-use crate::output::{self, Described, MarkerEntry, Markers, Playing, Summary, Validated, Yes};
+use crate::common::{frame_at, frames, load_variant, optional_range, summary, time_arg};
+use crate::output::{
+    self, ChapterEntry, ChaptersAnswer, Described, FileChapter, MarkerEntry, Markers, Playing,
+    Probed, Summary, Validated, Yes,
+};
 
 /// `dukcut probe`.
-pub fn probe_command(file: &Path, as_json: bool) -> Result<()> {
-    let info =
-        dukcut_media::probe(file).with_context(|| format!("cannot read {}", file.display()))?;
+pub fn probe_command(file: &Path, fps: FrameRate, as_json: bool) -> Result<()> {
+    let info = dukcut_media::probe(file)
+        .with_context(|| format!("cannot read {}", file.display()))?
+        .at_rate(fps);
+    // A sequence is many files, none of which holds chapters or tags.
+    let labels = match info.sequence {
+        Some(_) => Default::default(),
+        None => {
+            dukcut_media::labels(file).with_context(|| format!("cannot read {}", file.display()))?
+        }
+    };
     if as_json {
-        println!("{}", serde_json::to_string(&info)?);
+        let probed = Probed {
+            info,
+            chapters: (labels.chapters.iter())
+                .map(|chapter| FileChapter {
+                    start: micro(chapter.start.as_secs_f64()),
+                    end: micro(chapter.end.as_secs_f64()),
+                    title: chapter.title.clone(),
+                })
+                .collect(),
+            tags: labels.tags.into_iter().collect(),
+        };
+        println!("{}", serde_json::to_string(&probed)?);
     } else {
         println!("duration  {}", info.duration);
+        if let Some(sequence) = &info.sequence {
+            println!(
+                "sequence  {} files from number {}, played at {} fps (--fps, or the asset's fps)",
+                sequence.frames, sequence.first, fps
+            );
+        }
         if let Some(video) = &info.video {
             println!(
                 "video     {} {}x{} {} fps {}",
@@ -36,6 +64,37 @@ pub fn probe_command(file: &Path, as_json: bool) -> Result<()> {
                 line += &format!("; HDR ({}), tone mapped to SDR", hdr.to_uppercase());
             }
             println!("{line}");
+            if video.variable_frame_rate {
+                println!(
+                    "rate      variable: frames at irregular times, {} fps on average; each is shown from its own time (dukcut check reports it)",
+                    video.fps
+                );
+            }
+            if video.alpha {
+                println!(
+                    "alpha     transparent where the picture is clear: the tracks beneath show through"
+                );
+            }
+            if video.alpha_undecodable {
+                println!(
+                    "alpha     the file has transparency this dukcut cannot decode (VP8/VP9 alpha needs libvpx): drawn opaque (dukcut check reports it)"
+                );
+            }
+            if video.rotation_ignored {
+                println!(
+                    "rotation  asked for, but not a quarter turn: drawn as stored (dukcut check reports it)"
+                );
+            } else if video.rotation != 0 || video.mirrored {
+                let mirrored = if video.mirrored {
+                    "mirrored, then "
+                } else {
+                    ""
+                };
+                println!(
+                    "rotation  {mirrored}turned {}° clockwise to be shown upright, as the file asks",
+                    video.rotation
+                );
+            }
         }
         if let Some(audio) = &info.audio {
             println!(
@@ -43,13 +102,80 @@ pub fn probe_command(file: &Path, as_json: bool) -> Result<()> {
                 audio.codec, audio.sample_rate, audio.channels
             );
         }
+        for chapter in &labels.chapters {
+            println!(
+                "chapter   {:.3}-{:.3} {:?}",
+                chapter.start.as_secs_f64(),
+                chapter.end.as_secs_f64(),
+                chapter.title
+            );
+        }
+        for (name, value) in &labels.tags {
+            println!("tag       {name} {value:?}");
+        }
     }
     Ok(())
 }
 
+/// Seconds to the microsecond.
+fn micro(seconds: f64) -> f64 {
+    (seconds * 1e6).round() / 1e6
+}
+
+/// `dukcut markers --chapters`: the chapters a render writes, as lines for
+/// a video description.
+pub fn chapters_command(
+    project: &Path,
+    variant: Option<&str>,
+    range: &Option<String>,
+    as_json: bool,
+) -> Result<()> {
+    let timeline = load_variant(project, variant)?;
+    let range = optional_range(&timeline, range)?
+        .map_or(0..timeline.frames, |range| frames(&timeline, range));
+    let chapters = dukcut_core::marker::chapters(&timeline, &range);
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    let entries: Vec<ChapterEntry> = chapters
+        .into_iter()
+        .map(|chapter| ChapterEntry {
+            start: micro(seconds(chapter.start)),
+            end: micro(seconds(chapter.end)),
+            frames: [chapter.start, chapter.end],
+            timestamp: timestamp(seconds(chapter.start)),
+            title: chapter.title,
+            marker: chapter.marker,
+        })
+        .collect();
+    if as_json {
+        output::print(&ChaptersAnswer {
+            ok: Yes,
+            chapters: entries,
+        });
+    } else if entries.is_empty() {
+        println!("no chapters: give a marker a \"chapter\" title");
+    } else {
+        for entry in &entries {
+            println!("{} {}", entry.timestamp, entry.title);
+        }
+    }
+    Ok(())
+}
+
+/// Whole seconds as a video description writes a chapter's start: `M:SS`,
+/// `H:MM:SS` from an hour on. Rounded down, so it never points past the
+/// chapter's first frame.
+fn timestamp(seconds: f64) -> String {
+    let whole = (seconds + 1e-6).floor() as u64;
+    let (hours, minutes, seconds) = (whole / 3600, whole / 60 % 60, whole % 60);
+    match hours {
+        0 => format!("{minutes}:{seconds:02}"),
+        _ => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
+}
+
 /// `dukcut validate`.
-pub fn validate_command(project: &Path, as_json: bool) -> Result<()> {
-    let timeline = load(project)?;
+pub fn validate_command(project: &Path, variant: Option<&str>, as_json: bool) -> Result<()> {
+    let timeline = load_variant(project, variant)?;
     if as_json {
         output::print(&Validated {
             ok: Yes,
@@ -67,9 +193,10 @@ pub fn describe_command(
     at: &Option<String>,
     clip: &Option<String>,
     range: &Option<String>,
+    variant: Option<&str>,
     as_json: bool,
 ) -> Result<()> {
-    let timeline = load(project)?;
+    let timeline = load_variant(project, variant)?;
     let at = at
         .as_deref()
         .map(|at| time_arg(&timeline, "--at", at))
@@ -98,8 +225,8 @@ pub fn describe_command(
 }
 
 /// `dukcut markers`.
-pub fn markers_command(project: &Path, as_json: bool) -> Result<()> {
-    let timeline = load(project)?;
+pub fn markers_command(project: &Path, variant: Option<&str>, as_json: bool) -> Result<()> {
+    let timeline = load_variant(project, variant)?;
     print_markers(as_json, &timeline);
     Ok(())
 }
@@ -181,6 +308,89 @@ fn print_markers(as_json: bool, timeline: &Timeline) {
     }
 }
 
+/// `dukcut presets`.
+pub fn presets_command(as_json: bool) -> Result<()> {
+    let presets = dukcut_engine::preset::PRESETS;
+    if as_json {
+        output::print(&output::PresetsAnswer { ok: Yes, presets });
+        return Ok(());
+    }
+    for preset in presets {
+        let mut limits = Vec::new();
+        if let Some([w, h]) = preset.aspect {
+            limits.push(format!("{w}:{h}"));
+        }
+        if let Some(seconds) = preset.max_duration {
+            limits.push(format!("at most {seconds}s"));
+        }
+        if let Some(fps) = preset.max_fps {
+            limits.push(format!("{fps} fps"));
+        }
+        if let Some([w, h]) = preset.max_size {
+            limits.push(format!("up to {w}x{h}"));
+        }
+        println!("{:<8}  {}", preset.name, preset.description);
+        println!(
+            "          {} crf {}, AAC {} kb/s, {} LUFS, .{}; {}",
+            preset.codec.name(),
+            preset.crf,
+            preset.audio_bitrate / 1000,
+            preset.loudness,
+            preset.extensions.join("/."),
+            limits.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// `dukcut encoders`.
+pub fn encoders_command(as_json: bool) -> Result<()> {
+    let mut entries: Vec<output::EncoderEntry> = dukcut_engine::VIDEO_CODECS
+        .into_iter()
+        .map(|codec| {
+            let encoder = codec.encoder();
+            output::EncoderEntry {
+                codec: codec.name().into(),
+                kind: "software".into(),
+                encoder: encoder.map_or_else(|| codec.software_encoders().join(" or "), Into::into),
+                available: encoder.is_some(),
+                reason: encoder
+                    .is_none()
+                    .then(|| "not in this dukcut's FFmpeg".to_string()),
+            }
+        })
+        .collect();
+    entries.extend(
+        dukcut_engine::hardware_encoders(1920, 1080)
+            .into_iter()
+            .map(|status| output::EncoderEntry {
+                codec: status.codec.name().into(),
+                kind: status.hardware.name().into(),
+                encoder: status.encoder.into(),
+                available: status.available,
+                reason: status.reason,
+            }),
+    );
+    if as_json {
+        output::print(&output::EncodersAnswer {
+            ok: Yes,
+            encoders: entries,
+        });
+        return Ok(());
+    }
+    for entry in &entries {
+        let state = match &entry.reason {
+            None => "available".to_string(),
+            Some(reason) => format!("no: {reason}"),
+        };
+        println!(
+            "{:<7} {:<13} {:<20} {state}",
+            entry.codec, entry.kind, entry.encoder
+        );
+    }
+    Ok(())
+}
+
 /// `dukcut schema`.
 pub fn schema_command(ops: bool, transcript: bool, answers: bool) -> Result<()> {
     let schema = if answers {
@@ -194,4 +404,22 @@ pub fn schema_command(ops: bool, transcript: bool, answers: bool) -> Result<()> 
     };
     println!("{}", serde_json::to_string_pretty(&schema)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn timestamps_read_as_a_video_description_writes_them() {
+        let cases = [
+            (0.0, "0:00"),
+            (9.99, "0:09"),
+            (61.0, "1:01"),
+            (3599.5, "59:59"),
+            (3600.0, "1:00:00"),
+            (3725.0, "1:02:05"),
+        ];
+        for (seconds, expected) in cases {
+            assert_eq!(super::timestamp(seconds), expected);
+        }
+    }
 }

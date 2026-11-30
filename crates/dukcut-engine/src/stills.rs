@@ -63,8 +63,25 @@ pub fn frame(timeline: &Timeline, frame: i64, width: Option<u32>) -> Result<Imag
         timeline.frames - 1
     );
     let mut canvas = Canvas::for_timeline(timeline, width);
-    canvas.draw(&mut Compositor::new(timeline), frame)?;
-    Ok(canvas.image())
+    let mut compositor = Compositor::new(timeline);
+    if !timeline.transparent {
+        canvas.draw(&mut compositor, frame)?;
+        return Ok(canvas.image());
+    }
+    // Over nothing: a picture with transparency.
+    let mut alpha = vec![0; (canvas.width * canvas.height) as usize];
+    let [y, u, v] = &mut canvas.planes;
+    let mut target = Yuv420Mut {
+        width: canvas.width,
+        height: canvas.height,
+        planes: [y, u, v],
+        strides: [canvas.width, canvas.width / 2, canvas.width / 2],
+    };
+    compositor.draw_transparent(frame, &mut target, &mut alpha, canvas.width as usize)?;
+    Ok(Image {
+        alpha: Some(alpha),
+        ..canvas.image()
+    })
 }
 
 /// One picture of a contact sheet.

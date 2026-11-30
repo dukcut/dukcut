@@ -5,28 +5,34 @@ Every command at a glance, with a link to where it is explained.
 | Command | What it does | Read more |
 |---|---|---|
 | `init [DIR]` | Lay out a directory to edit videos in with a coding agent (`--video NAME` adds a video) | [Working with an agent](working-with-an-agent.md) |
-| `probe FILE` | Duration and stream properties of a media file, and how its color is read | [Source color](rendering.md#source-color) |
+| `probe FILE` | Duration and stream properties of a media file, how its color and orientation are read, whether its frame rate is variable, whether it has transparency, and its chapters and tags. A numbered image sequence is named with its pattern (`'frames/shot_%04d.png'`), played at `--fps` (default 30): it reports its files (`sequence.first`, `sequence.frames`) | [Source color](rendering.md#source-color), [Image sequences](images-and-shapes.md#image-sequences), [Source orientation](rendering.md#source-orientation), [Variable frame rate](rendering.md#variable-frame-rate), [Sources with transparency](rendering.md#sources-with-transparency), [Metadata](rendering.md#metadata) |
 | `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets (the `cut_silences` edit cuts the silences: [Transcripts](transcripts.md#removing-silences)) | [Beats](beats.md) |
 | `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
 | `correct TRANSCRIPT` | Replace words of a transcript (`--replace 'FROM=TO'`, `--dry-run`, `-o`), or list those recognition was unsure of (`--unsure [P]`) | [Correcting a transcript](transcripts.md#correcting-a-transcript) |
-| `validate PROJECT` | Check a project without rendering it | [Project format](project-format.md) |
+| `validate PROJECT` | Check a project (or with `--variant`, one of its variants) without rendering it | [Project format](project-format.md) |
 | `describe PROJECT` | The timeline, compactly; or what plays at `--at`, one `--clip`, a `--range` | [Editing](editing.md) |
 | `beats PROJECT --clip ID` | A music clip's beats at their timeline times | [Beats on the timeline](beats.md#beats-on-the-timeline) |
-| `markers PROJECT` | The markers, their notes and what plays there | [Markers and notes](markers-and-notes.md) |
+| `markers PROJECT` | The markers, their notes and what plays there; `--chapters` lists the chapters a render writes as lines for a video description (`--range` those of a ranged render) | [Markers and notes](markers-and-notes.md), [Chapters](markers-and-notes.md#chapters) |
 | `words PROJECT` | What is said on the timeline; `--find` searches it, `--fillers` finds hesitation sounds, `--cut` prints the `cut_ranges` edit that removes the matches (`--pad` keeps air) | [Words on the timeline](transcripts.md#words-on-the-timeline) |
 | `edit PROJECT OPS` | Apply edit operations, all or nothing (`--dry-run`, `--preview`) | [Edit operations](editing.md#edit-operations) |
 | `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts; `--font`, `--color`, `--outline`, `--outline-color`, `--upper` style them, `--use STYLE` gives them a project style; `--export OUT.srt` (or `.vtt`) writes a subtitle file of the timeline instead, `--from TRACK` of a track's text clips | [Cutting by words](transcripts.md#cutting-by-words), [Exporting](transcripts.md#exporting-a-subtitle-file) |
 | `undo PROJECT`, `redo PROJECT` | Step back and forward through changes | [Undo and history](editing.md#undo-history-and-schemas) |
 | `diff OLD NEW` | What changed between two versions of a project | [Editing](editing.md) |
-| `frame PROJECT --at T -o F.png` | Render one frame | [Editing](editing.md) |
+| `frame PROJECT --at T -o F.png` | Render one frame; a PNG with alpha for a transparent background | [Editing](editing.md), [Transparent output](rendering.md#transparent-output) |
 | `sheet PROJECT -o F.png` | A contact sheet: many labelled frames in one picture | [Editing](editing.md) |
-| `check PROJECT` | Look for likely mistakes, and measure the mix's loudness | [Checking](checking.md) |
-| `render PROJECT -o OUT` | Render to a video, a GIF or a sound file | [Rendering](rendering.md) |
+| `check PROJECT` | Look for likely mistakes, and measure the mix's loudness; `--for PRESET` adds a platform's limits | [Checking](checking.md) |
+| `render PROJECT [-o OUT]` | Render to a video, a GIF or a sound file; `--for PRESET` picks encoder settings for a platform; `--encoder auto` uses the machine's hardware encoder; without `-o`, `<project>.mp4` beside the project; an overlay with alpha for a transparent background | [Rendering](rendering.md), [Presets](variants.md#export-presets), [Hardware encoders](rendering.md#hardware-encoders), [Transparent output](rendering.md#transparent-output) |
+| `presets` | The export presets `--for` takes, with their settings and limits | [Export presets](variants.md#export-presets) |
+| `encoders` | The video encoders this dukcut has, software and hardware, and whether each hardware one works on this machine | [Hardware encoders](rendering.md#hardware-encoders) |
 | `bench [PROJECT]` | How fast a project renders, and where the time goes; a standard project without one | [Benchmarking](rendering.md#benchmarking) |
 | `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |
 | `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |
 | `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
 | `skills install`, `skills update` | Install the agent skill, or update the copies installed | [Agent skill](installation.md#agent-skill) |
+
+`render`, `frame`, `sheet`, `check`, `describe`, `markers` and `validate`
+take `--variant NAME` to work on one of the project's
+[variants](variants.md), the project at another size.
 
 `dukcut help COMMAND` lists every flag of a command.
 
@@ -35,6 +41,7 @@ Every command at a glance, with a link to where it is explained.
 ```bash
 dukcut init my-channel                      # a directory for videos, set up for a coding agent
 dukcut probe clip.mp4                       # duration and stream properties
+dukcut probe 'ae/title_%04d.png' --fps 24   # an image sequence at 24 fps
 dukcut analyze clip.mp4                     # loudness, silences, shot changes, tempo and beats
 dukcut beats project.json --clip song       # the music's beats at timeline times (see Beats)
 dukcut transcribe talk.mp4                  # what is said, word by word (see Transcripts)
@@ -44,10 +51,14 @@ dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
 dukcut render project.json -o part.mp4 --range 2.5:10
 dukcut render project.json -o hook.mp4 --range @start:@hook_end   # between two markers
+dukcut markers project.json --chapters      # 0:00 Intro, 1:12 Demo … for a video description
 dukcut render project.json -o out.mp4 --reencode   # never copy source video
 dukcut render project.json -o out.mov --codec prores   # for an editor
+dukcut render overlay.json -o overlay.mov   # ProRes 4444 with alpha, for a transparent background
 dukcut render project.json -o mix.wav       # the sound alone
 dukcut render project.json -o clip.gif --width 400 --fps 12
+dukcut render project.json --variant vertical --for tiktok   # project.vertical.mp4
+dukcut check project.json --variant vertical --for shorts    # the platform's limits
 dukcut bench project.json                   # how fast it renders, and what takes longest
 dukcut bench                                # the standard project, to compare machines
 dukcut update                               # the latest release (see Update)

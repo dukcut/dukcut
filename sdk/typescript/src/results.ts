@@ -15,6 +15,7 @@ export interface Answers {
   describe: DescribeResult;
   beats: BeatsResult;
   markers: MarkersResult;
+  "markers --chapters": ChaptersResult;
   words: WordsResult;
   "words --find": FindResult;
   edit: EditResult;
@@ -27,6 +28,8 @@ export interface Answers {
   sheet: SheetResult;
   check: CheckResult;
   render: RenderResult;
+  presets: PresetsResult;
+  encoders: EncodersResult;
   bench: BenchResult;
   template: TemplateResult;
   "template --list": TemplateListResult;
@@ -49,6 +52,36 @@ export interface ErrorAnswer {
   error: string;
 }
 
+/** `dukcut presets`: where a video can go, what each preset sets and the limits of its platform. */
+export interface PresetsResult {
+  ok: true;
+  presets: Preset[];
+}
+
+export interface Preset {
+  /** What `--for` takes. */
+  name: string;
+  description: string;
+  /** Video codec. */
+  codec: string;
+  /** File extensions the platform takes the codec in. */
+  extensions: string[];
+  /** Constant quality of the encoder, lower is better. */
+  crf: number;
+  /** Bit rate of the AAC sound, in bits per second. */
+  audio_bitrate: number;
+  /** Integrated loudness the mix is brought to when the project sets none, in LUFS. */
+  loudness: number;
+  /** Width and height of the picture the platform shows, as a ratio; null when it shows any. */
+  aspect: [number, number] | null;
+  /** Longest video it takes, in seconds. */
+  max_duration: number | null;
+  /** Highest frame rate it plays. */
+  max_fps: number | null;
+  /** Largest picture it keeps, `[width, height]` in either orientation. */
+  max_size: [number, number] | null;
+}
+
 export interface RenderResult {
   ok: true;
   output: string;
@@ -60,6 +93,29 @@ export interface RenderResult {
   cached_frames: number;
   /** Seconds it took. */
   elapsed: number;
+  /** The FFmpeg encoder of the video, e.g. `libx264` or `h264_nvenc`; null for a file of sound alone. */
+  encoder: string | null;
+  /** With `encoder`: which encoder was used and why, e.g. that no hardware one opened and software was used instead. */
+  encoder_note: string | null;
+}
+
+/** `dukcut encoders`: every codec's software encoder, then every hardware encoder dukcut knows. */
+export interface EncodersResult {
+  ok: true;
+  encoders: EncoderInfo[];
+}
+
+export interface EncoderInfo {
+  /** The codec it writes: h264, hevc, prores, vp9, av1 or gif. */
+  codec: string;
+  /** `software`, or the hardware family `encoder` names: videotoolbox, nvenc or qsv. */
+  kind: string;
+  /** FFmpeg's name for it, e.g. `libx264` or `h264_nvenc`. */
+  encoder: string;
+  /** Whether a render can use it here. */
+  available: boolean;
+  /** Why not, when it is not available. */
+  reason: string | null;
 }
 
 export interface BenchResult {
@@ -72,6 +128,10 @@ export interface BenchResult {
   fps: number | string;
   /** The video codec it was encoded with. */
   codec: string;
+  /** The FFmpeg encoder that wrote it, e.g. `libx264` or `h264_nvenc`. */
+  encoder: string;
+  /** With `encoder`: which encoder was used and why. */
+  encoder_note: string | null;
   frames: number;
   encoded_frames: number;
   /** Frames copied from their source without encoding them again. */
@@ -83,7 +143,7 @@ export interface BenchResult {
   frames_per_second: number;
   /** Seconds of video made per second. */
   realtime: number;
-  /** Pieces encoded at once; 0 when the output was written in one pass (anything but H.264 in MP4 or MOV), or nothing needed encoding. */
+  /** Pieces encoded at once; 0 when the output was written in one pass (anything but H.264, HEVC or SVT-AV1 in MP4 or MOV), or nothing needed encoding. */
   workers: number;
   /** This machine's cores. */
   cores: number;
@@ -176,8 +236,26 @@ export interface ProbeResult {
     fps: number | string;
     pixel_format: string;
     color: VideoColor;
+    /** Degrees clockwise the stored pictures are turned to be shown upright, as the file's display matrix asks; `width` and `height` are those shown. */
+    rotation: 0 | 90 | 180 | 270;
+    /** Whether the pictures are also mirrored left to right, before the rotation. */
+    mirrored: boolean;
+    /** The file asks for a turn other than quarter turns and mirrors, which is not applied: drawn as stored. */
+    rotation_ignored: boolean;
+    /** Frames come at irregular times (screen recordings, phones); `fps` is their average. Each frame is shown from its own time, repeated or dropped to fit the output's rate. Animated GIF, PNG and WebP are timed frame by frame by design and are not reported. */
+    variable_frame_rate: boolean;
+    /** The pictures have transparency (an alpha channel), which is kept: clear parts show the tracks beneath. */
+    alpha: boolean;
+    /** The file has transparency this build cannot decode (VP8/VP9 alpha without libvpx): drawn opaque. */
+    alpha_undecodable: boolean;
   } | null;
   audio: { codec: string; sample_rate: number; channels: number } | null;
+  /** A numbered image sequence (a path with `%04d`): its first file's number and how many files. `duration` is `frames` at `video.fps`. */
+  sequence?: { first: number; frames: number };
+  /** In the file's order; empty when it has none. */
+  chapters: { start: number; end: number; title: string }[];
+  /** The container's tags by name, those FFmpeg writes of its own (`encoder`, an MP4's brands) included. */
+  tags: Record<string, string>;
 }
 
 export interface TranscribeResult {
@@ -329,6 +407,8 @@ export interface MarkerInfo {
   /** For a stretch, the frames `--range @id` covers, end excluded. */
   frames: [number, number] | null;
   note: string | null;
+  /** The title of the chapter it starts in the rendered file. */
+  chapter: string | null;
   /** The clip it is attached to, and its `at` in seconds of that clip's source. */
   clip: string | null;
   source: number | null;
@@ -347,6 +427,25 @@ export interface MarkerInfo {
 export interface MarkersResult {
   ok: true;
   markers: MarkerInfo[];
+}
+
+/** A chapter a render writes into the file. */
+export interface ChapterInfo {
+  /** Seconds from the start of the render. */
+  start: number;
+  end: number;
+  /** Its frames in the render, end excluded. */
+  frames: [number, number];
+  title: string;
+  /** The marker it starts at; null for the opening chapter added at 0. */
+  marker: string | null;
+  /** `start` as a video description writes it: `M:SS`, or `H:MM:SS` from an hour on. */
+  timestamp: string;
+}
+
+export interface ChaptersResult {
+  ok: true;
+  chapters: ChapterInfo[];
 }
 
 export interface AnalyzeResult {

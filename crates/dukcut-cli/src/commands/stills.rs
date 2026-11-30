@@ -9,7 +9,7 @@ use dukcut_engine::stills;
 
 use crate::cli::SheetArgs;
 use crate::common::{
-    Invalid, compare_at, frame_at, frames, load, optional_range, report, time_arg,
+    Invalid, compare_at, frame_at, frames, load, load_variant, optional_range, report, time_arg,
 };
 use crate::output::{self, Compared, FrameAnswer, SheetAnswer, Yes};
 
@@ -59,9 +59,10 @@ pub fn frame_command(
     at: &str,
     output: &Path,
     width: Option<u32>,
+    variant: Option<&str>,
     as_json: bool,
 ) -> Result<()> {
-    let timeline = load(project)?;
+    let timeline = load_variant(project, variant)?;
     let at = time_arg(&timeline, "--at", at)?;
     let frame = frame_at(&timeline, at);
     let image = stills::frame(&timeline, frame, width)?;
@@ -98,8 +99,9 @@ pub fn sheet_command(args: &SheetArgs, as_json: bool) -> Result<()> {
         markers,
         columns,
         width,
+        variant,
     } = args;
-    let timeline = load(project)?;
+    let timeline = load_variant(project, variant.as_deref())?;
     let range = optional_range(&timeline, range)?;
     let within = range.map_or(0..timeline.frames, |range| frames(&timeline, range));
     let cells = match (cuts, markers) {

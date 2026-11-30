@@ -85,17 +85,20 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Init { dir, video } => {
             init::init_command(dir.as_deref(), video.as_deref(), as_json)
         }
-        Command::Probe { file } => info::probe_command(file, as_json),
+        Command::Probe { file, fps } => info::probe_command(file, *fps, as_json),
         Command::Analyze(args) => rhythm::analyze_command(args, as_json),
         Command::Transcribe(args) => words::transcribe_command(args, as_json),
         Command::Correct(args) => words::correct_command(args, as_json),
-        Command::Validate { project } => info::validate_command(project, as_json),
+        Command::Validate { project, variant } => {
+            info::validate_command(project, variant.as_deref(), as_json)
+        }
         Command::Describe {
             project,
             at,
             clip,
             range,
-        } => info::describe_command(project, at, clip, range, as_json),
+            variant,
+        } => info::describe_command(project, at, clip, range, variant.as_deref(), as_json),
         Command::Beats {
             project,
             clip,
@@ -110,7 +113,18 @@ fn run(cli: &Cli) -> Result<()> {
             *every,
             as_json,
         ),
-        Command::Markers { project } => info::markers_command(project, as_json),
+        Command::Markers {
+            project,
+            variant,
+            chapters: false,
+            ..
+        } => info::markers_command(project, variant.as_deref(), as_json),
+        Command::Markers {
+            project,
+            variant,
+            chapters: true,
+            range,
+        } => info::chapters_command(project, variant.as_deref(), range, as_json),
         Command::Words {
             project,
             range,
@@ -146,7 +160,8 @@ fn run(cli: &Cli) -> Result<()> {
             at,
             output,
             width,
-        } => stills::frame_command(project, at, output, *width, as_json),
+            variant,
+        } => stills::frame_command(project, at, output, *width, variant.as_deref(), as_json),
         Command::Sheet(args) => stills::sheet_command(args, as_json),
         Command::Check(args) => check::check_command(args, as_json),
         Command::Render(args) => render::render_command(args, as_json),
@@ -165,6 +180,8 @@ fn run(cli: &Cli) -> Result<()> {
             *list,
             as_json,
         ),
+        Command::Presets => info::presets_command(as_json),
+        Command::Encoders => info::encoders_command(as_json),
         Command::Schema {
             ops,
             transcript,

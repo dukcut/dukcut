@@ -50,6 +50,19 @@ for the frameworks `ffmpeg-sys-next` names but nothing uses, such as QTKit,
 which recent macOS no longer has. If the link stops at a framework the SDK
 lacks, see the "Set up linking" step of the release workflow.
 
+The script also turns on the hardware encoders that need no library of
+their own (see [Hardware encoders](rendering.md#hardware-encoders)):
+VideoToolbox on macOS, which keeps the VideoToolbox, CoreMedia and
+CoreVideo frameworks in the binary, and NVENC on Linux, from NVIDIA's
+[nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) (headers
+only, MIT; the tag is `NV_CODEC_HEADERS` in the script), which load the
+driver with `dlopen` when an NVENC encoder is opened. Quick Sync needs
+Intel's libvpl linked in and is left out. A build against the system's
+FFmpeg has whichever of them that FFmpeg was built with; `dukcut
+encoders` lists them, and whether each works on the machine. The tests of
+a hardware encode run only where one opens and say `SKIPPED` elsewhere,
+so CI, which has no GPU, never runs one.
+
 ## Running the checks
 
 What CI runs (in parallel jobs); all of it must pass:

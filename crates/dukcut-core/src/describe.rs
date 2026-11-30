@@ -206,9 +206,16 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
                 (media.source_in + clip.source_span(length)).as_secs_f64(),
             );
             // In the order it plays them.
-            match clip.reversed() {
+            let shown = match clip.reversed() {
                 true => format!("{} {to:.3}-{from:.3} reversed", media.asset),
                 false => format!("{} {from:.3}-{to:.3}", media.asset),
+            };
+            match media.looped {
+                true => format!(
+                    "{shown} looped (every {:.3}s)",
+                    media.source_duration.as_secs_f64()
+                ),
+                false => shown,
             }
         }
         Source::Text { text, .. } => text_summary(text),
@@ -589,6 +596,9 @@ pub fn marker_line_with(placed: &Placed, extra: &str) -> String {
         (None, Some(composition)) => write!(out, " in composition {composition}").unwrap(),
         (None, None) => {}
     }
+    if let Some(title) = &placed.chapter {
+        write!(out, " chapter {title:?}").unwrap();
+    }
     if let Some(why) = &placed.hidden {
         write!(out, ", not on the timeline: {why}").unwrap();
     }
@@ -733,6 +743,13 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
     );
     if let Some(text) = &timeline.note {
         writeln!(out, "note {text:?}").unwrap();
+    }
+    let tags = (timeline.metadata.as_ref()).map_or_else(Vec::new, |metadata| metadata.tags());
+    if !tags.is_empty() {
+        let tags: Vec<String> = (tags.iter())
+            .map(|(name, value)| format!("{name} {value:?}"))
+            .collect();
+        writeln!(out, "metadata {}", tags.join(", ")).unwrap();
     }
     if let Some(mix) = mix(timeline) {
         writeln!(out, "mix{mix}").unwrap();
@@ -990,6 +1007,23 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
     match &clip.source {
         Source::Media(media) if media.still => {
             writeln!(out, "source    {} (still image)", media.asset).unwrap()
+        }
+        Source::Media(media) if media.looped => {
+            let played = clip.source_span(length).as_secs_f64();
+            let total = media.source_duration.as_secs_f64();
+            writeln!(
+                out,
+                "source    {} looped from {:.3}{}: {played:.3}s of source, {:.1} passes of its {total:.3}s",
+                media.asset,
+                media.source_in.as_secs_f64(),
+                match clip.reversed() {
+                    true => ", backwards",
+                    false => "",
+                },
+                played / total.max(f64::EPSILON)
+            )
+            .unwrap();
+            writeln!(out, "handles   unlimited (it loops); no sound").unwrap();
         }
         Source::Media(media) if clip.reversed() => {
             let source_out = media.source_in + clip.source_span(length);

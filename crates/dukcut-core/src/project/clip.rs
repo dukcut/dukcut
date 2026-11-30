@@ -157,6 +157,13 @@ pub struct Clip {
     /// Silences the clip's own audio.
     #[serde(default, skip_serializing_if = "is_default")]
     pub mute: bool,
+    /// Plays the asset over and over for the clip's whole `duration`:
+    /// past the asset's end it starts again from its beginning (`in` is
+    /// only where the first pass starts), so a short animated GIF or a
+    /// few seconds of video can fill any length. For moving pictures
+    /// only; a looping clip plays no sound.
+    #[serde(rename = "loop", default, skip_serializing_if = "is_default")]
+    pub looped: bool,
     /// Sound processing of the clip: which channels of its source it
     /// plays, filters, EQ, a noise gate, a compressor and pan, in that
     /// order, before the track's own `audio`. Unchanged when omitted.

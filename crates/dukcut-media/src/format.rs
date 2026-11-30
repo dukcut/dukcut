@@ -30,7 +30,7 @@ pub enum AudioCodec {
     Pcm,
 }
 
-/// ProRes 422 flavours, from smallest to best.
+/// ProRes flavours, from smallest to best: four of ProRes 422, then 4444.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ProresProfile {
     Proxy,
@@ -38,6 +38,9 @@ pub enum ProresProfile {
     Standard,
     #[default]
     Hq,
+    /// ProRes 4444: full-resolution chroma, and the only profile that
+    /// holds transparency, which it does for a transparent project.
+    P4444,
 }
 
 /// What [`output_format`] decided an output file holds.
@@ -52,7 +55,8 @@ pub enum OutputFormat {
     Audio(AudioCodec),
 }
 
-const VIDEO_CODECS: [VideoCodec; 6] = [
+/// Every video codec, in the order `--codec` lists them.
+pub const VIDEO_CODECS: [VideoCodec; 6] = [
     VideoCodec::H264,
     VideoCodec::Hevc,
     VideoCodec::ProRes,
@@ -96,9 +100,19 @@ impl VideoCodec {
         }
     }
 
+    /// The software encoders dukcut looks for, in order of preference.
+    pub fn software_encoders(self) -> &'static [&'static str] {
+        self.encoders()
+    }
+
     /// The encoder this build uses for it, if it has one.
     pub fn encoder(self) -> Option<&'static str> {
         find_encoder(self.encoders())
+    }
+
+    /// Whether it can hold transparency: ProRes (4444) and VP9.
+    pub fn holds_alpha(self) -> bool {
+        matches!(self, VideoCodec::ProRes | VideoCodec::Vp9)
     }
 
     /// CRF when `--crf` is not given; `None` for codecs without one.
@@ -113,7 +127,7 @@ impl VideoCodec {
     }
 
     /// Highest CRF the encoder takes.
-    fn max_crf(self) -> u8 {
+    pub(crate) fn max_crf(self) -> u8 {
         match self {
             VideoCodec::H264 | VideoCodec::Hevc => 51,
             _ => 63,
@@ -162,6 +176,7 @@ impl ProresProfile {
             "lt" => Some(ProresProfile::Lt),
             "standard" => Some(ProresProfile::Standard),
             "hq" => Some(ProresProfile::Hq),
+            "4444" => Some(ProresProfile::P4444),
             _ => None,
         }
     }
@@ -173,6 +188,7 @@ impl ProresProfile {
             ProresProfile::Lt => "lt",
             ProresProfile::Standard => "standard",
             ProresProfile::Hq => "hq",
+            ProresProfile::P4444 => "4444",
         }
     }
 }
@@ -272,7 +288,25 @@ pub fn output_format(path: &Path, options: &EncodeOptions) -> Result<OutputForma
 
     // Any other extension is left to FFmpeg's guess, with H.264 as before.
     let codecs = container(&extension).unwrap_or(&[VideoCodec::H264]);
-    let codec = options.codec.unwrap_or(codecs[0]);
+    // A transparent picture goes into the first codec of the container
+    // that keeps transparency.
+    let codec = match options.alpha {
+        true => options
+            .codec
+            .or_else(|| codecs.iter().copied().find(|codec| codec.holds_alpha())),
+        false => options.codec,
+    }
+    .unwrap_or(codecs[0]);
+    if options.alpha && !codec.holds_alpha() {
+        anyhow::bail!(
+            "the project's background is transparent, which {codec} in a .{extension} file cannot hold; render to a .mov (ProRes 4444), a .webm (VP9 with alpha) or a PNG with dukcut frame, or give output.background a color"
+        );
+    }
+    if options.alpha && options.profile.is_some_and(|p| p != ProresProfile::P4444) {
+        anyhow::bail!(
+            "the project's background is transparent, which only ProRes 4444 holds; leave out --profile, or give output.background a color"
+        );
+    }
     if !codecs.contains(&codec) {
         let fits: Vec<String> = ["mp4", "mov", "mkv", "webm", "gif"]
             .into_iter()
@@ -312,11 +346,19 @@ pub fn output_format(path: &Path, options: &EncodeOptions) -> Result<OutputForma
 fn check_options(codec: VideoCodec, options: &EncodeOptions) -> Result<()> {
     let refuse =
         |option: &str, instead: &str| anyhow::anyhow!("{codec} output takes no {option}{instead}");
+    if let Some(hardware) = options.hardware {
+        anyhow::ensure!(
+            hardware.encoder(codec).is_some(),
+            "{hardware} has no {codec} encoder; leave --encoder out to encode {codec} in software"
+        );
+    }
     if let Some(crf) = options.crf {
         match codec.default_crf() {
             None => {
                 let instead = match codec {
-                    VideoCodec::ProRes => "; pick a --profile (proxy, lt, standard, hq) instead",
+                    VideoCodec::ProRes => {
+                        "; pick a --profile (proxy, lt, standard, hq, 4444) instead"
+                    }
                     _ => "; use --width and --fps to make it smaller",
                 };
                 return Err(refuse("--crf", instead));

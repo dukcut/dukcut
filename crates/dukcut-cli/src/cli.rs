@@ -6,7 +6,8 @@ use clap::{Args, Parser, Subcommand};
 use dukcut_core::FrameRate;
 use dukcut_core::beats::Pick;
 use dukcut_core::project::CheckRule;
-use dukcut_engine::{ProresProfile, VideoCodec};
+use dukcut_engine::preset::{self, Preset};
+use dukcut_engine::{EncoderChoice, ProresProfile, VideoCodec};
 
 #[derive(Parser)]
 #[command(
@@ -71,8 +72,14 @@ pub enum Command {
         #[arg(long, value_name = "NAME")]
         video: Option<String>,
     },
-    /// Show a media file's duration and stream properties.
-    Probe { file: PathBuf },
+    /// Show a media file's duration, stream properties, chapters and tags. A numbered
+    /// image sequence is named with a pattern: `frames/shot_%04d.png`.
+    Probe {
+        file: PathBuf,
+        /// Frames per second to play an image sequence at.
+        #[arg(long, default_value = "30", value_parser = parse_fps)]
+        fps: FrameRate,
+    },
     /// Find silences, shot changes, loudness and the rhythm (tempo, beats,
     /// bars, onsets) of a media file.
     Analyze(AnalyzeArgs),
@@ -91,7 +98,12 @@ pub enum Command {
     /// `dukcut words --find` matches them; an empty TO removes them.
     Correct(CorrectArgs),
     /// Check a project without rendering it.
-    Validate { project: PathBuf },
+    Validate {
+        project: PathBuf,
+        /// Check the project's variant NAME instead.
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
+    },
     /// Summarize a project's timeline, or one part of it.
     ///
     /// Times and ranges take markers too: --at @hook_end, --range
@@ -107,6 +119,9 @@ pub enum Command {
         /// Only clips and markers touching START:END, in seconds or markers.
         #[arg(long)]
         range: Option<String>,
+        /// Show the project's variant NAME (see docs/variants.md).
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
     },
     /// The beats of a clip's sound where the clip plays them: in seconds
     /// of the timeline it is on, through its start, in, speed and
@@ -131,9 +146,23 @@ pub enum Command {
         every: u32,
     },
     /// List the markers: where each is on the timeline (seconds and
-    /// frames), its note, what plays there, and for a clip's marker the
-    /// clip and whether it is trimmed away.
-    Markers { project: PathBuf },
+    /// frames), its note and chapter title, what plays there, and for a
+    /// clip's marker the clip and whether it is trimmed away. With
+    /// --chapters, the chapters a render writes.
+    Markers {
+        project: PathBuf,
+        /// Show the project's variant NAME (see docs/variants.md).
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
+        /// List the chapters a render writes instead, as lines to paste
+        /// into a video description (`0:00 Intro`).
+        #[arg(long)]
+        chapters: bool,
+        /// With --chapters: those of a render of START:END, in seconds or
+        /// markers, counted from its start.
+        #[arg(long, requires = "chapters")]
+        range: Option<String>,
+    },
     /// What is said on the timeline: the words of the assets' transcripts
     /// where the clips play them, in timeline seconds.
     Words {
@@ -212,6 +241,9 @@ pub enum Command {
         /// Scale the picture down to this width.
         #[arg(long)]
         width: Option<u32>,
+        /// Show the project's variant NAME (see docs/variants.md).
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
     },
     /// Render a contact sheet: many labelled frames in one PNG file.
     Sheet(SheetArgs),
@@ -256,6 +288,15 @@ pub enum Command {
         #[arg(long)]
         list: bool,
     },
+    /// List the export presets `render --for` and `check --for` take,
+    /// with the settings each chooses and the limits of its platform.
+    Presets,
+    /// List the video encoders this dukcut has, software and hardware, and
+    /// whether each hardware one works on this machine.
+    ///
+    /// A hardware encoder is tried by encoding one frame at 1920x1080; one
+    /// built into FFmpeg still needs its GPU and driver to be there.
+    Encoders,
     /// Print the JSON Schema of the project format.
     Schema {
         /// Print the schema of edit operations instead.
@@ -510,6 +551,9 @@ pub struct SheetArgs {
     /// Width of each frame in the sheet.
     #[arg(long, default_value_t = 480)]
     pub width: u32,
+    /// Show the project's variant NAME (see docs/variants.md).
+    #[arg(long, value_name = "NAME")]
+    pub variant: Option<String>,
 }
 
 #[derive(Args)]
@@ -534,19 +578,39 @@ pub struct CheckArgs {
     /// summed up after the first two.
     #[arg(long)]
     pub all: bool,
+    /// Check the project's variant NAME; without it, the definition of
+    /// every variant is checked (invalid_variant).
+    #[arg(long, value_name = "NAME")]
+    pub variant: Option<String>,
+    /// Also check the limits of where the video goes: aspect, length,
+    /// frame rate and size (the preset_* codes), with its loudness target
+    /// where the project sets none.
+    #[arg(long = "for", value_name = "PRESET", value_parser = parse_preset)]
+    pub preset_for: Option<&'static Preset>,
 }
 
 #[derive(Args)]
 pub struct RenderArgs {
     pub project: PathBuf,
+    /// The file to write; by default `<project>.mp4` beside the project
+    /// file, or `<project>.<variant>.mp4` with --variant.
     #[arg(short, long)]
-    pub output: PathBuf,
+    pub output: Option<PathBuf>,
+    /// Render the project's variant NAME (see docs/variants.md).
+    #[arg(long, value_name = "NAME")]
+    pub variant: Option<String>,
+    /// Encoder settings for where the video goes: youtube, shorts,
+    /// tiktok, reels or x (see `dukcut presets`). Flags given here and the
+    /// project's own output.loudness win over the preset's.
+    #[arg(long = "for", value_name = "PRESET", value_parser = parse_preset)]
+    pub preset_for: Option<&'static Preset>,
     /// Render only START:END, in seconds or markers (@intro:@outro,
     /// or @id for a marker that spans a stretch).
     #[arg(long)]
     pub range: Option<String>,
     /// Video codec: h264, hevc, prores, vp9, av1 or gif; by default
-    /// h264, or vp9 for .webm and gif for .gif.
+    /// h264, or vp9 for .webm and gif for .gif. A project with a
+    /// transparent background takes prores (4444) for .mov and .mkv.
     #[arg(long, value_parser = parse_codec)]
     pub codec: Option<VideoCodec>,
     /// Speed/size trade-off, ultrafast … veryslow (default veryfast),
@@ -560,7 +624,8 @@ pub struct RenderArgs {
     /// Maximum frames between keyframes.
     #[arg(long)]
     pub keyint: Option<u32>,
-    /// ProRes profile: proxy, lt, standard or hq (default).
+    /// ProRes profile: proxy, lt, standard, hq (default) or 4444; a
+    /// project with a transparent background is always written as 4444.
     #[arg(long, value_parser = parse_profile)]
     pub profile: Option<ProresProfile>,
     /// GIF width in pixels, the height following; default 480 or the
@@ -579,6 +644,12 @@ pub struct RenderArgs {
     /// Pieces to encode at once; one per core by default.
     #[arg(long)]
     pub workers: Option<usize>,
+    /// Video encoder: software (the default), auto (the first hardware
+    /// encoder that works here, else software), videotoolbox, nvenc or
+    /// qsv. Hardware is faster but not reproducible, and is never cached
+    /// (see `dukcut encoders`).
+    #[arg(long, value_parser = parse_encoder, value_name = "ENCODER")]
+    pub encoder: Option<EncoderChoice>,
 }
 
 #[derive(Args)]
@@ -604,6 +675,10 @@ pub struct BenchArgs {
     /// Pieces to encode at once; one per core by default.
     #[arg(long)]
     pub workers: Option<usize>,
+    /// Video encoder: software (the default), auto, videotoolbox, nvenc or
+    /// qsv, as `render --encoder` takes.
+    #[arg(long, value_parser = parse_encoder, value_name = "ENCODER")]
+    pub encoder: Option<EncoderChoice>,
 }
 
 fn parse_check_code(code: &str) -> Result<CheckRule, String> {
@@ -611,12 +686,21 @@ fn parse_check_code(code: &str) -> Result<CheckRule, String> {
         .ok_or_else(|| format!("not a check code; the codes are {}", CheckRule::codes()))
 }
 
+fn parse_preset(name: &str) -> Result<&'static Preset, String> {
+    preset::find(name).ok_or_else(|| format!("not a preset; the presets are {}", preset::names()))
+}
+
 fn parse_codec(text: &str) -> Result<VideoCodec, String> {
     VideoCodec::parse(text).ok_or_else(|| "expected h264, hevc, prores, vp9, av1 or gif".into())
 }
 
+fn parse_encoder(text: &str) -> Result<EncoderChoice, String> {
+    EncoderChoice::parse(text)
+        .ok_or_else(|| "expected software, auto, videotoolbox, nvenc or qsv".into())
+}
+
 fn parse_profile(text: &str) -> Result<ProresProfile, String> {
-    ProresProfile::parse(text).ok_or_else(|| "expected proxy, lt, standard or hq".into())
+    ProresProfile::parse(text).ok_or_else(|| "expected proxy, lt, standard, hq or 4444".into())
 }
 
 fn parse_fps(text: &str) -> Result<FrameRate, String> {

@@ -560,6 +560,21 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
         }
     }
 
+    if clip.looped && clip.asset.is_none() {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "loop",
+                "loop applies only to clips that play an asset",
+            )
+            .hint(match clip.composition.is_some() {
+                true => {
+                    "a composition cannot loop; place more clips that play it one after the other"
+                }
+                false => "text, shapes and adjustments last as long as the clip already",
+            }),
+        );
+    }
     if clip.composition.is_none() && !clip.params.is_empty() {
         issues.push(
             at.issue(
@@ -605,6 +620,45 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
         );
     }
     issues
+}
+
+/// The problem with `clip` playing asset `asset_id` (whose probe gave
+/// `info`) on a track of `kind` over and over, if there is one: only moving
+/// pictures loop, from an `in` inside the asset.
+pub(in crate::timeline) fn loop_issue(
+    clip: &project::Clip,
+    asset_id: &str,
+    info: &MediaInfo,
+    kind: crate::TrackKind,
+    at: ClipAt,
+) -> Option<Issue> {
+    let available = info.duration.as_secs_f64();
+    let (message, hint) = if kind == crate::TrackKind::Audio || info.video.is_none() {
+        (
+            format!(
+                "loops asset {asset_id}, but a looping clip plays no sound and this one shows no picture"
+            ),
+            "remove loop; to repeat a sound, place clips of it one after the other".to_string(),
+        )
+    } else if info.still {
+        (
+            format!(
+                "loops asset {asset_id}, a still image, which shows the same picture for the whole clip anyway"
+            ),
+            "remove loop".to_string(),
+        )
+    } else if clip.source_in >= available {
+        (
+            format!(
+                "starts its loop at {:.3}s, past the end of asset {asset_id} ({available:.3}s)",
+                clip.source_in
+            ),
+            format!("set in below {available:.3}"),
+        )
+    } else {
+        return None;
+    };
+    Some(at.issue("invalid_value", "loop", message).hint(hint))
 }
 
 /// The problem when `clip` reads past the end of asset `asset_id`, whose

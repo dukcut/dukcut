@@ -139,7 +139,7 @@ impl<'a> Compositor<'a> {
             most,
             self.decoder_threads,
             at.index,
-            &media.path,
+            media,
             at.busy,
         )?;
         // The motion between source frames is kept by clip; only clips
@@ -216,7 +216,11 @@ impl<'a> Compositor<'a> {
         cleared: &mut bool,
     ) -> Result<()> {
         let clip = at.clip;
-        let size = (surface.picture.width, surface.picture.height);
+        // A variant draws the project at its own size, then fits it.
+        let size = match nested.fitted {
+            true => (nested.timeline.width, nested.timeline.height),
+            false => (surface.picture.width, surface.picture.height),
+        };
         let inside = at.frame - clip.start_frame + nested.first;
         let key = (at.track, at.index);
         let mut group = self.groups.remove(&key).unwrap_or_else(|| {
@@ -632,6 +636,7 @@ impl Placing<'_> {
             .samples(|scale, position| placement(clip.fit, scale, position, size, size))
             .is_none();
         still
+            && !nested.fitted
             && self.scale == 1.0
             && self.position == [0.0, 0.0]
             && brush.angle == 0.0

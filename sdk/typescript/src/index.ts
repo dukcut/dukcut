@@ -7,8 +7,8 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
-import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
 export type * from "./types.ts";
@@ -86,7 +86,7 @@ export class TrackBuilder {
    * seconds of its `in`): the marker follows that moment when the clip is
    * moved, trimmed or split.
    */
-  mark(id: string, at: number, options: { duration?: number; note?: string } = {}): this {
+  mark(id: string, at: number, options: { duration?: number; note?: string; chapter?: string } = {}): this {
     const clip = this.track.clips[this.track.clips.length - 1];
     if (!clip) throw new Error(`mark ${id}: the track has no clip yet`);
     (clip.markers ??= []).push(marker(id, at, options));
@@ -94,8 +94,8 @@ export class TrackBuilder {
   }
 }
 
-function marker(id: string, at: number, options: { duration?: number; note?: string }): Marker {
-  return defined({ id, at, duration: options.duration || undefined, note: options.note });
+function marker(id: string, at: number, options: { duration?: number; note?: string; chapter?: string }): Marker {
+  return defined({ id, at, duration: options.duration || undefined, note: options.note, chapter: options.chapter });
 }
 
 /** Drops keys whose value is `undefined`, which JSON would otherwise carry as noise. */
@@ -115,7 +115,7 @@ export class CompositionBuilder {
   }
 
   /** Marks a moment (or with `duration`, a stretch) of the composition's own timeline. */
-  marker(id: string, at: number, options: { duration?: number; note?: string } = {}): this {
+  marker(id: string, at: number, options: { duration?: number; note?: string; chapter?: string } = {}): this {
     (this.composition.markers ??= []).push(marker(id, at, options));
     return this;
   }
@@ -169,7 +169,7 @@ export class ProjectBuilder {
    * `id`, with a note: commands then take `@id` for its time, and it follows
    * cuts and ripple edits.
    */
-  marker(id: string, at: number, options: { duration?: number; note?: string } = {}): this {
+  marker(id: string, at: number, options: { duration?: number; note?: string; chapter?: string } = {}): this {
     (this.project.markers ??= []).push(marker(id, at, options));
     return this;
   }
@@ -177,6 +177,12 @@ export class ProjectBuilder {
   /** Writes a note on the project, for whoever works on it next. Changes nothing rendered. */
   note(text: string): this {
     this.project.note = text;
+    return this;
+  }
+
+  /** Adds (or replaces) the variant `name`: the project at another size, rendered with `variant: name`. */
+  variant(name: string, variant: Variant): this {
+    (this.project.variants ??= {})[name] = variant;
     return this;
   }
 
@@ -227,6 +233,10 @@ export class DukcutError extends Error {
 /** A stretch of the timeline for a command: `[start, end]`, each seconds or a marker reference such as `"@intro"`, or `"@id"` for a marker that spans a stretch. */
 export type TimeRange = [At, At] | string;
 
+function variantFlag(variant: string | undefined): string[] {
+  return variant === undefined ? [] : ["--variant", variant];
+}
+
 function rangeFlag(range: TimeRange | undefined): string[] {
   if (range === undefined) return [];
   return ["--range", Array.isArray(range) ? range.join(":") : range];
@@ -254,6 +264,10 @@ function findFlags(phrases: string | string[], options: FindOptions): (string | 
 }
 
 export interface RenderOptions {
+  /** The project's variant to render; see docs/variants.md. */
+  variant?: string;
+  /** Where the video goes: encoder settings, and a loudness target where the project sets none. `presets()` lists them. */
+  for?: "youtube" | "shorts" | "tiktok" | "reels" | "x";
   /** `[start, end]` in seconds or marker references, or `"@id"` for a marker that spans a stretch. */
   range?: TimeRange;
   /** Video codec; by default the output's extension decides. */
@@ -263,8 +277,8 @@ export interface RenderOptions {
   /** Quality on the codec's own scale, lower is better. */
   crf?: number;
   keyint?: number;
-  /** ProRes only. */
-  profile?: "proxy" | "lt" | "standard" | "hq";
+  /** ProRes only. A project with a transparent background is always written as 4444. */
+  profile?: "proxy" | "lt" | "standard" | "hq" | "4444";
   /** GIF only: width in pixels. */
   width?: number;
   /** GIF only: frames per second. */
@@ -272,7 +286,12 @@ export interface RenderOptions {
   reencode?: boolean;
   noCache?: boolean;
   workers?: number;
+  /** Video encoder: `software` (the default), `auto` (the first hardware encoder that works here, else software), or a hardware family. Hardware is faster but not reproducible, and writes in one pass with no cache; `encoders()` lists what this machine has. */
+  encoder?: Encoder;
 }
+
+/** What `encoder` takes. */
+export type Encoder = "software" | "auto" | "videotoolbox" | "nvenc" | "qsv";
 
 export interface BenchOptions {
   /** `[start, end]` in seconds or marker references, or `"@id"` for a marker that spans a stretch. */
@@ -285,6 +304,8 @@ export interface BenchOptions {
   crf?: number;
   reencode?: boolean;
   workers?: number;
+  /** Video encoder: `software` (the default), `auto` (the first hardware encoder that works here, else software), or a hardware family. Hardware is faster but not reproducible, and writes in one pass with no cache; `encoders()` lists what this machine has. */
+  encoder?: Encoder;
 }
 
 export interface TranscribeOptions {
@@ -355,6 +376,10 @@ export interface AnalyzeOptions {
 
 export interface CheckOptions {
   range?: TimeRange;
+  /** Check this variant; without it, every variant's definition is checked (`invalid_variant`). */
+  variant?: string;
+  /** Also check the limits of where the video goes (the `preset_*` codes). */
+  for?: "youtube" | "shorts" | "tiktok" | "reels" | "x";
   /** Only these codes. */
   only?: string[];
   /** Not these codes. */
@@ -399,8 +424,9 @@ export class Dukcut {
     return (await this.run(args)) as T;
   }
 
-  probe(file: string): Promise<ProbeResult> {
-    return this.ask<ProbeResult>(["probe", file]);
+  probe(file: string, options: { fps?: number | string } = {}): Promise<ProbeResult> {
+    const flags = options.fps === undefined ? [] : ["--fps", options.fps];
+    return this.ask<ProbeResult>(["probe", file, ...flags]);
   }
 
   /** Silences, shot changes, loudness and rhythm (tempo, beats, bars, onsets) of a media file. */
@@ -518,19 +544,34 @@ export class Dukcut {
     return this.ask<SubtitlesExportResult>(["subtitles", project, "--export", output, ...flags]);
   }
 
-  async validate(project: string): Promise<Summary> {
-    return (await this.ask<ValidateResult>(["validate", project])).summary;
+  async validate(project: string, options: { variant?: string } = {}): Promise<Summary> {
+    return (await this.ask<ValidateResult>(["validate", project, ...variantFlag(options.variant)])).summary;
   }
 
-  /** The timeline as compact text, for reading rather than parsing: all of it, one clip, one instant (`at`, seconds or `"@marker"`) or one stretch. */
-  async describe(project: string, options: { at?: At; clip?: string; range?: TimeRange } = {}): Promise<string> {
+  /** The timeline as compact text, for reading rather than parsing: all of it, one clip, one instant (`at`, seconds or `"@marker"`) or one stretch; of a variant with `variant`. */
+  async describe(project: string, options: { at?: At; clip?: string; range?: TimeRange; variant?: string } = {}): Promise<string> {
     const extra = options.clip !== undefined ? ["--clip", options.clip] : options.at !== undefined ? ["--at", options.at] : rangeFlag(options.range);
-    return (await this.ask<DescribeResult>(["describe", project, ...extra])).text;
+    return (await this.ask<DescribeResult>(["describe", project, ...extra, ...variantFlag(options.variant)])).text;
   }
 
   /** Every marker: where it is on the timeline, its note, what plays there. */
-  async markers(project: string): Promise<MarkerInfo[]> {
-    return (await this.ask<MarkersResult>(["markers", project])).markers;
+  async markers(project: string, options: { variant?: string } = {}): Promise<MarkerInfo[]> {
+    return (await this.ask<MarkersResult>(["markers", project, ...variantFlag(options.variant)])).markers;
+  }
+
+  /** The chapters a render (of `range`, when given) writes into the file, from the markers with a `chapter` title. Each `timestamp` and `title` is a line of a video description. */
+  async chapters(project: string, options: { range?: TimeRange; variant?: string } = {}): Promise<ChapterInfo[]> {
+    return (await this.ask<ChaptersResult>(["markers", project, "--chapters", ...rangeFlag(options.range), ...variantFlag(options.variant)])).chapters;
+  }
+
+  /** The export presets `render` and `check` take with `for`: what each sets and the limits of its platform. */
+  async presets(): Promise<Preset[]> {
+    return (await this.ask<PresetsResult>(["presets"])).presets;
+  }
+
+  /** The video encoders this dukcut has, software and hardware, and whether each hardware one works on this machine (tried with one frame at 1920x1080). */
+  async encoders(): Promise<EncoderInfo[]> {
+    return (await this.ask<EncodersResult>(["encoders"])).encoders;
   }
 
   /** Applies all the operations, or none. */
@@ -548,13 +589,14 @@ export class Dukcut {
   }
 
   /** Renders the frame at `at` (seconds, or a marker such as `"@hook_end"`) to a PNG file. */
-  frame(project: string, at: At, output: string, options: { width?: number } = {}): Promise<FrameResult> {
-    return this.ask<FrameResult>(["frame", project, "--at", at, "-o", output, ...(options.width ? ["--width", options.width] : [])]);
+  frame(project: string, at: At, output: string, options: { width?: number; variant?: string } = {}): Promise<FrameResult> {
+    return this.ask<FrameResult>(["frame", project, "--at", at, "-o", output, ...(options.width ? ["--width", options.width] : []), ...variantFlag(options.variant)]);
   }
 
   /** Renders a contact sheet: many labelled frames in one PNG file; with `markers`, one at each marker, labelled with its id. */
-  sheet(project: string, output: string, options: { count?: number; cuts?: boolean; markers?: boolean; range?: TimeRange } = {}): Promise<SheetResult> {
+  sheet(project: string, output: string, options: { count?: number; cuts?: boolean; markers?: boolean; range?: TimeRange; variant?: string } = {}): Promise<SheetResult> {
     const flags = [
+      ...variantFlag(options.variant),
       ...(options.count ? ["--count", options.count] : []),
       ...(options.cuts ? ["--cuts"] : []),
       ...(options.markers ? ["--markers"] : []),
@@ -571,12 +613,18 @@ export class Dukcut {
       ...(options.skip?.length ? ["--skip", options.skip.join(",")] : []),
       ...(options.noPictures ? ["--no-pictures"] : []),
       ...(options.noAudio ? ["--no-audio"] : []),
+      ...variantFlag(options.variant),
+      ...(options.for ? ["--for", options.for] : []),
     ];
     return (await this.ask<CheckResult>(["check", project, ...flags])).findings;
   }
 
-  render(project: string, output: string, options: RenderOptions = {}): Promise<RenderResult> {
+  /** Renders to `output`; `null` writes `<project>.mp4` beside the project file (`<project>.<variant>.mp4` for a variant). */
+  render(project: string, output: string | null, options: RenderOptions = {}): Promise<RenderResult> {
     const flags = [
+      ...(output !== null ? ["-o", output] : []),
+      ...variantFlag(options.variant),
+      ...(options.for ? ["--for", options.for] : []),
       ...rangeFlag(options.range),
       ...(options.codec ? ["--codec", options.codec] : []),
       ...(options.preset ? ["--preset", options.preset] : []),
@@ -588,8 +636,9 @@ export class Dukcut {
       ...(options.reencode ? ["--reencode"] : []),
       ...(options.noCache ? ["--no-cache"] : []),
       ...(options.workers ? ["--workers", options.workers] : []),
+      ...(options.encoder ? ["--encoder", options.encoder] : []),
     ];
-    return this.ask<RenderResult>(["render", project, "-o", output, ...flags]);
+    return this.ask<RenderResult>(["render", project, ...flags]);
   }
 
   /** Renders a project as `render` does, without the cache, to a file that is thrown away, and measures where the time goes: decoding, drawing, encoding, sound, and each clip. Without a project, renders a standard one of generated footage, 10 seconds of 1080p at 30 fps. */
@@ -601,6 +650,7 @@ export class Dukcut {
       ...(options.crf !== undefined ? ["--crf", options.crf] : []),
       ...(options.reencode ? ["--reencode"] : []),
       ...(options.workers ? ["--workers", options.workers] : []),
+      ...(options.encoder ? ["--encoder", options.encoder] : []),
     ];
     return this.ask<BenchResult>(["bench", ...(project === undefined ? [] : [project]), ...flags]);
   }

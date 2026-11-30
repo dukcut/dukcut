@@ -11,6 +11,9 @@ pub struct Image {
     pub height: u32,
     /// Tightly packed RGB rows.
     pub pixels: Vec<u8>,
+    /// How opaque each pixel is (straight alpha, rows of `width`), for a
+    /// picture with transparency; `None` when it is opaque.
+    pub alpha: Option<Vec<u8>>,
 }
 
 impl Image {
@@ -19,6 +22,7 @@ impl Image {
             width,
             height,
             pixels: color.repeat((width * height) as usize),
+            alpha: None,
         }
     }
 
@@ -44,6 +48,7 @@ impl Image {
             width,
             height,
             pixels,
+            alpha: None,
         }
     }
 
@@ -99,10 +104,22 @@ impl Image {
         let file = std::fs::File::create(path)
             .with_context(|| format!("cannot create {}", path.display()))?;
         let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
-        encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
-        encoder.write_header()?.write_image_data(&self.pixels)?;
+        match &self.alpha {
+            None => {
+                encoder.set_color(png::ColorType::Rgb);
+                encoder.write_header()?.write_image_data(&self.pixels)?;
+            }
+            Some(alpha) => {
+                encoder.set_color(png::ColorType::Rgba);
+                let pixels: Vec<u8> = (self.pixels.as_chunks::<3>().0.iter())
+                    .zip(alpha)
+                    .flat_map(|(&[r, g, b], &a)| [r, g, b, a])
+                    .collect();
+                encoder.write_header()?.write_image_data(&pixels)?;
+            }
+        }
         Ok(())
     }
 }

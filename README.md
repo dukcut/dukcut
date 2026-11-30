@@ -81,7 +81,7 @@ dukcut render project.json -o out.mp4
 **The project file**
 - [Project format](docs/project-format.md): the shape of a project and every field
 - [Text and captions](docs/text-and-captions.md): titles, styled words, captions word by word
-- [Images and shapes](docs/images-and-shapes.md): images, SVG, shapes, arrows, gradients
+- [Images and shapes](docs/images-and-shapes.md): images, SVG, animated GIF/PNG/WebP, image sequences, shapes, arrows, gradients
 - [Color and effects](docs/color-and-effects.md): color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin)
 - [Compositing](docs/compositing.md): masks, shadows, chroma key, blend modes, adjustment clips
 - [Animation](docs/animation.md): keyframes, eases, camera shake and motion blur
@@ -101,6 +101,7 @@ dukcut render project.json -o out.mp4
 
 **Output and automation**
 - [Rendering](docs/rendering.md): formats and codecs, fast re-renders, stream copy, benchmarking, source color
+- [Variants and presets](docs/variants.md): the same project at another aspect, and settings and limits for YouTube, Shorts, TikTok, Reels and X
 - [Generating projects](docs/templates-and-sdk.md): templates and the TypeScript SDK
 - [Commands](docs/commands.md): every command, `--json` answers and exit codes
 

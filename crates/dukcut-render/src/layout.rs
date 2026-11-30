@@ -276,6 +276,26 @@ pub(crate) fn shape<'t>(
     piece_at: &dyn Fn(usize) -> usize,
     shaping: Shaping<'_>,
 ) -> Paragraph<'t> {
+    shape_in(text, main, &[], piece_at, shaping)
+}
+
+/// The face the glyphs of piece `piece` are shaped with: its own in
+/// `faces`, or `main`.
+fn face_of<'f>(main: &'f Arc<Face>, faces: &'f [Option<Arc<Face>>], piece: usize) -> &'f Arc<Face> {
+    faces.get(piece).and_then(Option::as_ref).unwrap_or(main)
+}
+
+/// [`shape`], each piece with its face from `faces` (by index of the
+/// piece; `main` where it has none). A piece's edge ends a run of
+/// shaping, so letters on either side of it never form a ligature, but
+/// it does not end a word: lines still break only where Unicode allows.
+pub(crate) fn shape_in<'t>(
+    text: &'t str,
+    main: &Arc<Face>,
+    faces: &[Option<Arc<Face>>],
+    piece_at: &dyn Fn(usize) -> usize,
+    shaping: Shaping<'_>,
+) -> Paragraph<'t> {
     let bidi = BidiInfo::new(text, None);
     let emoji = font::emoji(text);
     // Runs of one level, piece and font choice (main or a color font).
@@ -287,16 +307,17 @@ pub(crate) fn shape<'t>(
         if byte < at {
             continue;
         }
+        let piece = piece_at(byte);
+        let own = face_of(main, faces, piece);
         let (end, face) = match emoji.iter().find(|r| r.start == byte) {
             Some(range) => {
-                let face = font::fallback(&text[range.clone()], true, &[main.id])
-                    .filter(|face| face.color && !main.color);
+                let face = font::fallback(&text[range.clone()], true, &[own.id])
+                    .filter(|face| face.color && !own.color);
                 (range.end, face)
             }
             None => (byte + c.len_utf8(), None),
         };
         let level = bidi.levels[byte];
-        let piece = piece_at(byte);
         match runs.last_mut() {
             Some(last)
                 if last.1 == level
@@ -311,7 +332,7 @@ pub(crate) fn shape<'t>(
     }
     let mut glyphs = Vec::new();
     for (range, level, piece, face) in runs {
-        let face = face.unwrap_or_else(|| main.clone());
+        let face = face.unwrap_or_else(|| face_of(main, faces, piece).clone());
         shape_run(
             text,
             range,
@@ -330,6 +351,22 @@ pub(crate) fn shape<'t>(
 /// text's size outside every piece).
 pub(crate) fn lay_out<U: Copy>(
     main: &Arc<Face>,
+    content: &str,
+    pieces: &[Piece<U>],
+    default: U,
+    settings: &Settings<'_>,
+) -> Laid<U> {
+    lay_out_in(main, &[], content, pieces, default, settings)
+}
+
+/// [`lay_out`], each piece in its face from `faces` (by index of the
+/// piece; `main` where it has none), as one paragraph: the pieces share
+/// each line's baseline, and a line is as tall as the tallest of the faces
+/// and sizes on it, as their own distance between lines says (times
+/// `settings.line_height`).
+pub(crate) fn lay_out_in<U: Copy>(
+    main: &Arc<Face>,
+    faces: &[Option<Arc<Face>>],
     content: &str,
     pieces: &[Piece<U>],
     default: U,
@@ -356,9 +393,10 @@ pub(crate) fn lay_out<U: Copy>(
     for paragraph_text in content.split('\n') {
         let offset = start;
         start += paragraph_text.len() + 1;
-        let paragraph = shape(
+        let paragraph = shape_in(
             paragraph_text,
             main,
+            faces,
             &|byte| piece_of(offset + byte),
             shaping,
         );
@@ -434,15 +472,20 @@ pub(crate) fn lay_out<U: Copy>(
                     order.extend(part);
                 }
             }
-            // The line's sizes set its height: the text's when empty.
-            let mut sizes: Vec<f32> = order
+            // The line's faces and sizes set its height: those where it
+            // starts when it is empty.
+            let mut sizes: Vec<(usize, f32)> = order
                 .iter()
-                .map(|g| settings.size * scale_of(g.piece))
+                .map(|g| (g.piece, settings.size * scale_of(g.piece)))
                 .collect();
             if sizes.is_empty() {
-                sizes.push(settings.size * scale_of(piece_of(offset + range.start)));
+                let piece = piece_of(offset + range.start);
+                sizes.push((piece, settings.size * scale_of(piece)));
             }
-            let metrics: Vec<[f32; 3]> = sizes.iter().map(|&s| main.line_metrics(s)).collect();
+            let metrics: Vec<[f32; 3]> = sizes
+                .iter()
+                .map(|&(piece, s)| face_of(main, faces, piece).line_metrics(s))
+                .collect();
             let max_ascent = metrics.iter().map(|m| m[0]).fold(0.0, f32::max);
             let min_descent = metrics.iter().map(|m| m[1]).fold(0.0, f32::min);
             let new_line = metrics.iter().map(|m| m[2]).fold(0.0, f32::max);
@@ -853,5 +896,179 @@ mod tests {
             }
         }
         assert!(colors.len() >= 3, "{colors:?}");
+    }
+
+    /// The file of the installed DejaVu face `name` ("DejaVu Sans Bold"),
+    /// which CI installs.
+    fn dejavu_file(name: &str) -> Option<std::path::PathBuf> {
+        match crate::family::find(name, &[]) {
+            crate::family::Lookup::Found(found) if found.missing.is_empty() => {
+                Some(found.face.path)
+            }
+            _ => {
+                eprintln!("skipped: {name} is not installed");
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_in_its_own_font_shares_the_line_and_leaves_the_rest_as_it_was() {
+        let (Some(_), Some(bold), Some(serif)) = (
+            dejavu(),
+            dejavu_file("DejaVu Sans Bold"),
+            dejavu_file("DejaVu Serif"),
+        ) else {
+            return;
+        };
+        use crate::caption::{Room, Span, lay_out_with_fonts};
+        let span = |range: Range<usize>, size: f32| Span {
+            range,
+            color: None,
+            size,
+            background: None,
+        };
+        let drawn = |content: &str, spans: &[Span], fonts: &[Option<(&std::path::Path, u32)>]| {
+            let style = Style {
+                content,
+                size: 40.0,
+                max_width: 2000.0,
+                ..Style::default()
+            };
+            lay_out_with_fonts(&style, spans, fonts, &[], Room::default())
+                .unwrap()
+                .draw([255; 3], &[])
+        };
+        let alpha = |sprite: &crate::text::Sprite, columns: Range<u32>| -> Vec<u8> {
+            (0..sprite.height)
+                .flat_map(|y| columns.clone().map(move |x| (x, y)))
+                .map(|(x, y)| sprite.alpha_at(x, y))
+                .collect()
+        };
+        let ink = |sprite: &crate::text::Sprite, columns: Range<u32>| -> u32 {
+            alpha(sprite, columns).iter().map(|&a| a as u32).sum()
+        };
+        let content = "xx BB xx";
+        let plain = drawn(content, &[], &[]);
+        // A part with no font of its own draws as the text does.
+        let unstyled = drawn(content, &[span(3..5, 1.0)], &[None]);
+        assert_eq!(
+            alpha(&plain, 0..plain.width),
+            alpha(&unstyled, 0..unstyled.width)
+        );
+        let heavy = drawn(content, &[span(3..5, 1.0)], &[Some((&bold, 0))]);
+        // Wider, the bold word heavier, the words around it unchanged.
+        assert!(heavy.width > plain.width, "{} {}", heavy.width, plain.width);
+        assert_eq!(heavy.height, plain.height);
+        let side = drawn("xx", &[], &[]).width - 4;
+        let (w, h) = (plain.width, heavy.width);
+        assert_eq!(alpha(&plain, 0..side), alpha(&heavy, 0..side), "left word");
+        assert_eq!(
+            alpha(&plain, w - side..w),
+            alpha(&heavy, h - side..h),
+            "right word"
+        );
+        let middle = |sprite: &crate::text::Sprite| ink(sprite, side..sprite.width - side);
+        assert!(
+            middle(&heavy) as f32 > middle(&plain) as f32 * 1.2,
+            "{} {}",
+            middle(&heavy),
+            middle(&plain)
+        );
+
+        // A larger part in another font makes the line taller and sits on
+        // the same baseline: the bottoms of the letters, none of which
+        // descends, line up.
+        let big = drawn(content, &[span(3..5, 2.0)], &[Some((&serif, 0))]);
+        assert!(
+            big.height as f32 > plain.height as f32 * 1.6,
+            "{}",
+            big.height
+        );
+        let bottom = |sprite: &crate::text::Sprite, columns: Range<u32>| {
+            (0..sprite.height)
+                .rev()
+                .find(|&y| columns.clone().any(|x| sprite.alpha_at(x, y) > 128))
+                .unwrap()
+        };
+        let (left, right) = (
+            bottom(&big, 0..side),
+            bottom(&big, big.width / 2 - 10..big.width / 2 + 10),
+        );
+        assert!(left.abs_diff(right) <= 1, "{left} {right}");
+    }
+
+    #[test]
+    fn parts_in_their_own_fonts_wrap_and_order_with_the_paragraph() {
+        let (Some(face), Some(bold)) = (dejavu(), dejavu_file("DejaVu Sans Bold")) else {
+            return;
+        };
+        let bold = font::load(Some((&bold, 0))).unwrap();
+        // Piece 0 in bold; glyphs carry the piece they are in.
+        let laid = |text: &str, part: Range<usize>, max: Option<f32>| {
+            let pieces = [Piece {
+                start: part.start,
+                end: part.end,
+                scale: 1.0,
+                user: 0usize,
+            }];
+            let settings = Settings {
+                max_width: max,
+                ..settings(20.0)
+            };
+            lay_out_in(&face, &[Some(bold.clone())], text, &pieces, 1, &settings)
+        };
+        // Lines break between a part and the rest where Unicode allows...
+        let text = "aa BBB cc";
+        let one = laid(text, 3..6, None);
+        assert_eq!(one.lines.len(), 1);
+        let width = one.lines[0].right - one.lines[0].left;
+        let two = laid(text, 3..6, Some(width - 5.0));
+        assert_eq!(two.lines.len(), 2);
+        let users = |laid: &Laid<usize>, line: usize| -> Vec<usize> {
+            laid.glyphs[laid.lines[line].glyphs.clone()]
+                .iter()
+                .filter(|g| g.width > 0)
+                .map(|g| g.user)
+                .collect()
+        };
+        assert_eq!(users(&two, 1), [1, 1], "cc wraps alone");
+        // ...not inside a word that runs into a part: "aaBBB" is one word.
+        let one = laid("aaBBB cc", 2..5, None);
+        let width = one.lines[0].right - one.lines[0].left;
+        let joined = laid("aaBBB cc", 2..5, Some(width - 5.0));
+        assert_eq!(joined.lines.len(), 2);
+        assert_eq!(users(&joined, 1), [1, 1]);
+        // A part wider than a line is broken between its letters.
+        let long = laid("a BBBBBBBBBBBB", 2..14, Some(60.0));
+        assert!(long.lines.len() >= 3, "{}", long.lines.len());
+        assert!(users(&long, 1).iter().all(|&u| u == 0));
+
+        // Right to left: the second Hebrew word, in bold, is to the left
+        // of the first, and its letters run right to left too.
+        let hebrew = "שלום עולם";
+        let second = hebrew.find(' ').unwrap() + 1..hebrew.len();
+        let rtl = laid(hebrew, second, None);
+        let xs = |user: usize| -> Vec<f32> {
+            rtl.glyphs
+                .iter()
+                .filter(|g| g.user == user && g.width > 0)
+                .map(|g| g.x)
+                .collect()
+        };
+        let (first, bolded) = (xs(1), xs(0));
+        assert_eq!((first.len(), bolded.len()), (4, 4));
+        assert!(bolded.iter().all(|x| first.iter().all(|f| x < f)));
+        // Its glyphs are shaped with the bold face, the others not.
+        let shaped = shape_in(
+            hebrew,
+            &face,
+            &[Some(bold.clone())],
+            &|byte| usize::from(byte < hebrew.find(' ').unwrap() + 1),
+            Shaping::default(),
+        );
+        for g in &shaped.glyphs {
+            assert_eq!(g.face.id == bold.id, g.piece == 0, "{}", g.cluster);
+        }
     }
 }

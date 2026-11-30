@@ -2353,3 +2353,72 @@ fn a_font_is_a_file_or_a_family_name() {
         [("font_unreadable", "/fonts/0".to_string())]
     );
 }
+
+#[test]
+fn words_with_fonts_resolve_and_a_number_can_sit_in_a_word() {
+    let text = |text: &str| {
+        check(&format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                    {{"id": "t", "start": 0, "duration": 2, "text": {text}}}]}}]"#
+        ))
+    };
+    let timeline = text(
+        r#"{"content": "Save 50% now", "font": "Inter",
+            "words": [{"text": "Save"}, {"text": "50%", "font": "Inter Black"}]}"#,
+    )
+    .unwrap();
+    let Source::Text { word_fonts, .. } = &timeline.tracks[0].clips[0].source else {
+        panic!("not text");
+    };
+    assert_eq!(
+        word_fonts,
+        &[
+            None,
+            Some(crate::timeline::Font::Named {
+                query: "Inter Black".into(),
+                dirs: vec![PathBuf::from("/proj/fonts")],
+                found: None,
+            })
+        ]
+    );
+    // Without a word font, none are kept.
+    let timeline = text(r#"{"content": "a b", "words": [{"text": "b", "size": 2}]}"#).unwrap();
+    let Source::Text { word_fonts, .. } = &timeline.tracks[0].clips[0].source else {
+        panic!("not text");
+    };
+    assert!(word_fonts.is_empty());
+
+    let found = |json: &str| codes(text(json));
+    let at = |field: &str| format!("/tracks/0/clips/0/text/{field}");
+    assert_eq!(
+        found(r#"{"content": "a b", "words": [{"text": "b", "font": "fonts/Gone.ttf"}]}"#),
+        [("font_unreadable", at("words/0/font"))]
+    );
+    // A number inside a word, or in words alone, is fine; with words that
+    // have times, or cut through by a word, it is not.
+    let number = r#""number": {"value": [{"t": 0, "v": 0}, {"t": 1, "v": 50}]}"#;
+    for fine in [
+        format!(
+            r##"{{"content": "Save {{#}}% now", "words": [{{"text": "{{#}}%", "color": "#ff0000"}}], {number}}}"##
+        ),
+        format!(r#"{{"words": [{{"text": "Save"}}, {{"text": "{{#}}%", "size": 2}}], {number}}}"#),
+    ] {
+        assert!(text(&fine).is_ok(), "{fine}");
+    }
+    assert_eq!(
+        found(&format!(
+            r#"{{"words": [{{"text": "{{#}}", "start": 0, "end": 1}}], {number}}}"#
+        )),
+        [("number_with_words", at("number"))]
+    );
+    assert_eq!(
+        found(&format!(
+            r#"{{"content": "x {{#}}", "words": [{{"text": "x {{"}}], {number}}}"#
+        )),
+        [("invalid_value", at("words/0/text"))]
+    );
+    assert_eq!(
+        found(&format!(r#"{{"words": [{{"text": "Save"}}], {number}}}"#)),
+        [("invalid_value", at("content"))]
+    );
+}

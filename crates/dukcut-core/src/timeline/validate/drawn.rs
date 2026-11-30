@@ -163,21 +163,35 @@ fn number_issues(text: &Text, number: &project::Number, at: ClipAt, issues: &mut
     if let Some((field, message)) = number.problem() {
         issues.push(at.issue("invalid_value", &format!("text/number/{field}"), message));
     }
-    if !text.words.is_empty() {
+    if text.is_timed() {
         issues.push(
             at.issue(
                 "number_with_words",
                 "text/number",
-                "a number and words cannot be used together",
+                "a number and words said at times (a caption) cannot be used together",
             )
-            .hint("show the number in a text clip of its own, next to the caption"),
+            .hint("show the number in a text clip of its own, next to the caption; words without times, to style the number, are fine"),
         );
-    } else if !text.content.is_empty() && !text.content.contains(project::PLACEHOLDER) {
+    } else if let Some(index) = text.word_cutting_number() {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                &format!("text/words/{index}/text"),
+                format!(
+                    "word {index} {:?} holds part of {{#}} but not all of it",
+                    text.words[index].text
+                ),
+            )
+            .hint(
+                r#"a word styles the number when it holds the whole {#}, as in {"text": "{#}%"}"#,
+            ),
+        );
+    } else if !text.shown().is_empty() && !text.shown().contains(project::PLACEHOLDER) {
         issues.push(
             at.issue(
                 "invalid_value",
                 "text/content",
-                format!("content {:?} has no {{#}} for its number", text.content),
+                format!("content {:?} has no {{#}} for its number", text.shown()),
             )
             .hint(r#"write {#} where the number goes, as in "{#} users", or leave content out to show the number alone"#),
         );

@@ -137,10 +137,11 @@ pub struct TextRepr {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digits: Option<Digits>,
-    /// Parts of the text with a style of their own and, for captions, the
-    /// time each is said. Each word is found in `content` after the one
-    /// before it, so they come in the order of the text; parts of
-    /// `content` between them keep the text's own style. With times, every
+    /// Parts of the text with a style of their own (font, color, size,
+    /// box) and, for captions, the time each is said. Each word is found
+    /// in `content` after the one before it, so they come in the order of
+    /// the text; parts of `content` between them keep the text's own
+    /// style. The text is still laid out as one paragraph. With times, every
     /// word must have both `start` and `end`, and `karaoke` styles them as
     /// they are said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -152,8 +153,9 @@ pub struct TextRepr {
     /// A number, fixed or animated, written into `content` where it says
     /// `{#}` (only there: other braces are shown as they are), as it is
     /// on each frame: a counter, a percentage, a countdown or a timer.
-    /// `content` may be left out to show the number alone. Cannot be used
-    /// with `words`.
+    /// `content` may be left out to show the number alone. A word of
+    /// `words` may hold the whole `{#}` to style the number; not with
+    /// words that have times.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     number: Option<Number>,
 }
@@ -617,7 +619,7 @@ pub fn joined(words: &[Word]) -> String {
 
 /// A part of a text clip's words: one word of a caption with the time it
 /// is said, or any part with a style of its own.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Word {
     /// As it is written in `content`, matched exactly. A text that ends
@@ -640,6 +642,30 @@ pub struct Word {
     /// Color of a rounded box behind just this part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Color>,
+    /// Its own font, named like the text's `font`: a family with a weight
+    /// and style (`"Inter Black"`, `"DejaVu Serif Italic"`), or a font
+    /// file relative to the project file. The text's font when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+}
+
+/// Written like the derived one, with `font` only when set, so the words
+/// of text written before it describe themselves as they always have
+/// (render cache keys are made of them).
+impl std::fmt::Debug for Word {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Word");
+        out.field("text", &self.text)
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("color", &self.color)
+            .field("size", &self.size)
+            .field("background", &self.background);
+        if let Some(font) = &self.font {
+            out.field("font", font);
+        }
+        out.finish()
+    }
 }
 
 /// How a caption's words look as they are said. `{}` draws the word being

@@ -121,8 +121,17 @@ fn play_drawn(timeline: &mut Timeline, drawn: &HashMap<PathBuf, PathBuf>) {
 
 /// Finds the file of each font named by family: the nearest face of the
 /// project's fonts or of the installed ones. A name no font has is drawn
-/// with the default font, and `dukcut check` says so.
+/// with the default font (a word's, with its text's), and `dukcut check`
+/// says so.
 fn find_fonts(timeline: &mut Timeline) {
+    let find = |font: &mut Option<Font>| {
+        if let Some(Font::Named { query, dirs, found }) = font {
+            *found = match dukcut_render::family::find(query, dirs) {
+                dukcut_render::family::Lookup::Found(it) => Some((it.face.path, it.face.index)),
+                dukcut_render::family::Lookup::NotFound { .. } => None,
+            };
+        }
+    };
     for clip in timeline
         .tracks
         .iter_mut()
@@ -130,13 +139,10 @@ fn find_fonts(timeline: &mut Timeline) {
     {
         match &mut clip.source {
             Source::Text {
-                font: Some(Font::Named { query, dirs, found }),
-                ..
+                font, word_fonts, ..
             } => {
-                *found = match dukcut_render::family::find(query, dirs) {
-                    dukcut_render::family::Lookup::Found(it) => Some((it.face.path, it.face.index)),
-                    dukcut_render::family::Lookup::NotFound { .. } => None,
-                };
+                find(font);
+                word_fonts.iter_mut().for_each(find);
             }
             Source::Composition(nested) => find_fonts(&mut nested.timeline),
             _ => {}

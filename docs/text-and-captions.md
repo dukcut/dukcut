@@ -266,6 +266,7 @@ before it, matched exactly:
 | `word.color` | Its letters' color |
 | `word.size` | Its letter height as a multiple of the text's `size`, `0.25` to `4`, default `1` |
 | `word.background` | Color of a rounded box behind just this part |
+| `word.font` | Its own font, named like `text.font`: `"Inter Black"`, `"DejaVu Serif Italic"`, or a file; the text's font when omitted. See [Mixing fonts, colors and sizes](#mixing-fonts-colors-and-sizes) |
 | `word.start`, `word.end` | Seconds from the start of the clip when it is said (captions, below) |
 
 Without `content` the text is the words one after the other, a space
@@ -274,7 +275,55 @@ its line. Parts of `content` between the words keep the text's own style.
 The whole text is laid out once, so a larger word or a box never moves the
 others out of place. `highlight` stays the simple way to color one part;
 it cannot be combined with `words` (give that word a `color` instead).
-One font per clip: a word cannot have its own `font`.
+
+### Mixing fonts, colors and sizes
+
+A word can also have its own `font`, so one text mixes faces: a price in
+a heavier weight, an italic serif word in a sans title, one emphasised
+word of a caption.
+
+```json
+"text": {"content": "Save {#}% today", "size": 0.08, "font": "Inter",
+         "number": {"value": 50},
+         "words": [{"text": "{#}%", "font": "Inter Black", "color": "#ffd400", "size": 1.3}]}
+```
+
+`word.font` is found exactly as `text.font` is: a family name with its
+weight and style among the project's fonts first, then the installed ones,
+or a font file relative to the project file. A weight or italic comes with
+the name (`"Inter Bold Italic"`); there are no separate bold or italic
+flags. Characters the word's font lacks still come from other installed
+fonts.
+
+The text stays one paragraph. Its parts are shaped each with its own font
+(so letters on either side of a part's edge never form a ligature), but
+Unicode orders the scripts and breaks the lines over the whole text: a
+line breaks between a part and its neighbours where there is a space, and
+inside a part only when it is wider than a line. All parts of a line sit
+on one baseline, and a line is as tall as its tallest part: the distance
+between lines is each part's font's own at its size, the largest on the
+line, and `line_height` multiplies it as it does the text's. `align`,
+`max_width`, the `background` box, `outline`, `shadow`, `letter_spacing`
+and tabular `digits` apply to the whole text, every part included; a part
+cannot set its own outline color, opacity or spacing.
+
+A word is found after the one before it, so to style the second of two
+equal parts, list the first too, with nothing set: `"words": [{"text":
+"50%"}, {"text": "50%", "color": "#ff0000"}]`. A word that is not found is
+`words_mismatch`. A font file that is not there is `font_unreadable` at
+`text/words/N/font`; a name no font has is drawn with the text's font, and
+`dukcut check` reports it, like `font_fallback` and `missing_glyph`, for
+that word (`text t word 1 "50%": ...`). A word smaller than the text
+(`size` under 1) is judged by its own size for `text_too_small`.
+
+A part's font is not part of a style: a style is the look of a whole text.
+To restyle one part across a track, `set` it by its place in the list:
+`{"op": "set", "track": "titles", "fields": {"text.words.0.font": "Inter Black"}}`
+(see [Editing](editing.md)). `describe` lists each part with what it sets
+(`styled "{#}%" font "Inter Black" color #ffd400 size 1.3`), and the render
+cache keys a text by its parts' settings and the font files they use, so
+a changed font is drawn again; text whose words set no font keeps its
+pixels and cache keys.
 
 ## Numbers that count
 
@@ -316,8 +365,14 @@ overshoots (`out_back`, a spring with bounce) goes past on purpose.
 Only `{#}` is replaced; every other brace is written as it is, so `{#}`
 does not clash with `{{placeholders}}` of templates or `${param}` of
 compositions, and both work in the same text. Without `content` the
-number is shown alone. `content` without `{#}` is refused, and so is a
-number with `words`: put the number in a text clip of its own.
+number is shown alone. `content` without `{#}` is refused.
+
+A word of `words` (without times) can hold the `{#}`, to give the number
+alone its own font, color or size: `"words": [{"text": "{#}%", "font":
+"Inter Black", "color": "#ffd400"}]` styles `50%` and leaves the rest of
+the text as it is. The word must hold the whole `{#}`. A number with
+words that have times (a caption) is `number_with_words`: put the number
+in a text clip of its own.
 
 Everything else about the text applies to the text with its number:
 styles, outline, background box, wrapping, `highlight` of another part.

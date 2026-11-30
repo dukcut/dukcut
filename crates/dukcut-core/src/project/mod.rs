@@ -18,6 +18,7 @@ mod color;
 mod look;
 mod motion_blur;
 mod number;
+mod parts;
 mod shake;
 mod shape;
 mod text;

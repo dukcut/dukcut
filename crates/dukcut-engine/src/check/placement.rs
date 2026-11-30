@@ -12,7 +12,7 @@ use dukcut_render::text::Sprite;
 use super::limits::{SAFE_MARGIN, TITLE_SAFE, UPSCALED, VERTICAL_BOTTOM, VERTICAL_TOP};
 use super::scope::Shown;
 use super::{CheckOptions, Finding, number};
-use crate::compose::{placement, sprite_rect, text_picture};
+use crate::compose::{Fonts, placement, sprite_rect, text_picture};
 
 /// Text too close to an edge, past it, or outside the safe area. Returns
 /// each text with its letters drawn, for the rules that look at the
@@ -37,7 +37,12 @@ pub(super) fn text_edges<'s, 't>(
     }
     for shown in texts {
         let (clip, track) = (shown.clip, shown.track);
-        let Source::Text { text, font } = &clip.source else {
+        let Source::Text {
+            text,
+            font,
+            word_fonts,
+        } = &clip.source
+        else {
             continue;
         };
         let path = shown.path();
@@ -50,7 +55,7 @@ pub(super) fn text_edges<'s, 't>(
         let sprite = text_picture(
             &letters,
             [255; 3],
-            font.as_ref().and_then(dukcut_core::Font::face),
+            &Fonts::of(font, word_fonts),
             canvas,
             timeline.fps,
         )?;

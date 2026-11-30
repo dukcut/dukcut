@@ -185,13 +185,29 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                 clip.source_time(frame, fps)
             )
         }
-        Source::Text { text, font } => {
+        Source::Text {
+            text,
+            font,
+            word_fonts,
+        } => {
             // The file drawn with, not the name that found it, so a font
             // installed or replaced draws the text again.
-            let font = match font.as_ref().and_then(Font::face) {
-                None => None,
-                Some((path, 0)) => Some(identity(path)?),
-                Some((path, index)) => Some(format!("{} face {index}", identity(path)?)),
+            let file = |font: &Option<Font>| -> Result<Option<String>> {
+                Ok(match font.as_ref().and_then(Font::face) {
+                    None => None,
+                    Some((path, 0)) => Some(identity(path)?),
+                    Some((path, index)) => Some(format!("{} face {index}", identity(path)?)),
+                })
+            };
+            let font = file(font)?;
+            // Only written when a word has a font, so other text keeps
+            // its keys.
+            let font = match word_fonts.is_empty() {
+                true => format!("{font:?}"),
+                false => format!(
+                    "{font:?} word fonts {:?}",
+                    word_fonts.iter().map(file).collect::<Result<Vec<_>>>()?
+                ),
             };
             // How text is shaped and drawn: its version changes every key.
             let drawn = dukcut_render::text::VERSION;
@@ -200,7 +216,7 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                 // when they are said: a piece after the last word looks
                 // the same wherever the words fall.
                 Some(timing) => format!(
-                    "{:?} {font:?} words {}{}",
+                    "{:?} {font} words {}{}",
                     text.without_times(),
                     caption::runs(&timing, frame - clip.start_frame, end - clip.start_frame),
                     // Words that grow have been spaced apart since
@@ -214,15 +230,15 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                     }
                 ),
                 // Times with no karaoke change nothing.
-                None if !text.words.is_empty() => {
-                    format!("{:?} {font:?}", text.without_times())
+                None if !text.words.is_empty() && text.number.is_none() => {
+                    format!("{:?} {font}", text.without_times())
                 }
                 // What its number shows on each frame of the piece, not
                 // how it gets there: a piece where it holds looks the
                 // same wherever it falls. Grown from an edge, it is also
                 // placed by the widest it gets.
                 None if text.number.is_some() => format!(
-                    "{:?} {font:?} shows {}{}",
+                    "{:?} {font} shows {}{}",
                     text.without_number(),
                     shown_runs(fps, clip, text, frame, end),
                     match text.align {
@@ -230,7 +246,7 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                         _ => format!(" widest {:?}", text.widest()),
                     }
                 ),
-                None => format!("{text:?} {font:?}"),
+                None => format!("{text:?} {font}"),
             };
             format!("{described} text {drawn}")
         }
@@ -1251,5 +1267,41 @@ mod tests {
         ] {
             assert_ne!(key(changed), plain, "{changed}");
         }
+    }
+
+    #[test]
+    fn a_words_font_and_a_number_in_a_word_are_part_of_the_key() {
+        let key = |text: &str, frame: i64| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "t", "start": 0, "duration": 1, "text": {text}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            frame_key(&timeline, frame, "").unwrap()
+        };
+        let styled = |word: &str| key(&format!(r#"{{"content": "a 12", "words": [{word}]}}"#), 0);
+        let plain = styled(r#"{"text": "12"}"#);
+        let mut seen = vec![plain.clone()];
+        // A file is keyed by what it is, so only one that is there.
+        let file = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
+        let words = [
+            r#"{"text": "12", "font": "DejaVu Sans Bold"}"#.to_string(),
+            r#"{"text": "12", "font": "DejaVu Serif"}"#.to_string(),
+            format!(r#"{{"text": "12", "font": "{file}"}}"#),
+        ];
+        let there = usize::from(Path::new(file).is_file());
+        for word in &words[..2 + there] {
+            let found = styled(word);
+            assert!(!seen.contains(&found), "{word}");
+            seen.push(found);
+        }
+        // A number inside a word: keyed by what it shows on each frame.
+        let counter = r#"{"content": "{#} km", "words": [{"text": "{#}", "font": "DejaVu Sans Bold"}],
+            "number": {"value": [{"t": 0, "v": 0}, {"t": 0.5, "v": 50}]}}"#;
+        assert_ne!(key(counter, 0), key(counter, 2));
+        assert_eq!(key(counter, 6), key(counter, 8));
     }
 }

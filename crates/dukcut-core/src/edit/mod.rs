@@ -699,16 +699,16 @@ fn apply_op(
 /// field replaces what was there whole, objects too, and `null` removes it
 /// (back to its default). A name with dots, `"text.font"`, reaches into
 /// nested objects and sets (or with `null` removes) only that field,
-/// making the objects on its way when they are missing; arrays (keyframes,
-/// `words`) are values like any other, set whole.
+/// making the objects on its way when they are missing. A number in it
+/// picks an item of a list that is there (`"text.words.1.font"`): the
+/// item can be reached into or replaced, not removed, as the list is
+/// otherwise set whole.
 fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(
     value: &T,
     fields: &Map<String, Value>,
 ) -> Result<T, serde_json::Error> {
     use serde::de::Error;
-    let Value::Object(mut json) = serde_json::to_value(value)? else {
-        unreachable!("structs serialize to objects")
-    };
+    let mut json = serde_json::to_value(value)?;
     for (name, field) in fields {
         let mut path: Vec<&str> = name.split('.').collect();
         if path.iter().any(|part| part.is_empty()) {
@@ -717,36 +717,70 @@ fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(
             )));
         }
         let last = path.pop().expect("split gives one part at least");
-        let mut object = &mut json;
+        let mut at = &mut json;
         let mut walked = String::new();
         for part in path {
             if !walked.is_empty() {
                 walked.push('.');
             }
             walked.push_str(part);
-            let next = object
-                .entry(part)
-                .and_modify(|next| {
-                    if next.is_null() {
-                        *next = Value::Object(Map::new());
-                    }
-                })
-                .or_insert_with(|| Value::Object(Map::new()));
-            object = match next {
-                Value::Object(inner) => inner,
-                _ => {
-                    return Err(serde_json::Error::custom(format!(
-                        "`{name}`: `{walked}` is not an object; set `{walked}` whole"
-                    )));
-                }
+            at = match at {
+                Value::Object(object) => object
+                    .entry(part)
+                    .and_modify(|next| {
+                        if next.is_null() {
+                            *next = Value::Object(Map::new());
+                        }
+                    })
+                    .or_insert_with(|| Value::Object(Map::new())),
+                Value::Array(items) => item(items, part, name, &walked)?,
+                _ => unreachable!("only objects and lists are walked into"),
             };
+            if !at.is_object() && !at.is_array() {
+                return Err(serde_json::Error::custom(format!(
+                    "`{name}`: `{walked}` is not an object; set `{walked}` whole"
+                )));
+            }
         }
-        match field {
-            Value::Null => object.remove(last),
-            field => object.insert(last.to_string(), field.clone()),
-        };
+        match (at, field) {
+            (Value::Object(object), Value::Null) => {
+                object.remove(last);
+            }
+            (Value::Object(object), field) => {
+                object.insert(last.to_string(), field.clone());
+            }
+            (Value::Array(_), Value::Null) => {
+                return Err(serde_json::Error::custom(format!(
+                    "`{name}`: an item of a list cannot be removed this way; set the list whole"
+                )));
+            }
+            (Value::Array(items), field) => {
+                *item(items, last, name, name)? = field.clone();
+            }
+            _ => unreachable!("only objects and lists are walked into"),
+        }
     }
-    serde_json::from_value(Value::Object(json))
+    serde_json::from_value(json)
+}
+
+/// The item of `items` that `part` of the path `name` (walked so far to
+/// `walked`) numbers.
+fn item<'v>(
+    items: &'v mut [Value],
+    part: &str,
+    name: &str,
+    walked: &str,
+) -> Result<&'v mut Value, serde_json::Error> {
+    use serde::de::Error;
+    let count = items.len();
+    part.parse::<usize>()
+        .ok()
+        .and_then(|index| items.get_mut(index))
+        .ok_or_else(|| {
+            serde_json::Error::custom(format!(
+                "`{name}`: `{walked}` is not an item of a list of {count} (counted from 0)"
+            ))
+        })
 }
 
 #[cfg(test)]

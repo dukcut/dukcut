@@ -397,8 +397,11 @@ every command's `--json` answer.
   (motion-compensated slow motion: a moving thing shows once, not twice
   faded; slower to render, and it smears on smoke, water, repeating
   patterns and very large motion, where `blend` is safer).
-- Text has one font per clip; `words` give parts of it their own color,
-  size or box, and with times (`dukcut subtitles --words`) a `karaoke`
+- `words` give parts of a text their own font, color, size or box (a
+  price in a heavier face: `{"text": "$19", "font": "Inter Black",
+  "color": "#ffd400"}`; a word holding `{#}` styles a counting number),
+  still one paragraph that wraps as a whole; `set` one part with
+  `"text.words.N.font"`. With times (`dukcut subtitles --words`) a `karaoke`
   style highlights, pops in or builds up the words as they are said.
   Define a look shared by many text clips once, in the project's
   `styles` (`add_style`), and use it with `"text": {"style": "caption"}`

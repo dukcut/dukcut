@@ -260,6 +260,24 @@ Set `"align": "left"` (or `right`) so the number grows from that edge.
 Its digits are tabular by default, so while the count of digits holds the
 text around it does not move.
 
+## A price or a stat emphasised inside a sentence
+
+One text, one paragraph: the part in a heavier face and an accent color,
+wrapping and aligning with the rest. A word holding `{#}` styles a counting
+number alone:
+
+```json
+"text": {"content": "Save {#}% today", "size": 0.08, "font": "Inter",
+         "number": {"value": [{"t": 0, "v": 0, "ease": "out"}, {"t": 1, "v": 50}]},
+         "words": [{"text": "{#}%", "font": "Inter Black", "color": "#ffd400", "size": 1.3}]}
+```
+
+Without a number, name the part itself: `{"content": "Only $19 a month",
+"words": [{"text": "$19", "font": "Inter Black", "color": "#ffd400"}]}`. A
+serif italic word in a sans title is the same with `"font": "DejaVu Serif
+Italic"`. Change it later with `{"op": "set", "clip": "promo", "fields":
+{"text.words.0.color": "#ff3b30"}}`.
+
 ## The same lower third for several people
 
 Define it once as a composition with the words as params, then play it

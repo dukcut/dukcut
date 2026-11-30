@@ -331,14 +331,27 @@ Define a look once and use it on any text clip, those in compositions too:
 | `word.color` | Its letters' color |
 | `word.size` | Letter height as a multiple of the text's `size`, `0.25`–`4` |
 | `word.background` | Color of a rounded box behind just this part |
+| `word.font` | Its own font, named like `text.font` (`"Inter Black"`, `"DejaVu Serif Italic"`, or a file); the text's when omitted |
 | `word.start`, `word.end` | Seconds from the clip's start when it is said: on every word or none |
 
 - Without `content` the text is the words joined by spaces; a word ending
   in `\n` ends its line. Write `content` when the words are not separated
   by spaces (Chinese, Japanese) or need other punctuation between them.
 - `highlight` and `words` cannot be combined (`highlight_with_words`).
-- One font per clip. The text is laid out once: a larger word or a box
-  never moves the others.
+- The text is laid out once, as one paragraph: a larger word or a box
+  never moves the others. Each part is shaped in its own font (no ligature
+  across a part's edge); lines wrap and align over the whole text, parts
+  share the baseline, a line is as tall as its tallest part (`line_height`
+  multiplies that). Outline, shadow, box, `letter_spacing` and tabular
+  digits are the text's, across every part.
+- To style the second of two equal parts, list the first too, with
+  nothing set. Weight and italic come with the font name, not flags. A
+  part's font is not in a style; restyle it with `set`
+  `"text.words.N.font"` (N counted from 0).
+- `check` reports a word's font (`font_not_found`, `font_substituted`,
+  `font_fallback`, `missing_glyph`: `text t word 1 "50%": ...`; a name no
+  font has draws with the text's font), and a word with `size` under 1 by
+  its own size (`text_too_small`).
 
 ### Numbers that count (`number`)
 
@@ -353,8 +366,9 @@ Define a look once and use it on any text clip, those in compositions too:
   `mm:ss`, `h:mm:ss`), `round` (`nearest`, `down`, `up`).
 - Only `{#}` is replaced (other braces are literal; no clash with
   `{{template}}` or `${param}`). Without `content` the number is alone.
-  Content without `{#}` is refused; `number` with `words` is
-  `number_with_words`.
+  Content without `{#}` is refused. A word without times may hold the
+  whole `{#}` to style the number alone (`{"text": "{#}%", "font": "Inter
+  Black"}`); `number` with timed words (a caption) is `number_with_words`.
 - Between keys whose ease does not overshoot, rounding never shows past
   them: a count to 100 ends on exactly `100`.
 - `align` `left`/`right` grows the text from that edge (no jitter); centered

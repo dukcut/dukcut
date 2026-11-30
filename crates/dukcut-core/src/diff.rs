@@ -671,9 +671,16 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                     ),
                     // Its words by how far they have got, not by their
                     // times, so moving one word changes only its frames.
-                    Source::Text { text, font } => match clip.words_at(frame, timeline.fps) {
-                        Some(words) => format!("{:?} {font:?} words {words}", text.without_times()),
-                        None => format!("{:?} {font:?}", text.without_times()),
+                    Source::Text {
+                        text,
+                        font,
+                        word_fonts,
+                    } => match clip.words_at(frame, timeline.fps) {
+                        Some(words) => format!(
+                            "{:?} {font:?} {word_fonts:?} words {words}",
+                            text.without_times()
+                        ),
+                        None => format!("{:?} {font:?} {word_fonts:?}", text.without_times()),
                     },
                     Source::Shape(shape) => format!("{shape:?}"),
                     Source::Composition(nested) => format!(

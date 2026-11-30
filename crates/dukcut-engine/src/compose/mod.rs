@@ -33,7 +33,7 @@ use transition::Spare;
 
 pub(crate) use clip::{crop_rect, placement};
 pub use mixer::Mixer;
-pub(crate) use sprite::{sprite_rect, text_picture};
+pub(crate) use sprite::{Fonts, sprite_rect, text_picture};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);

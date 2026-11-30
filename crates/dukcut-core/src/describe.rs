@@ -180,8 +180,10 @@ pub(crate) fn number_shown(text: &crate::project::Text) -> Option<String> {
     })
 }
 
-/// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` 2 styled
-/// words` after one with parts in their own style; empty otherwise.
+/// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` styled
+/// "50%" font "Inter Black" color #ffd400; "today" size 1.2` after one
+/// with parts in their own style (the first three, then how many more);
+/// empty otherwise.
 fn words_summary(text: &crate::project::Text) -> String {
     let count = text.words.len();
     if count == 0 {
@@ -189,7 +191,11 @@ fn words_summary(text: &crate::project::Text) -> String {
     }
     let plural = if count == 1 { "" } else { "s" };
     if !text.is_timed() {
-        return format!(" {count} styled word{plural}");
+        let mut parts: Vec<String> = text.words.iter().take(3).map(word_look).collect();
+        if count > 3 {
+            parts.push(format!("{} more", count - 3));
+        }
+        return format!(" styled {}", parts.join("; "));
     }
     let first = text
         .words
@@ -209,6 +215,25 @@ fn words_summary(text: &crate::project::Text) -> String {
         None => String::new(),
     };
     format!(" {count} word{plural} {first:.3}-{last:.3}{style}")
+}
+
+/// `"50%" font "Inter Black" color #ffd400 size 1.2 background #000000`:
+/// a word of a text and those of its looks that it sets.
+fn word_look(word: &crate::project::Word) -> String {
+    let mut line = format!("{:?}", word.text);
+    if let Some(font) = &word.font {
+        line.push_str(&format!(" font {font:?}"));
+    }
+    if let Some(color) = word.color {
+        line.push_str(&format!(" color {}", String::from(color)));
+    }
+    if word.size != 1.0 {
+        line.push_str(&format!(" size {}", word.size));
+    }
+    if let Some(color) = word.background {
+        line.push_str(&format!(" background {}", String::from(color)));
+    }
+    line
 }
 
 /// The karaoke settings that differ from the defaults.
@@ -1163,19 +1188,10 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
                 writeln!(out, "type      {look}").unwrap();
             }
             for word in &text.words {
-                let mut line = match (word.start, word.end) {
-                    (Some(start), Some(end)) => format!("{start:.3}-{end:.3}  {:?}", word.text),
-                    _ => format!("{:?}", word.text),
+                let line = match (word.start, word.end) {
+                    (Some(start), Some(end)) => format!("{start:.3}-{end:.3}  {}", word_look(word)),
+                    _ => word_look(word),
                 };
-                if let Some(color) = word.color {
-                    line.push_str(&format!(" color {}", String::from(color)));
-                }
-                if word.size != 1.0 {
-                    line.push_str(&format!(" size {}", word.size));
-                }
-                if let Some(color) = word.background {
-                    line.push_str(&format!(" background {}", String::from(color)));
-                }
                 writeln!(out, "word      {line}").unwrap();
             }
             if let Some(karaoke) = &text.karaoke {

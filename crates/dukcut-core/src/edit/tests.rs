@@ -1946,9 +1946,37 @@ fn set_reaches_one_nested_field_with_a_dotted_name() {
     .unwrap();
     assert_eq!(p.tracks[0].clips[0].audio.highpass, Some(80.0));
 
-    // Arrays and values are not reached into; unknown fields are refused.
+    // A number picks an item of a list: one word's font, then the word
+    // whole; the others stay.
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "t", "fields": {"text.words.1.font": "DejaVu Sans Bold"}}"#,
+    )
+    .unwrap();
+    let words = text(&p)["words"].clone();
+    assert_eq!(words[1]["font"], "DejaVu Sans Bold");
+    assert_eq!(words[1]["text"], before["words"][1]["text"]);
+    assert_eq!(words[0], before["words"][0]);
+    edit(
+        &mut p,
+        r#"{"op": "set", "clip": "t", "fields": {"text.words.1": {"text": "two", "start": 1, "end": 2}}}"#,
+    )
+    .unwrap();
+    assert_eq!(text(&p)["words"], before["words"]);
+
+    // Values are not reached into, items not removed or made; unknown
+    // fields are refused.
     for (fields, says) in [
-        (r#"{"text.words.0": "x"}"#, "`text.words` is not an object"),
+        (r#"{"text.words.0": "x"}"#, "expected struct Word"),
+        (r#"{"text.words.0": null}"#, "cannot be removed"),
+        (
+            r#"{"text.words.9.font": "x"}"#,
+            "not an item of a list of 4",
+        ),
+        (
+            r#"{"text.words.one.font": "x"}"#,
+            "not an item of a list of 4",
+        ),
         (
             r#"{"text.content.x": 1}"#,
             "`text.content` is not an object",

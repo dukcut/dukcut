@@ -377,6 +377,9 @@ pub struct Pose {
 }
 
 /// What a clip plays.
+// Text is the largest by far, as it was before its words had fonts; a
+// timeline holds few clips, so boxing it would buy little.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Source {
     Media(Media),
@@ -384,6 +387,9 @@ pub enum Source {
         text: Text,
         /// The font to use; a system font when `None`.
         font: Option<Font>,
+        /// The font of each of the text's `words`, by index: `None` for a
+        /// word drawn with the text's font. Empty when none has its own.
+        word_fonts: Vec<Option<Font>>,
     },
     Shape(Shape),
     Composition(Nested),

@@ -248,8 +248,10 @@ In every `set*` operation a field's value replaces it whole, objects too
 transition), and `null` resets it. A dotted name sets one field inside an
 object and keeps the rest: `"text.font"`, `"grade.saturation"`,
 `"karaoke"` under text as `"text.karaoke.active_color"`; missing objects
-on the way are made, `null` at the end removes just that field. Arrays
-(keyframes, `words`) are set whole; a path does not go into them. Change
+on the way are made, `null` at the end removes just that field. A number
+in the path picks an existing item of a list, from 0: `"text.words.1.font"`
+sets one part's font, `"text.words.1": {...}` replaces that item; items
+are added or removed only by setting the list whole. Change
 the `kind` of a transition or other tagged object by setting it whole.
 
 Each is written `{"op": "<name>", ...fields}`. Examples:

@@ -32,6 +32,7 @@ mod iteration;
 mod joins;
 mod keying;
 mod luts;
+mod mixed_fonts;
 mod mixing;
 mod motion_blur;
 mod nesting;

@@ -152,7 +152,25 @@ pub fn lay_out(
     owners: &[Range<usize>],
     room: Room,
 ) -> Result<Caption> {
+    lay_out_with_fonts(style, spans, &[], owners, room)
+}
+
+/// [`lay_out`] with each span in its font from `fonts`, by index of the
+/// span: a font file and the index of the face in it, or `None` (as for
+/// the spans past its end) for `style.font`. The text is still one
+/// paragraph: it wraps, aligns and orders its scripts as a whole.
+pub fn lay_out_with_fonts(
+    style: &Style<'_>,
+    spans: &[Span],
+    fonts: &[Option<(&std::path::Path, u32)>],
+    owners: &[Range<usize>],
+    room: Room,
+) -> Result<Caption> {
     let face = crate::font::load(style.font)?;
+    let span_faces = fonts
+        .iter()
+        .map(|font| font.map(|font| crate::font::load(Some(font))).transpose())
+        .collect::<Result<Vec<_>>>()?;
     let content = style.content;
     let max_width = style.max_width.max(style.size);
     let outline = style.outline.filter(|(_, width)| *width > 0.0);
@@ -192,10 +210,19 @@ pub fn lay_out(
             }
         })
         .collect();
+    // The face of each piece: its span's own, if it has one.
+    let faces: Vec<Option<std::sync::Arc<crate::font::Face>>> = pieces
+        .iter()
+        .map(|piece| match piece.user.0 {
+            NONE => None,
+            span => span_faces.get(span as usize).cloned().flatten(),
+        })
+        .collect();
     // Lays the pieces out, starting a line at each byte of `breaks`.
     let fill = |max_width: Option<f32>, breaks: &[usize]| {
-        crate::layout::lay_out(
+        crate::layout::lay_out_in(
             &face,
+            &faces,
             content,
             &pieces,
             (NONE, NONE),

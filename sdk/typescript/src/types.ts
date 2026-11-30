@@ -103,7 +103,8 @@ export interface Text {
   karaoke?: Karaoke;
   /**
    * A number written into `content` where it says `{#}`, as it is on each frame: a counter, a
-   * percentage, a countdown or a timer. `content` may be left out to show it alone. Not with `words`.
+   * percentage, a countdown or a timer. `content` may be left out to show it alone. A word (without
+   * times) may hold the `{#}` to style the number; not with timed `words` (captions).
    */
   number?: TextNumber;
 }
@@ -178,6 +179,11 @@ export interface Word {
   size?: number;
   /** Color of a rounded box behind this part. */
   background?: Color;
+  /**
+   * Its own font, named like the text's `font`: a family with weight and style
+   * (`"Inter Black"`), or a font file relative to the project. The text's font when omitted.
+   */
+  font?: string;
 }
 
 /** How a caption's words look as they are said. */

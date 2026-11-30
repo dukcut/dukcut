@@ -6,6 +6,7 @@ mod color;
 mod copy;
 mod format;
 mod gif;
+mod hardware;
 mod labels;
 mod orient;
 mod probe;
@@ -23,9 +24,14 @@ pub use copy::{CopySource, PacketInfo, ParameterSets, SoundPackets};
 pub use ffmpeg_next::Packet;
 pub use ffmpeg_next::frame::Video as VideoFrame;
 pub use format::{
-    AudioCodec, OutputFormat, ProresProfile, VideoCodec, available_codecs, output_format,
+    AudioCodec, OutputFormat, ProresProfile, VIDEO_CODECS, VideoCodec, available_codecs,
+    output_format,
 };
 pub use gif::GifWriter;
+pub use hardware::{
+    ChosenEncoder, EncoderChoice, EncoderStatus, HARDWARE, Hardware, choose_encoder,
+    hardware_encoders, probe_hardware,
+};
 pub use labels::{Chapter, Labels, labels};
 pub use orient::Orientation;
 pub use probe::probe;

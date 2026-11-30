@@ -181,6 +181,7 @@ fn run(cli: &Cli) -> Result<()> {
             as_json,
         ),
         Command::Presets => info::presets_command(as_json),
+        Command::Encoders => info::encoders_command(as_json),
         Command::Schema {
             ops,
             transcript,

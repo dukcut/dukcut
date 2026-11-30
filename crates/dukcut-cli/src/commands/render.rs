@@ -41,6 +41,7 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
         reencode,
         no_cache,
         workers,
+        encoder,
     } = args;
     let encode = EncodeOptions {
         codec: *codec,
@@ -66,7 +67,29 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
         None => encode,
     };
     // A format this build cannot write fails before the project is read.
-    dukcut_engine::output_format(output, &encode)?;
+    let format = dukcut_engine::output_format(output, &encode)?;
+    // So does a hardware family that has no encoder for the codec at all;
+    // one that has but cannot start here fails in the render (exit 1).
+    if let Some(dukcut_engine::EncoderChoice::Hardware(hardware)) = encoder {
+        let refused = match format {
+            dukcut_engine::OutputFormat::Audio(_) => Some(format!(
+                "{} holds only sound; --encoder {hardware} encodes video",
+                output.display()
+            )),
+            dukcut_engine::OutputFormat::Video { codec, .. } => hardware
+                .encoder(codec)
+                .is_none()
+                .then(|| format!("{hardware} has no {codec} encoder")),
+        };
+        if let Some(message) = refused {
+            let mut issue = dukcut_core::Issue::new("invalid_argument", "", message);
+            issue.hint = Some(
+                "leave --encoder out, or pass --encoder auto, which falls back to software;                  dukcut encoders lists what each family writes"
+                    .into(),
+            );
+            return Err(Invalid::from(issue).into());
+        }
+    }
     let mut timeline = load_variant(project, variant.as_deref())?;
     // The project's own loudness wins over the preset's.
     if let Some(preset) = preset_for {
@@ -84,9 +107,13 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
         reencode_all: *reencode,
         cache: (!no_cache).then_some(cache),
         workers: *workers,
+        encoder: encoder.unwrap_or_default(),
         ..Default::default()
     };
     let stats = dukcut_engine::render(&timeline, output, &options)?;
+    if let Some(note) = &stats.encoder_note {
+        eprintln!("note: {note}");
+    }
     let seconds = timeline.fps.frame_time(stats.frames).as_secs_f64();
     let elapsed = stats.elapsed.as_secs_f64();
     let encoded = stats.frames - stats.copied - stats.cached;
@@ -104,6 +131,7 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
         "workers": stats.workers,
         "encoding": round(stats.encoding.as_secs_f64()),
         "assembling": round(stats.assembling.as_secs_f64()),
+        "encoder": stats.encoder,
     }));
     if as_json {
         output::print(&Rendered {
@@ -115,6 +143,8 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
             cached_frames: stats.cached,
             duration: seconds,
             elapsed: round(elapsed),
+            encoder: stats.encoder.map(str::to_string),
+            encoder_note: stats.encoder_note.clone(),
         });
     } else {
         // Say where the frames came from only when it is not the obvious answer.

@@ -29,6 +29,7 @@ export interface Answers {
   check: CheckResult;
   render: RenderResult;
   presets: PresetsResult;
+  encoders: EncodersResult;
   bench: BenchResult;
   template: TemplateResult;
   "template --list": TemplateListResult;
@@ -92,6 +93,29 @@ export interface RenderResult {
   cached_frames: number;
   /** Seconds it took. */
   elapsed: number;
+  /** The FFmpeg encoder of the video, e.g. `libx264` or `h264_nvenc`; null for a file of sound alone. */
+  encoder: string | null;
+  /** With `encoder`: which encoder was used and why, e.g. that no hardware one opened and software was used instead. */
+  encoder_note: string | null;
+}
+
+/** `dukcut encoders`: every codec's software encoder, then every hardware encoder dukcut knows. */
+export interface EncodersResult {
+  ok: true;
+  encoders: EncoderInfo[];
+}
+
+export interface EncoderInfo {
+  /** The codec it writes: h264, hevc, prores, vp9, av1 or gif. */
+  codec: string;
+  /** `software`, or the hardware family `encoder` names: videotoolbox, nvenc or qsv. */
+  kind: string;
+  /** FFmpeg's name for it, e.g. `libx264` or `h264_nvenc`. */
+  encoder: string;
+  /** Whether a render can use it here. */
+  available: boolean;
+  /** Why not, when it is not available. */
+  reason: string | null;
 }
 
 export interface BenchResult {
@@ -104,6 +128,10 @@ export interface BenchResult {
   fps: number | string;
   /** The video codec it was encoded with. */
   codec: string;
+  /** The FFmpeg encoder that wrote it, e.g. `libx264` or `h264_nvenc`. */
+  encoder: string;
+  /** With `encoder`: which encoder was used and why. */
+  encoder_note: string | null;
   frames: number;
   encoded_frames: number;
   /** Frames copied from their source without encoding them again. */

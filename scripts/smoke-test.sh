@@ -34,6 +34,11 @@ EOF
 "$dukcut" analyze cards.mp4
 # Where the time of a render goes.
 "$dukcut" bench cards.json
+# The hardware encoders this machine has, and a render that uses the first
+# that opens or, with none, falls back to software.
+"$dukcut" encoders
+"$dukcut" render cards.json -o cards-auto.mp4 --encoder auto
+"$dukcut" probe cards-auto.mp4
 
 # A vertical variant of the same project, rendered for a platform beside
 # the main render (variant.vertical.mp4), and the platform's limits.

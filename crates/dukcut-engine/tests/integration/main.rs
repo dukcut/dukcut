@@ -25,6 +25,7 @@ mod flow;
 mod formats;
 mod frame_rate;
 mod gradients;
+mod hardware;
 mod interpolation;
 mod iteration;
 mod keying;

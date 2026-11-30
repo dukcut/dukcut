@@ -11,11 +11,12 @@ use crate::copy::{self, ParameterSets};
 use crate::format::{
     AudioCodec, OutputFormat, ProresProfile, VideoCodec, output_format, preset_rank,
 };
+use crate::hardware::Hardware;
 use crate::labels::Labels;
 
 /// How to encode. Options a codec has no use for are refused by
 /// [`output_format`] rather than ignored.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EncodeOptions {
     /// The video codec; picked from the file's extension when `None`.
     pub codec: Option<VideoCodec>,
@@ -43,6 +44,34 @@ pub struct EncodeOptions {
     /// hold: frames are written with
     /// [`write_video_with_alpha`](Writer::write_video_with_alpha).
     pub alpha: bool,
+    /// Encode the video with this family's hardware encoder rather than the
+    /// software one; see [`choose_encoder`](crate::choose_encoder).
+    pub hardware: Option<Hardware>,
+}
+
+/// Written out rather than derived so that `alpha` and `hardware` show
+/// only when set: the render's piece cache keys hold this text, and pieces
+/// encoded before the fields existed stay valid.
+impl std::fmt::Debug for EncodeOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("EncodeOptions");
+        s.field("codec", &self.codec)
+            .field("preset", &self.preset)
+            .field("crf", &self.crf)
+            .field("keyframe_interval", &self.keyframe_interval)
+            .field("threads", &self.threads)
+            .field("audio_bitrate", &self.audio_bitrate)
+            .field("profile", &self.profile)
+            .field("width", &self.width)
+            .field("fps", &self.fps);
+        if self.alpha {
+            s.field("alpha", &true);
+        }
+        if let Some(hardware) = &self.hardware {
+            s.field("hardware", hardware);
+        }
+        s.finish()
+    }
 }
 
 impl Default for EncodeOptions {
@@ -58,6 +87,7 @@ impl Default for EncodeOptions {
             width: None,
             fps: None,
             alpha: false,
+            hardware: None,
         }
     }
 }
@@ -111,6 +141,10 @@ struct VideoSettings {
     codec: VideoCodec,
     /// The FFmpeg encoder for `codec`.
     encoder: &'static str,
+    /// Set when `encoder` is that family's hardware encoder.
+    hardware: Option<Hardware>,
+    /// The pixel format the encoder takes.
+    pixel: Pixel,
     width: u32,
     height: u32,
     fps: FrameRate,
@@ -141,17 +175,67 @@ struct AudioLane {
 }
 
 impl VideoSettings {
+    fn new(
+        codec: VideoCodec,
+        width: u32,
+        height: u32,
+        fps: FrameRate,
+        options: &EncodeOptions,
+        global_header: bool,
+        parameter_set_id: Option<u32>,
+    ) -> Result<Self> {
+        let (encoder, pixel) = match options.hardware {
+            None => (
+                codec.encoder().context("no encoder")?,
+                match codec {
+                    VideoCodec::ProRes if options.alpha => Pixel::YUVA444P10LE,
+                    VideoCodec::ProRes if options.profile == Some(ProresProfile::P4444) => {
+                        Pixel::YUV444P10LE
+                    }
+                    VideoCodec::ProRes => Pixel::YUV422P10LE,
+                    _ if options.alpha => Pixel::YUVA420P,
+                    _ => Pixel::YUV420P,
+                },
+            ),
+            Some(hardware) => {
+                let name = hardware
+                    .encoder(codec)
+                    .with_context(|| format!("{hardware} has no {codec} encoder"))?;
+                let found = ffmpeg::encoder::find_by_name(name)
+                    .with_context(|| format!("this FFmpeg build has no {name} encoder"))?;
+                // NV12 is what every hardware family takes from memory; plain
+                // 4:2:0 when one offers only that.
+                let takes: Vec<Pixel> = found
+                    .video()?
+                    .formats()
+                    .map(|formats| formats.collect())
+                    .unwrap_or_default();
+                let pixel = [Pixel::NV12, Pixel::YUV420P]
+                    .into_iter()
+                    .find(|pixel| takes.contains(pixel))
+                    .with_context(|| {
+                        format!("{name} takes neither NV12 nor YUV 4:2:0 pictures from memory")
+                    })?;
+                (name, pixel)
+            }
+        };
+        Ok(VideoSettings {
+            codec,
+            encoder,
+            hardware: options.hardware,
+            pixel,
+            width,
+            height,
+            fps,
+            options: options.clone(),
+            global_header,
+            parameter_set_id,
+        })
+    }
+
     /// The pixel format the encoder takes.
     fn pixel(&self) -> Pixel {
-        match self.codec {
-            VideoCodec::ProRes if self.options.alpha => Pixel::YUVA444P10LE,
-            VideoCodec::ProRes if self.options.profile == Some(ProresProfile::P4444) => {
-                Pixel::YUV444P10LE
-            }
-            VideoCodec::ProRes => Pixel::YUV422P10LE,
-            _ if self.options.alpha => Pixel::YUVA420P,
-            _ => Pixel::YUV420P,
-        }
+        self.pixel
     }
 
     fn open(&self) -> Result<ffmpeg::encoder::Video> {
@@ -186,17 +270,36 @@ impl VideoSettings {
         if self.global_header {
             flags |= ffmpeg::codec::Flags::GLOBAL_HEADER;
         }
-        encoder.set_flags(flags);
         let mut settings = ffmpeg::Dictionary::new();
         let preset = self.options.preset.as_deref().unwrap_or("veryfast");
         // 0 for ultrafast … 9 for placebo.
         let rank = preset_rank(preset);
-        let crf = self
+        let crf_value = self
             .options
             .crf
             .or(self.codec.default_crf())
-            .unwrap_or_default()
-            .to_string();
+            .unwrap_or_default();
+        let crf = crf_value.to_string();
+        if let Some(hardware) = self.hardware {
+            let quality = self.codec.default_crf().map(|_| crf_value);
+            let chosen = hardware_settings(hardware, self.codec, quality, rank, &self.options);
+            if chosen.qscale {
+                // VideoToolbox reads its quality from global_quality only
+                // when this flag is set (FFmpeg's -q:v).
+                flags |= ffmpeg::codec::Flags::QSCALE;
+            }
+            encoder.set_flags(flags);
+            if chosen.no_bit_rate {
+                encoder.set_bit_rate(0);
+            }
+            for (name, value) in &chosen.options {
+                settings.set(name, value);
+            }
+            return encoder
+                .open_with(settings)
+                .with_context(|| format!("could not start the {} encoder", self.encoder));
+        }
+        encoder.set_flags(flags);
         match (self.codec, self.encoder) {
             (VideoCodec::H264, _) => {
                 settings.set("preset", preset);
@@ -420,7 +523,6 @@ impl Writer {
             OutputFormat::Video { codec, audio } if codec != VideoCodec::Gif => (codec, audio),
             _ => anyhow::bail!("{} is not a video file Writer can write", path.display()),
         };
-        let encoder_name = codec.encoder().context("no encoder")?;
         let mut output = ffmpeg::format::output(path)
             .with_context(|| format!("cannot create {}", path.display()))?;
         let global_header = output
@@ -433,21 +535,27 @@ impl Writer {
             !copying || codec == VideoCodec::H264,
             "only H.264 video can be copied into an output"
         );
+        // A hardware encoder's parameter sets cannot be given an id of their
+        // own, so its pictures never share a stream with copied packets.
+        anyhow::ensure!(
+            !copying || options.hardware.is_none(),
+            "hardware-encoded video cannot be mixed with copied packets"
+        );
         anyhow::ensure!(
             sources.is_empty() || global_header,
             "this container cannot mix copied and encoded video"
         );
         let copying = !sources.is_empty();
-        let settings = VideoSettings {
+        let settings = VideoSettings::new(
             codec,
-            encoder: encoder_name,
             width,
             height,
             fps,
-            options: options.clone(),
+            options,
             global_header,
             parameter_set_id,
-        };
+        )?;
+        let encoder_name = settings.encoder;
         let encoder = settings.open()?;
         let quicktime = ["mp4", "mov"].contains(&output.format().name());
         let mut stream = output.add_stream(ffmpeg::encoder::find_by_name(encoder_name))?;
@@ -613,10 +721,7 @@ impl Writer {
         }
         let picture = match &mut self.converted {
             Some(converted) => {
-                match converted.format() {
-                    Pixel::YUV422P10LE => to_yuv422p10(&self.picture, converted)?,
-                    _ => to_yuv444p10(&self.picture, converted)?,
-                }
+                convert(&self.picture, converted)?;
                 converted
             }
             None => &mut self.picture,
@@ -764,7 +869,7 @@ impl VideoLane {
         mut packet: ffmpeg::Packet,
         output: &mut ffmpeg::format::context::Output,
     ) -> Result<()> {
-        if self.settings.codec == VideoCodec::H264 {
+        if self.settings.codec == VideoCodec::H264 && self.settings.hardware.is_none() {
             let dts = self.packets - self.reorder_delay;
             anyhow::ensure!(
                 packet.pts().is_some_and(|pts| pts >= dts),
@@ -772,7 +877,8 @@ impl VideoLane {
             );
             packet.set_dts(Some(dts));
         } else if packet.dts().is_none() {
-            // Nothing else is mixed in, so the encoder's own timestamps hold.
+            // Nothing else is mixed in (hardware video never is), so the
+            // encoder's own timestamps hold.
             packet.set_dts(packet.pts());
         }
         self.packets += 1;
@@ -955,6 +1061,160 @@ pub fn pcm24(sample: f32) -> i32 {
     (scaled.clamp(-8_388_608.0, 8_388_607.0) as i32) << 8
 }
 
+/// Fills `target`, in the encoder's pixel format, from the compositor's
+/// YUV 4:2:0 picture.
+fn convert(source: &frame::Video, target: &mut frame::Video) -> Result<()> {
+    match target.format() {
+        Pixel::YUV422P10LE => to_yuv422p10(source, target),
+        Pixel::YUV444P10LE | Pixel::YUVA444P10LE => to_yuv444p10(source, target),
+        Pixel::NV12 => to_nv12(source, target),
+        other => anyhow::bail!("no conversion to {other:?}"),
+    }
+}
+
+/// Copies the luma plane and interleaves the two chroma planes.
+fn to_nv12(source: &frame::Video, target: &mut frame::Video) -> Result<()> {
+    let status = unsafe { ffmpeg::ffi::av_frame_make_writable(target.as_mut_ptr()) };
+    anyhow::ensure!(status >= 0, "could not get a writable frame");
+    let (width, height) = (source.width() as usize, source.height() as usize);
+    let (luma, source_stride, stride) = (source.data(0), source.stride(0), target.stride(0));
+    let out = target.data_mut(0);
+    for y in 0..height {
+        out[y * stride..][..width].copy_from_slice(&luma[y * source_stride..][..width]);
+    }
+    let (chroma_width, chroma_rows) = (width.div_ceil(2), height.div_ceil(2));
+    let (u, v) = (source.data(1), source.data(2));
+    let (u_stride, v_stride) = (source.stride(1), source.stride(2));
+    let stride = target.stride(1);
+    let out = target.data_mut(1);
+    for y in 0..chroma_rows {
+        let row = &mut out[y * stride..][..chroma_width * 2];
+        let (u, v) = (
+            &u[y * u_stride..][..chroma_width],
+            &v[y * v_stride..][..chroma_width],
+        );
+        for ((pair, u), v) in row.as_chunks_mut::<2>().0.iter_mut().zip(u).zip(v) {
+            *pair = [*u, *v];
+        }
+    }
+    Ok(())
+}
+
+/// What a hardware encoder is told, besides size, rate and color.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct HardwareSettings {
+    /// Private and generic options, as FFmpeg's command line names them.
+    pub options: Vec<(&'static str, String)>,
+    /// Set `AV_CODEC_FLAG_QSCALE`, so `global_quality` is a constant quality.
+    pub qscale: bool,
+    /// Clear the bit rate, so the encoder does not aim for one.
+    pub no_bit_rate: bool,
+}
+
+/// Maps dukcut's quality (`crf`, on the codec's own scale, lower is better;
+/// `None` for ProRes) and preset rank (0 ultrafast … 9 placebo) onto each
+/// family's constant-quality controls.
+pub(crate) fn hardware_settings(
+    hardware: Hardware,
+    codec: VideoCodec,
+    crf: Option<u8>,
+    rank: usize,
+    options: &EncodeOptions,
+) -> HardwareSettings {
+    let mut chosen = HardwareSettings::default();
+    // The same place on a 0–51 scale whatever the codec's own range: AV1's
+    // CRF goes to 63, the hardware encoders' quality to 51.
+    let on_51 = |crf: u8| (crf as u32 * 51).div_ceil(codec.max_crf() as u32).max(1);
+    match hardware {
+        Hardware::VideoToolbox => {
+            match crf {
+                Some(crf) => {
+                    // -q:v goes 1–100, higher is better; CRF 23 lands on 66.
+                    let q = (100.0 - on_51(crf) as f64 * 1.5).round().clamp(1.0, 100.0) as u32;
+                    chosen.qscale = true;
+                    // FF_QP2LAMBDA: what -q:v multiplies its value by.
+                    chosen
+                        .options
+                        .push(("global_quality", (q * 118).to_string()));
+                }
+                None => {
+                    let profile = options.profile.unwrap_or_default();
+                    chosen.options.push(("profile", profile.name().to_string()));
+                }
+            }
+            // Never quietly fall back to Apple's software encoder.
+            chosen.options.push(("allow_sw", "0".into()));
+        }
+        Hardware::Nvenc => {
+            let preset = [1, 1, 2, 3, 4, 5, 6, 7, 7, 7][rank];
+            chosen.options.push(("preset", format!("p{preset}")));
+            chosen.options.push(("rc", "vbr".into()));
+            if let Some(crf) = crf {
+                chosen.options.push(("cq", on_51(crf).to_string()));
+            }
+            chosen.no_bit_rate = true;
+        }
+        Hardware::Qsv => {
+            const NAMES: [&str; 10] = [
+                "veryfast", "veryfast", "veryfast", "faster", "fast", "medium", "slow", "slower",
+                "veryslow", "veryslow",
+            ];
+            chosen.options.push(("preset", NAMES[rank].into()));
+            if let Some(crf) = crf {
+                // A global_quality with no bit rate is Quick Sync's ICQ mode.
+                chosen
+                    .options
+                    .push(("global_quality", on_51(crf).to_string()));
+            }
+            chosen.no_bit_rate = true;
+        }
+    }
+    chosen
+}
+
+/// Encodes one black frame of this size with `hardware`'s encoder for
+/// `codec`: whether it works here, which only trying tells.
+pub(crate) fn try_encode(
+    codec: VideoCodec,
+    hardware: Hardware,
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    let options = EncodeOptions {
+        codec: Some(codec),
+        hardware: Some(hardware),
+        ..Default::default()
+    };
+    let settings = VideoSettings::new(
+        codec,
+        width,
+        height,
+        FrameRate::new(30, 1),
+        &options,
+        true,
+        None,
+    )?;
+    // FFmpeg logs each failure as an error; the caller reports it instead.
+    ffmpeg::log::set_level(ffmpeg::log::Level::Quiet);
+    let result = (|| {
+        let mut encoder = settings.open()?;
+        let mut picture = frame::Video::new(settings.pixel(), width, height);
+        for plane in 0..picture.planes() {
+            let fill = if plane == 0 { 16 } else { 128 };
+            picture.data_mut(plane).fill(fill);
+        }
+        picture.set_pts(Some(0));
+        encoder.send_frame(&picture)?;
+        encoder.send_eof()?;
+        let mut packet = ffmpeg::Packet::empty();
+        encoder
+            .receive_packet(&mut packet)
+            .context("it took the frame but gave nothing back")
+    })();
+    ffmpeg::log::set_level(ffmpeg::log::Level::Error);
+    result
+}
+
 /// Converts 8-bit YUV 4:2:0 to 10-bit 4:2:2 of the same range and matrix.
 ///
 /// Luma only gains two bits. Chroma sits between pairs of lines (MPEG-2
@@ -1112,5 +1372,90 @@ fn set_extradata(stream: &mut ffmpeg::format::stream::StreamMut, data: &[u8]) {
         std::ptr::copy_nonoverlapping(data.as_ptr(), buffer, data.len());
         (*parameters).extradata = buffer;
         (*parameters).extradata_size = data.len() as i32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_read_as_before_the_hardware_field_so_cached_pieces_stay_valid() {
+        // The render's piece keys hold this text; it is what the derived
+        // Debug wrote before `hardware` existed.
+        assert_eq!(
+            format!("{:?}", EncodeOptions::default()),
+            "EncodeOptions { codec: None, preset: None, crf: None, keyframe_interval: None, \
+             threads: None, audio_bitrate: 192000, profile: None, width: None, fps: None }"
+        );
+        let hardware = EncodeOptions {
+            hardware: Some(Hardware::Nvenc),
+            ..Default::default()
+        };
+        assert!(format!("{hardware:?}").ends_with("fps: None, hardware: Nvenc }"));
+    }
+
+    #[test]
+    fn quality_and_speed_map_onto_each_family() {
+        let options = EncodeOptions::default();
+        let set = |hardware, codec, crf, rank| {
+            let chosen = hardware_settings(hardware, codec, crf, rank, &options);
+            let options: Vec<String> = chosen
+                .options
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            (options.join(" "), chosen.qscale, chosen.no_bit_rate)
+        };
+        use Hardware::*;
+        use VideoCodec::*;
+        // CRF 23 at veryfast, the defaults.
+        assert_eq!(
+            set(VideoToolbox, H264, Some(23), 2),
+            ("global_quality=7788 allow_sw=0".into(), true, false),
+            "-q:v 66"
+        );
+        assert_eq!(
+            set(Nvenc, H264, Some(23), 2),
+            ("preset=p2 rc=vbr cq=23".into(), false, true)
+        );
+        assert_eq!(
+            set(Qsv, Hevc, Some(28), 6),
+            ("preset=slow global_quality=28".into(), false, true)
+        );
+        // AV1's CRF goes to 63, the hardware scales to 51.
+        assert_eq!(set(Nvenc, Av1, Some(63), 9).0, "preset=p7 rc=vbr cq=51");
+        assert_eq!(
+            set(Qsv, Av1, Some(35), 0).0,
+            "preset=veryfast global_quality=29"
+        );
+        // Best quality is never 0, which NVENC reads as "automatic".
+        assert_eq!(set(Nvenc, H264, Some(0), 5).0, "preset=p5 rc=vbr cq=1");
+        assert_eq!(
+            set(VideoToolbox, H264, Some(0), 5).0,
+            "global_quality=11682 allow_sw=0"
+        );
+        // ProRes has a profile, not a quality.
+        assert_eq!(
+            set(VideoToolbox, ProRes, None, 2).0,
+            "profile=hq allow_sw=0"
+        );
+    }
+
+    #[test]
+    fn nv12_interleaves_the_chroma_planes() {
+        let mut source = frame::Video::new(Pixel::YUV420P, 4, 2);
+        let mut target = frame::Video::new(Pixel::NV12, 4, 2);
+        for x in 0..4 {
+            source.data_mut(0)[x] = x as u8;
+            let stride = source.stride(0);
+            source.data_mut(0)[stride + x] = 10 + x as u8;
+        }
+        source.data_mut(1)[..2].copy_from_slice(&[100, 101]);
+        source.data_mut(2)[..2].copy_from_slice(&[200, 201]);
+        convert(&source, &mut target).unwrap();
+        assert_eq!(&target.data(0)[..4], &[0, 1, 2, 3]);
+        assert_eq!(&target.data(0)[target.stride(0)..][..4], &[10, 11, 12, 13]);
+        assert_eq!(&target.data(1)[..4], &[100, 200, 101, 201]);
     }
 }

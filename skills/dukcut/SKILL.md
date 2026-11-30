@@ -96,6 +96,12 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed. When rendering is slow, `dukcut
    bench project.json` says where the time goes and which clips cost most.
+   For drafts and long exports on the user's own machine, offer
+   `--encoder auto`: the GPU's encoder (Mac, NVIDIA, Intel) is several times
+   faster, falls back to software where there is none, but makes larger
+   files, differs from machine to machine and is never cached, so keep the
+   default for the final file and for anything run on a server;
+   `dukcut encoders` lists what the machine has.
    For a platform, `--for youtube|shorts|tiktok|reels|x` picks its encoder
    settings (and -14 LUFS when the project sets no loudness), and `dukcut
    check project.json --for tiktok` reports its limits (aspect, length,

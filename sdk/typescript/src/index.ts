@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -286,7 +286,12 @@ export interface RenderOptions {
   reencode?: boolean;
   noCache?: boolean;
   workers?: number;
+  /** Video encoder: `software` (the default), `auto` (the first hardware encoder that works here, else software), or a hardware family. Hardware is faster but not reproducible, and writes in one pass with no cache; `encoders()` lists what this machine has. */
+  encoder?: Encoder;
 }
+
+/** What `encoder` takes. */
+export type Encoder = "software" | "auto" | "videotoolbox" | "nvenc" | "qsv";
 
 export interface BenchOptions {
   /** `[start, end]` in seconds or marker references, or `"@id"` for a marker that spans a stretch. */
@@ -299,6 +304,8 @@ export interface BenchOptions {
   crf?: number;
   reencode?: boolean;
   workers?: number;
+  /** Video encoder: `software` (the default), `auto` (the first hardware encoder that works here, else software), or a hardware family. Hardware is faster but not reproducible, and writes in one pass with no cache; `encoders()` lists what this machine has. */
+  encoder?: Encoder;
 }
 
 export interface TranscribeOptions {
@@ -562,6 +569,11 @@ export class Dukcut {
     return (await this.ask<PresetsResult>(["presets"])).presets;
   }
 
+  /** The video encoders this dukcut has, software and hardware, and whether each hardware one works on this machine (tried with one frame at 1920x1080). */
+  async encoders(): Promise<EncoderInfo[]> {
+    return (await this.ask<EncodersResult>(["encoders"])).encoders;
+  }
+
   /** Applies all the operations, or none. */
   edit(project: string, ops: Op | Op[], options: { dryRun?: boolean; preview?: string } = {}): Promise<EditResult> {
     const flags = [...(options.dryRun ? ["--dry-run"] : []), ...(options.preview ? ["--preview", options.preview] : [])];
@@ -624,6 +636,7 @@ export class Dukcut {
       ...(options.reencode ? ["--reencode"] : []),
       ...(options.noCache ? ["--no-cache"] : []),
       ...(options.workers ? ["--workers", options.workers] : []),
+      ...(options.encoder ? ["--encoder", options.encoder] : []),
     ];
     return this.ask<RenderResult>(["render", project, ...flags]);
   }
@@ -637,6 +650,7 @@ export class Dukcut {
       ...(options.crf !== undefined ? ["--crf", options.crf] : []),
       ...(options.reencode ? ["--reencode"] : []),
       ...(options.workers ? ["--workers", options.workers] : []),
+      ...(options.encoder ? ["--encoder", options.encoder] : []),
     ];
     return this.ask<BenchResult>(["bench", ...(project === undefined ? [] : [project]), ...flags]);
   }

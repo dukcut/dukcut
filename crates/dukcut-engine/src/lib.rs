@@ -30,7 +30,8 @@ use dukcut_core::{Issue, Project, Source, Timeline};
 
 pub use compose::ClipTime;
 pub use dukcut_media::{
-    AudioCodec, EncodeOptions, OutputFormat, ProresProfile, VideoCodec, available_codecs,
+    AudioCodec, ChosenEncoder, EncodeOptions, EncoderChoice, EncoderStatus, HARDWARE, Hardware,
+    OutputFormat, ProresProfile, VIDEO_CODECS, VideoCodec, available_codecs, hardware_encoders,
     output_format,
 };
 pub use render::{RenderOptions, RenderStats, Timings, render};

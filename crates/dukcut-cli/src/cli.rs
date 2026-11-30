@@ -7,7 +7,7 @@ use dukcut_core::FrameRate;
 use dukcut_core::beats::Pick;
 use dukcut_core::project::CheckRule;
 use dukcut_engine::preset::{self, Preset};
-use dukcut_engine::{ProresProfile, VideoCodec};
+use dukcut_engine::{EncoderChoice, ProresProfile, VideoCodec};
 
 #[derive(Parser)]
 #[command(
@@ -291,6 +291,12 @@ pub enum Command {
     /// List the export presets `render --for` and `check --for` take,
     /// with the settings each chooses and the limits of its platform.
     Presets,
+    /// List the video encoders this dukcut has, software and hardware, and
+    /// whether each hardware one works on this machine.
+    ///
+    /// A hardware encoder is tried by encoding one frame at 1920x1080; one
+    /// built into FFmpeg still needs its GPU and driver to be there.
+    Encoders,
     /// Print the JSON Schema of the project format.
     Schema {
         /// Print the schema of edit operations instead.
@@ -638,6 +644,12 @@ pub struct RenderArgs {
     /// Pieces to encode at once; one per core by default.
     #[arg(long)]
     pub workers: Option<usize>,
+    /// Video encoder: software (the default), auto (the first hardware
+    /// encoder that works here, else software), videotoolbox, nvenc or
+    /// qsv. Hardware is faster but not reproducible, and is never cached
+    /// (see `dukcut encoders`).
+    #[arg(long, value_parser = parse_encoder, value_name = "ENCODER")]
+    pub encoder: Option<EncoderChoice>,
 }
 
 #[derive(Args)]
@@ -663,6 +675,10 @@ pub struct BenchArgs {
     /// Pieces to encode at once; one per core by default.
     #[arg(long)]
     pub workers: Option<usize>,
+    /// Video encoder: software (the default), auto, videotoolbox, nvenc or
+    /// qsv, as `render --encoder` takes.
+    #[arg(long, value_parser = parse_encoder, value_name = "ENCODER")]
+    pub encoder: Option<EncoderChoice>,
 }
 
 fn parse_check_code(code: &str) -> Result<CheckRule, String> {
@@ -676,6 +692,11 @@ fn parse_preset(name: &str) -> Result<&'static Preset, String> {
 
 fn parse_codec(text: &str) -> Result<VideoCodec, String> {
     VideoCodec::parse(text).ok_or_else(|| "expected h264, hevc, prores, vp9, av1 or gif".into())
+}
+
+fn parse_encoder(text: &str) -> Result<EncoderChoice, String> {
+    EncoderChoice::parse(text)
+        .ok_or_else(|| "expected software, auto, videotoolbox, nvenc or qsv".into())
 }
 
 fn parse_profile(text: &str) -> Result<ProresProfile, String> {

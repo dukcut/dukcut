@@ -55,7 +55,8 @@ pub enum OutputFormat {
     Audio(AudioCodec),
 }
 
-const VIDEO_CODECS: [VideoCodec; 6] = [
+/// Every video codec, in the order `--codec` lists them.
+pub const VIDEO_CODECS: [VideoCodec; 6] = [
     VideoCodec::H264,
     VideoCodec::Hevc,
     VideoCodec::ProRes,
@@ -99,6 +100,11 @@ impl VideoCodec {
         }
     }
 
+    /// The software encoders dukcut looks for, in order of preference.
+    pub fn software_encoders(self) -> &'static [&'static str] {
+        self.encoders()
+    }
+
     /// The encoder this build uses for it, if it has one.
     pub fn encoder(self) -> Option<&'static str> {
         find_encoder(self.encoders())
@@ -121,7 +127,7 @@ impl VideoCodec {
     }
 
     /// Highest CRF the encoder takes.
-    fn max_crf(self) -> u8 {
+    pub(crate) fn max_crf(self) -> u8 {
         match self {
             VideoCodec::H264 | VideoCodec::Hevc => 51,
             _ => 63,
@@ -340,6 +346,12 @@ pub fn output_format(path: &Path, options: &EncodeOptions) -> Result<OutputForma
 fn check_options(codec: VideoCodec, options: &EncodeOptions) -> Result<()> {
     let refuse =
         |option: &str, instead: &str| anyhow::anyhow!("{codec} output takes no {option}{instead}");
+    if let Some(hardware) = options.hardware {
+        anyhow::ensure!(
+            hardware.encoder(codec).is_some(),
+            "{hardware} has no {codec} encoder; leave --encoder out to encode {codec} in software"
+        );
+    }
     if let Some(crf) = options.crf {
         match codec.default_crf() {
             None => {

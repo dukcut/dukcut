@@ -9,16 +9,20 @@
 # zlib headers. Runs on Linux and macOS; on macOS, MACOSX_DEPLOYMENT_TARGET
 # sets the oldest macOS the libraries support.
 # FFmpeg is built with every native decoder, demuxer and muxer, plus libx264
-# for H.264 and its own AAC encoder; nothing else is detected or linked.
-# x264 is GPL, so a binary linking it is distributed under the GPL.
+# for H.264 and its own AAC encoder; nothing else is detected or linked, but
+# the hardware encoders that need no library: VideoToolbox on macOS, and on
+# Linux NVENC, whose headers (nv-codec-headers, MIT) load NVIDIA's driver at
+# run time. x264 is GPL, so a binary linking it is distributed under the GPL.
 set -eu
 
 FFMPEG_VERSION=8.1.3
 FFMPEG_SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
 X264_COMMIT=b35605ace3ddf7c1a5d67a2eb553f034aef41d55 # head of x264's stable branch
+# The oldest headers FFmpeg 8.1 takes with AV1; they need NVIDIA driver 530 or later.
+NV_CODEC_HEADERS=n12.1.14.0
 
 [ $# -eq 1 ] || {
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 mkdir -p "$1"
@@ -43,18 +47,35 @@ git -C "$work/x264" checkout -q FETCH_HEAD
   make install
 )
 
+# Hardware encoders, each only where it is free to have.
+case $(uname -s) in
+Darwin) hardware=--enable-videotoolbox ;;
+Linux)
+  echo "== nv-codec-headers $NV_CODEC_HEADERS"
+  git init -q "$work/nv-codec-headers"
+  git -C "$work/nv-codec-headers" fetch -q --depth 1 https://github.com/FFmpeg/nv-codec-headers.git "$NV_CODEC_HEADERS"
+  git -C "$work/nv-codec-headers" checkout -q FETCH_HEAD
+  make -C "$work/nv-codec-headers" install PREFIX="$prefix"
+  hardware="--enable-ffnvcodec --enable-nvenc"
+  ;;
+*) hardware= ;;
+esac
+
 echo "== FFmpeg $FFMPEG_VERSION"
 curl -fsSL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$work/ffmpeg.tar.xz"
 echo "$FFMPEG_SHA256  $work/ffmpeg.tar.xz" | sha256_check
 tar -xJf "$work/ffmpeg.tar.xz" -C "$work"
 (
   cd "$work/ffmpeg-$FFMPEG_VERSION"
+  # $hardware is empty or several words.
+  # shellcheck disable=SC2086
   PKG_CONFIG_PATH="$prefix/lib/pkgconfig" ./configure \
     --prefix="$prefix" \
     --pkg-config-flags=--static \
     --enable-static --disable-shared --enable-pic \
     --disable-autodetect --enable-zlib \
     --enable-gpl --enable-libx264 \
+    $hardware \
     --disable-programs --disable-doc --disable-network --disable-debug \
     --disable-avdevice --disable-avfilter
   make -j"$jobs"
@@ -74,4 +95,16 @@ version 2 or later, so this binary is distributed under the same terms.
 FFmpeg $FFMPEG_VERSION  https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz
 x264 $X264_COMMIT  https://code.videolan.org/videolan/x264/-/tree/$X264_COMMIT
 EOF
+if [ -d "$work/nv-codec-headers" ]; then
+  # The headers carry their license, MIT, at the top.
+  sed -n '1,/\*\//p' "$work/nv-codec-headers/include/ffnvcodec/nvEncodeAPI.h" \
+    >"$licenses/nv-codec-headers-LICENSE"
+  cat >>"$licenses/README" <<EOF
+
+FFmpeg's NVENC encoders are compiled with NVIDIA's nv-codec-headers
+$NV_CODEC_HEADERS (MIT, see nv-codec-headers-LICENSE), which load the NVIDIA
+driver when one is installed; nothing of NVIDIA's is linked.
+https://github.com/FFmpeg/nv-codec-headers/tree/$NV_CODEC_HEADERS
+EOF
+fi
 echo "== installed into $prefix"

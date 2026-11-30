@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use dukcut_core::{FrameRate, Timeline};
 use dukcut_media::{
-    AudioWriter, CopySource, EncodeOptions, GifWriter, Labels, OutputFormat, SoundPackets,
-    VideoCodec, Writer,
+    AudioWriter, CopySource, EncodeOptions, EncoderChoice, GifWriter, Labels, OutputFormat,
+    SoundPackets, VideoCodec, Writer,
 };
 use dukcut_render::cpu::Yuv420Mut;
 
@@ -33,6 +33,9 @@ pub struct RenderOptions {
     pub cache_limit: u64,
     /// Pieces to encode at once; one per core when `None`.
     pub workers: Option<usize>,
+    /// Software (the default) or a hardware video encoder. A hardware one
+    /// writes the whole output in one pass, as other codecs are written.
+    pub encoder: EncoderChoice,
 }
 
 impl Default for RenderOptions {
@@ -44,6 +47,7 @@ impl Default for RenderOptions {
             cache: None,
             cache_limit: 2 << 30,
             workers: None,
+            encoder: EncoderChoice::Software,
         }
     }
 }
@@ -67,6 +71,11 @@ pub struct RenderStats {
     pub assembling: Duration,
     /// Where the time went, stage by stage and clip by clip.
     pub timings: Timings,
+    /// The FFmpeg encoder of the video, e.g. `libx264` or `h264_nvenc`;
+    /// `None` for a file of sound alone.
+    pub encoder: Option<&'static str>,
+    /// Why that encoder, when one was asked for with `encoder`.
+    pub encoder_note: Option<String>,
 }
 
 /// Where a render's time went. Pieces are encoded side by side, so the
@@ -245,9 +254,45 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         OutputFormat::Audio(_) => None,
         OutputFormat::Video { codec, .. } => Some(codec),
     };
+    // Hardware encoding, when asked for, settles here; it only ever takes
+    // the one-pass path below.
+    let choice = match options.encode.hardware {
+        Some(hardware) => EncoderChoice::Hardware(hardware),
+        None => options.encoder,
+    };
+    // Transparency is only encoded in software.
+    let choice = match (timeline.transparent, choice) {
+        (true, EncoderChoice::Hardware(hardware)) => anyhow::bail!(
+            "a transparent background is encoded in software, which --encoder {hardware} is not; \
+             leave --encoder out"
+        ),
+        (true, _) => EncoderChoice::Software,
+        (false, choice) => choice,
+    };
+    let chosen = match codec {
+        Some(codec) => Some(dukcut_media::choose_encoder(
+            choice,
+            codec,
+            timeline.width,
+            timeline.height,
+        )?),
+        None => {
+            if let EncoderChoice::Hardware(hardware) = choice {
+                anyhow::bail!(
+                    "{} holds only sound, which --encoder {hardware} does not encode",
+                    output.display()
+                );
+            }
+            None
+        }
+    };
+    let hardware = chosen.as_ref().and_then(|chosen| chosen.hardware);
+    let encoder = chosen.as_ref().map(|chosen| chosen.encoder);
+    let encoder_note = chosen.and_then(|chosen| chosen.note);
     let encode = EncodeOptions {
         codec,
         alpha: timeline.transparent && codec.is_some(),
+        hardware,
         ..options.encode.clone()
     };
     let done = |timings| RenderStats {
@@ -260,6 +305,8 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         encoding: Duration::ZERO,
         assembling: Duration::ZERO,
         timings,
+        encoder,
+        encoder_note: encoder_note.clone(),
     };
     // Assembling a file from pieces relies on how MP4 stores H.264; other
     // codecs are encoded in one go (see docs/rendering.md).
@@ -275,8 +322,10 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             return Ok(done(timings));
         }
         Some(VideoCodec::Gif) => return Ok(done(encode_gif(timeline, &frames, output, &encode)?)),
-        // Pieces are H.264, which holds no transparency.
-        Some(VideoCodec::H264) if mp4 && !encode.alpha => {}
+        // Pieces are H.264, which holds no transparency, and hardware
+        // pieces could not share a stream with copied packets or with each
+        // other (see docs/rendering.md).
+        Some(VideoCodec::H264) if mp4 && !encode.alpha && hardware.is_none() => {}
         Some(_) => {
             let timings = encode_directly(timeline, &frames, output, &encode, &labels)?;
             return Ok(done(timings));
@@ -536,6 +585,8 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         encoding,
         assembling,
         timings,
+        encoder,
+        encoder_note,
     })
 }
 

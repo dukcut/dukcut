@@ -59,6 +59,7 @@ pub fn schema() -> Schema {
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
         ("presets", generator.subschema_for::<PresetsAnswer>()),
+        ("encoders", generator.subschema_for::<EncodersAnswer>()),
         ("bench", generator.subschema_for::<Benched>()),
         ("template", generator.subschema_for::<Made>()),
         ("template --list", generator.subschema_for::<Variables>()),
@@ -661,6 +662,38 @@ pub struct Rendered {
     pub duration: f64,
     /// Seconds it took, to the millisecond.
     pub elapsed: f64,
+    /// The FFmpeg encoder of the video, e.g. libx264 or h264_nvenc; null
+    /// for a file of sound alone.
+    pub encoder: Option<String>,
+    /// With --encoder: which encoder was used and why, e.g. that no
+    /// hardware one opened and software was used instead.
+    pub encoder_note: Option<String>,
+}
+
+/// `dukcut encoders`.
+#[derive(Serialize, JsonSchema)]
+pub struct EncodersAnswer {
+    pub ok: Yes,
+    /// Every codec's software encoder, then every hardware encoder dukcut
+    /// knows, by codec.
+    pub encoders: Vec<EncoderEntry>,
+}
+
+/// One encoder `dukcut encoders` lists.
+#[derive(Serialize, JsonSchema)]
+pub struct EncoderEntry {
+    /// The `--codec` it writes: h264, hevc, prores, vp9, av1 or gif.
+    pub codec: String,
+    /// software, or the hardware family `--encoder` names: videotoolbox,
+    /// nvenc or qsv.
+    pub kind: String,
+    /// FFmpeg's name for it, e.g. libx264 or h264_nvenc; for software, the
+    /// one this build uses or, if it has none, the ones it looked for.
+    pub encoder: String,
+    /// Whether a render can use it here.
+    pub available: bool,
+    /// Why not, when it is not available.
+    pub reason: Option<String>,
 }
 
 /// `dukcut presets`.
@@ -681,6 +714,10 @@ pub struct Benched {
     pub fps: FrameRate,
     /// The video codec it was encoded with.
     pub codec: String,
+    /// The FFmpeg encoder that wrote it, e.g. libx264 or h264_nvenc.
+    pub encoder: String,
+    /// With --encoder: which encoder was used and why.
+    pub encoder_note: Option<String>,
     pub frames: i64,
     pub encoded_frames: i64,
     /// Frames copied from their source without encoding them again.

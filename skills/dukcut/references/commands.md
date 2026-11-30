@@ -387,6 +387,8 @@ dukcut render PROJECT -o mix.wav                  # only the sound
 dukcut render PROJECT -o clip.gif --width 400 --fps 12
 dukcut render PROJECT --variant vertical --for tiktok   # PROJECT.vertical.mp4
 dukcut presets                                          # --for values, settings and limits
+dukcut render PROJECT -o draft.mp4 --encoder auto       # hardware encoder if any, else software
+dukcut encoders                                         # which encoders work on this machine
 ```
 
 Without `-o`, `render` writes `<project>.mp4` beside the project file, or
@@ -429,6 +431,7 @@ video output is refused, naming those. It is encoded in one pass.
 | `--reencode` | Encode every frame, even those that could be copied from their source |
 | `--no-cache` | Do not reuse or keep encoded pieces (or the encoded sound) in `.dukcut/cache` |
 | `--workers N` | Pieces encoded at once; one per core by default |
+| `--encoder E` | `software` (default), `auto`, `videotoolbox`, `nvenc`, `qsv` |
 
 Where the output shows a source's frames unchanged (one clip filling the
 canvas, same size and frame rate, H.264 source and H.264 output in
@@ -439,6 +442,22 @@ Only BT.709, limited-range SDR sources are copied (untagged HD counts as
 that; untagged SD is BT.601 and is re-encoded), and never one stored on its
 side (`rotation` or `mirrored` in `probe`). Of a variable-frame-rate
 source only the groups of frames that fall on output frames are copied.
+
+`--encoder` encodes with the machine's hardware: `videotoolbox` (Mac:
+h264, hevc, prores), `nvenc` (NVIDIA: h264, hevc, av1), `qsv` (Intel: h264,
+hevc, av1). It is faster, but files are larger at the same `--crf`, bytes
+differ between machines, and the whole output is encoded in one pass: no
+cached pieces, no stream copy. `auto` takes the first that works for the
+codec, else software, and says which on stderr (`note: …`); `--json` adds
+`encoder` (e.g. `libx264`, `h264_nvenc`; `null` for sound alone) and
+`encoder_note` (`null` without `--encoder`). A named family that does not
+work here is exit 1 with what the machine has; one without the codec
+(`qsv` for prores, any family for a `.wav`) is exit 2, `invalid_argument`.
+Released binaries have VideoToolbox (macOS) and NVENC (Linux, driver 530+);
+no Quick Sync, no VAAPI. `dukcut encoders` lists every codec's software
+encoder and every hardware one with `available` and `reason`; `--json`:
+`{"ok": true, "encoders": [{"codec", "kind", "encoder", "available",
+"reason"}]}` (`kind` is `software` or the family).
 
 Every source is converted to BT.709, limited range, 8-bit SDR before
 compositing, whatever its own matrix, range or bit depth. HDR (PQ or HLG)
@@ -458,7 +477,8 @@ frame of each stage (`prepare`, `decode`, `compose`, `encode`, `audio`,
 `assemble`, added up over the workers, one per core) and the five clips
 that took longest to draw (decoding included; `--json` lists them all,
 with `share` from 0 to 1). Takes `--codec`, `--preset`, `--crf`,
-`--reencode` and `--workers` as `render` does. Use it when a render is
+`--reencode`, `--workers` and `--encoder` as `render` does (`--encoder auto`
+measures what the hardware encoder gains). Use it when a render is
 slow: `decode` high means heavy sources (4K, HEVC, HDR), a clip far above
 the others is its effects (`blur`, `frames: flow`, `motion_blur`) or its
 source, and `encode` high calls for a faster `--preset`.

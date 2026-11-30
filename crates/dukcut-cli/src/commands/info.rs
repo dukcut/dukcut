@@ -343,6 +343,54 @@ pub fn presets_command(as_json: bool) -> Result<()> {
     Ok(())
 }
 
+/// `dukcut encoders`.
+pub fn encoders_command(as_json: bool) -> Result<()> {
+    let mut entries: Vec<output::EncoderEntry> = dukcut_engine::VIDEO_CODECS
+        .into_iter()
+        .map(|codec| {
+            let encoder = codec.encoder();
+            output::EncoderEntry {
+                codec: codec.name().into(),
+                kind: "software".into(),
+                encoder: encoder.map_or_else(|| codec.software_encoders().join(" or "), Into::into),
+                available: encoder.is_some(),
+                reason: encoder
+                    .is_none()
+                    .then(|| "not in this dukcut's FFmpeg".to_string()),
+            }
+        })
+        .collect();
+    entries.extend(
+        dukcut_engine::hardware_encoders(1920, 1080)
+            .into_iter()
+            .map(|status| output::EncoderEntry {
+                codec: status.codec.name().into(),
+                kind: status.hardware.name().into(),
+                encoder: status.encoder.into(),
+                available: status.available,
+                reason: status.reason,
+            }),
+    );
+    if as_json {
+        output::print(&output::EncodersAnswer {
+            ok: Yes,
+            encoders: entries,
+        });
+        return Ok(());
+    }
+    for entry in &entries {
+        let state = match &entry.reason {
+            None => "available".to_string(),
+            Some(reason) => format!("no: {reason}"),
+        };
+        println!(
+            "{:<7} {:<13} {:<20} {state}",
+            entry.codec, entry.kind, entry.encoder
+        );
+    }
+    Ok(())
+}
+
 /// `dukcut schema`.
 pub fn schema_command(ops: bool, transcript: bool, answers: bool) -> Result<()> {
     let schema = if answers {

@@ -13,6 +13,7 @@ dukcut render project.json -o out.mov --codec prores             # for an editor
 dukcut render project.json -o mix.wav                            # the sound alone
 dukcut render project.json -o clip.gif --width 400 --fps 12
 dukcut render project.json -o out.mp4 --reencode                 # never copy source video
+dukcut render project.json -o draft.mp4 --encoder auto           # the GPU's encoder, if any
 ```
 
 ## Output formats
@@ -60,7 +61,7 @@ them all.
 Only H.264 in `.mp4`/`.mov`/`.m4v` is encoded in parallel pieces, cached in
 `.dukcut/cache` and stream-copied from sources; the codec and every encoder
 setting are part of a piece's cache key. Everything else is encoded in one
-pass.
+pass, and so is any video a [hardware encoder](#hardware-encoders) writes.
 
 ## Fast re-renders
 
@@ -152,6 +153,71 @@ mixed and encoded. Copied video keeps the source's quality, so `--crf` and
 `--preset` only affect the re-encoded parts. `render` reports how many frames
 were copied; `--reencode` turns copying off.
 
+## Hardware encoders
+
+`--encoder` encodes the video with the machine's hardware encoder instead
+of the software one. It is off unless asked for: every render uses the
+software encoders, whose output is the same on every machine.
+
+```bash
+dukcut render project.json -o draft.mp4 --encoder auto      # hardware if there is any, else software
+dukcut render project.json -o out.mp4 --encoder nvenc       # NVIDIA, or an error
+dukcut encoders                                             # what this machine has
+```
+
+| `--encoder` | Encoders | Needs |
+|---|---|---|
+| `software` (default) | libx264, libx265, prores_ks, libvpx-vp9, libsvtav1 or libaom-av1 | nothing |
+| `auto` | the first of the three below that works here, else software | |
+| `videotoolbox` | h264_videotoolbox, hevc_videotoolbox, prores_videotoolbox | a Mac; Apple silicon for H.264 and HEVC |
+| `nvenc` | h264_nvenc, hevc_nvenc, av1_nvenc | an NVIDIA GPU and its driver |
+| `qsv` | h264_qsv, hevc_qsv, av1_qsv | an Intel GPU with Quick Sync and its oneVPL runtime |
+
+An encoder built into FFmpeg does not mean its hardware is there, so before
+a render dukcut encodes one frame at the output's size with it, and
+remembers the answer for the rest of the run. `auto` takes the first family
+that works for the codec, or falls back to software and says why, on
+stderr and in `--json`'s `encoder_note`; the answer's `encoder` names the
+encoder that wrote the video. A family named outright that does not work
+here is an error naming what the machine has instead (exit status 1); one
+that has no encoder for the codec at all, such as `--encoder qsv` with
+`--codec prores`, or any family for a file of sound alone, is an invalid
+argument (exit status 2). GIF and VP9 have no hardware encoder; `auto`
+writes them in software.
+
+`--crf` and `--preset` keep their meaning, mapped onto each family's own
+controls: `--crf` (scaled to 0–51 for AV1) is NVENC's `cq` in VBR mode, Quick
+Sync's `global_quality` (ICQ) and, for VideoToolbox, a `-q:v` of
+100 − 1.5 × CRF (CRF 23 is 66). `--preset` picks NVENC's `p1`…`p7` and Quick
+Sync's own preset names; VideoToolbox has none. ProRes keeps its `--profile`.
+FFmpeg's VideoToolbox encoders take a constant quality only on Apple
+silicon, so on an Intel Mac H.264 and HEVC do not open (`auto` falls back
+to software) and only ProRes is encoded in hardware.
+Pictures go to the encoder as NV12.
+
+What it costs:
+
+- **Larger files.** At the same quality setting a hardware encoder makes a
+  bigger file than x264 or x265, often by half or more. Use it for drafts
+  and long exports on your own machine; keep software for the final upload
+  when size matters.
+- **Not reproducible.** The bytes depend on the GPU, its driver and the
+  operating system, so two machines make different files.
+- **One pass, no cache, no copy.** A hardware encoder's parameter sets
+  cannot be given an id of their own, so its pictures could not share a
+  stream with copied source packets or with pieces encoded elsewhere. The
+  whole output is encoded in one pass, by one encoder session (consumer
+  NVIDIA cards allow only a few at once), with nothing read from or kept in
+  `.dukcut/cache`, and nothing stream-copied. A software render afterwards
+  finds its pieces in the cache as before.
+
+The released binaries have VideoToolbox (macOS) and NVENC (Linux); NVENC
+loads NVIDIA's driver when the binary runs, so it needs driver 530 or
+later and nothing else installed. They have no Quick Sync, which needs
+Intel's libvpl linked in; a build against a system FFmpeg that has it can
+use `qsv`. VAAPI (Linux's AMD and Intel GPUs) is not supported: its
+encoders need pictures uploaded to a device dukcut does not open.
+
 ## Benchmarking
 
 `bench` measures how fast a project renders on this machine, and where the
@@ -214,8 +280,8 @@ into each other under a rounded box with transparency, and a tone brought
 to -14 LUFS. Its footage and sound are made first, in a few seconds that
 are not part of the render.
 
-`--codec`, `--preset`, `--crf`, `--reencode` and `--workers` are those of
-`render`. The file is an `.mp4`, or a `.mov` for `prores`, a `.webm` for
+`--codec`, `--preset`, `--crf`, `--reencode`, `--workers` and `--encoder` are those of
+`render`; `--encoder auto` shows what the machine's hardware encoder gains. The file is an `.mp4`, or a `.mov` for `prores`, a `.webm` for
 `vp9` and a `.gif` for `gif`. Without the cache, every frame that is not
 copied is encoded: after a small edit, `render` encodes only what changed
 (see [Fast re-renders](#fast-re-renders)).

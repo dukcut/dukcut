@@ -16,6 +16,7 @@ mod blending;
 mod cache;
 mod captions;
 mod censor;
+mod channels;
 mod chapters;
 mod check;
 mod color;

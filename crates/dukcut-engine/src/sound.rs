@@ -342,6 +342,17 @@ pub(crate) fn select(channels: Channels, samples: &mut [f32]) {
             *pair = [mono, mono];
         }),
         Channels::Swap => pairs.for_each(|pair| pair.swap(0, 1)),
+        // Picked as the source is read (see [`tap`]).
+        Channels::One(_) | Channels::Pair(..) => {}
+    }
+}
+
+/// Which sound of its source a clip plays: the audio stream and channels
+/// its `audio.stream` and `audio.channels` pick.
+pub(crate) fn tap(media: &dukcut_core::Media) -> dukcut_media::Tap {
+    dukcut_media::Tap {
+        stream: media.stream,
+        pick: media.pick,
     }
 }
 

@@ -48,11 +48,33 @@ fn is_default_limiter_release(value: &f64) -> bool {
     *value == default_limiter_release()
 }
 
-/// Which channels of its source a clip plays, on which side.
+/// How many channels the sound of a render has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
+pub enum AudioLayout {
+    /// Left and right.
+    #[default]
+    Stereo,
+    /// One channel: half the sum of the mix's left and right.
+    Mono,
+}
+
+impl AudioLayout {
+    /// `stereo` or `mono`.
+    pub fn name(self) -> &'static str {
+        match self {
+            AudioLayout::Stereo => "stereo",
+            AudioLayout::Mono => "mono",
+        }
+    }
+}
+
+/// Which channels of its source a clip plays, on which side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ChannelsRepr", into = "ChannelsRepr")]
 pub enum Channels {
-    /// Left on the left, right on the right, as recorded.
+    /// Left on the left, right on the right, as recorded. A source with
+    /// more than two channels is mixed down to them (see `docs/sound.md`).
     #[default]
     Stereo,
     /// The left channel on both sides: a microphone recorded on the left
@@ -64,18 +86,205 @@ pub enum Channels {
     Mono,
     /// Left and right swapped.
     Swap,
+    /// One channel of the source, as it is, on both sides: a microphone
+    /// of a recorder that keeps each on a channel of its own, or the
+    /// dialogue in the centre channel of a 5.1 mix.
+    One(SourceChannel),
+    /// Two channels of the source, as they are: the first on the left, the
+    /// second on the right.
+    Pair(SourceChannel, SourceChannel),
+}
+
+/// A channel of a source: by its number, from 1, or by its name where the
+/// source's channel layout names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SourceChannel {
+    Number(u32),
+    Name(ChannelName),
+}
+
+/// A channel of a surround layout. `surround_left` and `surround_right`
+/// are the side channels where the layout has them (`5.1(side)`, `7.1`),
+/// and otherwise the back ones (`5.1`); `back_left` and `back_right` are
+/// always the back ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelName {
+    FrontLeft,
+    FrontRight,
+    Center,
+    Lfe,
+    SurroundLeft,
+    SurroundRight,
+    BackLeft,
+    BackRight,
+}
+
+impl ChannelName {
+    /// `center`, `lfe`, ….
+    pub fn name(self) -> &'static str {
+        match self {
+            ChannelName::FrontLeft => "front_left",
+            ChannelName::FrontRight => "front_right",
+            ChannelName::Center => "center",
+            ChannelName::Lfe => "lfe",
+            ChannelName::SurroundLeft => "surround_left",
+            ChannelName::SurroundRight => "surround_right",
+            ChannelName::BackLeft => "back_left",
+            ChannelName::BackRight => "back_right",
+        }
+    }
+
+    /// FFmpeg's names of the channels it stands for, the first one present
+    /// in a layout being the one meant.
+    pub fn ffmpeg(self) -> &'static [&'static str] {
+        match self {
+            ChannelName::FrontLeft => &["FL"],
+            ChannelName::FrontRight => &["FR"],
+            ChannelName::Center => &["FC"],
+            ChannelName::Lfe => &["LFE"],
+            ChannelName::SurroundLeft => &["SL", "BL"],
+            ChannelName::SurroundRight => &["SR", "BR"],
+            ChannelName::BackLeft => &["BL"],
+            ChannelName::BackRight => &["BR"],
+        }
+    }
+
+    /// Which of `channels` (FFmpeg's names, in order) it is, from 0.
+    pub fn find(self, channels: &[String]) -> Option<usize> {
+        self.ffmpeg()
+            .iter()
+            .find_map(|name| channels.iter().position(|channel| channel == name))
+    }
+}
+
+impl SourceChannel {
+    /// `3`, `center`.
+    pub fn name(self) -> String {
+        match self {
+            SourceChannel::Number(number) => number.to_string(),
+            SourceChannel::Name(name) => name.name().into(),
+        }
+    }
 }
 
 impl Channels {
-    /// `stereo`, `left`, ….
-    pub fn name(self) -> &'static str {
+    /// `stereo`, `left`, …, `3`, `center`, `[1, 2]`.
+    pub fn name(self) -> String {
         match self {
-            Channels::Stereo => "stereo",
-            Channels::Left => "left",
-            Channels::Right => "right",
-            Channels::Mono => "mono",
-            Channels::Swap => "swap",
+            Channels::Stereo => "stereo".into(),
+            Channels::Left => "left".into(),
+            Channels::Right => "right".into(),
+            Channels::Mono => "mono".into(),
+            Channels::Swap => "swap".into(),
+            Channels::One(channel) => channel.name(),
+            Channels::Pair(left, right) => format!("[{}, {}]", left.name(), right.name()),
         }
+    }
+
+    /// The channels of the source it plays, left and right, when it picks
+    /// them rather than taking the source's own stereo.
+    pub fn picked(self) -> Option<[SourceChannel; 2]> {
+        match self {
+            Channels::One(channel) => Some([channel; 2]),
+            Channels::Pair(left, right) => Some([left, right]),
+            _ => None,
+        }
+    }
+}
+
+/// How `channels` is written: a word, a channel, or a list of one or two.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum ChannelsRepr {
+    Word(ChannelsWord),
+    One(SourceChannel),
+    List(Vec<SourceChannel>),
+    /// Any other word, refused with a list of those there are.
+    #[schemars(skip)]
+    Unknown(String),
+    /// Anything else, refused.
+    #[schemars(skip)]
+    #[serde(skip_serializing)]
+    Other(serde::de::IgnoredAny),
+}
+
+/// The ways to play a source's own left and right.
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum ChannelsWord {
+    Stereo,
+    Left,
+    Right,
+    Mono,
+    Swap,
+}
+
+impl TryFrom<ChannelsRepr> for Channels {
+    type Error = String;
+
+    fn try_from(repr: ChannelsRepr) -> Result<Self, String> {
+        Ok(match repr {
+            ChannelsRepr::Word(word) => match word {
+                ChannelsWord::Stereo => Channels::Stereo,
+                ChannelsWord::Left => Channels::Left,
+                ChannelsWord::Right => Channels::Right,
+                ChannelsWord::Mono => Channels::Mono,
+                ChannelsWord::Swap => Channels::Swap,
+            },
+            ChannelsRepr::One(channel) => Channels::One(channel),
+            ChannelsRepr::Unknown(word) => {
+                return Err(format!(
+                    "unknown channels {word:?}: stereo, left, right, mono or swap play the \
+                     source's own stereo; a channel number from 1, a name (front_left, \
+                     front_right, center, lfe, surround_left, surround_right, back_left, \
+                     back_right) or a list of two pick channels of it"
+                ));
+            }
+            ChannelsRepr::Other(_) => {
+                return Err(
+                    "channels is a word (stereo, left, right, mono, swap), a channel \
+                     number from 1 or name (center, lfe, front_left, ...), or a list of one or \
+                     two of them"
+                        .into(),
+                );
+            }
+            ChannelsRepr::List(list) => match list[..] {
+                [channel] => Channels::One(channel),
+                [left, right] => Channels::Pair(left, right),
+                _ => {
+                    return Err(format!(
+                        "channels lists {} channels; list one, or two for the left and the right",
+                        list.len()
+                    ));
+                }
+            },
+        })
+    }
+}
+
+impl From<Channels> for ChannelsRepr {
+    fn from(channels: Channels) -> Self {
+        match channels {
+            Channels::Stereo => ChannelsRepr::Word(ChannelsWord::Stereo),
+            Channels::Left => ChannelsRepr::Word(ChannelsWord::Left),
+            Channels::Right => ChannelsRepr::Word(ChannelsWord::Right),
+            Channels::Mono => ChannelsRepr::Word(ChannelsWord::Mono),
+            Channels::Swap => ChannelsRepr::Word(ChannelsWord::Swap),
+            Channels::One(channel) => ChannelsRepr::One(channel),
+            Channels::Pair(left, right) => ChannelsRepr::List(vec![left, right]),
+        }
+    }
+}
+
+impl JsonSchema for Channels {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Channels".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        ChannelsRepr::json_schema(generator)
     }
 }
 
@@ -90,9 +299,18 @@ impl Channels {
 pub struct ClipAudio {
     /// Which channels of the source play: `stereo` (as recorded), `left`
     /// or `right` (that channel on both sides), `mono` (the average of
-    /// both) or `swap`.
+    /// both) or `swap`; or channels of the source picked by number from 1
+    /// or by name (`center`, `lfe`, `front_left`, `surround_left`, ...):
+    /// one (`3`, `"center"`) plays it on both sides, a list of two
+    /// (`[1, 2]`) plays the first on the left and the second on the right.
     #[serde(default, skip_serializing_if = "is_default")]
     pub channels: Channels,
+    /// Which audio stream of the source plays, by its number from 1
+    /// (`dukcut probe` lists them): a second language, a commentary, or the
+    /// microphone a screen recorder keeps apart from the desktop sound.
+    /// The file's main stream when omitted. Clips that play an asset only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<u32>,
     /// Lowers a steady background noise (hiss, hum, a fan, air
     /// conditioning) under and between the words, from a profile of the
     /// noise measured once on the clip's source. Clips that play an asset
@@ -146,6 +364,7 @@ impl Default for ClipAudio {
     fn default() -> Self {
         ClipAudio {
             channels: Channels::Stereo,
+            stream: None,
             denoise: None,
             highpass: None,
             lowpass: None,
@@ -179,6 +398,7 @@ impl std::fmt::Debug for ClipAudio {
             crossfade,
             split,
             curve,
+            stream,
         } = self;
         let mut out = f.debug_struct("ClipAudio");
         out.field("channels", channels)
@@ -190,6 +410,9 @@ impl std::fmt::Debug for ClipAudio {
             .field("pan", pan);
         if let Some(denoise) = denoise {
             out.field("denoise", denoise);
+        }
+        if let Some(stream) = stream {
+            out.field("stream", stream);
         }
         if *crossfade != 0.0 {
             out.field("crossfade", crossfade);
@@ -278,6 +501,7 @@ impl ClipAudio {
     /// Whether it never changes the sound.
     pub fn is_neutral(&self) -> bool {
         self.channels == Channels::Stereo
+            && self.stream.is_none()
             && self.chain().is_empty()
             && self.pan.values().iter().all(|pan| *pan == 0.0)
             && self.crossfade == 0.0
@@ -952,6 +1176,8 @@ mod tests {
             ..TrackAudio::default()
         };
         assert!(format!("{set:?}").contains("reverb: Reverb { mix: 0.15"));
+        let picked: ClipAudio = serde_json::from_str(r#"{"stream": 2}"#).unwrap();
+        assert!(format!("{picked:?}").ends_with("pan: Fixed(0.0), stream: 2 }"));
         let audio: ClipAudio = serde_json::from_str(r#"{"denoise": {}}"#).unwrap();
         assert_eq!(audio.denoise, Some(Denoise::default()));
         assert_eq!(audio.chain().tail(), 0.0);
@@ -995,5 +1221,43 @@ mod tests {
         }
         assert!((FadeCurve::Exp.rise(0.5) - (1000f64.sqrt() - 1.0) / 999.0).abs() < 1e-12);
         assert!((FadeCurve::SCurve.rise(0.25) + FadeCurve::SCurve.fall(0.25) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn channels_are_read_as_words_numbers_names_and_lists() {
+        use SourceChannel::{Name, Number};
+        for (json, channels, back) in [
+            (r#""left""#, Channels::Left, r#""left""#),
+            ("3", Channels::One(Number(3)), "3"),
+            (
+                r#""center""#,
+                Channels::One(Name(ChannelName::Center)),
+                r#""center""#,
+            ),
+            ("[2]", Channels::One(Number(2)), "2"),
+            (
+                r#"[1, "lfe"]"#,
+                Channels::Pair(Number(1), Name(ChannelName::Lfe)),
+                r#"[1,"lfe"]"#,
+            ),
+        ] {
+            let read: Channels = serde_json::from_str(json).unwrap();
+            assert_eq!(read, channels, "{json}");
+            assert_eq!(serde_json::to_string(&read).unwrap(), back);
+        }
+        for wrong in [r#""centre""#, "[1, 2, 3]", "[]", "-1"] {
+            let error = serde_json::from_str::<Channels>(wrong)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("untagged"), "{wrong}: {error}");
+        }
+        // Side channels where there are, else the back ones.
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let side = names(&["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"]);
+        assert_eq!(ChannelName::SurroundLeft.find(&side), Some(6));
+        assert_eq!(ChannelName::BackLeft.find(&side), Some(4));
+        let back = names(&["FL", "FR", "FC", "LFE", "BL", "BR"]);
+        assert_eq!(ChannelName::SurroundRight.find(&back), Some(5));
+        assert_eq!(ChannelName::Lfe.find(&names(&["FL", "FR"])), None);
     }
 }

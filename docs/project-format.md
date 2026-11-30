@@ -50,6 +50,7 @@ Every clip plays exactly one thing:
 | `output.background` | `"#rrggbb"` or a [gradient](images-and-shapes.md#gradients) shown where no clip covers the canvas, default black. A gradient can be [animated](images-and-shapes.md#moving-gradients), its keys in seconds from the start. `"transparent"` makes an overlay, rendered into ProRes 4444 `.mov`, VP9 `.webm` or PNG frames (see [Transparent output](rendering.md#transparent-output)) |
 | `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](sound.md)) |
 | `output.limiter` | A peak limiter on the mix, off by default (see [Sound](sound.md)) |
+| `output.channels` | `stereo` (default) or `mono`: the mix summed into one channel, before loudness and the limiter (see [Mono output](sound.md#mono-output)) |
 | `output.motion_blur` | Motion blur for every clip on a video track without a `motion_blur` of its own: `{}` blurs what moves at a half-frame shutter, in footage too. Off when omitted (see [Motion blur](animation.md#motion-blur)) |
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
@@ -94,7 +95,7 @@ Every clip plays exactly one thing:
 | `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](transitions.md)) |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `clip.mute` | Silence the clip's own audio |
-| `clip.audio` | Noise reduction, which channels of the source play, filters, EQ, noise gate, compressor and pan of the clip's sound (see [Sound effects](sound.md#sound-effects)). `audio.pan` can be animated. `audio.crossfade` and `audio.split` cross the sound over, or move where it cuts, at the cut from the clip before (a J-cut or an L-cut), apart from the picture; `audio.curve` is the shape of its fades (see [Fades and crossfades](sound.md#fades-and-crossfades)) |
+| `clip.audio` | Noise reduction, which channels of the source play, filters, EQ, noise gate, compressor and pan of the clip's sound (see [Sound effects](sound.md#sound-effects)). `audio.pan` can be animated. `audio.crossfade` and `audio.split` cross the sound over, or move where it cuts, at the cut from the clip before (a J-cut or an L-cut), apart from the picture; `audio.curve` is the shape of its fades (see [Fades and crossfades](sound.md#fades-and-crossfades)) `audio.channels` also picks channels of a source with more (`1`, `"center"`, `[1, 2]`) and `audio.stream` one of several audio streams (see [Channels and streams](sound.md#channels-and-streams)) |
 
 Clip edges snap to the nearest output frame. The output's format is chosen
 when rendering, not in the project (see [Output formats](rendering.md#output-formats)).

@@ -596,11 +596,15 @@ mod tests {
         let project = Project::parse(&json).unwrap();
         resolve(&project, dir, &mut |_| {
             Ok(MediaInfo {
+                audio_streams: Vec::new(),
                 duration: Time::from_secs_f64(20.0),
                 still: false,
                 video: None,
                 sequence: None,
                 audio: Some(crate::AudioStreamInfo {
+                    stream: 1,
+                    layout: None,
+                    channel_names: Vec::new(),
                     codec: "aac".into(),
                     sample_rate: 48_000,
                     channels: 2,

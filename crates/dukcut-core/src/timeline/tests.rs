@@ -6,6 +6,7 @@ use crate::{AudioStreamInfo, MediaInfo, VideoStreamInfo};
 
 fn media(seconds: f64, video: bool, audio: bool) -> MediaInfo {
     MediaInfo {
+        audio_streams: Vec::new(),
         duration: Time::from_secs_f64(seconds),
         still: false,
         video: video.then(|| VideoStreamInfo {
@@ -24,6 +25,9 @@ fn media(seconds: f64, video: bool, audio: bool) -> MediaInfo {
         }),
         sequence: None,
         audio: audio.then(|| AudioStreamInfo {
+            stream: 1,
+            layout: None,
+            channel_names: Vec::new(),
             codec: "aac".into(),
             sample_rate: 48_000,
             channels: 2,
@@ -2767,4 +2771,112 @@ fn sound_crossings_are_validated_and_placed_in_flicks() {
     let declick = cuts[2].unwrap();
     assert_eq!((secs(declick.start), secs(declick.end)), (3.96, 4.04));
     assert_eq!(declick.curve, crate::project::FadeCurve::Linear);
+}
+
+#[test]
+fn a_timeline_reads_as_derived_until_it_picks_channels_or_a_mono_output() {
+    // The sound key is made of this text: the fields added since keep a
+    // project that does not use them on its key. These mirror the
+    // fields as they were, with `Debug` derived.
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    struct Timeline<'a> {
+        width: &'a u32,
+        height: &'a u32,
+        fps: &'a crate::FrameRate,
+        sample_rate: &'a u32,
+        background: &'a [u8; 3],
+        background_gradient: &'a Option<project::Gradient>,
+        transparent: &'a bool,
+        frames: &'a i64,
+        tracks: &'a [super::Track],
+        limiter: &'a Option<project::Limiter>,
+        loudness: &'a Option<f64>,
+        compositions: &'a std::collections::BTreeMap<String, super::Timeline>,
+        markers: &'a [crate::marker::Placed],
+        note: &'a Option<String>,
+        metadata: &'a Option<project::Metadata>,
+        check_ignore: &'a [String],
+        unused_assets: &'a [String],
+        unused_styles: &'a [String],
+    }
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    struct Media<'a> {
+        asset: &'a String,
+        path: &'a std::path::PathBuf,
+        source_in: &'a Time,
+        source_duration: &'a Time,
+        picture: &'a Option<(u32, u32)>,
+        still: &'a bool,
+        turned: &'a (u32, bool),
+        rotation_ignored: &'a bool,
+        variable_frame_rate: &'a bool,
+        alpha: &'a bool,
+        alpha_undecodable: &'a bool,
+        looped: &'a bool,
+        rate: &'a Option<crate::FrameRate>,
+        audio: &'a bool,
+        has_sound: &'a bool,
+        transcript: &'a Option<std::sync::Arc<crate::transcript::Transcript>>,
+    }
+    let tracks = r#"[{"id": "v", "kind": "video", "clips": [
+        {"id": "c", "asset": "a", "start": 0, "duration": 1}]}]"#;
+    let timeline = check(tracks).unwrap();
+    let t = &timeline;
+    let derived = Timeline {
+        width: &t.width,
+        height: &t.height,
+        fps: &t.fps,
+        sample_rate: &t.sample_rate,
+        background: &t.background,
+        background_gradient: &t.background_gradient,
+        transparent: &t.transparent,
+        frames: &t.frames,
+        tracks: &t.tracks,
+        limiter: &t.limiter,
+        loudness: &t.loudness,
+        compositions: &t.compositions,
+        markers: &t.markers,
+        note: &t.note,
+        metadata: &t.metadata,
+        check_ignore: &t.check_ignore,
+        unused_assets: &t.unused_assets,
+        unused_styles: &t.unused_styles,
+    };
+    assert_eq!(format!("{timeline:?}"), format!("{derived:?}"));
+    let m = timeline.tracks[0].clips[0].media().unwrap();
+    let derived = Media {
+        asset: &m.asset,
+        path: &m.path,
+        source_in: &m.source_in,
+        source_duration: &m.source_duration,
+        picture: &m.picture,
+        still: &m.still,
+        turned: &m.turned,
+        rotation_ignored: &m.rotation_ignored,
+        variable_frame_rate: &m.variable_frame_rate,
+        alpha: &m.alpha,
+        alpha_undecodable: &m.alpha_undecodable,
+        looped: &m.looped,
+        rate: &m.rate,
+        audio: &m.audio,
+        has_sound: &m.has_sound,
+        transcript: &m.transcript,
+    };
+    assert_eq!(format!("{m:?}"), format!("{derived:?}"));
+    // What the source holds is not part of it; what is picked is.
+    assert!(m.sound.is_some());
+    let mut picked = timeline.clone();
+    picked.channels = project::AudioLayout::Mono;
+    if let Source::Media(media) = &mut picked.tracks[0].clips[0].source {
+        media.stream = Some(1);
+        media.pick = Some([1, 0]);
+    }
+    let text = format!("{picked:?}");
+    assert!(text.contains("stream: 1, pick: [1, 0] }"), "{text}");
+    assert!(
+        text.contains("loudness: None, channels: Mono, compositions"),
+        "{text}"
+    );
 }

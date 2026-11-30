@@ -76,21 +76,26 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
         .transpose()
         .context("unreadable video stream")?;
 
-    let audio = input
+    let main = input
         .streams()
         .best(Type::Audio)
-        .map(|stream| -> Result<_> {
-            let decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())?
-                .decoder()
-                .audio()?;
-            Ok(AudioStreamInfo {
-                codec: stream.parameters().id().name().to_string(),
-                sample_rate: decoder.rate(),
-                channels: decoder.channels() as u32,
-            })
-        })
-        .transpose()
-        .context("unreadable audio stream")?;
+        .map(|stream| stream.index());
+    let mut audio = None;
+    let mut audio_streams = Vec::new();
+    for (number, stream) in input
+        .streams()
+        .filter(|stream| stream.parameters().medium() == Type::Audio)
+        .enumerate()
+    {
+        let info = audio_stream(&stream, number as u32 + 1).context("unreadable audio stream")?;
+        if Some(stream.index()) == main {
+            audio = Some(info.clone());
+        }
+        audio_streams.push(info);
+    }
+    if audio_streams.len() < 2 {
+        audio_streams.clear();
+    }
 
     // Their demuxers may not know how long an animation lasts (APNG's
     // does not), and whether it has more than one frame: its packets say.
@@ -125,11 +130,61 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
         still,
         video,
         audio,
+        audio_streams,
         sequence,
     };
     Ok(match info.sequence.is_some() {
         true => info.at_rate(FrameRate::new(30, 1)),
         false => info,
+    })
+}
+
+/// What an audio stream holds; `number` is its place among the file's
+/// audio streams, from 1.
+fn audio_stream(stream: &ffmpeg::format::stream::Stream, number: u32) -> Result<AudioStreamInfo> {
+    let decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())?
+        .decoder()
+        .audio()?;
+    // Read from FFmpeg's own description, the same in every version since
+    // 5.1, whichever channel layout API this crate is built with.
+    // SAFETY: the parameters live as long as the stream.
+    let layout = unsafe { &(*stream.parameters().as_ptr()).ch_layout };
+    let named = layout.order != ffmpeg::ffi::AVChannelOrder::AV_CHANNEL_ORDER_UNSPEC;
+    let text = |write: &dyn Fn(*mut std::ffi::c_char, usize) -> i32| {
+        let mut buffer = [0 as std::ffi::c_char; 128];
+        let written = write(buffer.as_mut_ptr(), buffer.len());
+        (written > 0).then(|| {
+            // SAFETY: FFmpeg wrote a terminated string into the buffer.
+            unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
+                .to_string_lossy()
+                .into_owned()
+        })
+    };
+    let channel_names = match named {
+        true => (0..layout.nb_channels.max(0) as u32)
+            .map(|index| {
+                // SAFETY: `index` is below the layout's channel count.
+                let channel =
+                    unsafe { ffmpeg::ffi::av_channel_layout_channel_from_index(layout, index) };
+                text(&|buffer, size| unsafe { ffmpeg::ffi::av_channel_name(buffer, size, channel) })
+                    .unwrap_or_else(|| format!("{}", index + 1))
+            })
+            .collect(),
+        false => Vec::new(),
+    };
+    Ok(AudioStreamInfo {
+        codec: stream.parameters().id().name().to_string(),
+        sample_rate: decoder.rate(),
+        channels: decoder.channels() as u32,
+        stream: number,
+        layout: named
+            .then(|| {
+                text(&|buffer, size| unsafe {
+                    ffmpeg::ffi::av_channel_layout_describe(layout, buffer, size)
+                })
+            })
+            .flatten(),
+        channel_names,
     })
 }
 

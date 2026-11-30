@@ -362,8 +362,8 @@ cut first and add music, titles and logos afterwards.
   camera shake, motion blur, keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
   markers and notes, variants (the project at another aspect),
-  mixing and sound effects (denoise, channels, pan, filters, EQ, gate,
-  compressor, delay, reverb).
+  mixing and sound effects (denoise, channels and streams of a source,
+  mono output, pan, filters, EQ, gate, compressor, delay, reverb).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
@@ -499,15 +499,19 @@ every command's `--json` answer.
   `loudness` and `limiter`). A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and
   change size over time, but not change kind or path.
-- Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`),
-  `audio.pan` and `audio.denoise` (spectral, for steady noise: hiss, fan,
+- Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`, or
+  channels of a source with more picked by number or name: `1`,
+  `"center"`, `[1, 2]`), `audio.stream` (one of several audio streams,
+  from 1), `audio.pan` and `audio.denoise` (spectral, for steady noise: hiss, fan,
   hum; not traffic, voices or music behind); `audio.crossfade` and
   `audio.split` cross the sound over or make a J/L-cut at a hard picture
   cut, `audio.curve` shapes fades (`equal_power`, `exp`…); a track's
   `audio.crossfade` (0.01) declicks every cut; per clip or track
   `highpass`, `lowpass`, `eq` bands, a noise `gate` and a `compressor`;
   per track a `delay` (echoes) and a `reverb`, whose tails stop where the
-  timeline ends. No de-essing, pitch correction or voice changing.
+  timeline ends. A 5.1/7.1 source is mixed down to stereo per BS.775 (LFE
+  left out); `output.channels: "mono"` delivers one channel. No surround
+  output, de-essing, pitch correction or voice changing.
 - Transitions: dissolve, dip to a color, wipe, slide and push, and the
   montage camera moves zoom, whip pan and spin (motion blurred, mirrored
   edges so no background shows), between clips that meet on one track.

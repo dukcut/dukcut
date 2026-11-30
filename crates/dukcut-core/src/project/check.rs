@@ -73,6 +73,8 @@ rules! {
     AudioCutMidWord = "audio_cut_mid_word",
     MusicOverVoice = "music_over_voice",
     MonoSide = "mono_side",
+    UnnamedChannels = "unnamed_channels",
+    UnchosenStream = "unchosen_stream",
     TailCut = "tail_cut",
     OffbeatCut = "offbeat_cut",
     // Project.

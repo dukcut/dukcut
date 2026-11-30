@@ -745,6 +745,7 @@ mod tests {
         let project = dukcut_core::Project::parse(&json).unwrap();
         let timeline = dukcut_core::resolve(&project, &dir, &mut |_| {
             Ok(dukcut_core::MediaInfo {
+                audio_streams: Vec::new(),
                 duration: dukcut_core::Time::from_secs_f64(10.0),
                 still: false,
                 video: Some(dukcut_core::VideoStreamInfo {
@@ -1002,6 +1003,7 @@ mod tests {
             let project = dukcut_core::Project::parse(&json).unwrap();
             let timeline = dukcut_core::resolve(&project, &dir, &mut |_| {
                 Ok(dukcut_core::MediaInfo {
+                    audio_streams: Vec::new(),
                     duration: dukcut_core::Time::from_secs_f64(10.0),
                     still: false,
                     video: Some(dukcut_core::VideoStreamInfo {

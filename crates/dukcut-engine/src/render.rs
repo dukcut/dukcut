@@ -650,7 +650,7 @@ fn encode_directly(
         timeline.height,
         timeline.fps,
         has_audio.then_some(timeline.sample_rate),
-        encode,
+        &delivered(timeline, encode),
         labels,
     )?;
     timings.encode += opening.elapsed();
@@ -683,6 +683,14 @@ fn encode_directly(
     Ok(timings)
 }
 
+/// `encode` with the sound in as many channels as `timeline` delivers.
+fn delivered(timeline: &Timeline, encode: &EncodeOptions) -> EncodeOptions {
+    EncodeOptions {
+        mono: timeline.channels == dukcut_core::project::AudioLayout::Mono,
+        ..encode.clone()
+    }
+}
+
 /// Writes only the mix: exactly the sound a video render of `frames` holds.
 fn encode_audio(
     timeline: &Timeline,
@@ -697,7 +705,8 @@ fn encode_audio(
     );
     let started = Instant::now();
     let mut mixer = Master::new(timeline)?;
-    let mut writer = AudioWriter::create_labelled(output, timeline.sample_rate, encode, labels)?;
+    let encode = delivered(timeline, encode);
+    let mut writer = AudioWriter::create_labelled(output, timeline.sample_rate, &encode, labels)?;
     for frame in frames.clone() {
         writer.write(mixer.mix(frame)?)?;
     }

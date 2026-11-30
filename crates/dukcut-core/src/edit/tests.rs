@@ -1606,6 +1606,7 @@ impl Context for Music {
                 _ => return Err("missing".into()),
             };
             Ok(crate::MediaInfo {
+                audio_streams: Vec::new(),
                 duration: crate::Time::from_secs_f64(seconds),
                 still: false,
                 video: video.then(|| crate::VideoStreamInfo {
@@ -1624,6 +1625,9 @@ impl Context for Music {
                 }),
                 sequence: None,
                 audio: Some(crate::AudioStreamInfo {
+                    stream: 1,
+                    layout: None,
+                    channel_names: Vec::new(),
                     codec: "aac".into(),
                     sample_rate: 48_000,
                     channels: 2,

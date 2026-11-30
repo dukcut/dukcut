@@ -18,6 +18,7 @@ mod placement;
 mod rhythm;
 mod scope;
 mod sound;
+mod sources;
 mod structure;
 mod text;
 
@@ -227,6 +228,9 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     sound::stretched_audio(timeline, &frames, &mut findings);
     sound::cut_tails(timeline, &frames, &mut findings);
     sound::silent_visualizers(timeline, &frames, &mut findings)?;
+    if options.wants_any(&[CheckRule::UnnamedChannels, CheckRule::UnchosenStream]) {
+        sources::unpicked_sound(timeline, &frames, &mut findings);
+    }
 
     // Text is laid out for the real canvas to see where its edges fall.
     let mut texts = Vec::new();

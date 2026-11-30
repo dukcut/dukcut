@@ -51,6 +51,9 @@ An audio file holds exactly the mix a video render would: clip and track
 `audio` processing, ducking, loudness and limiter included, and `--range` works the same. Nothing is drawn or
 decoded for pictures.
 
+Sound is written in two channels, or in one with `output.channels: "mono"`,
+in every format above (see [Mono output](sound.md#mono-output)).
+
 HEVC, VP9, AV1, MP3, Opus and Vorbis need encoders that depend on how FFmpeg
 was built (libx265, libvpx, SVT-AV1 or libaom, LAME, libopus, libvorbis). The
 released binary has only x264 and FFmpeg's own encoders: H.264, ProRes, GIF,
@@ -102,7 +105,7 @@ its own in `.dukcut/cache`, and copied into the output from there. It is
 identified by everything that is heard: the media files played (their size
 and modification time), every clip's timing, speed, gain, fades and `audio`
 settings, the tracks' `audio` and `duck`, the loudness target, the limiter,
-the sample rate, the range rendered and the audio bitrate. Ids, notes,
+the sample rate, `output.channels`, the range rendered and the audio bitrate. Ids, notes,
 markers, chapters, metadata, captions, text, shapes and how clips look are not heard, so an edit
 of those copies the sound kept from the render before (a 2-minute video
 re-renders in under 2 s instead of 15 s); anything heard encodes it again. A

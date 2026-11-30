@@ -611,6 +611,9 @@ fn settings(clip: &Clip) -> String {
     }
     if clip.plays_audio() {
         let audio = &clip.audio;
+        if let Some(stream) = audio.stream {
+            write!(out, " stream {stream}").unwrap();
+        }
         if audio.channels != crate::project::Channels::Stereo {
             write!(out, " channels {}", audio.channels.name()).unwrap();
         }
@@ -681,9 +684,13 @@ fn transition(entering: &Entering) -> String {
     format!("{style} {:.3}s in", entering.style.duration())
 }
 
-/// The limiter and loudness target, e.g. ` loudness -14 LUFS, limiter -1dB`.
+/// The channels, limiter and loudness target, e.g. ` mono, loudness -14
+/// LUFS, limiter -1dB`.
 fn mix(timeline: &Timeline) -> Option<String> {
     let mut parts = Vec::new();
+    if timeline.channels != crate::project::AudioLayout::Stereo {
+        parts.push(format!(" {}", timeline.channels.name()));
+    }
     if let Some(target) = timeline.loudness {
         parts.push(format!(" loudness {target} LUFS"));
     }

@@ -12,6 +12,19 @@ use crate::Clock;
 
 const CHANNELS: usize = 2;
 
+/// Which sound of a file a reader plays: one of its audio streams, and
+/// some of that stream's channels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Tap {
+    /// The audio stream, by its number among the file's audio streams
+    /// from 1; the one FFmpeg picks as the main one when `None`.
+    pub stream: Option<u32>,
+    /// Channels of the stream, from 0, played on the left and on the
+    /// right (the same one twice plays it on both sides); all of them,
+    /// mixed to stereo by FFmpeg's resampler, when `None`.
+    pub pick: Option<[usize; 2]>,
+}
+
 /// Sequential audio decoding from a chosen start time, as interleaved stereo
 /// `f32` at a chosen sample rate.
 pub struct AudioReader {
@@ -24,6 +37,8 @@ pub struct AudioReader {
     resampler: Option<resampling::Context>,
     /// Decoded samples not yet handed out.
     ready: Vec<f32>,
+    /// The channels played, see [`Tap::pick`].
+    pick: Option<[usize; 2]>,
     /// Sample frames still to drop so that output begins exactly at `start`.
     /// Unknown until the first frame is decoded.
     skip: Option<usize>,
@@ -74,14 +89,26 @@ impl Alignment {
 impl AudioReader {
     /// Opens `path` positioned at `start`, producing audio at `rate` Hz.
     pub fn open(path: impl AsRef<Path>, rate: u32, start: Time) -> Result<Self> {
+        AudioReader::tapped(path, Tap::default(), rate, start)
+    }
+
+    /// [`AudioReader::open`] on the stream and channels `tap` names.
+    pub fn tapped(path: impl AsRef<Path>, tap: Tap, rate: u32, start: Time) -> Result<Self> {
         crate::init();
         let path = path.as_ref();
         let mut input = ffmpeg::format::input(path)
             .with_context(|| format!("cannot open {}", path.display()))?;
-        let stream = input
-            .streams()
-            .best(ffmpeg::media::Type::Audio)
-            .with_context(|| format!("{} has no audio stream", path.display()))?;
+        let stream = match tap.stream {
+            None => input.streams().best(ffmpeg::media::Type::Audio),
+            Some(number) => input
+                .streams()
+                .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
+                .nth((number as usize).saturating_sub(1)),
+        }
+        .with_context(|| match tap.stream {
+            None => format!("{} has no audio stream", path.display()),
+            Some(number) => format!("{} has no audio stream {number}", path.display()),
+        })?;
         let index = stream.index();
         let clock = Clock::of(&stream);
         let decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())?
@@ -109,6 +136,7 @@ impl AudioReader {
             start,
             resampler: None,
             ready: Vec::new(),
+            pick: tap.pick,
             skip: None,
             drop: 0,
             ended: false,
@@ -207,6 +235,9 @@ impl AudioReader {
             }
             *decoded = after(decoded, dropped);
         }
+        if let Some(pick) = self.pick {
+            *decoded = picked(decoded, pick)?;
+        }
         if self.resampler.is_none() {
             self.resampler = Some(resampling::Context::get(
                 decoded.format(),
@@ -240,6 +271,47 @@ impl AudioReader {
                 .map(|b| f32::from_ne_bytes(*b)),
         );
     }
+}
+
+/// Channels `pick` of `frame`, as a stereo frame of the same sample format:
+/// the first on the left, the second on the right.
+fn picked(frame: &frame::Audio, pick: [usize; 2]) -> Result<frame::Audio> {
+    let channels = frame.channels() as usize;
+    let highest = pick[0].max(pick[1]);
+    anyhow::ensure!(
+        highest < channels,
+        "the sound has {channels} channels, so no channel {}",
+        highest + 1
+    );
+    let format = frame.format();
+    let width = format.bytes();
+    let samples = frame.samples();
+    let mut out = frame::Audio::new(format, samples, ChannelLayout::STEREO);
+    out.set_rate(frame.rate());
+    out.set_pts(frame.pts());
+    // SAFETY: a decoded frame holds `samples` samples of each channel, in
+    // one plane per channel (all of them in `extended_data`, which goes
+    // past the eight of `data`) or interleaved in the first.
+    let plane = |index: usize, length: usize| unsafe {
+        std::slice::from_raw_parts(*(*frame.as_ptr()).extended_data.add(index), length)
+    };
+    if frame.is_planar() {
+        for (side, &channel) in pick.iter().enumerate() {
+            let length = samples * width;
+            out.data_mut(side)[..length].copy_from_slice(plane(channel, length));
+        }
+    } else {
+        let source = plane(0, samples * channels * width);
+        let target = out.data_mut(0);
+        for n in 0..samples {
+            for (side, &channel) in pick.iter().enumerate() {
+                let from = (n * channels + channel) * width;
+                let to = (n * CHANNELS + side) * width;
+                target[to..to + width].copy_from_slice(&source[from..from + width]);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The sample frames of `frame` from `from` on.
@@ -299,6 +371,7 @@ const PREROLL: i64 = 4096;
 /// source's first sample and past its end it is silent.
 pub struct ReverseAudioReader {
     path: std::path::PathBuf,
+    tap: Tap,
     rate: u32,
     /// The next sample handed out is the one before this index.
     position: i64,
@@ -307,14 +380,15 @@ pub struct ReverseAudioReader {
 }
 
 impl ReverseAudioReader {
-    /// Reads `path` at `rate` Hz backwards from the sample before index
+    /// Reads `path` (the sound `tap` names) at `rate` Hz backwards from the sample before index
     /// `before` (at `rate`, from the start of the stream).
-    pub fn open(path: impl AsRef<Path>, rate: u32, before: i64) -> Result<Self> {
+    pub fn open(path: impl AsRef<Path>, tap: Tap, rate: u32, before: i64) -> Result<Self> {
         let path = path.as_ref();
         // Fails now, rather than at the first read, for a file without sound.
-        AudioReader::open(path, rate, Time::ZERO)?;
+        AudioReader::tapped(path, tap, rate, Time::ZERO)?;
         Ok(ReverseAudioReader {
             path: path.to_path_buf(),
+            tap,
             rate,
             position: before,
             chunk: None,
@@ -355,7 +429,7 @@ impl ReverseAudioReader {
             (first as i128 * dukcut_core::time::FLICKS_PER_SECOND as i128 + rate - 1)
                 .div_euclid(rate) as i64,
         );
-        let mut reader = AudioReader::open(&self.path, self.rate, start)?;
+        let mut reader = AudioReader::tapped(&self.path, self.tap, self.rate, start)?;
         let mut samples = vec![0.0; (PREROLL + CHUNK) as usize * CHANNELS];
         let read = reader.read(&mut samples)?;
         samples.truncate(read * CHANNELS);
@@ -539,7 +613,8 @@ mod tests {
             _ => 0.0,
         };
         for before in [150_000i64, 65_537, 200_100, 10] {
-            let mut reader = ReverseAudioReader::open(&path, 48_000, before).unwrap();
+            let mut reader =
+                ReverseAudioReader::open(&path, Tap::default(), 48_000, before).unwrap();
             let mut out = vec![0f32; (before as usize + 50) * CHANNELS];
             // In uneven blocks, across chunk edges.
             for block in out.chunks_mut(2 * 777) {

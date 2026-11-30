@@ -1048,6 +1048,54 @@ dukcut edit project.json '{"op":"set","clip":"talk","fields":{"audio":{"channels
 (left) to `0.5` (right); it can be animated to follow something across the
 picture.
 
+## The lavalier from a recorder file
+
+A field recorder (Zoom, Sound Devices, Tascam) writes each microphone on a
+channel of its own, often without naming a layout: `dukcut probe` says
+`4 ch (channels not named)` and `check` says `unnamed_channels`, because by
+default they are all mixed together. Ask the user which input the lavalier
+and the boom were on, then play the lavalier alone:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"talk","fields":{"audio":{"channels":1}}}'
+```
+
+`[1, 2]` keeps two as left and right. To use both microphones, put the
+asset on two audio tracks, one clip with `"channels": 1`, the other with
+`2`, and balance them with `gain_db`. Just the dialogue of a 5.1 film clip:
+`"channels": "center"`.
+
+## Game sound and microphone from separate OBS streams
+
+OBS can record the desktop and the microphone into separate audio streams
+of one file. `probe` lists them (`stream 1 (main)`, `stream 2`); a clip
+plays only the main one, so `check` says `unchosen_stream`. Play each on
+its own track, so the game can duck under the voice:
+
+```json
+{"id": "game", "kind": "audio", "duck": {"under": ["mic"]},
+ "clips": [{"id": "g", "asset": "rec", "start": 0, "duration": 120, "audio": {"stream": 1}}]},
+{"id": "mic", "kind": "audio",
+ "clips": [{"id": "m", "asset": "rec", "start": 0, "duration": 120, "audio": {"stream": 2, "denoise": {}}}]}
+```
+
+When the asset is also on a video track for its picture, mute that clip
+(`"mute": true`) so its main stream is not heard twice.
+
+## A mono podcast file
+
+```sh
+dukcut edit project.json '{"op":"set_output","fields":{"channels":"mono","loudness":-19}}'
+dukcut render project.json -o episode.m4a
+```
+
+(`.mp3` where the build has LAME; the released binary has AAC, FLAC and WAV.)
+
+The mix is summed to one channel before the loudness and the limiter, so
+the level is measured on what is delivered: −19 LUFS mono is what podcast
+platforms ask for where they ask −16 for stereo. A sound panned to one side
+comes out 6 dB down.
+
 ## Vertical video from horizontal footage
 
 To keep the horizontal edit and make a vertical one beside it, add a

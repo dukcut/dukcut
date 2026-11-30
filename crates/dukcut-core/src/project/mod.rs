@@ -31,8 +31,8 @@ mod visualizer;
 
 pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
 pub use audio::{
-    Chain, Channels, ClipAudio, Compressor, Delay, Denoise, Duck, EqBand, EqKind, FadeCurve, Gate,
-    Limiter, Reverb, TrackAudio,
+    AudioLayout, Chain, ChannelName, Channels, ClipAudio, Compressor, Delay, Denoise, Duck, EqBand,
+    EqKind, FadeCurve, Gate, Limiter, Reverb, SourceChannel, TrackAudio,
 };
 pub use check::{CheckRule, CheckSettings, check_ignore_entry};
 pub use clip::{Adjustment, Clip, Fit, Frames, Pitch, Shadow};
@@ -277,6 +277,11 @@ pub struct Output {
     /// One gain applies to the whole programme, and the limiter follows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loudness: Option<f64>,
+    /// How many channels the sound is delivered in: `stereo` (the default)
+    /// or `mono`, the two sides of the mix summed into one channel at
+    /// half their sum, before `loudness` and the limiter.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub channels: AudioLayout,
     /// Motion blur for every clip on a video track that has none of its
     /// own: `{}` blurs what moves at the film standard's half-frame
     /// shutter, in footage too. A clip's own `motion_blur` takes its place,

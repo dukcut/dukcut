@@ -624,6 +624,11 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
             heard.push(start..end);
         }
     }
+    // A mono output sums both sides of everything heard, visualizers'
+    // sound included.
+    if visualized && old.channels != new.channels {
+        heard.push(0..total);
+    }
     if heard.is_empty() {
         return ranges;
     }
@@ -809,6 +814,7 @@ mod tests {
     fn resolve(project: &Project) -> Timeline {
         crate::resolve(project, std::path::Path::new("/p"), &mut |_| {
             Ok(crate::MediaInfo {
+                audio_streams: Vec::new(),
                 duration: crate::Time::from_secs_f64(60.0),
                 still: false,
                 video: Some(crate::VideoStreamInfo {

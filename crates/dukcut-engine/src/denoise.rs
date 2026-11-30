@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
 use dukcut_core::Time;
-use dukcut_media::AudioReader;
+use dukcut_media::{AudioReader, Tap};
 
 use crate::analyze::{analysis_folder, file_key, keep};
 use crate::beats::Fft;
@@ -82,8 +82,18 @@ static PROFILES: Mutex<BTreeMap<String, Arc<Vec<f64>>>> = Mutex::new(BTreeMap::n
 /// frames of [`size`]: of the stretch `profile` (seconds of the file), or
 /// of the quietest tenth of it. Kept next to the file under a name made of
 /// its path, size and modification time.
-pub(crate) fn profile(path: &Path, rate: u32, profile: Option<[f64; 2]>) -> Result<Arc<Vec<f64>>> {
-    let what = format!("noise {PROFILE_VERSION} {rate} {profile:?}");
+pub(crate) fn profile(
+    path: &Path,
+    tap: Tap,
+    rate: u32,
+    profile: Option<[f64; 2]>,
+) -> Result<Arc<Vec<f64>>> {
+    let mut what = format!("noise {PROFILE_VERSION} {rate} {profile:?}");
+    // The sound the clip plays of the file, when it is not the main
+    // stream as it is.
+    if tap != Tap::default() {
+        what.push_str(&format!(" {tap:?}"));
+    }
     let key = file_key(path, &what)?;
     if let Some(found) = PROFILES.lock().unwrap().get(&key) {
         return Ok(found.clone());
@@ -100,7 +110,7 @@ pub(crate) fn profile(path: &Path, rate: u32, profile: Option<[f64; 2]>) -> Resu
     let found = match kept {
         Some(found) => found,
         None => {
-            let found = estimate(path, rate, profile)?;
+            let found = estimate(path, tap, rate, profile)?;
             let bits: Vec<u64> = found.iter().map(|power| power.to_bits()).collect();
             keep(&folder, &entry, &serde_json::to_string(&bits)?);
             found
@@ -115,7 +125,7 @@ pub(crate) fn profile(path: &Path, rate: u32, profile: Option<[f64; 2]>) -> Resu
 /// sorted by its level into steps of 1 dB, and the mean spectrum of the
 /// quietest steps that together hold a tenth of the frames (digital silence
 /// left out). With `profile`, the mean spectrum of every frame in it.
-fn estimate(path: &Path, rate: u32, profile: Option<[f64; 2]>) -> Result<Vec<f64>> {
+fn estimate(path: &Path, tap: Tap, rate: u32, profile: Option<[f64; 2]>) -> Result<Vec<f64>> {
     let size = size(rate);
     let hop = size / 2;
     let bins = size / 2 + 1;
@@ -123,7 +133,7 @@ fn estimate(path: &Path, rate: u32, profile: Option<[f64; 2]>) -> Result<Vec<f64
     let fft = Fft::new(size);
     let start = profile.map_or(0.0, |[start, _]| start);
     let mut left = profile.map(|[start, end]| ((end - start) * rate as f64).round() as usize);
-    let mut reader = AudioReader::open(path, rate, Time::from_secs_f64(start))?;
+    let mut reader = AudioReader::tapped(path, tap, rate, Time::from_secs_f64(start))?;
     // Sums of spectra and counts of frames, by level from -100 dB up.
     let mut steps: Vec<(Vec<f64>, usize)> = vec![(Vec::new(), 0); 101];
     let mut all = (vec![0.0; bins], 0usize);

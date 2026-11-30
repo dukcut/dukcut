@@ -295,7 +295,10 @@ export interface ProbeResult {
     /** The file has transparency this build cannot decode (VP8/VP9 alpha without libvpx): drawn opaque. */
     alpha_undecodable: boolean;
   } | null;
-  audio: { codec: string; sample_rate: number; channels: number } | null;
+  /** The main audio stream: the one a clip plays unless its `audio.stream` names another. */
+  audio: AudioStreamInfo | null;
+  /** Every audio stream, in the file's order, when it has more than one. */
+  audio_streams?: AudioStreamInfo[];
   /** A numbered image sequence (a path with `%04d`): its first file's number and how many files. `duration` is `frames` at `video.fps`. */
   sequence?: { first: number; frames: number };
   /** In the file's order; empty when it has none. */
@@ -831,4 +834,17 @@ export interface SkillsResult {
     /** `installed` when this dukcut's skill was put there, `current` when it already was there, `linked` when it is a link, left as it is. */
     status: "installed" | "current" | "linked";
   }[];
+}
+
+/** An audio stream of a probed file. */
+export interface AudioStreamInfo {
+  codec: string;
+  sample_rate: number;
+  channels: number;
+  /** Its number among the file's audio streams, from 1: what `audio.stream` names it by. */
+  stream: number;
+  /** The channel layout the file names, as FFmpeg names it (`stereo`, `5.1`, `5.1(side)`, `7.1`); `null` when it names none, as field recorders write a microphone on each channel. */
+  layout: string | null;
+  /** What each channel is, in order, as FFmpeg names them (`FL`, `FR`, `FC`, `LFE`, `BL`, `BR`, `SL`, `SR`); absent when the file names no layout. */
+  channel_names?: string[];
 }

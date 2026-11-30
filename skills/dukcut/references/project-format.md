@@ -14,6 +14,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.sample_rate` | Audio sample rate, default `48000` |
 | `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. Its gradient can be animated (keys in seconds from the start). `"transparent"` makes an overlay: rendered to `.mov` (ProRes 4444) or `.webm` (VP9) with alpha, PNG frames with alpha |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
+| `output.channels` | `stereo` (default) or `mono`: each sample is (left + right) / 2 (a centred sound keeps its level, one side only is −6 dB), before loudness (measured on the one channel) and the limiter. Every output writes one channel. No surround output |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `output.motion_blur` | Motion blur for every clip on a video track without its own `motion_blur`: `{}` turns it on for a whole montage. Off by default. See [Motion blur](#motion-blur) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`; a path with `%04d` is an image sequence, with `fps` (see [Images](#images)). `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
@@ -103,15 +104,16 @@ off when omitted.
           "gate": {"threshold_db": -45}, "compressor": {}, "pan": -0.2}
 ```
 
-Order, per clip: source at its `speed` → `denoise` → `channels` →
+Order, per clip: source (its `stream` and picked channels, made stereo) at its `speed` → `denoise` → `channels` →
 `highpass` → `lowpass` → `eq` → `gate` → `compressor` → `gain_db`, fades,
 `crossfade` / `split` or transition crossfade → `pan`. Per track: sum of its clips → `highpass` →
 `lowpass` → `eq` → `gate` → `compressor` → `delay` → `reverb` → `duck`.
-Then the mix → `output.loudness` → limiter.
+Then the mix → summed to mono (`output.channels: "mono"`) → `output.loudness` → limiter.
 
 | Field | Meaning |
 |---|---|
-| `channels` | Clips only. `stereo` (default), `left` / `right` (that channel on both sides), `mono` (their average), `swap` |
+| `channels` | Clips only. `stereo` (default), `left` / `right` (that channel on both sides), `mono` (their average), `swap`. Or channels of the source, as they are: a number from 1 or a name (`front_left`, `front_right`, `center`, `lfe`, `surround_left`/`surround_right` = side channels if any, else back; `back_left`, `back_right`) plays it on both sides; a list of two plays them as left and right. Unknown for the source: `unknown_channel`. By default a mono source plays 3 dB down on each side; 5.1/7.1 is mixed down per BS.775 (L = FL + 0.707 FC + 0.707 SL/BL, LFE out, not scaled down: use a limiter); more than two channels with no layout named (recorder mics) are mixed as the usual layout for that count, and `check` says `unnamed_channels` |
+| `stream` | Clips that play an asset only. Which audio stream of the file, from 1 (`probe` lists them); the main one when omitted, and `check` says `unchosen_stream` when the file has others. Unknown: `unknown_stream` |
 | `pan` | Clips only. `-1` (left only) to `1` (right only), default `0`: the far side is lowered, 3 dB at ±0.5, silent at ±1. Can be animated |
 | `highpass` / `lowpass` | Cutoff in Hz, 12 dB/octave, −3 dB at the cutoff. Below half of `output.sample_rate` |
 | `eq` | Bands `{"kind": "peak" \| "low_shelf" \| "high_shelf", "freq", "gain_db" (−24..24), "q" (0.05..20, default 0.707)}` |

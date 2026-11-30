@@ -15,6 +15,7 @@ use std::ops::Range;
 
 use anyhow::Result;
 use dukcut_core::Timeline;
+use dukcut_core::project::AudioLayout;
 
 use crate::compose::Mixer;
 use crate::dynamics::{Ducker, Limiter, LoudnessMeter, amplitude};
@@ -37,6 +38,9 @@ struct Chain<'a> {
     /// The one track whose sound goes into the mix, ducked as it is
     /// heard; every track when `None`.
     solo: Option<usize>,
+    /// The sound is delivered in one channel: each sample of the mix is
+    /// half the sum of its left and right, on both sides.
+    mono: bool,
 }
 
 /// One track's sound during one frame, before ducking and everything done
@@ -82,12 +86,27 @@ impl<'a> Chain<'a> {
             },
             energy: None,
             solo: None,
+            mono: timeline.channels == AudioLayout::Mono,
         }
     }
 
     /// Mixes the next frame and appends it to `out`. With ducking it comes
-    /// out `lead` samples late, the first ones standing for silence.
+    /// out `lead` samples late, the first ones standing for silence. For a
+    /// mono output both sides are summed here, so loudness, the limiter
+    /// and everything that listens to the mix hear what is delivered.
     fn next(&mut self, out: &mut Vec<f32>) -> Result<()> {
+        let start = out.len();
+        self.next_stereo(out)?;
+        if self.mono {
+            for pair in out[start..].as_chunks_mut::<2>().0 {
+                let sum = (pair[0] + pair[1]) * 0.5;
+                *pair = [sum, sum];
+            }
+        }
+        Ok(())
+    }
+
+    fn next_stereo(&mut self, out: &mut Vec<f32>) -> Result<()> {
         let buses = self.mixer.tracks(self.frame)?;
         if let Some(energy) = &mut self.energy {
             let each = buses
@@ -162,7 +181,7 @@ pub(crate) fn frame_start(timeline: &Timeline, frame: i64) -> i64 {
 /// any normalization or limiting, in LUFS. `None` when it is silent.
 pub fn measure(timeline: &Timeline) -> Result<Option<f64>> {
     let mut chain = Chain::new(timeline, 0);
-    let mut meter = LoudnessMeter::new(timeline.sample_rate);
+    let mut meter = LoudnessMeter::of(timeline);
     let mut skip = chain.lead * 2;
     let mut left = frame_start(timeline, timeline.frames) as usize * 2;
     let mut buffer = Vec::new();
@@ -273,7 +292,7 @@ pub fn normalize(timeline: &Timeline) -> Result<Option<Normalization>> {
 /// `gain_db`, limiter included.
 fn rendered_loudness(timeline: &Timeline, gain_db: f64) -> Result<Option<f64>> {
     let mut master = Master::with_gain(timeline, amplitude(gain_db) as f32, None);
-    let mut meter = LoudnessMeter::new(timeline.sample_rate);
+    let mut meter = LoudnessMeter::of(timeline);
     for frame in 0..timeline.frames {
         meter.push(master.mix(frame)?);
     }
@@ -629,6 +648,12 @@ mod tests {
     use super::*;
 
     fn timeline(track: &str, clip: &str) -> Timeline {
+        timeline_with("", track, clip)
+    }
+
+    /// [`timeline`] with `output` added to the project's output, playing
+    /// an asset of four channels in two audio streams.
+    fn timeline_with(output: &str, track: &str, clip: &str) -> Timeline {
         let dir = std::env::temp_dir().join("dukcut-sound-keys");
         std::fs::create_dir_all(&dir).unwrap();
         // Written once: its modification time is part of every key.
@@ -636,26 +661,60 @@ mod tests {
             std::fs::write(dir.join("a.wav"), "not decoded").unwrap();
         }
         let json = format!(
-            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30{output}}},
                 "assets": {{"a": {{"path": "a.wav"}}}},
                 "tracks": [{{"id": "v", "kind": "audio"{track}, "clips": [
                     {{"id": "c", "asset": "a", "start": 0, "duration": 2{clip}}}]}}]}}"#
         );
         let project = dukcut_core::Project::parse(&json).unwrap();
+        let stream = |number| dukcut_core::AudioStreamInfo {
+            stream: number,
+            layout: None,
+            channel_names: Vec::new(),
+            codec: "pcm_s16le".into(),
+            sample_rate: 48_000,
+            channels: 4,
+        };
         dukcut_core::resolve(&project, &dir, &mut |_| {
             Ok(dukcut_core::MediaInfo {
+                audio_streams: vec![stream(1), stream(2)],
                 duration: dukcut_core::Time::from_secs_f64(10.0),
                 still: false,
                 video: None,
                 sequence: None,
-                audio: Some(dukcut_core::AudioStreamInfo {
-                    codec: "pcm_s16le".into(),
-                    sample_rate: 48_000,
-                    channels: 2,
-                }),
+                audio: Some(stream(1)),
             })
         })
         .unwrap()
+    }
+
+    #[test]
+    fn channels_and_streams_said_as_they_are_leave_the_sound_key_as_it_was() {
+        let key = |output: &str, clip: &str| {
+            sound_key(&timeline_with(output, "", clip), &(0..60)).unwrap()
+        };
+        let plain = key("", "");
+        assert_eq!(
+            key(
+                r#", "channels": "stereo""#,
+                r#", "audio": {"channels": "stereo"}"#
+            ),
+            plain
+        );
+        // Each that changes what is heard changes it.
+        let mut keys = vec![plain];
+        for (output, clip) in [
+            (r#", "channels": "mono""#, ""),
+            ("", r#", "audio": {"stream": 2}"#),
+            ("", r#", "audio": {"stream": 1}"#),
+            ("", r#", "audio": {"channels": 3}"#),
+            ("", r#", "audio": {"channels": [3, 4]}"#),
+            ("", r#", "audio": {"channels": [4, 3]}"#),
+        ] {
+            let found = key(output, clip);
+            assert!(!keys.contains(&found), "{output}{clip}");
+            keys.push(found);
+        }
     }
 
     #[test]

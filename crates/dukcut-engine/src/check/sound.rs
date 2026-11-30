@@ -243,7 +243,10 @@ pub(super) fn listen(
         if options.wants(CheckRule::MusicOverVoice) {
             levels::over_voice(timeline, frames, &energy, findings);
         }
-        if options.wants(CheckRule::MonoSide) {
+        // A mono output plays both sides of every track in its one channel.
+        if options.wants(CheckRule::MonoSide)
+            && timeline.channels == dukcut_core::project::AudioLayout::Stereo
+        {
             levels::one_sided(timeline, frames, &energy, findings);
         }
     }
@@ -272,7 +275,7 @@ fn hear(
     let window = (timeline.sample_rate / 100).max(1) as usize * 2;
     let mut tails: BTreeMap<i64, Vec<f32>> = BTreeMap::new();
     let mut heads: BTreeMap<i64, Vec<f32>> = BTreeMap::new();
-    let mut meter = LoudnessMeter::new(timeline.sample_rate);
+    let mut meter = LoudnessMeter::of(timeline);
     let mut loudest = 0f32;
     let mut clipped: Vec<(Range<i64>, f32)> = Vec::new();
     let mut silent: Vec<Range<i64>> = Vec::new();

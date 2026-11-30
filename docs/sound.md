@@ -146,6 +146,98 @@ the loudness gain is always that of the whole timeline. Mixing sound is fast
 next to encoding video, but a range near the end of a long timeline waits
 for the mix to get there.
 
+## Channels and streams
+
+The mix is stereo, and so is the file, unless `output.channels` is `mono`.
+Each clip's sound is made stereo as it is read.
+
+### Sources with more than two channels
+
+`dukcut probe` lists each audio stream with its channel count, and for a
+file that names its layout, the layout and each channel as FFmpeg names
+them (`FL FR FC LFE BL BR` for 5.1). What a clip plays of it by default:
+
+| Source | Plays as |
+|---|---|
+| Mono | On both sides, 3 dB down on each (as FFmpeg's resampler places it) |
+| Stereo | As recorded |
+| 5.1, 7.1 (a named layout) | Mixed down to stereo per ITU-R BS.775: left = front left + 0.707 × centre + 0.707 × left surround, the right likewise; the LFE is left out. Nothing is scaled down, so a loud mix can go over full scale: set `output.limiter` or `output.loudness` |
+| More than two channels, layout unnamed | As if they were the usual layout for that many (4 as `4.0`, 6 as `5.1`, 8 as `7.1`), so every channel is in the mix. `check` warns with `unnamed_channels`: a field recorder writes a microphone on each channel, and they are meant to be picked |
+
+The downmix of a named layout follows the standard so that a clip from a
+camera, a film or a game capture keeps its dialogue in the middle at the
+level it was mixed at, and `check` says nothing about it.
+
+### Picking channels
+
+`audio.channels` also picks channels of the source, as they are, by number
+from 1 or by name where the file names its layout:
+
+| `channels` | Plays |
+|---|---|
+| `3` | Channel 3 on both sides, at its level: the lavalier on channel 3 of a recorder |
+| `"center"` | The centre channel on both sides: the dialogue of a 5.1 mix |
+| `[1, 2]` | Channel 1 on the left, channel 2 on the right; `[2, 1]` swaps them |
+| `["surround_left", "surround_right"]` | Those two, as left and right |
+
+Names: `front_left`, `front_right`, `center`, `lfe`, `surround_left`,
+`surround_right` (the side channels where the layout has them, as in
+`5.1(side)` and `7.1`, otherwise the back ones), `back_left`, `back_right`.
+A number or name the source does not have is refused (`unknown_channel`),
+with the channels it has. `stereo`, `left`, `right`, `mono` and `swap` keep
+their meaning: they work on the source's stereo, a mixdown for a source of
+more channels.
+
+```json
+{"id": "lav", "asset": "recorder", "start": 0, "duration": 30,
+ "audio": {"channels": 1}}
+```
+
+### Audio streams
+
+A file can hold several audio streams: a second language, a commentary, or
+the microphone a screen recorder (OBS, for one) keeps apart from the desktop
+sound. A clip plays the main one (the one FFmpeg picks, usually the first or
+the one marked default) unless `audio.stream` names another by its number
+from 1, as `probe` lists them; `channels` then picks channels of that
+stream. To hear two streams, put the asset on two audio tracks, each clip
+with its own `stream`. A stream the file does not have is refused
+(`unknown_stream`); a clip of a file with several that does not say which
+gets an `unchosen_stream` warning.
+
+```json
+{"id": "game", "kind": "audio", "clips": [{"id": "g", "asset": "obs", "start": 0, "duration": 60, "audio": {"stream": 1}}]},
+{"id": "mic", "kind": "audio", "clips": [{"id": "m", "asset": "obs", "start": 0, "duration": 60, "audio": {"stream": 2}}]}
+```
+
+### Mono output
+
+`"output": {..., "channels": "mono"}` delivers the sound in one channel,
+as podcasts and voice notes often are. The mix is made as always (pan,
+ducking, every track's processing), then each sample is half the sum of
+its left and right, and only then brought to `output.loudness` and limited,
+so the loudness is measured on what is delivered and the limiter holds on
+the summed sound. Half the sum keeps a sound in the middle (the same on
+both sides) at its level; a sound on one side only comes out 6 dB down; a
+mono source, which plays 3 dB down on each side, comes out 3 dB down. With
+a loudness target that does not matter. A mono file is measured as one
+channel, so the same target sounds about 3 dB quieter played on two
+speakers than a stereo mix: podcast guidelines ask for −16 LUFS stereo
+and −19 LUFS mono for that reason.
+
+Every output that has sound writes one channel: AAC in MP4 and MOV, WAV,
+FLAC, MP3, Opus and Vorbis. `check` leaves out `mono_side` (a one-sided
+source is not missing on one side once both are summed), and an audio
+visualizer shows the summed sound.
+
+### Surround output
+
+There is none yet: the mix, ducking, the limiter, the loudness meter and
+every effect work on two channels. A 5.1 delivery would need clips and
+tracks placed in the six channels (dialogue in the centre, an LFE send),
+loudness weighted per BS.1770 over five channels, and a limiter linked
+across six; copying the stereo mix into six channels would not be one.
+
 ## Sound effects
 
 Clips and tracks each take an `audio` object. A clip's processes its own
@@ -166,14 +258,15 @@ as it did before.
 
 ### Processing order
 
-The order is fixed. For each clip: its source at its `speed` and `pitch` →
+The order is fixed. For each clip: its source (the `stream` and channels
+it picks, made stereo) at its `speed` and `pitch` →
 `denoise` → `channels` → `highpass` → `lowpass` → `eq` bands in order →
 `gate` → `compressor` → `gain_db`, fades and the crossfade (the
 transition's or the clip's own, see [Fades and crossfades](#fades-and-crossfades))
 and a `split` → `pan`. Then, on each track, the clips' sum → the track's
 `highpass` → `lowpass` → `eq` → `gate` → `compressor` → `delay` → `reverb`
-→ ducking; then the tracks are added, brought to `output.loudness` and
-limited. In a transition or a crossfade each clip goes through its own
+→ ducking; then the tracks are added, summed to mono for a mono output,
+brought to `output.loudness` and limited. In a transition or a crossfade each clip goes through its own
 chain, denoiser included, before the two are crossfaded; a clip heard past
 the edges of its picture (the half of a crossfade outside it, or a J- or
 L-cut) goes through it there too. A clip's chain starts from silence where
@@ -196,7 +289,8 @@ that clip on a track of its own.
 | Field | Meaning |
 |---|---|
 | `audio.denoise` | Clips that play an asset only. Lowers a steady background noise, see below |
-| `audio.channels` | Clips only. `stereo` (default) as recorded; `left` or `right` plays that channel on both sides (a microphone recorded on one channel); `mono` the average of both; `swap` exchanges them |
+| `audio.channels` | Clips only. `stereo` (default) as recorded; `left` or `right` plays that channel on both sides (a microphone recorded on one channel); `mono` the average of both; `swap` exchanges them. Or channels of the source by number or name, see [Picking channels](#picking-channels) |
+| `audio.stream` | Clips that play an asset only. Which audio stream of the file plays, from 1; the main one when omitted, see [Audio streams](#audio-streams) |
 | `audio.pan` | Clips only. Balance from `-1` (left only) to `1` (right only), default `0`. The side panned toward stays as it is; the other is lowered along a quarter sine, 3 dB down at ±0.5 and silent at ±1. A stereo source loses the far channel at ±1; use `channels` first to keep both. Can be animated |
 | `audio.highpass` | Cuts below this frequency in Hz (rumble, handling noise): a 12 dB/octave Butterworth, −3 dB at the cutoff |
 | `audio.lowpass` | Cuts above this frequency in Hz (hiss), likewise |

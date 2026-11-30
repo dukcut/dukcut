@@ -8,7 +8,7 @@ use dukcut_media::{AudioReader, ReverseAudioReader};
 
 use super::crossing;
 use crate::denoise::{self, Cleaned, Denoiser};
-use crate::sound::{self, Processor};
+use crate::sound::{self, Processor, tap};
 use crate::speed::{Pace, Sped};
 
 /// How the two sounds of a transition trade places.
@@ -87,7 +87,8 @@ impl<'a> Sound<'a> {
             let start = clip.source_time(frame, fps);
             let early = early.min(start.sample_index(rate).max(0) as usize);
             let flicks = early as i64 * dukcut_core::time::FLICKS_PER_SECOND / rate as i64;
-            let mut reader = AudioReader::open(&media.path, rate, Time(start.0 - flicks))?;
+            let mut reader =
+                AudioReader::tapped(&media.path, tap(media), rate, Time(start.0 - flicks))?;
             let mut before = vec![0.0; early * 2];
             let read = reader.read(&mut before)?;
             before.truncate(read * 2);
@@ -113,8 +114,9 @@ impl<'a> Sound<'a> {
             ) => {
                 unreachable!("text, shapes and adjustments play no audio")
             }
-            (Source::Media(media), false) => Sound::Plain(AudioReader::open(
+            (Source::Media(media), false) => Sound::Plain(AudioReader::tapped(
                 &media.path,
+                tap(media),
                 rate,
                 clip.source_time(frame, fps),
             )?),
@@ -126,7 +128,12 @@ impl<'a> Sound<'a> {
                 let top = (media.source_in + length).sample_index(rate);
                 let into =
                     time.sample_index(rate) - fps.frame_time(clip.start_frame).sample_index(rate);
-                Sound::Reverse(ReverseAudioReader::open(&media.path, rate, top - into)?)
+                Sound::Reverse(ReverseAudioReader::open(
+                    &media.path,
+                    tap(media),
+                    rate,
+                    top - into,
+                )?)
             }
             // Always from the clip's first sample, so that it sounds the
             // same wherever the mix starts.
@@ -135,6 +142,7 @@ impl<'a> Sound<'a> {
                 let elapsed = fps.frame_time(first) - fps.frame_time(clip.start_frame);
                 let mut sped = Sped::open(
                     &media.path,
+                    tap(media),
                     rate,
                     clip.source_position(elapsed, fps),
                     Pace::new(
@@ -336,7 +344,7 @@ fn open_voice<'a>(
     let (Some(denoise), Source::Media(media)) = (denoise, &clip.source) else {
         return Ok((Sound::open(clip, frame, fps, rate)?, None));
     };
-    let noise = denoise::profile(&media.path, rate, denoise.profile)?;
+    let noise = denoise::profile(&media.path, tap(media), rate, denoise.profile)?;
     let denoiser = Denoiser::new(rate, denoise.amount, &noise);
     let early = Cleaned::preroll(rate);
     let (sound, before) = Sound::open_early(clip, frame, fps, rate, early)?;

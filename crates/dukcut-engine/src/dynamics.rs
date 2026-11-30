@@ -249,6 +249,8 @@ pub struct LoudnessMeter {
     count: usize,
     /// Energy of each finished step.
     steps: Vec<f64>,
+    /// Channels measured: 2, or 1 for the left only.
+    channels: usize,
 }
 
 impl LoudnessMeter {
@@ -260,13 +262,24 @@ impl LoudnessMeter {
             energy: 0.0,
             count: 0,
             steps: Vec::new(),
+            channels: 2,
         }
+    }
+
+    /// A meter for the mix of `timeline` as it is delivered: a mono mix,
+    /// the same on both sides, is measured as the one channel it is.
+    pub fn of(timeline: &dukcut_core::Timeline) -> Self {
+        let mut meter = LoudnessMeter::new(timeline.sample_rate);
+        if timeline.channels == dukcut_core::project::AudioLayout::Mono {
+            meter.channels = 1;
+        }
+        meter
     }
 
     /// Takes more interleaved stereo samples.
     pub fn push(&mut self, samples: &[f32]) {
         for pair in samples.as_chunks::<2>().0 {
-            for (channel, &sample) in pair.iter().enumerate() {
+            for (channel, &sample) in pair.iter().enumerate().take(self.channels) {
                 let mut x = sample as f64;
                 for (filter, s) in self.filters.iter().zip(&mut self.state[channel]) {
                     let y = filter.b[0] * x + filter.b[1] * s[0] + filter.b[2] * s[1]

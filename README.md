@@ -89,7 +89,7 @@ dukcut render project.json -o out.mp4
 - [Transitions](docs/transitions.md): dissolve, dip, wipe, slide, push, zoom, whip, spin
 - [Speed](docs/speed.md): slow and fast motion, freeze frames, reverse, speed ramps, motion blur of footage
 - [Compositions](docs/compositions.md): reusable blocks of clips
-- [Sound](docs/sound.md): ducking, loudness, limiter, filters, EQ, gate, compressor, denoise, delay, reverb
+- [Sound](docs/sound.md): ducking, loudness, limiter, filters, EQ, gate, compressor, denoise, delay, reverb, multichannel sources and audio streams, mono output
 
 **Working on a project**
 - [Editing a project](docs/editing.md): edit operations, undo, describe, frames and contact sheets

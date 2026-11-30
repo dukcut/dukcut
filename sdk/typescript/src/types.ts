@@ -880,9 +880,33 @@ export interface TrackAudio extends AudioFilters {
 
 /** The gain curve of a fade or crossfade. */
 export type FadeCurve = "linear" | "equal_power" | "s_curve" | "exp" | "log";
+/**
+ * Which channels of its source a clip plays: as recorded (a source of more
+ * than two channels mixed down to stereo), one of them on both sides, their
+ * average, or swapped; or channels of the source picked by number from 1 or
+ * by name: one plays it on both sides, two play as left and right.
+ */
+export type Channels =
+  | "stereo"
+  | "left"
+  | "right"
+  | "mono"
+  | "swap"
+  | SourceChannel
+  /** One or two: left, then right. */
+  | SourceChannel[];
 
-/** Which channels of its source a clip plays: as recorded, one of them on both sides, their average, or swapped. */
-export type Channels = "stereo" | "left" | "right" | "mono" | "swap";
+/** A channel of a source: its number from 1, or its name where the source's layout names it. `surround_*` are the side channels where there are, else the back ones. */
+export type SourceChannel =
+  | number
+  | "front_left"
+  | "front_right"
+  | "center"
+  | "lfe"
+  | "surround_left"
+  | "surround_right"
+  | "back_left"
+  | "back_right";
 
 /**
  * Sound processing of a clip: `denoise`, `channels`, then the filters, EQ,
@@ -891,6 +915,8 @@ export type Channels = "stereo" | "left" | "right" | "mono" | "swap";
 export interface ClipAudio extends AudioFilters {
   /** Default `stereo`. */
   channels?: Channels;
+  /** The audio stream of the asset played, by its number from 1 (`dukcut probe` lists them); its main one when omitted. Clips that play an asset only. */
+  stream?: number;
   /** Clips that play an asset only. */
   denoise?: Denoise;
   /** Balance from -1 (left only) to 1 (right only); the side panned away from is lowered. Default 0. */
@@ -952,6 +978,8 @@ export interface Output {
   limiter?: Limiter;
   /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */
   loudness?: number;
+  /** Channels of the rendered sound: `stereo` (default) or `mono`, half the sum of the mix's left and right, before `loudness` and the limiter. */
+  channels?: "stereo" | "mono";
   /** Motion blur for every clip on a video track without its own `motion_blur`. Off when omitted. */
   motion_blur?: MotionBlur;
 }

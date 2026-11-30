@@ -12,12 +12,14 @@ use crate::Yuv420;
 
 mod glow;
 mod mosaic;
+mod noise;
 mod planes;
 mod streaks;
 mod warp;
 
 pub use glow::{Glow, glow};
 pub use mosaic::{Pixelate, pixelate};
+pub use noise::{Glitch, Grain, ScanLines, glitch, grain, scan_lines};
 pub use planes::sample;
 pub use streaks::{
     Spin, Streak, Zoom, directional_blur, directional_blur_plane, spin_blur, zoom_blur,
@@ -275,6 +277,12 @@ pub struct Look<'a> {
     pub spin_blur: Spin,
     /// See [`pixelate`].
     pub pixelate: Pixelate,
+    /// See [`glitch`].
+    pub glitch: Glitch,
+    /// See [`scan_lines`].
+    pub scan_lines: ScanLines,
+    /// See [`grain`].
+    pub grain: Grain,
 }
 
 impl Look<'_> {
@@ -291,14 +299,17 @@ impl Look<'_> {
             && self.zoom_blur.is_neutral()
             && self.spin_blur.is_neutral()
             && self.pixelate.is_neutral()
+            && self.glitch.is_neutral()
+            && self.scan_lines.is_neutral()
+            && self.grain.is_neutral()
     }
 }
 
 /// Makes `picture` a copy of `layer` changed by `look`: the color
 /// correction, the curves and the LUT, then the effects in a fixed order:
 /// the lens, the RGB split, sharpening, the glow, the vignette, the blur,
-/// the directional blur, the zoom blur, the spin blur and the mosaic.
-/// Returns how many
+/// the directional blur, the zoom blur, the spin blur, the mosaic, the
+/// glitch, the scan lines and the grain. Returns how many
 /// pixels the picture grew by on each side, which only the effects that
 /// spread a picture with transparency past its edges do. The vignette and
 /// the centers of the zoom and spin blurs stay where they are on the
@@ -324,13 +335,18 @@ pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 
             ..look.pixelate
         },
     );
+    glitch(picture, &look.glitch);
+    scan_lines(picture, &look.scan_lines);
+    grain(picture, &look.grain);
     grown
 }
 
 /// How far from a pixel, at most, the picture can be that what [`apply`]
 /// makes of that pixel depends on, for a picture without transparency:
 /// `Some` when only the color correction, sharpening, the blur and the
-/// mosaic are on, `None` when an effect works on the picture as a whole.
+/// mosaic are on, `None` when an effect works on the picture as a whole
+/// or, as the glitch, the scan lines and the grain, by where a pixel is
+/// on it.
 /// The color correction works on 2×2 blocks, so a part of a picture
 /// starting on even rows and columns, `reach` larger than a region on
 /// every side, gives that region the pixels the whole picture would, but
@@ -342,7 +358,10 @@ pub fn reach(look: &Look<'_>) -> Option<u32> {
         && look.vignette == 0.0
         && look.directional_blur.is_neutral()
         && look.zoom_blur.is_neutral()
-        && look.spin_blur.is_neutral();
+        && look.spin_blur.is_neutral()
+        && look.glitch.is_neutral()
+        && look.scan_lines.is_neutral()
+        && look.grain.is_neutral();
     if !local {
         return None;
     }

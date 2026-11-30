@@ -388,7 +388,8 @@ export interface Lut {
 /**
  * Filters over a clip's picture, after its color correction, in this
  * order: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
- * `directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`. The defaults leave the
+ * `directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`, `glitch`,
+ * `scan_lines`, `grain`. The defaults leave the
  * picture as it is; an effect written as an object is on once given, with
  * typical settings by default. Lengths are fractions of the canvas height
  * at scale 1; angles are degrees clockwise.
@@ -412,8 +413,46 @@ export interface Effects {
   zoom_blur?: ZoomBlur;
   /** Whirls about a point, like a fast turn. */
   spin_blur?: SpinBlur;
-  /** A mosaic: the side of a block as a fraction of the canvas height at scale 1, 0 to 0.5; each block is the mean of what it covers. Blocks are laid out from the middle of the clip's mask (or picture), so they move with it. Applies last. Default 0. */
+  /** A mosaic: the side of a block as a fraction of the canvas height at scale 1, 0 to 0.5; each block is the mean of what it covers. Blocks are laid out from the middle of the clip's mask (or picture), so they move with it. Default 0. */
   pixelate?: Animated<number>;
+  /** Bands torn sideways with their colors pulled apart, and damaged blocks, in a pattern that jumps every `hold` frames. */
+  glitch?: Glitch;
+  /** Darkens every other band of lines like a CRT or VHS, 0 to 1: 1 takes half the light out of the dark ones. Bands are 1/540 of the canvas height. Default 0. */
+  scan_lines?: Animated<number>;
+  /** Film grain, different on every frame; applies last. */
+  grain?: Grain;
+}
+
+/** Film grain: fine noise, strongest in the midtones, other on every frame of the clip (a frozen picture still shimmers). */
+export interface Grain {
+  /** Strength, 0 to 1: 0.15 barely there, 0.3 fine film grain, 0.6 heavy, 1 very coarse. Default 0.3. */
+  amount?: Animated<number>;
+  /** Grain size, 0 to 0.02 of the canvas height at scale 1 (0.002 is about two pixels at 1080p); 0 makes every pixel its own, as sensor noise. Default 0.002. */
+  size?: Animated<number>;
+  /** How much of it is color, 0 to 1. Default 0. */
+  chroma?: Animated<number>;
+  /** How much less of it in blacks and whites than in midtones, 0 to 1: 0 is even, as sensor noise. Default 0.8. */
+  response?: Animated<number>;
+  /** Another number gives other grain of the same character. Default 0. */
+  seed?: number;
+  /** Seconds into the noise at the clip's start; set by edits that trim the clip's start. Default 0. */
+  phase?: number;
+}
+
+/** Digital damage driven by `amount`. */
+export interface Glitch {
+  /** How much, 0 to 1: 0.15 a flicker of bad signal, 0.5 a clear glitch, 1 a wreck. Animate it for a hit. Default 0.5. */
+  amount?: Animated<number>;
+  /** Frames each pattern is held, 1 to 60: 1 changes it every frame, 2 or 3 stutters. Default 2. */
+  hold?: number;
+  /** How far red and blue part on a torn band, 0 to 1, as a share of how far it moves. Default 0.5. */
+  split?: Animated<number>;
+  /** How many blocks are flattened or smeared, 0 to 1, along with `amount`. Default 0.5. */
+  blocks?: Animated<number>;
+  /** Another number gives another pattern. Default 0. */
+  seed?: number;
+  /** Seconds into the pattern at the clip's start; set by edits. Default 0. */
+  phase?: number;
 }
 
 /** Red moved along `angle` and blue the opposite way; green stays. */

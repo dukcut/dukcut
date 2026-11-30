@@ -83,7 +83,7 @@ Every clip plays exactly one thing:
 | `clip.motion_blur` | Blurs what moves during each frame along its way, as a camera's open shutter would: what the clip moves (`scale`, `position`, `rotation`, `shake`; on an adjustment clip, everything beneath it) and, with `footage`, what moves inside a video. `{"shutter": 0.5, "footage": true}`, `{}` being those defaults; `shutter` from `0` to `2`, can be animated. Takes the place of `output.motion_blur`; `{"shutter": 0}` turns that off (see [Motion blur](animation.md#motion-blur)) |
 | `clip.shadow` | A soft shadow under the clip (see [Shadows](compositing.md#shadows)) |
 | `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](color-and-effects.md)) |
-| `clip.effects` | Lens distortion, RGB split, sharpen, glow, vignette, blurs (out of focus, directional, zoom and spin) and a mosaic (see [Color and effects](color-and-effects.md#effects)) |
+| `clip.effects` | Lens distortion, RGB split, sharpen, glow, vignette, blurs (out of focus, directional, zoom and spin), a mosaic, glitches, scan lines and film grain (see [Color and effects](color-and-effects.md#effects)) |
 | `clip.chroma_key` | Makes a color of the picture transparent: a green or blue screen (see [Chroma key](compositing.md#chroma-key)) |
 | `clip.blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference` (see [Blend modes](compositing.md#blend-modes)) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |

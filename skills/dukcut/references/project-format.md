@@ -614,7 +614,8 @@ text, shapes), in this order (basic corrections, then curves, then the LUT):
 
 `effects` come after `grade`, always in this order, however they are
 written: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
-`directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`. Lengths are fractions of the
+`directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`, `glitch`, `scan_lines`,
+`grain` (last, so nothing blurs it away). Lengths are fractions of the
 canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
 (like `rotation`), centers offsets from the picture's middle (like
 `mask.position`: `[1, 1]` is the bottom-right corner).
@@ -630,12 +631,21 @@ canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
 | `effects.directional_blur` | `{"amount": 0.05, "angle": 0}`: a box streak `amount` long (`0`–`0.5`) centred on each point, along `angle` (`0` across, `90` up and down) |
 | `effects.zoom_blur` | `{"amount": 0.2, "center": [0, 0]}`: each point streaks toward `center` over `amount` (`0`–`1`) of its distance to it; the center stays sharp |
 | `effects.spin_blur` | `{"angle": 8, "center": [0, 0]}`: each point sweeps an arc of `angle` degrees (`0`–`90`) about `center`, half each way |
-| `effects.pixelate` | A mosaic, `0` to `0.5`: the side of a block, each the mean of what it covers (`0.04` hides a face a third of the frame high). Blocks are laid out from the middle of the clip's mask (or picture), so they move with it. Applies last |
+| `effects.pixelate` | A mosaic, `0` to `0.5`: the side of a block, each the mean of what it covers (`0.04` hides a face a third of the frame high). Blocks are laid out from the middle of the clip's mask (or picture), so they move with it |
+| `effects.glitch` | `{"amount": 0.5, "hold": 2, "split": 0.5, "blocks": 0.5, "seed": 0}`: up to 12 bands torn sideways (even pixels, wrapping) with red and blue pulled apart by `split`, and blocks flattened or smeared by `blocks`; the pattern jumps every `hold` frames (`1`–`60`, not animatable). `amount` `0`–`1`: `0.15` a flicker, `0.5` clear, `1` a wreck; animate it for a hit |
+| `effects.scan_lines` | `0` to `1`: every other band of lines (1/540 of the canvas height) darker, `1` by half. A CRT or VHS texture |
+| `effects.grain` | `{"amount": 0.3, "size": 0.002, "chroma": 0, "response": 0.8, "seed": 0}`: film grain, other on every frame of the clip (a freeze frame still shimmers). `amount` `0`–`1` (`0.15` barely there, `0.3` fine film, `0.6` heavy); `size` `0`–`0.02` of the canvas height (`0` = per pixel, sensor noise); `chroma` `0`–`1` colored specks; `response` `0`–`1` less in blacks and whites. Plain sensor noise: `{"amount": 0.5, "size": 0, "response": 0, "chroma": 0.6}` |
 
 - The object effects are on as soon as they are written (`"glow": {}` is a
   typical glow) and off when their strength (`amount`, or `angle` for
   `spin_blur`) is `0`. Every number in them can be animated, `center`
   included.
+- Grain and glitch are worked out from their `seed` and the frame within
+  the clip, so renders, ranges and pieces agree and moving the clip keeps
+  its cache. Edits set their `phase`; leave it out. A clip with either is
+  re-encoded on every frame, and grain makes the file much larger (5 s of
+  clean 1080p: 0.7 MB → 8.8 MB at `0.3`, 28 MB at `1`): raise `--crf` for
+  a long grainy video.
 - The zoom and spin blurs read each streak at up to 128 places, at most 1.5
   pixels apart where streaks are longest: longer streaks show fine bright
   detail as separate copies near their ends.

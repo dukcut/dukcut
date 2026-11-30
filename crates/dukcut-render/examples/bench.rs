@@ -101,6 +101,8 @@ impl Picture {
     }
 }
 
+// A list of a few dozen, made once: the size of `Look` does not matter.
+#[allow(clippy::large_enum_variant)]
 enum Op {
     Clear,
     Draw(usize, Rect, f32),

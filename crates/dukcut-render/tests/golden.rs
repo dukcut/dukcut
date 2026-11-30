@@ -1147,7 +1147,106 @@ fn results() -> String {
     for n in 0..60 {
         writeln!(text, "smear {n} {:016x}", smear_case(14_000_000 + n)).unwrap();
     }
+    for (kind, name, count) in NOISE_CASES {
+        for n in 0..count {
+            let hash = noise_case(kind * 1_000_000 + n + 15_000_000, kind);
+            writeln!(text, "{name} {n} {hash:016x}").unwrap();
+        }
+    }
     text
+}
+
+/// Number of seeded cases for each `look` function that lays noise over a
+/// picture, kept apart from [`LOOK_CASES`] and recorded last.
+const NOISE_CASES: [(u64, &str, u64); 4] = [
+    (0, "look::grain", 40),
+    (1, "look::glitch", 40),
+    (2, "look::scan_lines", 20),
+    (3, "look::apply noise", 20),
+];
+
+fn random_grain(rng: &mut Rng) -> look::Grain {
+    look::Grain {
+        amount: rng.pick(&[0.0, 0.3, 1.0, 1.5]),
+        size: match rng.int(0, 3) {
+            0 => rng.float(0.0, 1.0),
+            1 => rng.float(1.0, 3.0),
+            _ => rng.float(3.0, 40.0),
+        },
+        chroma: rng.pick(&[0.0, 0.5, 1.0]),
+        response: rng.float(0.0, 1.0),
+        seed: rng.next() as u32,
+        frame: rng.int(0, 1000) - 500,
+    }
+}
+
+fn random_glitch(rng: &mut Rng) -> look::Glitch {
+    look::Glitch {
+        amount: rng.pick(&[0.0, 0.1, 0.5, 1.0]),
+        split: rng.pick(&[0.0, 0.5, 1.0]),
+        blocks: rng.pick(&[0.0, 0.5, 1.0]),
+        unit: rng.float(10.0, 600.0),
+        seed: rng.next() as u32,
+        pattern: rng.int(0, 1000) - 500,
+    }
+}
+
+/// One noise function applied to a random picture: a hash of the result,
+/// its size and how much it grew.
+fn noise_case(seed: u64, kind: u64) -> u64 {
+    let mut rng = Rng::new(seed);
+    let (w, h) = (dimension(&mut rng, 300), dimension(&mut rng, 300));
+    let with_alpha = rng.chance(0.4);
+    let source = Picture::random(&mut rng, w, h, with_alpha);
+    let mut picture = look::Picture::default();
+    picture.copy_from(&source.layer());
+    let grown = match kind {
+        0 => {
+            look::grain(&mut picture, &random_grain(&mut rng));
+            0
+        }
+        1 => {
+            look::glitch(&mut picture, &random_glitch(&mut rng));
+            0
+        }
+        2 => {
+            let lines = look::ScanLines {
+                amount: rng.float(0.0, 1.0),
+                unit: rng.float(100.0, 3000.0),
+            };
+            look::scan_lines(&mut picture, &lines);
+            0
+        }
+        _ => {
+            let changes = look::Look {
+                grade: grade(&mut rng),
+                blur: rng.pick(&[0.0, 4.0]),
+                pixelate: mosaic(&mut rng),
+                glitch: random_glitch(&mut rng),
+                scan_lines: look::ScanLines {
+                    amount: rng.pick(&[0.0, 0.5]),
+                    unit: 1080.0,
+                },
+                grain: random_grain(&mut rng),
+                ..Default::default()
+            };
+            look::apply(&source.layer(), &changes, &mut picture)
+        }
+    };
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    fnv(
+        &mut hash,
+        &[picture.width, picture.height, grown]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    for plane in &picture.planes {
+        fnv(&mut hash, plane);
+    }
+    if let Some(alpha) = &picture.alpha {
+        fnv(&mut hash, alpha);
+    }
+    hash
 }
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden.txt");

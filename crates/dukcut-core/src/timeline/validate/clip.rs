@@ -178,6 +178,7 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
         );
     }
     issues.extend(looked);
+    issues.extend(noise_issues(&clip.effects, at));
     issues.extend(shake_issues(clip, at));
     if let Some(blur) = &clip.motion_blur {
         issues.extend(shutter_issue(blur, |code, message| {
@@ -212,6 +213,43 @@ pub(in crate::timeline) fn shutter_issue(
         )
         .hint("a fraction of the time between frames: 0.5 is film's 180° shutter, 1 a streak the whole way between frames, 0 no blur")
     })
+}
+
+/// Problems with the settings of the clip's grain and glitch that cannot
+/// be animated.
+fn noise_issues(effects: &project::Effects, at: ClipAt) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let phases = (effects.glitch.iter().map(|g| ("glitch", g.phase)))
+        .chain(effects.grain.iter().map(|g| ("grain", g.phase)));
+    for (name, phase) in phases {
+        if !phase.is_finite() {
+            issues.push(
+                at.issue(
+                    "invalid_value",
+                    &format!("effects/{name}/phase"),
+                    format!("{name} phase must be a finite number of seconds"),
+                )
+                .hint("leave it out: edits that trim the clip's start set it"),
+            );
+        }
+    }
+    if let Some(glitch) = &effects.glitch
+        && !(1..=project::MOST_HOLD).contains(&glitch.hold)
+    {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "effects/glitch/hold",
+                format!(
+                    "glitch hold is {}, must be between 1 and {}",
+                    glitch.hold,
+                    project::MOST_HOLD
+                ),
+            )
+            .hint("frames each pattern is held: 1 changes it every frame, 2 or 3 stutters"),
+        );
+    }
+    issues
 }
 
 /// Problems with the clip's shake.

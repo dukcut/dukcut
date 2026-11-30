@@ -26,7 +26,7 @@ impl Compositor<'_> {
         let (clip, local, slot) = (placing.clip, placing.local, placing.slot);
         self.background.fill_first(surface.picture, cleared);
         let size = (slot.2, slot.3);
-        let mut look = look_at(clip, local, size.1 as f32);
+        let mut look = look_at(clip, local, placing.fps, size.1 as f32);
         look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, size);
         // With motion blur, everything beneath it at moments of the
         // exposure, averaged.

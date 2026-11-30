@@ -84,18 +84,24 @@ order they are written in:
 8. `zoom_blur`
 9. `spin_blur`
 10. `pixelate`
+11. `glitch`
+12. `scan_lines`
+13. `grain`
 
 So a glow is darkened by the vignette and streaked by a zoom blur, and the
-colors a split pulls apart are blurred with the rest. Lengths are
+colors a split pulls apart are blurred with the rest. Grain comes last, so
+nothing blurs, grades or pixelates it away, and a glitch tears what the
+mosaic made, so a pixelated picture stays hidden however it is torn. Lengths are
 fractions of the canvas height at scale `1`, the units of `shadow.blur`,
 so they grow with `scale`; angles are degrees clockwise, as for
 `rotation`; centers are offsets from the middle of the picture, as for
 `mask.position`: `[1, 1]` is its bottom-right corner.
 
-`lens`, `sharpen`, `vignette`, `blur` and `pixelate` are numbers. The others are
+`lens`, `sharpen`, `vignette`, `blur`, `pixelate` and `scan_lines` are numbers. The others are
 objects: written at all, even as `{}`, they are on, with the defaults in
-their tables, which make a typical one; their strength (`amount`, or
-`angle` for `spin_blur`) at `0` turns them off.
+their tables, which make a typical one (`"grain": {}` is fine film
+grain); their strength (`amount`, or `angle` for `spin_blur`) at `0`
+turns them off.
 
 | Field | Meaning |
 |---|---|
@@ -109,6 +115,9 @@ their tables, which make a typical one; their strength (`amount`, or
 | `effects.zoom_blur` | Streaks outward from a point: see [Zoom blur](#zoom-blur) |
 | `effects.spin_blur` | Whirls about a point: see [Spin blur](#spin-blur) |
 | `effects.pixelate` | A mosaic of flat blocks, `0` to `0.5`: the side of a block as a fraction of the canvas height at scale `1`, like `blur`. See [Pixelate](#pixelate) |
+| `effects.glitch` | Bands torn sideways and damaged blocks, in a pattern that jumps every few frames: see [Glitch](#glitch) |
+| `effects.scan_lines` | Every other band of lines darker, as on a CRT or a VHS tape, `0` to `1`: see [Scan lines](#scan-lines) |
+| `effects.grain` | Film grain, different on every frame: see [Grain](#grain) |
 
 Every value can be animated, so a clip can fade to black and white or come
 into focus:
@@ -277,7 +286,115 @@ none: when the mask moves to follow something, the blocks move with it
 and do not crawl. Blocks cut by the picture's edges are the mean of the
 part inside. On a picture with transparency the colors are weighted by
 opacity, and each block is as opaque as the mean of its pixels. It comes
-last, after the blurs, so whatever else is on, the result is flat blocks.
+after the blurs, so whatever else is on, the result is flat blocks; a
+`glitch` on the same clip then tears those blocks, and `grain` lies over
+them, neither of which shows what they hide.
+
+### Grain
+
+```json
+"effects": {"grain": {}}
+```
+
+| Field | Meaning |
+|---|---|
+| `effects.grain.amount` | How strong, `0` to `1`, default `0.3`: `0.15` is barely there, `0.3` fine film grain, `0.6` heavy, `1` very coarse. The noise's standard deviation in the midtones is `14 × amount` code values of luma, of 219 from black to white |
+| `effects.grain.size` | How large a grain is, `0` to `0.02` of the canvas height at scale `1`, like `blur`, default `0.002` (about two pixels at 1080p, four at 4K, so both look alike). `0` makes every pixel of the picture its own grain, as a sensor's noise |
+| `effects.grain.chroma` | How much of it is color, `0` to `1`, default `0`: `0` is grain in brightness only, as film's; `1` colored specks as strong as the bright ones, as a phone's in the dark |
+| `effects.grain.response` | How much less of it there is in blacks and whites than in the midtones, `0` to `1`, default `0.8`: `0` puts as much everywhere, `1` none in pure black or white |
+| `effects.grain.seed` | Another number gives other grain of the same character, default `0` |
+| `effects.grain.phase` | Seconds into the noise at the clip's start, default `0`. Edits that trim the clip's start or split it set it, so every frame keeps its grain; leave it out |
+
+The numbers can be animated. Grain is noise on a grid of `size`, read
+smoothly between its points, moved on every frame so no grid shows; its
+mean is zero, so the picture keeps its brightness. Every frame of the clip
+has its own: the noise follows the clip's frames, not its source's, so a
+freeze frame (`speed` 0) or an image still shimmers, which is what makes
+it read as grain rather than dirt on the lens. For plain sensor or static
+noise, use the same effect: `{"amount": 0.5, "size": 0, "response": 0,
+"chroma": 0.6}`.
+
+Each frame's grain is worked out from the `seed` and the frame's number
+within the clip alone, so it is the same in a whole render, a `--range`
+render, any piece and with any number of workers, and moving the clip on
+the timeline (a ripple edit before it) keeps its pieces in the cache. A
+clip with grain changes on every frame, so it is never copied from its
+source and every frame of it is encoded.
+
+Grain is expensive to encode: noise cannot be predicted from frame to
+frame. 5 s of clean 1080p at the default quality (CRF 23) went from 0.7 MB
+to 8.8 MB with `"amount": 0.3` and to 28 MB with `1`, and took three to
+four times as long to render; footage that already has noise in it grows less.
+Over a whole video, give it a higher `--crf`, or a lower `amount`.
+
+### Glitch
+
+```json
+"effects": {"glitch": {"amount": 0.5}}
+```
+
+| Field | Meaning |
+|---|---|
+| `effects.glitch.amount` | How much damage, `0` to `1`, default `0.5`: `0.15` is a flicker of bad signal, `0.5` a clear glitch, `1` a wreck. At `0` the picture is exactly as without it |
+| `effects.glitch.hold` | Frames each pattern is held before the next, `1` to `60`, default `2`: `1` changes it every frame, `2` or `3` stutters as real glitches do. Not animatable |
+| `effects.glitch.split` | How far red and blue part on a torn band, `0` to `1`, as a share of how far the band moves, default `0.5`: `0` tears without color fringes |
+| `effects.glitch.blocks` | How many blocks are damaged, `0` to `1`, along with `amount`, default `0.5`: `0` tears bands only |
+| `effects.glitch.seed` | Another number gives another pattern, default `0` |
+| `effects.glitch.phase` | As for `grain`: set by edits, leave it out |
+
+Each pattern tears up to 12 horizontal bands of the picture (from 1% to
+8% of the canvas height tall) sideways by up to a fifth of the canvas
+height, wrapping around, their red and blue pulled apart with the [RGB
+split](#rgb-split); then up to 8 blocks have their colors flattened to a
+few levels or their top rows smeared down over them. Bands start on even
+rows and move by even numbers of pixels, so color does not smear between
+them. `amount`, `split` and `blocks` can be animated; the pattern itself
+changes only every `hold` frames, from the clip's start, and is the same in
+any render, as grain's is.
+
+A glitch is mostly a hit, not a look: animate `amount` so it comes and
+goes, on a clip or on an adjustment clip over everything beneath:
+
+```json
+{"id": "hit_1", "adjustment": {}, "start": 8.3, "duration": 0.2,
+ "effects": {"glitch": {"amount": [{"t": 0, "v": 0.8}, {"t": 0.1, "v": 0.3}, {"t": 0.2, "v": 0}], "hold": 2}}}
+```
+
+That is six frames at 30 fps, on the beat at 8.3 s. Find the beats with
+`dukcut beats` or mark them with `mark_beats`, and move each hit onto one
+with `{"op": "move_clip", "clip": "hit_1", "start": "@beat_9"}`; give
+each its own `seed` so no two look alike. A `censor` above a glitch still
+hides what it covers: it is drawn on what the glitch made.
+
+### Scan lines
+
+```json
+"effects": {"scan_lines": 0.3}
+```
+
+| Field | Meaning |
+|---|---|
+| `effects.scan_lines` | How dark every other band of lines is, `0` to `1`, default `0`: `0.3` is a faint texture, `1` takes half the light out of the dark ones. Can be animated |
+
+The bands are 1/540 of the canvas height at scale `1` tall (two pixels at
+1080p, four at 4K), never under one pixel. Only brightness changes.
+
+### A VHS look
+
+There is no VHS effect: it is grain, a slight color fringe, a weak glitch
+and scan lines together, over everything on an adjustment clip:
+
+```json
+{"id": "vhs", "adjustment": {}, "start": 0, "duration": 30,
+ "grade": {"saturation": 0.8, "contrast": 0.9, "temperature": 0.05},
+ "effects": {"rgb_split": {"amount": 0.003}, "blur": 0.002, "scan_lines": 0.25,
+             "glitch": {"amount": 0.08, "hold": 1, "split": 0.3, "blocks": 0},
+             "grain": {"amount": 0.35, "size": 0.003, "chroma": 0.5, "response": 0.5}}}
+```
+
+The split and the blur stand in for the bleeding color of tape, the weak
+glitch for its horizontal jitter. Raise the glitch's `amount` for a moment
+of bad tracking.
 
 <!-- nav -->
 

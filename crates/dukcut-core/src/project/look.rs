@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::texture::{Glitch, Grain};
 use super::{
     Animated, Color, fixed_one, fixed_origin, fixed_zero, is_fixed_one, is_fixed_origin,
     is_fixed_zero,
@@ -330,7 +331,7 @@ impl Grade {
 /// Filters over a clip's picture, applied after its color correction in
 /// the order they are listed: `lens`, `rgb_split`, `sharpen`, `glow`,
 /// `vignette`, `blur`, `directional_blur`, `zoom_blur`, `spin_blur`,
-/// `pixelate`. Every
+/// `pixelate`, `glitch`, `scan_lines`, `grain`. Every
 /// number can be animated, and the defaults leave the picture as it is:
 /// an effect written as an object is off until it is given, and its own
 /// defaults make a typical one.
@@ -380,9 +381,23 @@ pub struct Effects {
     /// what it covers: the side of a block, from 0 to 0.5, as a fraction
     /// of the canvas height at scale 1, like `blur`. The blocks are laid
     /// out from the middle of the clip's mask, or of its picture without
-    /// one, so they move with it. Applies last.
+    /// one, so they move with it.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub pixelate: Animated<f64>,
+    /// Tears bands of the picture sideways and damages blocks of it, in a
+    /// pattern that jumps every few frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glitch: Option<Glitch>,
+    /// Darkens every other band of lines, as a CRT or a VHS tape shows
+    /// them, from 0 to 1: 1 takes half the light out of the dark ones.
+    /// The bands are as tall as 1/540 of the canvas height at scale 1,
+    /// two pixels at 1080p, and never under one pixel.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub scan_lines: Animated<f64>,
+    /// Film grain over the picture, different on every frame. Applies
+    /// last, so nothing blurs or grades it away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<Grain>,
 }
 
 impl Default for Effects {
@@ -398,6 +413,9 @@ impl Default for Effects {
             zoom_blur: None,
             spin_blur: None,
             pixelate: fixed_zero(),
+            glitch: None,
+            scan_lines: fixed_zero(),
+            grain: None,
         }
     }
 }
@@ -430,6 +448,18 @@ impl std::fmt::Debug for Effects {
         }
         if !is_fixed_zero(&self.pixelate) {
             out.field("pixelate", &self.pixelate);
+        }
+        // Grain and a glitch that are off draw nothing, so they do not
+        // change keys either.
+        let on = |amount: &Animated<f64>| amount.values().iter().any(|v| *v != 0.0);
+        if let Some(glitch) = self.glitch.as_ref().filter(|g| on(&g.amount)) {
+            out.field("glitch", glitch);
+        }
+        if !is_fixed_zero(&self.scan_lines) {
+            out.field("scan_lines", &self.scan_lines);
+        }
+        if let Some(grain) = self.grain.as_ref().filter(|g| on(&g.amount)) {
+            out.field("grain", grain);
         }
         out.finish()
     }
@@ -571,6 +601,18 @@ impl Effects {
             values.push(("spin_blur/angle", &blur.angle, 8.0));
         }
         values.push(("pixelate", &self.pixelate, 0.0));
+        if let Some(glitch) = &self.glitch {
+            values.push(("glitch/amount", &glitch.amount, 0.5));
+            values.push(("glitch/split", &glitch.split, 0.5));
+            values.push(("glitch/blocks", &glitch.blocks, 0.5));
+        }
+        values.push(("scan_lines", &self.scan_lines, 0.0));
+        if let Some(grain) = &self.grain {
+            values.push(("grain/amount", &grain.amount, 0.3));
+            values.push(("grain/size", &grain.size, 0.002));
+            values.push(("grain/chroma", &grain.chroma, 0.0));
+            values.push(("grain/response", &grain.response, 0.8));
+        }
         values
     }
 
@@ -599,6 +641,18 @@ impl Effects {
             values.push(("spin_blur/angle", &mut blur.angle));
         }
         values.push(("pixelate", &mut self.pixelate));
+        if let Some(glitch) = &mut self.glitch {
+            values.push(("glitch/amount", &mut glitch.amount));
+            values.push(("glitch/split", &mut glitch.split));
+            values.push(("glitch/blocks", &mut glitch.blocks));
+        }
+        values.push(("scan_lines", &mut self.scan_lines));
+        if let Some(grain) = &mut self.grain {
+            values.push(("grain/amount", &mut grain.amount));
+            values.push(("grain/size", &mut grain.size));
+            values.push(("grain/chroma", &mut grain.chroma));
+            values.push(("grain/response", &mut grain.response));
+        }
         values
     }
 
@@ -634,6 +688,9 @@ impl Effects {
         found.extend(self.zoom_blur.iter().map(|b| ("zoom_blur", &b.amount)));
         found.extend(self.spin_blur.iter().map(|b| ("spin_blur", &b.angle)));
         found.push(("pixelate", &self.pixelate));
+        found.extend(self.glitch.iter().map(|g| ("glitch", &g.amount)));
+        found.push(("scan_lines", &self.scan_lines));
+        found.extend(self.grain.iter().map(|g| ("grain", &g.amount)));
         found.retain(|(_, value)| value.values().iter().any(|v| *v != 0.0));
         found
     }
@@ -648,11 +705,19 @@ impl Effects {
         (self.active().iter()).any(|(name, _)| name.ends_with("blur") || *name == "pixelate")
     }
 
-    /// Whether no effect is animated.
+    /// Whether an effect that is on shows other noise on every frame (or
+    /// every few): grain or a glitch.
+    pub fn is_noisy(&self) -> bool {
+        (self.active().iter()).any(|(name, _)| matches!(*name, "grain" | "glitch"))
+    }
+
+    /// Whether no effect is animated or noisy (see [`Effects::is_noisy`]).
     pub fn is_fixed(&self) -> bool {
-        self.values()
-            .iter()
-            .all(|(_, value, _)| value.fixed().is_some())
+        !self.is_noisy()
+            && self
+                .values()
+                .iter()
+                .all(|(_, value, _)| value.fixed().is_some())
             && self
                 .centers()
                 .iter()
@@ -666,6 +731,12 @@ impl Effects {
         }
         for center in self.centers_mut() {
             center.shift(seconds);
+        }
+        if let Some(glitch) = &mut self.glitch {
+            glitch.shift(seconds);
+        }
+        if let Some(grain) = &mut self.grain {
+            grain.shift(seconds);
         }
     }
 }

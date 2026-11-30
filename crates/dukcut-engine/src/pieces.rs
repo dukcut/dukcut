@@ -1027,6 +1027,40 @@ mod tests {
     }
 
     #[test]
+    fn grain_and_glitch_key_each_frame_and_their_seed_and_leave_other_keys_alone() {
+        let key = |effects: &str, frame: i64| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "a", "adjustment": {{}}, "start": 0, "duration": 2, "effects": {effects}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            describe(timeline.fps, &timeline.tracks[0].clips[0], frame, frame + 1).unwrap()
+        };
+        // Made before grain and glitch, and with them off: unchanged.
+        let blurred = key(r#"{"blur": 0.01}"#, 0);
+        assert_eq!(blurred, key(r#"{"blur": 0.01, "grain": {"amount": 0}}"#, 0));
+        assert!(!blurred.contains("grain") && !blurred.contains(" of "));
+        for noisy in [
+            r#"{"grain": {}}"#,
+            r#"{"glitch": {}}"#,
+            r#"{"scan_lines": 0.1, "grain": {}}"#,
+        ] {
+            assert_ne!(key(noisy, 0), key(noisy, 1), "{noisy}: every frame its own");
+        }
+        assert_eq!(
+            key(r#"{"scan_lines": 0.5}"#, 0),
+            key(r#"{"scan_lines": 0.5}"#, 1)
+        );
+        assert_ne!(
+            key(r#"{"grain": {}}"#, 0),
+            key(r#"{"grain": {"seed": 1}}"#, 0)
+        );
+    }
+
+    #[test]
     fn speed_is_part_of_the_key_and_a_freeze_frame_is_steady() {
         let plain = media_keys("");
         assert_eq!(media_keys(r#", "speed": 1"#), plain);

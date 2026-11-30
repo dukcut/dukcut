@@ -4,7 +4,7 @@
 use anyhow::{Context, Result};
 use dukcut_core::project::{Animated, BlendMode, ChromaKey, Frames};
 use dukcut_core::timeline::{Nested, look_range};
-use dukcut_core::{Clip, Fit, Media, Source};
+use dukcut_core::{Clip, Fit, FrameRate, Media, Source};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, shape};
@@ -101,6 +101,7 @@ impl<'a> Compositor<'a> {
             slot: (at.track, at.index, size.0, size.1),
             clip,
             local,
+            fps,
             scale,
             position,
             background: self.background.clone(),
@@ -280,7 +281,7 @@ impl<'a> Compositor<'a> {
             ));
         }
         // Sprites are drawn at the canvas's own scale.
-        let mut look = look_at(clip, local, size.1 as f32);
+        let mut look = look_at(clip, local, placing.fps, size.1 as f32);
         let picture = (sprite.width, sprite.height);
         look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, picture);
         let mut grown = 0;
@@ -553,6 +554,8 @@ pub(super) struct Placing<'c> {
     pub(super) clip: &'c Clip,
     /// Seconds into the clip.
     pub(super) local: f64,
+    /// The frame rate of the timeline it is on.
+    pub(super) fps: FrameRate,
     pub(super) scale: f32,
     pub(super) position: [f32; 2],
     background: Background,
@@ -649,7 +652,7 @@ impl Placing<'_> {
             && clip.crop.is_none()
             && radius_at(clip, self.local) <= 0.0
             && clip.mask.is_none()
-            && look_at(clip, self.local, 1.0).is_neutral()
+            && look_at(clip, self.local, self.fps, 1.0).is_neutral()
             && clip.chroma_key.is_none()
             && clip.blend == BlendMode::Normal
             // Inside, they would see what is under the composition.
@@ -738,7 +741,7 @@ impl Placing<'_> {
                 &mut scratch.masked,
             ));
         }
-        let mut look = look_at(clip, local, size.1 as f32 * density);
+        let mut look = look_at(clip, local, self.fps, size.1 as f32 * density);
         look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, (width, height));
         let mut grown = 0;
         if !look.is_neutral() {
@@ -767,8 +770,9 @@ impl Placing<'_> {
 }
 
 /// A clip's color correction and effects `local` seconds into it, for a
-/// picture with `unit` pixels per canvas height at scale 1.
-pub(super) fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
+/// picture with `unit` pixels per canvas height at scale 1, on a timeline
+/// at `fps`: its grain and glitch change with the frame of the clip.
+pub(super) fn look_at(clip: &Clip, local: f64, fps: FrameRate, unit: f32) -> Look<'_> {
     let grade = &clip.grade;
     let effects = &clip.effects;
     // Kept within each setting's range, which an overshooting ease can leave.
@@ -851,6 +855,26 @@ pub(super) fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
             size: within("pixelate", &effects.pixelate, 0.0) * unit,
             origin: [0.0; 2],
         },
+        glitch: (effects.glitch.as_ref()).map_or_else(Default::default, |glitch| look::Glitch {
+            amount: within("glitch/amount", &glitch.amount, 0.0),
+            split: within("glitch/split", &glitch.split, 0.0),
+            blocks: within("glitch/blocks", &glitch.blocks, 0.0),
+            unit,
+            seed: glitch.seed,
+            pattern: glitch.pattern_at(local, fps),
+        }),
+        scan_lines: look::ScanLines {
+            amount: within("scan_lines", &effects.scan_lines, 0.0),
+            unit,
+        },
+        grain: (effects.grain.as_ref()).map_or_else(Default::default, |grain| look::Grain {
+            amount: within("grain/amount", &grain.amount, 0.0),
+            size: within("grain/size", &grain.size, 0.0) * unit,
+            chroma: within("grain/chroma", &grain.chroma, 0.0),
+            response: within("grain/response", &grain.response, 0.0),
+            seed: grain.seed,
+            frame: grain.frame_at(local, fps),
+        }),
     }
 }
 

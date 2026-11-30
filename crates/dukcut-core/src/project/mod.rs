@@ -23,6 +23,7 @@ mod reveal;
 mod shake;
 mod shape;
 mod text;
+mod texture;
 mod transition;
 mod variant;
 
@@ -46,6 +47,7 @@ pub use text::{
     Align, Digits, Entrance, Karaoke, ShadowSetting, Text, TextRepr, TextShadow, TextStyle, Word,
     joined,
 };
+pub use texture::{Glitch, Grain, MOST_HOLD};
 pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };

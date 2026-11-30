@@ -874,6 +874,34 @@ keyframes make a flashback fade to gray or a title come into focus:
 "effects": {"blur": [{"t": 0, "v": 0.03, "ease": "out"}, {"t": 0.5, "v": 0}]}
 ```
 
+## Film look, grain and VHS
+
+Over clean phone footage, grain makes it read as film. Put it with the
+grade on one adjustment clip over everything, so cuts do not reset it:
+
+```json
+{"id": "film", "adjustment": {}, "start": 0, "duration": 60,
+ "grade": {"contrast": 1.1, "saturation": 0.9, "temperature": 0.08,
+           "curves": {"master": [[0, 0.04], [0.25, 0.2], [0.75, 0.8], [1, 0.97]]}},
+ "effects": {"vignette": 0.25, "grain": {"amount": 0.3}}}
+```
+
+`0.3` is fine grain that survives compression; `0.15` is barely there,
+`0.6` heavy and gritty. `size` `0.003` gives coarser 16 mm grain. Grain
+makes the file several times larger: render a long one with a higher
+`--crf` (`26`). Check it on a still with `dukcut frame`, at full size: a
+contact sheet scales the grain away.
+
+A VHS tape: grain with color in it, a slight fringe, scan lines and a weak
+glitch for the jitter:
+
+```json
+"grade": {"saturation": 0.8, "contrast": 0.9, "temperature": 0.05},
+"effects": {"rgb_split": {"amount": 0.003}, "blur": 0.002, "scan_lines": 0.25,
+            "glitch": {"amount": 0.08, "hold": 1, "split": 0.3, "blocks": 0},
+            "grain": {"amount": 0.35, "size": 0.003, "chroma": 0.5, "response": 0.5}}
+```
+
 ## A look over the whole video
 
 One adjustment clip on a track above the footage grades everything
@@ -963,6 +991,26 @@ beat, nothing by the end. Put each hit on its beat with `mark_beats`
 `add_clip` the others the same way. `0.004` held for the whole clip is a
 steady, subtle fringe instead. Vary `angle` from hit to hit so they do not
 all look the same; the directional blur adds a shake-like smear.
+
+## Glitch hit on a beat
+
+Digital damage for a few frames on a hit: an adjustment clip 0.2 s long
+whose `glitch.amount` drops from a peak to `0`.
+
+```json
+{"id": "hits", "kind": "video", "clips": [
+  {"id": "glitch_1", "adjustment": {}, "start": 8.3, "duration": 0.2,
+   "effects": {"glitch": {"amount": [{"t": 0, "v": 0.8}, {"t": 0.1, "v": 0.3}, {"t": 0.2, "v": 0}], "hold": 2, "seed": 1}}}]}
+```
+
+Find the beats (`dukcut beats project.json --clip song`), mark them
+(`{"op":"mark_beats","clip":"song","what":"beats"}`) and move each hit
+onto one: `{"op":"move_clip","clip":"glitch_1","start":"@beat_9"}`;
+`add_clip` the others with another `seed` each so no two look alike.
+`hold` `2` or `3` stutters like a real glitch, `1` boils. Pair it with an
+[RGB split hit](#rgb-split-hit-on-the-beat) or a cut on the same beat. A
+`censor` above still hides what it covers. Look at the frames with
+`dukcut sheet project.json --range 8.3:8.5 --count 6`.
 
 ## Impact shake on a beat
 

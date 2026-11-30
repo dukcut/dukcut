@@ -372,8 +372,9 @@ every command's `--json` answer.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
   filtered with `effects` (lens bulge or pinch, RGB split, sharpen, glow,
-  vignette, out-of-focus, directional, zoom and spin blurs, and a
-  `pixelate` mosaic), or over everything
+  vignette, out-of-focus, directional, zoom and spin blurs, a
+  `pixelate` mosaic, `glitch` hits, `scan_lines` and film `grain`, whose
+  noise changes every frame yet is the same in every render), or over everything
   beneath an adjustment clip, whose `scale`, `position` and `rotation`
   also zoom, move and turn everything beneath it as one picture (a
   punch-in; the `punch_in` edit writes those keys for you on any clip). `shake` jitters a clip's picture, or on an adjustment clip

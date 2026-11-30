@@ -27,6 +27,7 @@ mod fonts;
 mod formats;
 mod frame_rate;
 mod gradients;
+mod grain;
 mod hardware;
 mod interpolation;
 mod iteration;

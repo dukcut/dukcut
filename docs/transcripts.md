@@ -18,6 +18,7 @@ dukcut correct media/talk.mp4 --replace 'de grefg=TheGrefg'   # fix a word recog
 dukcut edit project.json '{"op":"set_asset","id":"talk","fields":{"transcript":"media/talk.mp4.transcript.json"}}'
 dukcut words project.json                               # what is said, line by line, at timeline times
 dukcut words project.json --find "pricing" --find "um"  # where, with the clip that says it
+dukcut edit project.json "$(dukcut words project.json --fillers --cut)"   # cut every um and uh
 dukcut subtitles project.json                           # captions from the words on the timeline
 dukcut subtitles project.json --export out/talk.srt     # or a subtitle file of them, to upload beside the video
 ```
@@ -219,18 +220,81 @@ recording on two tracks say each word once.
 
 `--range START:END` and `--clip ID` narrow it; `--find PHRASE`
 (repeatable) matches words in a row, ignoring case and punctuation, even
-across a cut. `--json` gives every word with its timeline `start`/`end`,
-`clip`, `track`, `asset`, `source_start`/`source_end`, `probability`,
-`estimated` and `partial`, grouped `lines`, and `unheard` clips; with
-`--find`, `matches` each with `start`, `end`, `clips`, `text`, its `words`,
-and `previous_end`/`next_start`, the edges of the pauses around it.
+across a cut. `--fillers` adds the hesitation sounds of the transcript's
+language (see [Cutting by words](#cutting-by-words)). `--json` gives every
+word with its timeline `start`/`end`, `clip`, `track`, `asset`,
+`source_start`/`source_end`, `probability`, `estimated` and `partial`,
+grouped `lines`, and `unheard` clips; with `--find` or `--fillers`,
+`matches` each with `phrase`, `start`, `end`, `clips`, `text`, its `words`,
+`previous_end`/`next_start` (where the words said just before and after it
+end and start, also when `--range` or `--clip` leaves them out) and `cut`,
+what `--cut` would take for it; then `op` and `removed`, null without
+`--cut`, and `notes`.
 
 ## Cutting by words
 
-Timeline times from `words` go straight into edits. To remove many
-stretches, such as every filler word, use one `cut_ranges`: every range is
-given in times from before the edit, overlapping ranges are joined, and
-the latest is cut first so the earlier ones stay where they were:
+`--cut` turns what `--find` and `--fillers` found into the edit that
+removes it: one `cut_ranges` operation, printed alone on stdout so it goes
+straight to `dukcut edit`. How many matches and how many seconds go, and
+any notes, are on stderr.
+
+```bash
+dukcut words project.json --fillers                     # look at them first
+dukcut edit project.json "$(dukcut words project.json --fillers --find 'you know' --cut)"
+```
+
+```
+$ dukcut words project.json --find um --find uh --cut
+{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5]]}
+cut  2 matches in 2 range(s), 0.800s out of every track
+```
+
+Each match is cut with the shorter of the two pauses around it, so the
+longer one stays between the words on either side and the speech keeps
+its breathing. When the pause before it (from where the word before ends
+to its start) is shorter than the pause after it, or as long, the cut runs
+from the end of the word before to the end of the match; otherwise from
+the start of the match to the start of the word after. A side with no
+word next to it (the start or end of the speech), or where the next word
+is another clip's (a cut, or another voice on another track), has no pause
+to take, so only the other one is taken, or none. A cut never reaches into
+a word on either side. `--pad SECONDS` (0 by default) keeps at least that
+much air between a cut and each word that stays, shrinking the cut, never
+growing it; a cut it leaves nothing of is dropped and a note says where.
+Matches whose cuts touch or overlap (`um uh`) become one range.
+
+`--fillers` looks for hesitation sounds as if each were given with
+`--find`, by the `language` of the transcript each word comes from:
+
+| Language | Fillers |
+|---|---|
+| English (`en`, `en-US`, `english`) | um, uh, uhm, er, erm, hmm, mm |
+| Spanish (`es`, `spanish`) | eh, em, ehm, mmm |
+| Any other, or none | um, uh, eh, mm, hmm (a note says which transcripts) |
+
+A filler matches however drawn out it is written (`Ummm,`, `uhh`,
+`eeeh`): runs of one letter count once. The lists are short on purpose.
+Words that are fillers only sometimes ("like", "so", "you know", "este",
+"o sea", "bueno") are left out: read the matches, then add the ones that
+are filler with `--find`. Without `--cut`, `--fillers` lists matches as
+`--find` does.
+
+The ranges are timeline times from before the edit, which is what
+`cut_ranges` takes. It removes each stretch from **every track** (music,
+b-roll, captions too) and closes the gap. Words whose times are a guess
+(`estimated`, or `partial`: an edit cut into them) are cut too, and a note
+counts them; listen to those cuts. When nothing is found (or `--pad`
+leaves nothing), `--cut` prints no operation and exits with status 1, so
+`dukcut edit` is not run with an empty one. With `--json` the answer is
+the `--find` one with `op` and `removed` (seconds) filled in. Afterwards,
+`dukcut check` warns of a cut that lands inside a word
+(`audio_cut_mid_word`) and notes where the picture of one recording jumps
+(`jump_cut`).
+
+Timeline times from `words` also go into edits by hand. To remove many
+stretches, use one `cut_ranges`: every range is given in times from before
+the edit, overlapping ranges are joined, and the latest is cut first so
+the earlier ones stay where they were:
 
 ```bash
 dukcut edit project.json '{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5],[41.2,41.6]]}'

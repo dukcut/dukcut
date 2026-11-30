@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind } from "./types.ts";
 
 export type * from "./results.ts";
@@ -232,6 +232,27 @@ function rangeFlag(range: TimeRange | undefined): string[] {
   return ["--range", Array.isArray(range) ? range.join(":") : range];
 }
 
+export interface FindOptions {
+  /** Only words within this stretch. */
+  range?: TimeRange;
+  /** Only the words of one clip (or of the composition it plays). */
+  clip?: string;
+  /** Also find hesitation sounds (um, uh, eh, mm, ...) by the language of the transcript, however drawn out. */
+  fillers?: boolean;
+  /** Seconds of air a cut keeps next to the words that stay (default 0). */
+  pad?: number;
+}
+
+function findFlags(phrases: string | string[], options: FindOptions): (string | number)[] {
+  return [
+    ...[phrases].flat().flatMap((phrase) => ["--find", phrase]),
+    ...(options.fillers ? ["--fillers"] : []),
+    ...(options.pad !== undefined ? ["--pad", options.pad] : []),
+    ...rangeFlag(options.range),
+    ...(options.clip ? ["--clip", options.clip] : []),
+  ];
+}
+
 export interface RenderOptions {
   /** `[start, end]` in seconds or marker references, or `"@id"` for a marker that spans a stretch. */
   range?: TimeRange;
@@ -438,11 +459,17 @@ export class Dukcut {
     return this.ask<WordsResult>(["words", project, ...flags]);
   }
 
-  /** Where each phrase is said on the timeline, ignoring case and punctuation. */
-  async find(project: string, phrases: string | string[], options: { range?: TimeRange; clip?: string } = {}): Promise<WordMatch[]> {
-    const flags = [...rangeFlag(options.range), ...(options.clip ? ["--clip", options.clip] : [])];
-    const finds = [phrases].flat().flatMap((phrase) => ["--find", phrase]);
-    return (await this.ask<FindResult>(["words", project, ...finds, ...flags])).matches;
+  /** Where each phrase is said on the timeline, ignoring case and punctuation; with `fillers`, hesitation sounds too. */
+  async find(project: string, phrases: string | string[], options: FindOptions = {}): Promise<WordMatch[]> {
+    return (await this.ask<FindResult>(["words", project, ...findFlags(phrases, options)])).matches;
+  }
+
+  /**
+   * The edit that removes what `find` finds: one `cut_ranges` operation (`op`), each match with the shorter
+   * pause around it. It takes the time out of every track. Fails when nothing is found.
+   */
+  cutWords(project: string, phrases: string | string[], options: FindOptions = {}): Promise<FindResult & { op: CutRangesOp; removed: number }> {
+    return this.ask<FindResult & { op: CutRangesOp; removed: number }>(["words", project, ...findFlags(phrases, options), "--cut"]);
   }
 
   /** Adds subtitles as text clips: from an .srt, .vtt or transcript `file`, or without one from the words on the timeline. */

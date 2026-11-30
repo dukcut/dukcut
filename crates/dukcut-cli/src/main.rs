@@ -116,7 +116,21 @@ fn run(cli: &Cli) -> Result<()> {
             range,
             clip,
             find,
-        } => words::words_command(project, range, clip, find, as_json),
+            fillers,
+            cut,
+            pad,
+        } => words::words_command(
+            project,
+            range,
+            clip,
+            &words::Finding {
+                phrases: find,
+                fillers: *fillers,
+                cut: *cut,
+                pad: *pad,
+            },
+            as_json,
+        ),
         Command::Edit {
             project,
             ops,

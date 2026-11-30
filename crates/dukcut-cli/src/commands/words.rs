@@ -1,6 +1,7 @@
 //! `transcribe`, `correct`, `words` and `subtitles`: what is said, in a media file and
 //! on the timeline.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,8 +19,9 @@ use super::edit::apply_ops;
 use crate::cli::{CaptionStyle, CorrectArgs, SubtitlesArgs, TranscribeArgs};
 use crate::common::{Invalid, load, optional_range, round};
 use crate::output::{
-    self, CorrectedAnswer, Correction, CorrectionRule, Exported, Found, Line, Match, SpokenWord,
-    SubtitleFormat, Transcribed, Unheard, UnsureAnswer, UnsureWord, WordsAnswer, Yes,
+    self, CorrectedAnswer, Correction, CorrectionRule, CutRanges, CutRangesOp, Exported, Found,
+    Line, Match, SpokenWord, SubtitleFormat, Transcribed, Unheard, UnsureAnswer, UnsureWord,
+    WordsAnswer, Yes,
 };
 
 /// `dukcut transcribe`.
@@ -448,14 +450,48 @@ fn clock(seconds: f64) -> String {
     }
 }
 
+/// What `dukcut words` looks for, and whether to answer with the cut
+/// that removes it.
+pub struct Finding<'a> {
+    pub phrases: &'a [String],
+    pub fillers: bool,
+    pub cut: bool,
+    pub pad: f64,
+}
+
+impl Finding<'_> {
+    fn any(&self) -> bool {
+        !self.phrases.is_empty() || self.fillers
+    }
+}
+
 /// `dukcut words`.
 pub fn words_command(
     project: &Path,
     range: &Option<String>,
     clip: &Option<String>,
-    find: &[String],
+    finding: &Finding,
     as_json: bool,
 ) -> Result<()> {
+    let invalid = |message: &str, hint: &str| -> anyhow::Error {
+        let issue = Issue {
+            hint: Some(hint.into()),
+            ..Issue::new("invalid_argument", "", message)
+        };
+        Invalid::from(issue).into()
+    };
+    if finding.cut && !finding.any() {
+        return Err(invalid(
+            "--cut removes what --find or --fillers finds; neither was given",
+            "e.g. dukcut words PROJECT --fillers --cut, or --find um --find uh --cut",
+        ));
+    }
+    if !(finding.pad.is_finite() && finding.pad >= 0.0) {
+        return Err(invalid(
+            &format!("--pad {}: seconds of air, 0 or more", finding.pad),
+            "e.g. --pad 0.05",
+        ));
+    }
     let timeline = load(project)?;
     let range = optional_range(&timeline, range)?;
     let linked = dukcut_engine::read(project)
@@ -478,14 +514,21 @@ pub fn words_command(
         anyhow::ensure!(known, "no clip named {id:?}");
     }
     let (all, unheard) = words::spoken(&timeline);
-    let picked: Vec<Spoken> = all
-        .into_iter()
-        .filter(|word| range.is_none_or(|(a, b)| word.end > a && word.start < b))
-        .filter(|word| {
-            clip.as_ref()
-                .is_none_or(|id| word.clip == *id || word.via.contains(id))
+    // Indices into `all` of the words asked about.
+    let picked: Vec<usize> = (0..all.len())
+        .filter(|&index| {
+            let word = &all[index];
+            range.is_none_or(|(a, b)| word.end > a && word.start < b)
+                && clip
+                    .as_ref()
+                    .is_none_or(|id| word.clip == *id || word.via.contains(id))
         })
         .collect();
+    if finding.any() {
+        let languages = languages(&timeline);
+        return print_found(&all, &picked, &languages, finding, as_json);
+    }
+    let picked: Vec<Spoken> = picked.into_iter().map(|index| all[index].clone()).collect();
     let unheard: Vec<_> = unheard
         .into_iter()
         .filter(|entry| {
@@ -493,74 +536,218 @@ pub fn words_command(
                 .is_none_or(|id| entry.clip == *id || entry.via.contains(id))
         })
         .collect();
-    print_words(as_json, &picked, &unheard, find);
+    print_words(as_json, &picked, &unheard);
     Ok(())
 }
 
-/// Prints what `dukcut words` found: lines of words, or where each phrase
-/// of `find` is said.
-fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard], find: &[String]) {
+/// The language of each asset's transcript, by asset id.
+fn languages(
+    timeline: &dukcut_core::timeline::Timeline,
+) -> std::collections::HashMap<String, Option<String>> {
+    timeline
+        .all_clips()
+        .into_iter()
+        .filter_map(|(_, clip)| match &clip.source {
+            dukcut_core::timeline::Source::Media(media) => {
+                let transcript = media.transcript.as_ref()?;
+                Some((media.asset.clone(), transcript.language.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `--find` and `--fillers`: where each is said, and with `--cut` the edit
+/// that removes them. `all` is every word on the timeline, `picked` the
+/// indices of those `--range` and `--clip` keep.
+fn print_found(
+    all: &[Spoken],
+    picked: &[usize],
+    languages: &std::collections::HashMap<String, Option<String>>,
+    finding: &Finding,
+    as_json: bool,
+) -> Result<()> {
     let who = |word: &Spoken| match word.via.is_empty() {
         true => word.clip.clone(),
         false => format!("{}/{}", word.via.join("/"), word.clip),
     };
-    if !find.is_empty() {
-        let mut matches = Vec::new();
-        for phrase in find {
-            for found in words::find(said, phrase) {
-                let first = &said[found.start];
-                let last = &said[found.end - 1];
-                let mut clips: Vec<String> = said[found.clone()].iter().map(who).collect();
-                clips.dedup();
-                // The pauses around it, to cut it with the silence after it.
-                let before = found.start.checked_sub(1).map(|i| said[i].end);
-                let after = said.get(found.end).map(|word| word.start);
-                let text: Vec<&str> = said[found.clone()]
-                    .iter()
-                    .map(|w| w.text.as_str())
-                    .collect();
-                matches.push((
-                    first.start,
-                    last.end,
-                    phrase,
-                    clips,
-                    text.join(" "),
-                    before,
-                    after,
-                    found,
-                ));
-            }
-        }
-        matches.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if as_json {
-            let matches = matches
+    let said: Vec<&Spoken> = picked.iter().map(|&index| &all[index]).collect();
+    // Each match as the phrase and the range of its words in `said`.
+    let mut found: Vec<(String, Range<usize>)> = Vec::new();
+    let texts: Vec<&str> = said.iter().map(|word| word.text.as_str()).collect();
+    for phrase in finding.phrases {
+        found.extend(
+            words::find_in(&texts, phrase)
                 .into_iter()
-                .map(
-                    |(start, end, phrase, clips, text, before, after, found)| Match {
-                        phrase: phrase.clone(),
-                        start,
-                        end,
-                        clips,
-                        text,
-                        previous_end: before,
-                        next_start: after,
-                        words: said[found].iter().map(SpokenWord::from).collect(),
-                    },
-                )
-                .collect();
-            output::print(&Found { ok: Yes, matches });
-        } else {
-            for (start, end, _, clips, text, ..) in &matches {
-                println!("{start:>9.3}-{end:.3}  {}  {text}", clips.join(","));
-            }
-            match matches.len() {
-                0 => println!("not found"),
-                1 => println!("1 match"),
-                count => println!("{count} matches"),
+                .map(|range| (phrase.clone(), range)),
+        );
+    }
+    let mut notes = Vec::new();
+    if finding.fillers {
+        for (index, word) in said.iter().enumerate() {
+            let language = languages.get(&word.asset).cloned().flatten();
+            if let Some(filler) = words::filler(&word.text, language.as_deref()) {
+                found.push((filler.to_string(), index..index + 1));
             }
         }
-        return;
+        // Assets whose words were looked through without a list of their own.
+        let mut without: Vec<String> = said
+            .iter()
+            .map(|word| word.asset.clone())
+            .filter(|asset| {
+                let language = languages.get(asset).cloned().flatten();
+                !words::fillers(language.as_deref()).1
+            })
+            .collect();
+        without.sort();
+        without.dedup();
+        for asset in without {
+            let why = match languages.get(&asset).cloned().flatten() {
+                Some(language) => format!("is in {language:?}, which has no list of fillers"),
+                None => "names no language".to_string(),
+            };
+            notes.push(format!(
+                "the transcript of asset {asset} {why}: --fillers looked for {} only",
+                words::NEUTRAL_FILLERS.join(", ")
+            ));
+        }
     }
+    // The same words found twice (`--find um --fillers`) are one match.
+    found.sort_by_key(|a| (a.1.start, a.1.end));
+    found.dedup_by(|a, b| a.1 == b.1);
+    let mut matches = Vec::new();
+    let mut guessed = 0;
+    let mut dropped = Vec::new();
+    for (phrase, range) in found {
+        let words = &said[range.clone()];
+        let (first, last) = (picked[range.start], picked[range.end - 1]);
+        let (before, after) = words::neighbours(all, first, last);
+        let (start, end) = (words[0].start, words[words.len() - 1].end);
+        let cut = words::cut_range(start, end, before, after, finding.pad);
+        match cut {
+            Some(_) => guessed += words.iter().filter(|w| w.estimated || w.partial).count(),
+            None => dropped.push(format!("{start:.3}s")),
+        }
+        let mut clips: Vec<String> = words.iter().map(|word| who(word)).collect();
+        clips.dedup();
+        let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        matches.push(Match {
+            phrase,
+            start,
+            end,
+            clips,
+            text: text.join(" "),
+            previous_end: before.map(|side| side.edge),
+            next_start: after.map(|side| side.edge),
+            cut,
+            words: words.iter().map(|word| SpokenWord::from(*word)).collect(),
+        });
+    }
+    if !dropped.is_empty() {
+        notes.push(format!(
+            "not cut: {} match(es) at {}, with words closer than --pad {} on both sides",
+            dropped.len(),
+            dropped.join(", "),
+            finding.pad
+        ));
+    }
+    if guessed > 0 {
+        notes.push(format!(
+            "{guessed} of the words cut have guessed times (estimated, or partial: an edit cut into them): listen to those cuts"
+        ));
+    }
+    if !finding.cut {
+        if as_json {
+            output::print(&Found {
+                ok: Yes,
+                matches,
+                op: None,
+                removed: None,
+                notes,
+            });
+            return Ok(());
+        }
+        for found in &matches {
+            println!(
+                "{:>9.3}-{:.3}  {}  {}",
+                found.start,
+                found.end,
+                found.clips.join(","),
+                found.text
+            );
+        }
+        match matches.len() {
+            0 => println!("not found"),
+            1 => println!("1 match"),
+            count => println!("{count} matches"),
+        }
+        notes.iter().for_each(|note| println!("note  {note}"));
+        return Ok(());
+    }
+    let looked_for = {
+        let mut asked: Vec<String> = finding.phrases.iter().map(|p| format!("{p:?}")).collect();
+        if finding.fillers {
+            asked.push("fillers".into());
+        }
+        asked.join(", ")
+    };
+    anyhow::ensure!(
+        !matches.is_empty(),
+        "nothing to cut: no match for {looked_for}"
+    );
+    // In order, overlapping and touching ones joined, as cut_ranges would.
+    let mut ranges: Vec<[f64; 2]> = matches.iter().filter_map(|found| found.cut).collect();
+    anyhow::ensure!(
+        !ranges.is_empty(),
+        "nothing to cut: --pad {} leaves nothing of the {} match(es) of {looked_for}",
+        finding.pad,
+        matches.len()
+    );
+    ranges.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut joined: Vec<[f64; 2]> = Vec::new();
+    for [start, end] in ranges {
+        match joined.last_mut() {
+            Some(last) if start <= last[1] => last[1] = last[1].max(end),
+            _ => joined.push([start, end]),
+        }
+    }
+    let removed = round(joined.iter().map(|[start, end]| end - start).sum());
+    let op = CutRanges {
+        op: CutRangesOp::CutRanges,
+        ranges: joined,
+    };
+    if as_json {
+        output::print(&Found {
+            ok: Yes,
+            matches,
+            op: Some(op),
+            removed: Some(removed),
+            notes,
+        });
+        return Ok(());
+    }
+    // The op alone on stdout, to give to `dukcut edit`; the rest is for
+    // whoever reads it.
+    let line = serde_json::to_string(&op)?;
+    println!("{line}");
+    let count = match matches.len() {
+        1 => "1 match".to_string(),
+        count => format!("{count} matches"),
+    };
+    eprintln!(
+        "cut  {count} in {} range(s), {removed:.3}s out of every track",
+        op.ranges.len()
+    );
+    notes.iter().for_each(|note| eprintln!("note  {note}"));
+    Ok(())
+}
+
+/// Prints the words `dukcut words` lists, line by line.
+fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard]) {
+    let who = |word: &Spoken| match word.via.is_empty() {
+        true => word.clip.clone(),
+        false => format!("{}/{}", word.via.join("/"), word.clip),
+    };
     let lines = words::lines(said, 1.0);
     if as_json {
         let lines = lines

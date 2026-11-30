@@ -6,7 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{run, text, workspace};
+use common::{ok, run, text, workspace};
 use serde_json::{Value, json};
 
 /// 20 s of near silence as a 16 kHz mono WAV file: a source to hang a
@@ -292,6 +292,192 @@ fn find_says_where_and_cut_ranges_removes_it() {
     assert_eq!(words[11], ("pricing".into(), 4.7, 4.9, "c2_2".into()));
     let (_, answer) = run(&dir, &["words", "project.json", "--find", "um"]);
     assert_eq!(answer["matches"], json!([]));
+}
+
+/// Runs `dukcut …` (no `--json`) in `dir`: exit code, stdout and stderr.
+fn plain(dir: &Path, arguments: &[&str]) -> (i32, String, String) {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dukcut"))
+        .current_dir(dir)
+        .env("DUKCUT_LOG", "off")
+        .args(arguments)
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn words_cut_prints_the_edit_that_removes_the_matches() {
+    let dir = linked("words-cut");
+    let (code, stdout, stderr) = plain(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--find",
+            "um",
+            "--find",
+            "uh",
+            "--cut",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    // One line, one op: um (2.0–2.3) with the 0.3 s after it, shorter than
+    // the 0.4 s before; Uh (5.3–5.45) with the 0.05 s after it.
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let op: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        op,
+        json!({"op": "cut_ranges", "ranges": [[2.0, 2.6], [5.3, 5.5]]})
+    );
+    assert!(stderr.contains("2 matches"), "{stderr}");
+    assert!(stderr.contains("0.800s"), "{stderr}");
+
+    // --json: the matches, each with its cut, and the op.
+    let (code, answer) = run(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--find",
+            "um",
+            "--find",
+            "uh",
+            "--cut",
+        ],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["op"], op);
+    assert_eq!(answer["removed"], json!(0.8));
+    assert_eq!(answer["matches"][0]["cut"], json!([2.0, 2.6]));
+    assert_eq!(answer["matches"][1]["cut"], json!([5.3, 5.5]));
+    // Without --cut the matches carry their cut too, and no op.
+    let (_, listed) = run(&dir, &["words", "project.json", "--find", "um"]);
+    assert_eq!(listed["matches"][0]["cut"], json!([2.0, 2.6]));
+    assert_eq!(listed["op"], Value::Null);
+
+    // --pad keeps air next to the words that stay: 0.1 s before "welcome".
+    let (_, padded) = run(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--find",
+            "um",
+            "--cut",
+            "--pad",
+            "0.1",
+        ],
+    );
+    assert_eq!(padded["op"]["ranges"], json!([[2.0, 2.5]]));
+    // --range keeps the matches within it.
+    let (_, ranged) = run(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--find",
+            "um",
+            "--find",
+            "uh",
+            "--cut",
+            "--range",
+            "4:6",
+        ],
+    );
+    assert_eq!(ranged["op"]["ranges"], json!([[5.3, 5.5]]));
+    let (_, clipped) = run(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--fillers",
+            "--cut",
+            "--clip",
+            "c1",
+        ],
+    );
+    assert_eq!(clipped["op"]["ranges"], json!([[2.0, 2.6]]));
+
+    // Given to edit, it removes them and shortens the timeline by as much.
+    // 6 s at 30 fps, less 0.8 s.
+    let edited = ok(&dir, &["edit", "project.json", stdout.trim()]);
+    assert_eq!(edited["summary"]["frames"], json!(180 - 24));
+    let (code, answer) = run(
+        &dir,
+        &["words", "project.json", "--find", "um", "--find", "uh"],
+    );
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["matches"], json!([]));
+    let texts: Vec<String> = said(&ok(&dir, &["words", "project.json"]))
+        .into_iter()
+        .map(|word| word.0)
+        .collect();
+    assert_eq!(texts.len(), 13);
+    assert!(!texts.iter().any(|text| text == "um" || text == "Uh,"));
+
+    // Nothing left to cut: an error, and no op on stdout.
+    let (code, stdout, stderr) = plain(&dir, &["words", "project.json", "--find", "um", "--cut"]);
+    assert_eq!(code, 1);
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("nothing to cut"), "{stderr}");
+    let (code, answer) = run(&dir, &["words", "project.json", "--cut"]);
+    assert_eq!(code, 2, "{answer}");
+}
+
+#[test]
+fn words_fillers_finds_hesitations_however_they_are_spelled() {
+    let dir = linked("words-fillers");
+    // The transcript with the fillers written as recognizers write them.
+    let file = dir.join("talk.wav.transcript.json");
+    let mut transcript: Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    transcript["segments"][0]["words"][2]["text"] = json!("Um,");
+    transcript["segments"][1]["words"][5]["text"] = json!("uhh");
+    std::fs::write(&file, transcript.to_string()).unwrap();
+    let answer = ok(&dir, &["words", "project.json", "--fillers"]);
+    let found: Vec<(&str, &str)> = answer["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["phrase"].as_str().unwrap(), m["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(found, [("um", "Um,"), ("uh", "uhh")]);
+    assert_eq!(answer["notes"], json!([]));
+    // With --find, the same word found twice is one match.
+    let answer = ok(
+        &dir,
+        &[
+            "words",
+            "project.json",
+            "--fillers",
+            "--find",
+            "um",
+            "--find",
+            "pricing matters",
+        ],
+    );
+    assert_eq!(answer["matches"].as_array().unwrap().len(), 3);
+    let (code, stdout, _) = plain(&dir, &["words", "project.json", "--fillers", "--cut"]);
+    assert_eq!(code, 0);
+    let op: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(op["ranges"], json!([[2.0, 2.6], [5.3, 5.5]]));
+
+    // A transcript without a language: the neutral list, said in a note.
+    transcript.as_object_mut().unwrap().remove("language");
+    std::fs::write(&file, transcript.to_string()).unwrap();
+    let answer = ok(&dir, &["words", "project.json", "--fillers"]);
+    assert_eq!(answer["matches"].as_array().unwrap().len(), 2);
+    assert!(
+        answer["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("names no language"),
+        "{answer}"
+    );
 }
 
 #[test]

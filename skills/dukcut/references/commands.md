@@ -113,6 +113,8 @@ drop, a new section.
 | `dukcut diff OLD NEW` | What changed between two project files. `--image out.png` adds a before/after picture |
 | `dukcut words PROJECT` | What is said on the timeline: one line per phrase, `TIME  CLIP  words`, from the transcripts the assets name |
 | `dukcut words PROJECT --find "um" --find "the pricing"` | Each place a phrase is said, `START-END  CLIP  text`, then how many |
+| `dukcut words PROJECT --fillers` | The hesitation sounds of the transcript's language (um, uh, eh, mm, ...), listed as `--find` lists |
+| `dukcut words PROJECT --fillers --find "you know" --cut` | Only the edit that removes them on stdout, one `cut_ranges` op, for `dukcut edit PROJECT "$(...)"`; `cut  N matches in N range(s), S out of every track` and notes on stderr. Nothing found: exit 1 |
 
 `words` options: `--range START:END`, `--clip ID` (also the clips inside a
 composition it plays), `--find PHRASE` (repeatable; case and punctuation
@@ -126,9 +128,24 @@ clips. With `--json`: `words` (each with `text`, `start`, `end`, `clip`,
 `track`, `asset`, `source_start`, `source_end`, and when they apply `via`,
 `probability`, `estimated`, `partial`), `lines` and `unheard`; with `--find`,
 `matches` with `phrase`, `start`, `end`, `clips`, `text`, `words`,
-`previous_end` and `next_start` (where the words around it end and start:
-cut `[start, next_start]` to take the pause after it too). Without any
+`previous_end` and `next_start` (where the words around it end and start),
+`cut` (the `[start, end]` that `--cut` takes for it, or null), then `op`
+and `removed` (seconds) with `--cut`, null without, and `notes`. Without any
 asset naming a transcript it fails with `no_transcript` (exit 2).
+
+`--fillers` adds, as if each were a `--find`: English (`en`) um, uh, uhm,
+er, erm, hmm, mm; Spanish (`es`) eh, em, ehm, mmm; any other or no
+`language` um, uh, eh, mm, hmm (a note says so). Drawn-out spellings
+match (`Ummm,`, `uhh`, `eeeh`). Real words ("like", "so", "este", "o
+sea") are never in it: add them with `--find` after reading the matches.
+`--cut` takes for each match its words and the shorter of the two pauses
+around it (the pause before on a tie), so the longer one stays; a side
+where the next word is another clip's, or no word, has no pause to take.
+`--pad SECONDS` (0) keeps that much air next to the words that stay,
+shrinking a cut; one left with nothing is dropped, with a note. Notes also
+count the words cut whose times are guesses (`estimated`, `partial`).
+`cut_ranges` takes the time out of every track and closes the gap. `--cut`
+without `--find` or `--fillers` is `invalid_argument` (exit 2).
 
 `beats` options: `--what beats|bars|accents|onsets`, `--every N` (every
 Nth, counted in the file), `--range START:END` (seconds or markers). Times

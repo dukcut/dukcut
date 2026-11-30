@@ -292,13 +292,28 @@ export interface WordMatch {
   /** Where the word before it ends and the one after it starts, to cut the pause along with it. */
   previous_end: number | null;
   next_start: number | null;
+  /** What `--cut` takes out for it, `[start, end]`: the words and the shorter pause around them, less `--pad`; null when the pad leaves nothing. */
+  cut: [number, number] | null;
   words: SpokenWord[];
 }
 
-/** What `dukcut words --find` answers. */
+/** A `cut_ranges` edit operation, ready for `dukcut edit`. */
+export interface CutRangesOp {
+  op: "cut_ranges";
+  /** `[start, end]` in timeline seconds from before the edit, in order, none overlapping. */
+  ranges: [number, number][];
+}
+
+/** What `dukcut words --find` (or `--fillers`) answers. */
 export interface FindResult {
   ok: true;
   matches: WordMatch[];
+  /** With `--cut`: the edit that removes the matches. */
+  op: CutRangesOp | null;
+  /** With `--cut`: seconds the edit takes out of the timeline. */
+  removed: number | null;
+  /** Words with guessed times, cuts `--pad` left nothing of, transcripts without a list of fillers. */
+  notes: string[];
 }
 
 /** A marker as `dukcut markers` lists it. */

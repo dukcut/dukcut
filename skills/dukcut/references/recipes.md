@@ -117,23 +117,46 @@ done.
 
 ## Remove filler words
 
+List them first and read them:
+
 ```sh
-dukcut words project.json --find um --find uh --find "you know" --json
+dukcut words project.json --fillers                    # um, uh, eh, mm... by the transcript's language
+dukcut words project.json --fillers --find "you know" --find "like" --json
 ```
 
-Each match has `start`, `end` and `next_start`. Cut each from its `start`
-to `next_start` (or to `end` + 0.05 when the next word follows straight
-on), all in one `cut_ranges` with the times as `words` gave them:
+`--fillers` only has sounds that are never words (`Ummm,` and `uhh`
+match too). Words that are filler only sometimes ("like", "so", "you
+know", "o sea", "bueno", "este") you add with `--find`, after reading the
+matches: each has its `text` and `words` (`probability`: a low one may be
+a misheard word, not a filler), and `dukcut words project.json --range
+40:45` reads the sentence around one. Then turn the same flags into the
+edit and apply it:
 
 ```sh
-dukcut edit project.json '{"op":"cut_ranges","ranges":[[2.0,2.6],[5.3,5.5],[41.2,41.6]]}'
-dukcut words project.json --find um          # "not found"
+dukcut words project.json --fillers --find "you know" --cut          # prints the op; how many seconds on stderr
+dukcut edit project.json "$(dukcut words project.json --fillers --find 'you know' --cut --pad 0.03)"
+dukcut words project.json --fillers          # "not found"
+```
+
+Each cut takes the words and the shorter pause around them, so the longer
+one stays and the speech keeps its breathing; `--pad 0.03` keeps a little
+air next to the words that stay, since word times are a few hundredths
+off. The cut comes out of every track, music and captions too. When
+nothing matches, `--cut` exits 1 and prints nothing, so the `edit` fails
+instead of doing nothing. To keep some (fillers between sentences often
+sound natural), take the ranges from `--cut --json` (`op.ranges`, or each
+match's `cut`), leave those out and give the rest to `cut_ranges`.
+
+Then check and listen:
+
+```sh
+dukcut check project.json                    # audio_cut_mid_word: a cut inside a word; jump_cut: the picture jumps
+dukcut render project.json -o check.mp4 --range 38:46
 dukcut sheet project.json -o cuts.png --cuts
 ```
 
-Check `probability`: a low one may be a misheard word, not a filler. Many
-short cuts make the picture jump; over a talking head, put a cutaway or a
-slow zoom over them, or keep the fillers that sit between sentences.
+Many short cuts make the picture jump; over a talking head, put a cutaway
+or a slow zoom over them, or keep the fillers that sit between sentences.
 
 ## Subtitles
 

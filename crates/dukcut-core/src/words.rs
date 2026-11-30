@@ -258,6 +258,124 @@ pub fn find_in(texts: &[&str], phrase: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// The nearest word said on one side of a match, as [`cut_range`] needs
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Neighbour {
+    /// Timeline seconds where it ends (the word before) or starts (the
+    /// word after).
+    pub edge: f64,
+    /// Said by the same clip as the match, inside the same compositions:
+    /// the time between them is a pause of that speech, not a cut or
+    /// another voice.
+    pub same_clip: bool,
+}
+
+/// The words around `words[first..=last]`: the one said just before it
+/// and the one just after, in all of `words`.
+pub fn neighbours(
+    words: &[Spoken],
+    first: usize,
+    last: usize,
+) -> (Option<Neighbour>, Option<Neighbour>) {
+    let same = |a: &Spoken, b: &Spoken| a.clip == b.clip && a.via == b.via && a.track == b.track;
+    let before = first.checked_sub(1).map(|index| Neighbour {
+        edge: words[index].end,
+        same_clip: same(&words[index], &words[first]),
+    });
+    let after = words.get(last + 1).map(|word| Neighbour {
+        edge: word.start,
+        same_clip: same(word, &words[last]),
+    });
+    (before, after)
+}
+
+/// The stretch of the timeline to cut to remove words said from `start`
+/// to `end`: the words and the shorter of the pauses around them, so the
+/// longer one stays between the words on either side. A tie takes the
+/// pause before. A side without a word of the same clip next to it (the
+/// edge of the speech, a cut to another clip, another voice) has no pause
+/// to take. The cut never reaches into a neighbouring word, and `pad`
+/// keeps at least that many seconds between it and each neighbour,
+/// shrinking it; `None` when that leaves nothing.
+pub fn cut_range(
+    start: f64,
+    end: f64,
+    before: Option<Neighbour>,
+    after: Option<Neighbour>,
+    pad: f64,
+) -> Option<[f64; 2]> {
+    let pause = |side: Option<Neighbour>, length: &dyn Fn(f64) -> f64| match side {
+        // To the millisecond the times are given in, so a tie is one.
+        Some(side) if side.same_clip => round(length(side.edge)).max(0.0),
+        _ => f64::INFINITY,
+    };
+    let before_pause = pause(before, &|edge| start - edge);
+    let after_pause = pause(after, &|edge| edge - end);
+    let (mut from, mut to) = (start, end);
+    if before_pause.is_finite() && before_pause <= after_pause {
+        from = start - before_pause;
+    } else if after_pause.is_finite() {
+        to = end + after_pause;
+    }
+    if let Some(before) = before {
+        from = from.max(before.edge + pad);
+    }
+    if let Some(after) = after {
+        to = to.min(after.edge - pad);
+    }
+    let (from, to) = (round(from), round(to));
+    (to > from).then_some([from, to])
+}
+
+/// Hesitation sounds `dukcut words --fillers` looks for, by language. Only
+/// sounds that are never words: "like", "so" or "este" are left to the
+/// caller to look for once they have read the matches.
+const ENGLISH_FILLERS: &[&str] = &["um", "uh", "uhm", "er", "erm", "hmm", "mm"];
+const SPANISH_FILLERS: &[&str] = &["eh", "em", "ehm", "mmm"];
+/// For a transcript without a language, or one with no list of its own.
+pub const NEUTRAL_FILLERS: &[&str] = &["um", "uh", "eh", "mm", "hmm"];
+
+/// The filler sounds of `language` as a transcript names it (`en`,
+/// `en-US`, `english`, `es`, `spanish`, ...), and whether it has a list of
+/// its own; otherwise [`NEUTRAL_FILLERS`].
+pub fn fillers(language: Option<&str>) -> (&'static [&'static str], bool) {
+    let language = language.unwrap_or_default().trim().to_lowercase();
+    let code = language.split(['-', '_']).next().unwrap_or_default();
+    match code {
+        "en" | "eng" | "english" => (ENGLISH_FILLERS, true),
+        "es" | "spa" | "spanish" | "español" | "espanol" | "castellano" => (SPANISH_FILLERS, true),
+        _ => (NEUTRAL_FILLERS, false),
+    }
+}
+
+/// The filler of `language` that the word `text` is, if any: compared as
+/// [`find`] compares words, with runs of one letter counted once, so
+/// "Ummm," is `um`, "uhh" `uh` and "eeeh" `eh`. A single letter is never
+/// one ("m" is not "mm").
+pub fn filler(text: &str, language: Option<&str>) -> Option<&'static str> {
+    let word = normalized(text);
+    if word.chars().count() < 2 {
+        return None;
+    }
+    let word = collapsed(&word);
+    let (list, _) = fillers(language);
+    list.iter()
+        .copied()
+        .find(|filler| collapsed(filler) == word)
+}
+
+/// `word` with each run of one letter written once: "ummm" as "um".
+fn collapsed(word: &str) -> String {
+    let mut out = String::new();
+    for c in word.chars() {
+        if !out.ends_with(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A line of the transcript as `dukcut words` prints it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -679,6 +797,145 @@ mod tests {
         assert_eq!(find(&words, "THE pricing, model"), [2..6]);
         assert!(find(&words, "model um so").is_empty());
         assert!(find(&words, "  ").is_empty());
+    }
+
+    fn side(edge: f64) -> Option<Neighbour> {
+        Some(Neighbour {
+            edge,
+            same_clip: true,
+        })
+    }
+
+    #[test]
+    fn a_cut_takes_the_words_and_the_shorter_pause() {
+        // 0.4 s before, 0.3 s after: the pause after goes.
+        assert_eq!(
+            cut_range(2.0, 2.3, side(1.6), side(2.6), 0.0),
+            Some([2.0, 2.6])
+        );
+        // 0.2 s before, 0.5 s after: the pause before goes.
+        assert_eq!(
+            cut_range(2.0, 2.3, side(1.8), side(2.8), 0.0),
+            Some([1.8, 2.3])
+        );
+        // A tie takes the pause before.
+        assert_eq!(
+            cut_range(2.0, 2.3, side(1.7), side(2.6), 0.0),
+            Some([1.7, 2.3])
+        );
+        // Words that overlap a neighbour: no pause, and not into it.
+        assert_eq!(
+            cut_range(2.0, 2.3, side(2.1), side(2.9), 0.0),
+            Some([2.1, 2.3])
+        );
+    }
+
+    #[test]
+    fn at_the_edge_of_the_speech_or_of_a_clip_only_the_other_pause_is_taken() {
+        // First word: the pause after it.
+        assert_eq!(cut_range(0.5, 0.8, None, side(1.2), 0.0), Some([0.5, 1.2]));
+        // Last word: the pause before it.
+        assert_eq!(cut_range(5.0, 5.4, side(4.0), None, 0.0), Some([4.0, 5.4]));
+        // Nothing around it: the words only.
+        assert_eq!(cut_range(5.0, 5.4, None, None, 0.0), Some([5.0, 5.4]));
+        // The word before is another clip's, closer than the one after:
+        // that pause is not this speech's to take, so the one after goes.
+        let other = Some(Neighbour {
+            edge: 4.9,
+            same_clip: false,
+        });
+        assert_eq!(cut_range(5.0, 5.4, other, side(6.0), 0.0), Some([5.0, 6.0]));
+        // Another clip on both sides: the words only.
+        let after = Some(Neighbour {
+            edge: 5.5,
+            same_clip: false,
+        });
+        assert_eq!(cut_range(5.0, 5.4, other, after, 0.0), Some([5.0, 5.4]));
+    }
+
+    #[test]
+    fn pad_keeps_air_next_to_the_words_that_stay() {
+        // The pause before (0.2) is cut but for 0.05 s of it; the 0.5 s
+        // after is more than the pad already.
+        assert_eq!(
+            cut_range(2.0, 2.3, side(1.8), side(2.8), 0.05),
+            Some([1.85, 2.3])
+        );
+        // The pause after is taken: its far end shrinks.
+        assert_eq!(
+            cut_range(2.0, 2.3, side(1.6), side(2.6), 0.1),
+            Some([2.0, 2.5])
+        );
+        // A neighbour closer than the pad on the side not taken eats into
+        // the words.
+        assert_eq!(
+            cut_range(2.0, 2.3, side(1.6), side(2.32), 0.05),
+            Some([2.0, 2.27])
+        );
+        // Neighbours too close on both sides: nothing left.
+        assert_eq!(cut_range(2.0, 2.1, side(1.98), side(2.12), 0.1), None);
+        // No neighbour: no air to keep, the words go whole.
+        assert_eq!(cut_range(2.0, 2.3, None, None, 0.5), Some([2.0, 2.3]));
+    }
+
+    #[test]
+    fn neighbours_are_the_words_said_next_to_a_match() {
+        let mut words = spoken_words(&[
+            ("so", 0.0, 0.5),
+            ("um", 0.8, 1.0),
+            ("uh", 1.1, 1.3),
+            ("well", 1.9, 2.2),
+        ]);
+        words[3].clip = "c2".into();
+        let (before, after) = neighbours(&words, 1, 1);
+        assert_eq!((before, after), (side(0.5), side(1.1)));
+        let (_, after) = neighbours(&words, 2, 2);
+        assert_eq!(
+            after,
+            Some(Neighbour {
+                edge: 1.9,
+                same_clip: false
+            })
+        );
+        assert_eq!(neighbours(&words, 0, 0).0, None);
+        // Two fillers in a row: um takes the 0.1 s to uh, uh the 0.1 s
+        // back to um (the pause after it is another clip's); their cuts
+        // touch, and cut_ranges joins them.
+        let um = cut_range(0.8, 1.0, side(0.5), side(1.1), 0.0);
+        let (before, after) = neighbours(&words, 2, 2);
+        let uh = cut_range(1.1, 1.3, before, after, 0.0);
+        assert_eq!((um, uh), (Some([0.8, 1.1]), Some([1.0, 1.3])));
+    }
+
+    #[test]
+    fn fillers_match_elongated_and_punctuated_sounds_of_the_language() {
+        assert_eq!(filler("Um,", Some("en")), Some("um"));
+        assert_eq!(filler("ummm", Some("en")), Some("um"));
+        assert_eq!(filler("Uhh...", Some("english")), Some("uh"));
+        assert_eq!(filler("hmmmm", Some("en-US")), Some("hmm"));
+        assert_eq!(filler("Errr", Some("en")), Some("er"));
+        assert_eq!(filler("mm", Some("en")), Some("mm"));
+        // A single letter is not a filler.
+        assert_eq!(filler("M.", Some("en")), None);
+        // Real words are not.
+        for word in ["like", "so", "umbrella", "her", "uh-huh"] {
+            assert_eq!(filler(word, Some("en")), None, "{word}");
+        }
+        assert_eq!(filler("eeeh", Some("es")), Some("eh"));
+        assert_eq!(filler("Ehm,", Some("spanish")), Some("ehm"));
+        assert_eq!(filler("mmm", Some("es")), Some("mmm"));
+        assert_eq!(filler("Mmmm", Some("es")), Some("mmm"));
+        // "este", "e" and "o sea" are Spanish words; "um" is not Spanish.
+        for word in ["este", "e", "em-", "bueno", "um"] {
+            let expected = (word == "em-").then_some("em");
+            assert_eq!(filler(word, Some("es")), expected, "{word}");
+        }
+        // Without a language, or with one without a list: the neutral list.
+        assert_eq!(fillers(None), (NEUTRAL_FILLERS, false));
+        assert!(!fillers(Some("fr")).1);
+        assert_eq!(filler("Euh", Some("fr")), None);
+        assert_eq!(filler("eh", None), Some("eh"));
+        assert_eq!(filler("erm", None), None);
     }
 
     #[test]

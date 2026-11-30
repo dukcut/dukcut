@@ -54,7 +54,10 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    (`--unsure` lists the doubtful words), before adding captions. Then
    name it in the asset (`"transcript": "file.mp4.transcript.json"`) and
    `dukcut words project.json` shows what is said on the timeline, at
-   timeline times, with `--find "phrase"` to locate it.
+   timeline times, with `--find "phrase"` to locate it and `--fillers`
+   for um, uh and the like; add `--cut` to print the `cut_ranges` edit
+   that removes what was found (`dukcut edit project.json "$(dukcut
+   words project.json --fillers --cut)"`).
 2. **Start the project.** Write the JSON file (format below), then
    `dukcut validate project.json`.
 3. **Edit.** `dukcut edit project.json '<op or array of ops>'`. The answer

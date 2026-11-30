@@ -218,7 +218,14 @@ test("transcripts give the words on the timeline, to cut by and to subtitle", as
 
   const [um] = await dukcut.find(path, "UM");
   expect(um).toMatchObject({ clips: ["v1"], text: "um", previous_end: 0.9 });
-  await dukcut.edit(path, { op: "cut_ranges", ranges: [[um!.start, um!.end]] });
+  expect(await dukcut.find(path, [], { fillers: true })).toEqual([{ ...um!, phrase: "um" }]);
+  // The edit that removes it: the words only, since both pauses around them are none.
+  const cut = await dukcut.cutWords(path, [], { fillers: true, pad: 0 });
+  expect(cut.op).toEqual({ op: "cut_ranges", ranges: [um!.cut!] });
+  expect(cut.removed).toBeCloseTo(um!.cut![1] - um!.cut![0], 3);
+  expect(cut.notes.some((note) => note.includes("guessed times"))).toBe(true);
+  await expect(dukcut.cutWords(path, "nobody says this")).rejects.toThrow("nothing to cut");
+  await dukcut.edit(path, cut.op);
   expect((await dukcut.words(path)).words.map((word) => word.text)).toEqual(["Hello", "world"]);
 
   const subtitles = await dukcut.subtitles(path, undefined, { dryRun: true });

@@ -148,6 +148,19 @@ pub enum Command {
         /// Repeatable.
         #[arg(long, value_name = "PHRASE")]
         find: Vec<String>,
+        /// Also find hesitation sounds (um, uh, eh, mm, ...) by the
+        /// language of the transcript, however long they are drawn out.
+        #[arg(long)]
+        fillers: bool,
+        /// Print the edit that removes what was found instead: one
+        /// `cut_ranges` operation, each match with the shorter pause
+        /// around it, to give to `dukcut edit`.
+        #[arg(long)]
+        cut: bool,
+        /// Keep at least this many seconds between a cut and the words
+        /// that stay.
+        #[arg(long, value_name = "SECONDS", default_value_t = 0.0)]
+        pad: f64,
     },
     /// Apply edit operations to a project, all or nothing.
     ///

@@ -456,6 +456,29 @@ pub struct Unheard {
 pub struct Found {
     pub ok: Yes,
     pub matches: Vec<Match>,
+    /// With `--cut`: the edit that removes the matches, for `dukcut edit`.
+    pub op: Option<CutRanges>,
+    /// With `--cut`: seconds the edit takes out of the timeline.
+    pub removed: Option<f64>,
+    /// Things worth knowing: words with guessed times, cuts `--pad` left
+    /// nothing of, transcripts without a list of fillers.
+    pub notes: Vec<String>,
+}
+
+/// A `cut_ranges` edit operation.
+#[derive(Serialize, JsonSchema)]
+pub struct CutRanges {
+    pub op: CutRangesOp,
+    /// `[start, end]` in timeline seconds from before the edit, in order,
+    /// none overlapping.
+    pub ranges: Vec<[f64; 2]>,
+}
+
+/// The name of the `cut_ranges` operation.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CutRangesOp {
+    CutRanges,
 }
 
 /// Where a phrase is said.
@@ -470,6 +493,9 @@ pub struct Match {
     pub previous_end: Option<f64>,
     /// Where the word after it starts.
     pub next_start: Option<f64>,
+    /// What `--cut` takes out for it: the words and the shorter pause
+    /// around them, less `--pad`; null when the pad leaves nothing.
+    pub cut: Option<[f64; 2]>,
     pub words: Vec<SpokenWord>,
 }
 

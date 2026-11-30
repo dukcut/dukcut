@@ -22,6 +22,7 @@ fn media(seconds: f64, video: bool, audio: bool) -> MediaInfo {
             alpha: false,
             alpha_undecodable: false,
         }),
+        sequence: None,
         audio: audio.then(|| AudioStreamInfo {
             codec: "aac".into(),
             sample_rate: 48_000,

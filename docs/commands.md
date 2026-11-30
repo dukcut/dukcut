@@ -5,7 +5,7 @@ Every command at a glance, with a link to where it is explained.
 | Command | What it does | Read more |
 |---|---|---|
 | `init [DIR]` | Lay out a directory to edit videos in with a coding agent (`--video NAME` adds a video) | [Working with an agent](working-with-an-agent.md) |
-| `probe FILE` | Duration and stream properties of a media file, how its color and orientation are read, whether its frame rate is variable, and whether it has transparency | [Source color](rendering.md#source-color), [Source orientation](rendering.md#source-orientation), [Variable frame rate](rendering.md#variable-frame-rate), [Sources with transparency](rendering.md#sources-with-transparency) |
+| `probe FILE` | Duration and stream properties of a media file, how its color and orientation are read, whether its frame rate is variable, and whether it has transparency. A numbered image sequence is named with its pattern (`'frames/shot_%04d.png'`), played at `--fps` (default 30): it reports its files (`sequence.first`, `sequence.frames`) | [Source color](rendering.md#source-color), [Image sequences](images-and-shapes.md#image-sequences), [Source orientation](rendering.md#source-orientation), [Variable frame rate](rendering.md#variable-frame-rate), [Sources with transparency](rendering.md#sources-with-transparency) |
 | `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets (the `cut_silences` edit cuts the silences: [Transcripts](transcripts.md#removing-silences)) | [Beats](beats.md) |
 | `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
 | `correct TRANSCRIPT` | Replace words of a transcript (`--replace 'FROM=TO'`, `--dry-run`, `-o`), or list those recognition was unsure of (`--unsure [P]`) | [Correcting a transcript](transcripts.md#correcting-a-transcript) |
@@ -35,6 +35,7 @@ Every command at a glance, with a link to where it is explained.
 ```bash
 dukcut init my-channel                      # a directory for videos, set up for a coding agent
 dukcut probe clip.mp4                       # duration and stream properties
+dukcut probe 'ae/title_%04d.png' --fps 24   # an image sequence at 24 fps
 dukcut analyze clip.mp4                     # loudness, silences, shot changes, tempo and beats
 dukcut beats project.json --clip song       # the music's beats at timeline times (see Beats)
 dukcut transcribe talk.mp4                  # what is said, word by word (see Transcripts)

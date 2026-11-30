@@ -71,8 +71,14 @@ pub enum Command {
         #[arg(long, value_name = "NAME")]
         video: Option<String>,
     },
-    /// Show a media file's duration and stream properties.
-    Probe { file: PathBuf },
+    /// Show a media file's duration and stream properties. A numbered
+    /// image sequence is named with a pattern: `frames/shot_%04d.png`.
+    Probe {
+        file: PathBuf,
+        /// Frames per second to play an image sequence at.
+        #[arg(long, default_value = "30", value_parser = parse_fps)]
+        fps: FrameRate,
+    },
     /// Find silences, shot changes, loudness and the rhythm (tempo, beats,
     /// bars, onsets) of a media file.
     Analyze(AnalyzeArgs),

@@ -463,6 +463,8 @@ dependencies = [
  "anyhow",
  "dukcut-core",
  "ffmpeg-next",
+ "image-webp",
+ "imagesize",
  "resvg",
 ]
 

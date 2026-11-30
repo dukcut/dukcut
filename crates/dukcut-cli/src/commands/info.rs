@@ -6,19 +6,26 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use dukcut_core::edit::Op;
 use dukcut_core::transcript::Transcript;
-use dukcut_core::{Project, Time, Timeline, describe};
+use dukcut_core::{FrameRate, Project, Time, Timeline, describe};
 
 use crate::common::{frame_at, frames, load, optional_range, summary, time_arg};
 use crate::output::{self, Described, MarkerEntry, Markers, Playing, Summary, Validated, Yes};
 
 /// `dukcut probe`.
-pub fn probe_command(file: &Path, as_json: bool) -> Result<()> {
-    let info =
-        dukcut_media::probe(file).with_context(|| format!("cannot read {}", file.display()))?;
+pub fn probe_command(file: &Path, fps: FrameRate, as_json: bool) -> Result<()> {
+    let info = dukcut_media::probe(file)
+        .with_context(|| format!("cannot read {}", file.display()))?
+        .at_rate(fps);
     if as_json {
         println!("{}", serde_json::to_string(&info)?);
     } else {
         println!("duration  {}", info.duration);
+        if let Some(sequence) = &info.sequence {
+            println!(
+                "sequence  {} files from number {}, played at {} fps (--fps, or the asset's fps)",
+                sequence.frames, sequence.first, fps
+            );
+        }
         if let Some(video) = &info.video {
             println!(
                 "video     {} {}x{} {} fps {}",

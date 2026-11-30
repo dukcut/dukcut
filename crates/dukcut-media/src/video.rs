@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use dukcut_core::Time;
+use dukcut_core::{FrameRate, Time};
 use ffmpeg::format::Pixel;
 use ffmpeg::software::scaling;
 use ffmpeg_next as ffmpeg;
@@ -35,9 +35,8 @@ const WINDOW_BYTES: usize = 256 << 20;
 /// ones with [`frame_at_backward`](Self::frame_at_backward) decodes a window
 /// of frames at a time.
 pub struct VideoReader {
-    input: ffmpeg::format::context::Input,
-    decoder: ffmpeg::decoder::Video,
-    stream: usize,
+    /// Where the decoded pictures come from.
+    feed: Feed,
     clock: Clock,
     /// Whether the source has transparency this reader decodes; each
     /// picture keeps it when its own format has an alpha channel.
@@ -81,6 +80,17 @@ pub struct VideoReader {
     /// Time spent opening, seeking and decoding since
     /// [`take_busy`](Self::take_busy) last took it.
     busy: Duration,
+}
+
+enum Feed {
+    /// A demuxer and the decoder of its video stream `stream`.
+    Demuxer {
+        input: ffmpeg::format::context::Input,
+        decoder: ffmpeg::decoder::Video,
+        stream: usize,
+    },
+    /// The frames of an animated WebP, which FFmpeg cannot decode.
+    Webp(Box<crate::webp::Frames>),
 }
 
 /// A moment of a source between two of its frames: the frame on screen
@@ -130,10 +140,46 @@ impl VideoReader {
     /// Like [`open`](Self::open), limiting the decoder to `threads` threads
     /// (0 lets it use every core). Lower counts suit many readers at once.
     pub fn open_with_threads(path: impl AsRef<Path>, threads: usize) -> Result<Self> {
+        Self::open_at_rate(path, None, threads)
+    }
+
+    /// Like [`open_with_threads`](Self::open_with_threads); a numbered
+    /// image sequence (`frames/shot_%04d.png`) plays at `rate` frames per
+    /// second (30 when `None`).
+    pub fn open_at_rate(
+        path: impl AsRef<Path>,
+        rate: Option<FrameRate>,
+        threads: usize,
+    ) -> Result<Self> {
         let started = Instant::now();
         crate::init();
         let path = path.as_ref();
-        let input = ffmpeg::format::input(path)
+        let sequence = match crate::sequence::pattern(path) {
+            Some(_) => {
+                let first = crate::sequence::find(path)?.first;
+                Some((first, rate.unwrap_or(FrameRate::new(30, 1))))
+            }
+            None => None,
+        };
+        let threads = match threads {
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+            n => n,
+        };
+        if sequence.is_none() && crate::webp::is_animated(path) {
+            let frames = crate::webp::Frames::open(path)?;
+            let transparent = frames.transparent();
+            let reader = Self::with_feed(Feed::Webp(Box::new(frames)), transparent, threads);
+            return Ok(VideoReader {
+                clock: Clock {
+                    time_base: ffmpeg::Rational::new(1, 1000),
+                    start: 0,
+                },
+                frame_step: Time(dukcut_core::time::FLICKS_PER_SECOND / 10),
+                busy: started.elapsed(),
+                ..reader
+            });
+        }
+        let input = crate::open_input(path, sequence)
             .with_context(|| format!("cannot open {}", path.display()))?;
         let stream = input
             .streams()
@@ -165,23 +211,36 @@ impl VideoReader {
             _ => context.decoder().video()?,
         };
         let transparent = alpha.present() && !alpha.lost();
-        let threads = match threads {
-            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
-            n => n,
-        };
-
-        Ok(VideoReader {
+        let feed = Feed::Demuxer {
             input,
             decoder,
             stream: index,
+        };
+        Ok(VideoReader {
             clock,
+            orientation,
+            frame_step,
+            keyframes,
+            busy: started.elapsed(),
+            ..Self::with_feed(feed, transparent, threads)
+        })
+    }
+
+    /// A reader of `feed` that has decoded nothing yet.
+    fn with_feed(feed: Feed, transparent: bool, threads: usize) -> Self {
+        VideoReader {
+            feed,
+            clock: Clock {
+                time_base: ffmpeg::Rational::new(1, 1),
+                start: 0,
+            },
             transparent,
             threads,
             conversion: None,
             raw: ffmpeg::frame::Video::empty(),
             stage: ffmpeg::frame::Video::empty(),
             subsampled: ffmpeg::frame::Video::empty(),
-            orientation,
+            orientation: Orientation::default(),
             unturned: ffmpeg::frame::Video::empty(),
             current: ffmpeg::frame::Video::empty(),
             current_time: None,
@@ -191,12 +250,12 @@ impl VideoReader {
             ended: false,
             window: Window::default(),
             lost: false,
-            frame_step,
-            keyframes,
+            frame_step: Time(dukcut_core::time::FLICKS_PER_SECOND / 30),
+            keyframes: Vec::new(),
             window_bytes: WINDOW_BYTES,
             decoded: 0,
-            busy: started.elapsed(),
-        })
+            busy: Duration::ZERO,
+        }
     }
 
     /// The time this reader has spent opening its file, seeking and
@@ -316,9 +375,13 @@ impl VideoReader {
     /// window, as many as it holds.
     fn fill_window(&mut self, time: Time) -> Result<()> {
         let reach = time + TOLERANCE;
-        let mut bytes = self.decoder.width() as usize * self.decoder.height() as usize * 3 / 2;
+        let (width, height) = match &self.feed {
+            Feed::Webp(frames) => frames.size(),
+            Feed::Demuxer { decoder, .. } => (decoder.width(), decoder.height()),
+        };
+        let mut bytes = width as usize * height as usize * 3 / 2;
         if self.transparent {
-            bytes += self.decoder.width() as usize * self.decoder.height() as usize;
+            bytes += width as usize * height as usize;
         }
         let most = (self.window_bytes / bytes.max(1)).max(2);
         let mut back = Time(self.frame_step.0 * (most as i64 - 1));
@@ -369,8 +432,14 @@ impl VideoReader {
     /// Moves to the keyframe at or before `time`, for decoding from there.
     fn seek(&mut self, time: Time) -> Result<()> {
         let started = Instant::now();
-        crate::seek(&mut self.input, time)?;
-        self.decoder.flush();
+        match &mut self.feed {
+            // An animation is decoded from its start.
+            Feed::Webp(frames) => frames.rewind(),
+            Feed::Demuxer { input, decoder, .. } => {
+                crate::seek(input, time)?;
+                decoder.flush();
+            }
+        }
         self.busy += started.elapsed();
         (self.current_time, self.next_time) = (None, None);
         (self.draining, self.ended) = (false, false);
@@ -403,8 +472,19 @@ impl VideoReader {
     }
 
     fn decode_one(&mut self) -> Result<Option<Time>> {
+        if let Feed::Webp(frames) = &mut self.feed {
+            let Some(time) = frames.next(&mut self.raw)? else {
+                return Ok(None);
+            };
+            self.decoded += 1;
+            self.convert()?;
+            return Ok(Some(time));
+        }
         loop {
-            match self.decoder.receive_frame(&mut self.raw) {
+            let Feed::Demuxer { decoder, .. } = &mut self.feed else {
+                unreachable!("an animated WebP is decoded above")
+            };
+            match decoder.receive_frame(&mut self.raw) {
                 Ok(()) => {
                     self.decoded += 1;
                     let time = self
@@ -418,20 +498,29 @@ impl VideoReader {
                 Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {}
                 Err(error) => return Err(error.into()),
             }
+            let Feed::Demuxer {
+                input,
+                decoder,
+                stream: index,
+            } = &mut self.feed
+            else {
+                unreachable!("an animated WebP is decoded above")
+            };
+            let index = *index;
             if self.draining {
                 return Ok(None);
             }
             // Feed packets until the decoder has something to give back.
             let mut fed = false;
-            for (stream, packet) in self.input.packets() {
-                if stream.index() == self.stream {
-                    self.decoder.send_packet(&packet)?;
+            for (stream, packet) in input.packets() {
+                if stream.index() == index {
+                    decoder.send_packet(&packet)?;
                     fed = true;
                     break;
                 }
             }
             if !fed {
-                self.decoder.send_eof()?;
+                decoder.send_eof()?;
                 self.draining = true;
             }
         }

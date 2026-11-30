@@ -49,7 +49,10 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    and `rotation` says how; `variable_frame_rate` marks screen recordings
    and phone clips whose frames come at irregular times, which dukcut
    follows by timestamp; `alpha` marks video with transparency, such as
-   ProRes 4444 overlays, which shows the tracks beneath where clear). `dukcut analyze file.mp4` lists silences and shot changes,
+   ProRes 4444 overlays, which shows the tracks beneath where clear).
+   Animated GIF/PNG/WebP play as video (add `"loop": true` to repeat one
+   for a clip's length), and a numbered image sequence is an asset path
+   with `%04d` and an `fps` (`dukcut probe 'ae/title_%04d.png' --fps 24`). `dukcut analyze file.mp4` lists silences and shot changes,
    which is where to cut (`{"op":"cut_silences"}` cuts the silences in one
    edit), and for sound the tempo, beats, bars and accents
    (you cannot hear the music: this is how you know where its beats are). For speech, `dukcut transcribe file.mp4` writes
@@ -241,6 +244,7 @@ cut first and add music, titles and logos afterwards.
   between them, punching in on the key phrases, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
+  a looping sticker GIF over footage, an After Effects PNG sequence as an overlay,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
   color looks, a look over the whole video, glow, an RGB split hit on the beat, an impact shake on a beat, a zoom blur punch, motion blur on gameplay, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.

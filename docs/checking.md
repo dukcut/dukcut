@@ -31,6 +31,15 @@ one). `--json` gives `findings` (each `code`, `start`, `end`, `message`,
 `hint`, `level`, and `clip` (`outer/inner` inside a composition) and `track`
 when it is about one), `audio` and `ignored`.
 
+A project that is not valid is not checked: `check`, like `validate`,
+lists its issues (exit status 2). Among those about media files,
+`asset_unreadable` is a file that cannot be read, `sequence_gap` an
+[image sequence](images-and-shapes.md#image-sequences) with a file missing
+in the middle (named in the message), `sequence_unreadable` one with no
+files, a frame of another size or a frame that cannot be read, and
+`animation_undecodable` an animated WebP that cannot be decoded; each
+comes with a hint.
+
 ## Rules
 
 | Code | Level | What it means | Threshold | Usual fix |

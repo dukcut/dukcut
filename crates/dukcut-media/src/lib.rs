@@ -9,10 +9,12 @@ mod gif;
 mod orient;
 mod probe;
 mod rate;
+mod sequence;
 pub mod svg;
 #[doc(hidden)]
 pub mod testing;
 mod video;
+mod webp;
 mod writer;
 
 pub use audio::{AudioReader, ReverseAudioReader};
@@ -25,6 +27,7 @@ pub use format::{
 pub use gif::GifWriter;
 pub use orient::Orientation;
 pub use probe::probe;
+pub use sequence::{ReadError, identity as sequence_identity};
 pub use video::{Around, VideoReader, alpha_plane};
 pub use writer::{AudioWriter, EncodeOptions, Writer, pcm24};
 
@@ -37,6 +40,25 @@ fn init() {
         ffmpeg::init().expect("FFmpeg failed to initialize");
         ffmpeg::log::set_level(ffmpeg::log::Level::Error);
     });
+}
+
+/// Opens `path` for reading: a file, or the numbered image sequence it
+/// names (`frames/shot_%04d.png`) from file number `first`, at `rate`
+/// frames per second, when `sequence` is given.
+fn open_input(
+    path: &std::path::Path,
+    sequence: Option<(u64, dukcut_core::FrameRate)>,
+) -> Result<ffmpeg::format::context::Input, ffmpeg::Error> {
+    match sequence {
+        None => ffmpeg::format::input(path),
+        Some((first, rate)) => {
+            let mut options = ffmpeg::Dictionary::new();
+            options.set("pattern_type", "sequence");
+            options.set("start_number", &first.to_string());
+            options.set("framerate", &format!("{}/{}", rate.num, rate.den));
+            ffmpeg::format::input_with_dictionary(path, options)
+        }
+    }
 }
 
 /// Timeline of one stream: converts its timestamps to time since the stream began.

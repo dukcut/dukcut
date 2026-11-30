@@ -286,6 +286,32 @@ dukcut edit project.json '{"op": "set", "clip": "title", "fields": {"fade_out": 
 The image is first fitted to the canvas, then multiplied by `scale`, so
 `0.12` makes it at most 12% of the canvas wide and high.
 
+## Looping sticker GIF over footage
+
+```json
+"assets": {"party": {"path": "stickers/party.gif"}}
+{"id": "party", "asset": "party", "start": 3, "duration": 5, "loop": true, "scale": 0.25, "position": [0.65, -0.6]}
+```
+
+On a track above the footage. The GIF's transparency is kept and its own
+frame delays are followed; `loop` repeats it for the whole 5 s, silently.
+The same works for an animated PNG or WebP.
+
+## After Effects PNG sequence as an overlay
+
+Export the composition from After Effects as a PNG sequence with alpha
+(RGB + Alpha), then:
+
+```json
+"assets": {"title": {"path": "ae/title_%04d.png", "fps": 24}}
+{"id": "title", "asset": "title", "start": 2, "duration": 3}
+```
+
+On a track above the footage; clear pixels show it. It plays from the
+lowest-numbered file at 24 fps; `dukcut probe 'ae/title_%04d.png' --fps 24`
+says how many frames and how long. Add `"loop": true` for a looping
+animation.
+
 ## Tilted sticker over a card
 
 A white card with a dark border, a slightly turned PNG sticker on top that

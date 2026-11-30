@@ -12,6 +12,55 @@ pub struct MediaInfo {
     pub still: bool,
     pub video: Option<VideoStreamInfo>,
     pub audio: Option<AudioStreamInfo>,
+    /// A numbered image sequence (a path with `%04d`) rather than one
+    /// file. `duration` is its frames at `video.fps`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<SequenceInfo>,
+}
+
+/// The files of an image sequence.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct SequenceInfo {
+    /// The number of its first file, the lowest one present.
+    pub first: u64,
+    /// How many files, numbered one after the other from `first`.
+    pub frames: u64,
+}
+
+impl MediaInfo {
+    /// A sequence's info played at `fps`: its duration and frame rate.
+    pub fn at_rate(mut self, fps: FrameRate) -> Self {
+        if let (Some(sequence), Some(video)) = (&self.sequence, &mut self.video) {
+            self.duration = fps.frame_time(sequence.frames as i64);
+            video.fps = fps;
+        }
+        self
+    }
+}
+
+/// Why a media file could not be read, as `resolve` reports it: an issue
+/// `code` (`asset_unreadable` when `None`), what went wrong, and what to
+/// do about it.
+#[derive(Clone, Debug, Default)]
+pub struct Unreadable {
+    pub code: Option<&'static str>,
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl From<String> for Unreadable {
+    fn from(message: String) -> Self {
+        Unreadable {
+            message,
+            ..Default::default()
+        }
+    }
+}
+
+impl From<&str> for Unreadable {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -38,6 +87,8 @@ pub struct VideoStreamInfo {
     /// recorders and phones write them; `fps` is then their average.
     /// dukcut shows each frame from its own time, so picture and sound
     /// stay in sync, repeating or dropping frames to fit the output's rate.
+    /// Animated GIF, PNG and WebP are timed frame by frame by design and
+    /// are not reported.
     pub variable_frame_rate: bool,
     /// The pictures have transparency (an alpha channel: ProRes 4444, PNG,
     /// QuickTime Animation, GIF, VP8 or VP9 with alpha), which dukcut

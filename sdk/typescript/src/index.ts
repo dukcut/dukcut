@@ -399,8 +399,9 @@ export class Dukcut {
     return (await this.run(args)) as T;
   }
 
-  probe(file: string): Promise<ProbeResult> {
-    return this.ask<ProbeResult>(["probe", file]);
+  probe(file: string, options: { fps?: number | string } = {}): Promise<ProbeResult> {
+    const flags = options.fps === undefined ? [] : ["--fps", options.fps];
+    return this.ask<ProbeResult>(["probe", file, ...flags]);
   }
 
   /** Silences, shot changes, loudness and rhythm (tempo, beats, bars, onsets) of a media file. */

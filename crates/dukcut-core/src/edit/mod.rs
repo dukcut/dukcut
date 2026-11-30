@@ -18,11 +18,11 @@ use serde_json::{Map, Value};
 
 use std::collections::BTreeMap;
 
-use crate::Issue;
 use crate::beats::{Pick, Rhythm};
 use crate::marker::{self, At, Span};
 use crate::project::{Clip, Curve, Ease, Project, TrackKind};
 use crate::transcript::Transcript;
+use crate::{FrameRate, Issue};
 
 /// One edit. Times are timeline seconds, or a marker reference such as
 /// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
@@ -37,6 +37,10 @@ pub enum Op {
         path: String,
         #[serde(default)]
         transcript: Option<String>,
+        /// Frames per second of an image sequence; the project's when
+        /// omitted.
+        #[serde(default)]
+        fps: Option<FrameRate>,
     },
     /// Sets asset fields, e.g. `{"transcript": "talk.mp4.transcript.json"}`.
     /// `null` removes the transcript.
@@ -498,7 +502,8 @@ fn apply_op(
             id,
             path,
             transcript,
-        } => structure::add_asset(project, id, path, transcript.as_deref())?,
+            fps,
+        } => structure::add_asset(project, id, path, transcript.as_deref(), *fps)?,
         Op::SetAsset { id, fields } => structure::set_asset(project, id, fields)?,
         Op::RemoveAsset { id } => structure::remove_asset(project, id)?,
         Op::AddTrack {

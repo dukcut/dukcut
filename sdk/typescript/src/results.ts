@@ -182,7 +182,7 @@ export interface ProbeResult {
     mirrored: boolean;
     /** The file asks for a turn other than quarter turns and mirrors, which is not applied: drawn as stored. */
     rotation_ignored: boolean;
-    /** Frames come at irregular times (screen recordings, phones); `fps` is their average. Each frame is shown from its own time, repeated or dropped to fit the output's rate. */
+    /** Frames come at irregular times (screen recordings, phones); `fps` is their average. Each frame is shown from its own time, repeated or dropped to fit the output's rate. Animated GIF, PNG and WebP are timed frame by frame by design and are not reported. */
     variable_frame_rate: boolean;
     /** The pictures have transparency (an alpha channel), which is kept: clear parts show the tracks beneath. */
     alpha: boolean;
@@ -190,6 +190,8 @@ export interface ProbeResult {
     alpha_undecodable: boolean;
   } | null;
   audio: { codec: string; sample_rate: number; channels: number } | null;
+  /** A numbered image sequence (a path with `%04d`): its first file's number and how many files. `duration` is `frames` at `video.fps`. */
+  sequence?: { first: number; frames: number };
 }
 
 export interface TranscribeResult {

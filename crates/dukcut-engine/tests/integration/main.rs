@@ -10,6 +10,7 @@ mod common;
 mod adjustments;
 mod alpha;
 mod analysis;
+mod animation;
 mod bench;
 mod blending;
 mod cache;

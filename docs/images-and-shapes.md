@@ -17,6 +17,51 @@ project, so it stays sharp at any `fit` up to scale `1`; a larger `scale`
 enlarges that picture. Its size is the `width` and `height` of the SVG (or
 its `viewBox`).
 
+## Animated images
+
+An animated GIF, PNG (APNG) or WebP is a video source: it lasts as long as
+its frames add up to, each frame is shown for its own delay, and its
+transparency is kept, so a sticker or a reaction can sit over footage. A
+file with a single frame is a still image. These files are timed frame by
+frame by design, so `probe` and `check` do not call them variable frame
+rate. Animated WebP is decoded by dukcut itself (FFmpeg reads only single
+WebP pictures); a file it cannot decode is reported as
+`animation_undecodable`.
+
+They are short and meant to repeat: set `"loop": true` on the clip and
+it plays the animation over and over for its whole `duration` (see
+[Looping](speed.md#looping)).
+
+```json
+"assets": {"party": {"path": "stickers/party.gif"}},
+...
+{"id": "sticker", "asset": "party", "start": 2, "duration": 6, "loop": true,
+ "scale": 0.3, "position": [0.6, -0.6]}
+```
+
+## Image sequences
+
+A numbered image sequence, as motion graphics tools export it, is an
+asset whose file name holds `%d`, or `%04d` for numbers padded to four
+digits: `frames/shot_%04d.png` plays `shot_0001.png`, `shot_0002.png`, ...
+as video. It starts at the lowest number present, and plays at the asset's
+`fps`, the project's `fps` when it has none:
+
+```json
+"assets": {"title": {"path": "ae/title_%04d.png", "fps": 24}}
+```
+
+It lasts as many frames as there are files, at that rate. The frames can be
+any picture dukcut reads (PNG, JPEG, WebP, TIFF, EXR, ...), with their
+transparency kept, so a PNG sequence rendered with alpha is an overlay.
+Every file must have the size of the first, and the numbers must follow
+on without a gap: a missing file is reported as `sequence_gap`, naming it,
+and a frame of another size or one that cannot be read as
+`sequence_unreadable`. Replacing any file of the sequence renders the
+frames that show it again (the cache looks at how many files there are,
+their total size and the newest modification time). `fps` on an asset that
+is one file is an error.
+
 ## Shapes
 
 ```json

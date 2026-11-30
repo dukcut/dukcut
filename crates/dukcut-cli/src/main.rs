@@ -85,7 +85,7 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Init { dir, video } => {
             init::init_command(dir.as_deref(), video.as_deref(), as_json)
         }
-        Command::Probe { file } => info::probe_command(file, as_json),
+        Command::Probe { file, fps } => info::probe_command(file, *fps, as_json),
         Command::Analyze(args) => rhythm::analyze_command(args, as_json),
         Command::Transcribe(args) => words::transcribe_command(args, as_json),
         Command::Correct(args) => words::correct_command(args, as_json),

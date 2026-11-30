@@ -15,13 +15,13 @@ mod sprite;
 mod transition;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use dukcut_core::caption::WordsAt;
-use dukcut_core::{Playing, Timeline};
+use dukcut_core::{FrameRate, Media, Playing, Timeline};
 use dukcut_media::VideoReader;
 use dukcut_render::cpu::{self, Yuv420Mut};
 use dukcut_render::look::Picture;
@@ -37,6 +37,8 @@ pub(crate) use sprite::{sprite_rect, text_picture};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
+/// What a decoder reads: a file, or an image sequence at its rate.
+type Reading = (PathBuf, Option<FrameRate>);
 
 /// What a text or shape sprite was drawn for: its color, how far the
 /// words of a caption had got, and a shape's gradient.
@@ -55,7 +57,7 @@ pub struct Compositor<'a> {
     background: Background,
     /// Decoders by track, each with the file it reads and the clip it last
     /// read for. One per track, or two on a track with transitions.
-    pictures: Vec<Vec<(PathBuf, usize, VideoReader)>>,
+    pictures: Vec<Vec<(Reading, usize, VideoReader)>>,
     /// The compositions being played, by track and clip.
     groups: HashMap<(usize, usize), Box<Group<'a>>>,
     /// A second canvas for transitions that combine two pictures, made the
@@ -389,27 +391,28 @@ impl<'a> Compositor<'a> {
     /// `most`), reusing one that reads the same file unless clip `busy`
     /// needs it during this frame.
     fn reader<'s>(
-        slots: &'s mut Vec<(PathBuf, usize, VideoReader)>,
+        slots: &'s mut Vec<(Reading, usize, VideoReader)>,
         most: usize,
         threads: usize,
         clip_index: usize,
-        path: &Path,
+        media: &Media,
         busy: Option<usize>,
     ) -> Result<&'s mut VideoReader> {
+        let path = &(media.path.clone(), media.rate);
         let found = slots
             .iter()
             .position(|slot| slot.1 == clip_index)
             .or_else(|| {
                 // The one that read the latest clip is likely furthest along.
                 (0..slots.len())
-                    .filter(|&at| slots[at].0 == path && Some(slots[at].1) != busy)
+                    .filter(|&at| slots[at].0 == *path && Some(slots[at].1) != busy)
                     .max_by_key(|&at| slots[at].1)
             });
         let at = match found {
             Some(at) => at,
             None => {
-                let reader = VideoReader::open_with_threads(path, threads)?;
-                let opened = (path.to_path_buf(), clip_index, reader);
+                let reader = VideoReader::open_at_rate(&media.path, media.rate, threads)?;
+                let opened = (path.clone(), clip_index, reader);
                 match slots.len() < most {
                     true => {
                         slots.push(opened);

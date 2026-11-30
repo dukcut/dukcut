@@ -432,6 +432,11 @@ pub struct Media {
     /// The source has transparency this build cannot decode, so its
     /// pictures are drawn opaque.
     pub alpha_undecodable: bool,
+    /// The clip plays its source over and over (`loop`): source times
+    /// wrap around `source_duration`.
+    pub looped: bool,
+    /// The frame rate an image sequence is read at; `None` for a file.
+    pub rate: Option<FrameRate>,
     /// Whether the clip contributes sound.
     pub audio: bool,
     /// Whether the asset has sound at all.
@@ -583,7 +588,24 @@ impl Clip {
     /// Where in its source the clip is `elapsed` after its start: `in` plus
     /// the source played, or, played backwards, the top of its stretch of
     /// source less what has been played. A still stays on its one picture.
+    /// A loop wraps around the end of its source back to its start.
     pub fn source_position(&self, elapsed: Time, fps: FrameRate) -> Time {
+        self.wrapped(self.played_position(elapsed, fps))
+    }
+
+    /// `position` in the source of a loop, which repeats it from its
+    /// start; `position` itself otherwise.
+    fn wrapped(&self, position: Time) -> Time {
+        match self.media() {
+            Some(media) if media.looped && media.source_duration > Time::ZERO => {
+                Time(position.0.rem_euclid(media.source_duration.0))
+            }
+            _ => position,
+        }
+    }
+
+    /// [`Self::source_position`] before a loop wraps it.
+    fn played_position(&self, elapsed: Time, fps: FrameRate) -> Time {
         match self.media() {
             Some(media) if !media.still => match self.reversed() {
                 false => media.source_in + self.source_span(elapsed),
@@ -625,10 +647,14 @@ impl Clip {
     pub fn source_frame_span(&self, frame: i64, fps: FrameRate) -> (Time, Time) {
         let elapsed = |frame: i64| fps.frame_time(frame) - fps.frame_time(self.start_frame);
         let (a, b) = (
-            self.source_position(elapsed(frame), fps),
-            self.source_position(elapsed(frame + 1), fps),
+            self.played_position(elapsed(frame), fps),
+            self.played_position(elapsed(frame + 1), fps),
         );
-        (a.min(b), a.max(b))
+        // A loop's stretch keeps its length across the seam, past the end
+        // of the source, where its last frame holds.
+        let low = a.min(b);
+        let start = self.wrapped(low);
+        (start, start + (a.max(b) - low))
     }
 
     /// Whether the clip mixes source frames into its pictures: it plays
@@ -659,6 +685,7 @@ impl Clip {
             );
         }
         match self.media() {
+            Some(media) if media.looped => (None, None),
             Some(media) if !media.still && !self.is_frozen() => {
                 let length = fps.frame_time(self.end_frame) - fps.frame_time(self.start_frame);
                 let played = self.source_span(length);

@@ -112,7 +112,8 @@ color: BT.709, limited range, SDR (see [Source color](#source-color)),
 and not stored on its side (see [Source orientation](#source-orientation)).
 Every copied frame must fall on an output frame by its own timestamp, so of
 a source with a variable frame rate only the groups of pictures that do are
-copied (see [Variable frame rate](#variable-frame-rate)).
+copied (see [Variable frame rate](#variable-frame-rate)). A clip with
+`loop` is never copied (see [Looping](speed.md#looping)).
 Untagged HD video counts as that, since it is decoded as BT.709 anyway, so
 copied and re-encoded stretches look the same; untagged SD video is BT.601
 and full-range video is full range, so neither is copied.
@@ -351,6 +352,10 @@ rounded to milliseconds is not variable. Leaving out the gaps after the
 first frame and before the last (they often differ), the stream is
 variable when at least 2 gaps, and 1% of them, are irregular; a single
 dropped frame does not make it variable.
+
+Animated GIF, PNG and WebP give each frame its own delay by design, and
+are shown the same way, frame by frame by their times, without being
+called variable.
 
 `dukcut check` reports each clip that plays such a source as
 `variable_frame_rate` (info), except a freeze frame, which shows only one

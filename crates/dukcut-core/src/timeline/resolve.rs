@@ -6,15 +6,15 @@ use std::sync::Arc;
 
 use super::validate::{
     ClipAt, animation_issues, audio_issues, chroma_key_issue, crop_issue, curve_issues,
-    fade_issues, gradient_issues, inapplicable_issues, mask_issues, mixing_issues, overlap_issues,
-    overrun_issue, shadow_issues, shape_issues, shutter_issue, speed_issue, style_issues,
-    text_issues, time_issues, transition_issues,
+    fade_issues, gradient_issues, inapplicable_issues, loop_issue, mask_issues, mixing_issues,
+    overlap_issues, overrun_issue, shadow_issues, shape_issues, shutter_issue, speed_issue,
+    style_issues, text_issues, time_issues, transition_issues,
 };
 use super::{Clip, Duck, Entering, Issue, Media, Nested, Source, Timeline, Track, pointer};
 use crate::cube::Cube;
 use crate::project::{self, Animated, Project, Text};
 use crate::transcript::Transcript;
-use crate::{FrameRate, MediaInfo, Time, TrackKind};
+use crate::{FrameRate, MediaInfo, Time, TrackKind, Unreadable};
 
 /// Validates `project` and resolves it against its media.
 ///
@@ -24,7 +24,7 @@ use crate::{FrameRate, MediaInfo, Time, TrackKind};
 pub fn resolve(
     project: &Project,
     base: &Path,
-    probe: &mut dyn FnMut(&Path) -> Result<MediaInfo, String>,
+    probe: &mut dyn FnMut(&Path) -> Result<MediaInfo, Unreadable>,
 ) -> Result<Timeline, Vec<Issue>> {
     let mut issues = Vec::new();
     let output = &project.output;
@@ -114,6 +114,18 @@ pub fn resolve(
     let (order, looping, cycles) = composition_order(project);
     issues.extend(cycles);
     let transcripts = read_transcripts(project, base, &mut issues);
+    for (id, asset) in &project.assets {
+        if asset.fps.is_some() && !crate::sequence::is_sequence(&asset.path) {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("/assets/{}/fps", pointer(id)),
+                    format!("asset {id}: fps is only for an image sequence, and {} is one file", asset.path),
+                )
+                .hint("remove fps, or name the files of a sequence with %04d in the path, as in frames/shot_%04d.png"),
+            );
+        }
+    }
     let mut env = Env {
         project,
         base,
@@ -270,7 +282,7 @@ pub fn resolve(
 struct Env<'p, 'f> {
     project: &'p Project,
     base: &'p Path,
-    probe: &'f mut dyn FnMut(&Path) -> Result<MediaInfo, String>,
+    probe: &'f mut dyn FnMut(&Path) -> Result<MediaInfo, Unreadable>,
     /// What probing each asset gave; `None` when it could not be read.
     media: BTreeMap<&'p str, Option<MediaInfo>>,
     /// Each LUT file read, or the issue code and message reading it gave.
@@ -888,15 +900,20 @@ fn media_source<'p>(
         .media
         .entry(asset_id)
         .or_insert_with(|| match (env.probe)(&asset_path) {
-            Ok(info) => Some(info),
+            // A sequence plays at its own rate, or the project's.
+            Ok(info) => Some(info.at_rate(asset.fps.unwrap_or(project.output.fps))),
             Err(error) => {
                 env.issues.push(
                     Issue::new(
-                        "asset_unreadable",
-                        format!("/assets/{asset_id}/path"),
-                        format!("cannot read {}: {error}", asset.path),
+                        error.code.unwrap_or("asset_unreadable"),
+                        format!("/assets/{}/path", pointer(asset_id)),
+                        format!("cannot read {}: {}", asset.path, error.message),
                     )
-                    .hint("paths are relative to the project file"),
+                    .hint(
+                        error
+                            .hint
+                            .unwrap_or_else(|| "paths are relative to the project file".into()),
+                    ),
                 );
                 None
             }
@@ -926,7 +943,10 @@ fn media_source<'p>(
         return None;
     }
     let one_frame = project.output.fps.frame_time(1).as_secs_f64();
-    if let Some(issue) = overrun_issue(clip, asset_id, info, one_frame, at) {
+    if let Some(issue) = match clip.looped {
+        true => loop_issue(clip, asset_id, info, kind, at),
+        false => overrun_issue(clip, asset_id, info, one_frame, at),
+    } {
         env.issues.push(issue);
         return None;
     }
@@ -949,8 +969,17 @@ fn media_source<'p>(
         variable_frame_rate: info.video.as_ref().is_some_and(|v| v.variable_frame_rate),
         alpha: info.video.as_ref().is_some_and(|v| v.alpha),
         alpha_undecodable: info.video.as_ref().is_some_and(|v| v.alpha_undecodable),
-        // A freeze frame is silent.
-        audio: info.audio.is_some() && !clip.mute && clip.speed != Animated::Fixed(0.0),
+        // A freeze frame is silent, and so is a loop.
+        audio: info.audio.is_some()
+            && !clip.mute
+            && !clip.looped
+            && clip.speed != Animated::Fixed(0.0),
+        looped: clip.looped,
+        rate: info
+            .sequence
+            .as_ref()
+            .and(info.video.as_ref())
+            .map(|v| v.fps),
         has_sound: info.audio.is_some(),
         transcript: env.transcripts.get(asset_id).cloned(),
     }))

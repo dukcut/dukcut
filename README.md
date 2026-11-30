@@ -80,7 +80,7 @@ dukcut render project.json -o out.mp4
 **The project file**
 - [Project format](docs/project-format.md): the shape of a project and every field
 - [Text and captions](docs/text-and-captions.md): titles, styled words, captions word by word
-- [Images and shapes](docs/images-and-shapes.md): images, SVG, shapes, arrows, gradients
+- [Images and shapes](docs/images-and-shapes.md): images, SVG, animated GIF/PNG/WebP, image sequences, shapes, arrows, gradients
 - [Color and effects](docs/color-and-effects.md): color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin)
 - [Compositing](docs/compositing.md): masks, shadows, chroma key, blend modes, adjustment clips
 - [Animation](docs/animation.md): keyframes, eases, camera shake and motion blur

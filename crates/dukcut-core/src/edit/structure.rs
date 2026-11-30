@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 
 use super::lookup::{lanes, scopes, track_mut, tracks_mut, unknown_asset, unknown_track};
 use super::{EditError, merged};
+use crate::FrameRate;
 use crate::project::{Asset, CheckSettings, Project, Track, TrackKind};
 
 /// `add_asset`.
@@ -13,6 +14,7 @@ pub(super) fn add_asset(
     id: &str,
     path: &str,
     transcript: Option<&str>,
+    fps: Option<FrameRate>,
 ) -> Result<(), EditError> {
     if project.assets.contains_key(id) {
         return Err(EditError::new(format!("asset {id:?} already exists"))
@@ -23,6 +25,7 @@ pub(super) fn add_asset(
         Asset {
             path: path.to_string(),
             transcript: transcript.map(str::to_string),
+            fps,
         },
     );
     Ok(())

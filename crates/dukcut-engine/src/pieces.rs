@@ -168,6 +168,15 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
             if media.alpha {
                 speed.push_str(" alpha");
             }
+            // A loop shows frames past the end of its source wrapped
+            // back to its start; a sequence's rate says which of its
+            // files a source time shows.
+            if media.looped {
+                speed.push_str(" loop");
+            }
+            if let Some(rate) = media.rate {
+                write!(speed, " rate {rate:?}")?;
+            }
             format!(
                 "{} {:?} {} {:?}{speed}",
                 identity(&media.path)?,
@@ -316,7 +325,12 @@ fn looks_steady(clip: &Clip) -> bool {
 }
 
 /// A file's path, size and modification time: enough to notice it changed.
+/// For an image sequence, those of all its files together (see
+/// [`dukcut_media::sequence_identity`]).
 fn identity(path: &Path) -> Result<String> {
+    if let Some(sequence) = dukcut_media::sequence_identity(path) {
+        return Ok(sequence);
+    }
     let metadata =
         std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     let modified = metadata
@@ -565,6 +579,7 @@ mod tests {
                     alpha,
                     alpha_undecodable: false,
                 }),
+                sequence: None,
                 audio: None,
             })
         })
@@ -770,6 +785,7 @@ mod tests {
                         alpha: false,
                         alpha_undecodable: false,
                     }),
+                    sequence: None,
                     audio: None,
                 })
             })

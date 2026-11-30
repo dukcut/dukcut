@@ -16,7 +16,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `output.motion_blur` | Motion blur for every clip on a video track without its own `motion_blur`: `{}` turns it on for a whole montage. Off by default. See [Motion blur](#motion-blur) |
-| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
+| `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`; a path with `%04d` is an image sequence, with `fps` (see [Images](#images)). `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `styles` | Looks for text clips by id, used with `text.style` (see [Styles](#styles)) |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
@@ -124,6 +124,7 @@ exactly like the full render.
 | `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
+| `loop` | `true` plays the asset over and over for the clip's whole `duration` (past its end it starts again from its beginning; `in` is where the first pass starts), so a short GIF or clip fills any length. Moving pictures only; a looping clip is silent, never reads past its source and is never stream-copied |
 | `audio` | Channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
 | `note` | Free text about the clip. Changes nothing rendered |
 | `markers` | Markers on moments of its source, in seconds of its asset or composition (like `in`). See [Markers and notes](#markers-and-notes) |
@@ -213,6 +214,19 @@ the size that covers the canvas, and kept under `.dukcut/svg` next to the
 project, so it stays sharp at any `fit` up to scale `1`; a larger `scale`
 enlarges that picture. Its size is the `width` and `height` of the SVG (or
 its `viewBox`).
+
+An animated GIF, PNG (APNG) or WebP is a video source: as long as its
+frames add up to, each shown for its own delay, transparency kept. One
+frame is a still. Add `"loop": true` to repeat it for the clip's length.
+An animated WebP dukcut cannot decode is `animation_undecodable`.
+
+A numbered image sequence is an asset whose file name holds `%04d` (or
+`%d`): `{"path": "ae/title_%04d.png", "fps": 24}` plays `title_0001.png`,
+`title_0002.png`, ... from the lowest number present, at `fps` (the
+project's when omitted), as many frames as there are files, transparency
+kept. A missing file in the middle is `sequence_gap` (named in the
+message); a frame of another size or unreadable is `sequence_unreadable`.
+Replacing a file renders again. `fps` on a single file is `invalid_value`.
 
 ## Text
 

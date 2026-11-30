@@ -232,3 +232,58 @@ fn transfer(name: &str) -> Result<TransferCharacteristic> {
         _ => anyhow::bail!("unknown transfer {name}"),
     })
 }
+
+/// Writes an animated WebP of `width`×`height` RGBA pictures (`frames`,
+/// each with how many milliseconds it lasts), lossless and repeating, each
+/// frame replacing the whole canvas. FFmpeg cannot write one, so this
+/// wraps the single pictures `image-webp` encodes in the chunks of an
+/// animation.
+pub fn write_animated_webp(
+    path: &Path,
+    width: u32,
+    height: u32,
+    frames: &[(Vec<u8>, u32)],
+) -> Result<()> {
+    fn chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(name);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(0);
+        }
+    }
+    let u24 = |value: u32| value.to_le_bytes()[..3].to_vec();
+    let mut body = b"WEBP".to_vec();
+    // Alpha and animation; then the canvas size.
+    let mut header = vec![0x10 | 0x02, 0, 0, 0];
+    header.extend(u24(width - 1));
+    header.extend(u24(height - 1));
+    chunk(&mut body, b"VP8X", &header);
+    // A clear background, repeating forever.
+    chunk(&mut body, b"ANIM", &[0, 0, 0, 0, 0, 0]);
+    for (rgba, millis) in frames {
+        let mut still = Vec::new();
+        image_webp::WebPEncoder::new(&mut still).encode(
+            rgba,
+            width,
+            height,
+            image_webp::ColorType::Rgba8,
+        )?;
+        // A simple file: RIFF, its size, WEBP, then its one VP8L chunk.
+        anyhow::ensure!(&still[12..16] == b"VP8L", "image-webp wrote no VP8L chunk");
+        let mut frame = Vec::new();
+        frame.extend(u24(0));
+        frame.extend(u24(0));
+        frame.extend(u24(width - 1));
+        frame.extend(u24(height - 1));
+        frame.extend(u24(*millis));
+        // Not blended with the canvas, which is kept afterwards.
+        frame.push(0x02);
+        frame.extend_from_slice(&still[12..]);
+        chunk(&mut body, b"ANMF", &frame);
+    }
+    let mut file = b"RIFF".to_vec();
+    file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    file.extend(body);
+    std::fs::write(path, file).with_context(|| format!("cannot write {}", path.display()))
+}

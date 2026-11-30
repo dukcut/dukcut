@@ -224,8 +224,16 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Asset {
-    /// Relative to the project file.
+    /// Relative to the project file. A numbered image sequence is a path
+    /// whose file name holds `%d`, or `%04d` for numbers padded to 4
+    /// digits: `frames/shot_%04d.png` plays `shot_0001.png`,
+    /// `shot_0002.png`, ... as video, from the lowest number present.
     pub path: String,
+    /// Frames per second of an image sequence: a number (`24`, `29.97`)
+    /// or an exact fraction (`"30000/1001"`). The project's `fps` when
+    /// omitted. Only for a sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<FrameRate>,
     /// A transcript of what is said in it (a file `dukcut transcribe`
     /// writes), relative to the project file. Read by `dukcut words` and
     /// `dukcut subtitles`; it changes nothing that is rendered.

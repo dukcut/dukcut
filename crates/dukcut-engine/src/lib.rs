@@ -58,8 +58,7 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
             true => Some(svg_picture(media, base, canvas).map_err(|error| format!("{error:#}"))?),
             false => None,
         };
-        let info = dukcut_media::probe(picture.as_deref().unwrap_or(media))
-            .map_err(|error| format!("{error:#}"))?;
+        let info = dukcut_media::probe(picture.as_deref().unwrap_or(media)).map_err(unreadable)?;
         drawn.extend(picture.map(|picture| (media.to_path_buf(), picture)));
         Ok(info)
     })?;
@@ -80,6 +79,19 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
         }]);
     }
     Ok(timeline)
+}
+
+/// How `resolve` reports a media file that `dukcut_media::probe` could
+/// not read: with the code and hint of a problem with an image sequence.
+fn unreadable(error: anyhow::Error) -> dukcut_core::Unreadable {
+    match error.downcast_ref::<dukcut_media::ReadError>() {
+        Some(sequence) => dukcut_core::Unreadable {
+            code: Some(sequence.code),
+            message: sequence.message.clone(),
+            hint: Some(sequence.hint.clone()),
+        },
+        None => format!("{error:#}").into(),
+    }
 }
 
 /// Makes every clip of an SVG asset play the picture drawn of it, in

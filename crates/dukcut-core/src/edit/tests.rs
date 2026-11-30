@@ -1603,7 +1603,7 @@ impl Context for Music {
             let (seconds, video) = match path.file_name().and_then(|n| n.to_str()) {
                 Some("x.mp4") => (30.0, true),
                 Some("m.mp3") => (60.0, false),
-                _ => return Err("missing".to_string()),
+                _ => return Err("missing".into()),
             };
             Ok(crate::MediaInfo {
                 duration: crate::Time::from_secs_f64(seconds),
@@ -1622,6 +1622,7 @@ impl Context for Music {
                     alpha: false,
                     alpha_undecodable: false,
                 }),
+                sequence: None,
                 audio: Some(crate::AudioStreamInfo {
                     codec: "aac".into(),
                     sample_rate: 48_000,

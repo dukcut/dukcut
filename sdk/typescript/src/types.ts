@@ -514,6 +514,8 @@ export interface Clip extends Placement {
   radius?: Animated<number>;
   gain_db?: Animated<number>;
   mute?: boolean;
+  /** Plays the asset over and over for the clip's whole `duration`, starting again from its beginning past its end (`in` is where the first pass starts). Moving pictures only; a looping clip plays no sound. */
+  loop?: boolean;
   /** Sound processing of the clip's own sound: channels, filters, EQ, gate, compressor, pan. */
   audio?: ClipAudio;
   /** Markers on moments of the clip's source, in seconds of its asset or composition (like `in`): they move with the clip, hide while trimmed away and go with the half that shows them when it is split. */
@@ -681,8 +683,10 @@ export interface Composition {
 
 /** A media file the project uses. */
 export interface Asset {
-  /** Relative to the project file. */
+  /** Relative to the project file. A numbered image sequence has `%d` or `%04d` in its file name: `frames/shot_%04d.png` plays `shot_0001.png`, `shot_0002.png`, ... from the lowest number present. */
   path: string;
+  /** Frames per second of an image sequence; the project's `fps` when omitted. Only for a sequence. */
+  fps?: number | string;
   /** A transcript of what is said in it (`dukcut transcribe` writes one), relative to the project file. Changes nothing rendered. */
   transcript?: string;
 }
@@ -715,9 +719,9 @@ export type Fields<T> = { [K in keyof T | `${string}.${string}`]?: K extends key
 
 /** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. Times are timeline seconds or marker references (`At`). */
 export type Op =
-  | { op: "add_asset"; id: string; path: string; transcript?: string }
+  | { op: "add_asset"; id: string; path: string; transcript?: string; fps?: number | string }
   /** `{"transcript": null}` removes the transcript. */
-  | { op: "set_asset"; id: string; fields: { path?: string; transcript?: string | null } }
+  | { op: "set_asset"; id: string; fields: { path?: string; transcript?: string | null; fps?: number | string | null } }
   | { op: "remove_asset"; id: string }
   | { op: "add_track"; id: string; kind: TrackKind; index?: number; composition?: string }
   | { op: "remove_track"; id: string }

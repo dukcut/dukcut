@@ -570,6 +570,7 @@ mod tests {
                 duration: Time::from_secs_f64(20.0),
                 still: false,
                 video: None,
+                sequence: None,
                 audio: Some(crate::AudioStreamInfo {
                     codec: "aac".into(),
                     sample_rate: 48_000,

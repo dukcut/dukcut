@@ -31,7 +31,7 @@ line from the next run, with `"killed": true` and no `exit`. `DUKCUT_LOG=off` tu
 
 | Command | Answer |
 |---|---|
-| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG); its orientation (`rotation` 0/90/180/270 clockwise and `mirrored`, from the display matrix phones write: the size is the upright one, and dukcut turns the frames; `rotation_ignored` when the matrix is not a quarter turn, drawn as stored); `variable_frame_rate` when frames come at irregular times (screen recordings, phones: `fps` is the average; each frame is shown from its own timestamp, so sound stays in sync); `alpha` when the pictures have transparency that is kept (ProRes 4444, PNG, QuickTime Animation, GIF, VP8/VP9 with alpha), `alpha_undecodable` when the file's transparency needs a decoder this build lacks (VP8/VP9 alpha without libvpx: drawn opaque) |
+| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG); its orientation (`rotation` 0/90/180/270 clockwise and `mirrored`, from the display matrix phones write: the size is the upright one, and dukcut turns the frames; `rotation_ignored` when the matrix is not a quarter turn, drawn as stored); `variable_frame_rate` when frames come at irregular times (screen recordings, phones: `fps` is the average; each frame is shown from its own timestamp, so sound stays in sync); `alpha` when the pictures have transparency that is kept (ProRes 4444, PNG, QuickTime Animation, GIF, VP8/VP9 with alpha), `alpha_undecodable` when the file's transparency needs a decoder this build lacks (VP8/VP9 alpha without libvpx: drawn opaque). Animated GIF/APNG/WebP are video (one frame: `still`), not called variable rate. `dukcut probe 'frames/shot_%04d.png' --fps 24` probes an image sequence: `sequence` gives its `first` number and `frames` count |
 | `dukcut analyze FILE` | Its `loudness` in LUFS, its `tempo` (BPM, confidence, whether it varies), `bars`, `beats` (count and the first 16 times), `accents` and `onsets`, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
 | `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
@@ -194,7 +194,7 @@ with the state before the edit on the top row and after it below.
 
 | Operation | Fields | Effect |
 |---|---|---|
-| `add_asset` | `id`, `path`, `transcript`? | Registers a media file, with the transcript of what is said in it |
+| `add_asset` | `id`, `path`, `transcript`?, `fps`? | Registers a media file, with the transcript of what is said in it; `fps` for an image sequence (`frames/shot_%04d.png`) |
 | `set_asset` | `id`, `fields` | Sets `path` or `transcript`, e.g. `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
 | `remove_asset` | `id` | Drops one no clip uses |
 | `add_track` | `id`, `kind`, `index`?, `composition`? | Adds a track on top, or at `index` (0 is the bottom); to that composition when named |

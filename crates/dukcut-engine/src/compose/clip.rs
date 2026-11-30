@@ -139,7 +139,7 @@ impl<'a> Compositor<'a> {
             most,
             self.decoder_threads,
             at.index,
-            &media.path,
+            media,
             at.busy,
         )?;
         // The motion between source frames is kept by clip; only clips

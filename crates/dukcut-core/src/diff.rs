@@ -607,9 +607,11 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                 );
                 // Where the clip begins in its source is covered by `source_time`.
                 let what = match &clip.source {
+                    // A sequence's rate says which of its files a source
+                    // time shows.
                     Source::Media(media) => format!(
-                        "{:?} {:?} {} {}",
-                        media.path, media.picture, media.still, media.audio
+                        "{:?} {:?} {} {} {:?}",
+                        media.path, media.picture, media.still, media.audio, media.rate
                     ),
                     // Its words by how far they have got, not by their
                     // times, so moving one word changes only its frames.
@@ -682,6 +684,7 @@ mod tests {
                     alpha: false,
                     alpha_undecodable: false,
                 }),
+                sequence: None,
                 audio: None,
             })
         })

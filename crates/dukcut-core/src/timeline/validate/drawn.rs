@@ -360,7 +360,11 @@ pub(in crate::timeline) fn style_issues(
             .hint(r#"use a number, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
         );
     }
-    if let Some(font) = &style.font {
+    if let Some(font) = style
+        .font
+        .as_deref()
+        .filter(|font| crate::timeline::font_is_path(font, base))
+    {
         let file = base.join(font);
         if !file.is_file() {
             issues.push(
@@ -369,12 +373,15 @@ pub(in crate::timeline) fn style_issues(
                     format!("{path}/font"),
                     format!("{who}: no font file at {}", file.display()),
                 )
-                .hint("paths are relative to the project file; omit font to use a system font"),
+                .hint(FONT_HINT),
             );
         }
     }
     issues
 }
+
+/// What to do about a font file that is not there.
+pub(in crate::timeline) const FONT_HINT: &str = "paths are relative to the project file; name a font by family instead (\"DejaVu Sans Bold\", see `dukcut fonts`), or omit font to use a system font";
 
 /// What is wrong with the numbers of `text`'s look, found at JSON pointer
 /// `path` (that of the text, or of a style) and said of `who`.

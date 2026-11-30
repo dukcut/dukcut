@@ -19,6 +19,7 @@ relative to the project file, and unknown fields are rejected.
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`; a path with `%04d` is an image sequence, with `fps` (see [Images](#images)). `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `styles` | Looks for text clips by id, used with `text.style` (see [Styles](#styles)) |
+| `fonts` | Font folders and files, relative to the project file, searched for fonts named by family after the `fonts` folder beside the project and before the installed ones: `["../../media/fonts"]` |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
 | `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
 | `note` | Free text about the project, for whoever works on it next |
@@ -267,7 +268,7 @@ Replacing a file renders again. `fps` on a single file is `invalid_value`.
 | `text.content` | The words. `\n` breaks a line; long lines wrap. May be left out when `words` is given |
 | `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
 | `text.color` | `"#rrggbb"`, default white. Can be animated |
-| `text.font` | A `.ttf` or `.otf` file relative to the project. A system sans-serif font when omitted. Characters it lacks, and emoji (in color), come from other installed fonts (`check`: `font_fallback`) |
+| `text.font` | A font by name, `"Inter Bold"`, `"Inter 600 Italic"`, `"DejaVu Sans Mono"`, `"Inter-Bold"` (family first, longest that exists, then weight, `Italic`, width), looked for in the project's `fonts` folder, then its `fonts` list, then the installed fonts; or a `.ttf`/`.otf` file relative to the project (a value with an extension or a `/` is a file). A system sans-serif font when omitted. A missing name draws the default font (`check`: `font_not_found`), a missing weight the nearest (`font_substituted`); a variable font draws its default instance. Characters it lacks, and emoji (in color), come from other installed fonts (`check`: `font_fallback`) |
 | `text.align` | `left`, `center` (default) or `right`: how lines line up with each other |
 | `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
 | `text.background` | Color of a box behind the text, for legibility over footage |

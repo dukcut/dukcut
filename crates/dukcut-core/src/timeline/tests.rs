@@ -2287,3 +2287,64 @@ fn a_text_written_with_a_default_keeps_it_and_one_without_styles_is_unchanged() 
     assert!(!project.to_json().contains("styles"));
     assert!(!project.to_json().contains("style"));
 }
+
+#[test]
+fn a_font_is_a_file_or_a_family_name() {
+    let base = Path::new("/nonexistent");
+    for path in ["Anton.ttf", "fonts/Inter", "A.OTF", "x.ttc", "c:\\f.bin"] {
+        assert!(crate::timeline::font_is_path(path, base), "{path}");
+    }
+    for name in [
+        "Inter",
+        "Inter Bold",
+        "DejaVu Sans Mono",
+        "Inter-Bold",
+        "Inter 600",
+    ] {
+        assert!(!crate::timeline::font_is_path(name, base), "{name}");
+    }
+    // A name is not a missing file, in a style or a text; it is looked for
+    // in the project's fonts folder, then its `fonts` list.
+    let timeline = check_styles(
+        r#"{"cap": {"font": "Inter Bold"}}"#,
+        "{}",
+        r#"[{"id": "v", "kind": "video", "clips": [
+            {"id": "a", "start": 0, "duration": 1, "text": {"style": "cap", "content": "Hi"}},
+            {"id": "b", "start": 1, "duration": 1, "text": {"font": "Inter", "content": "Hi"}}]}]"#,
+    )
+    .unwrap();
+    let font = |id: &str| match &timeline
+        .all_clips()
+        .into_iter()
+        .find(|(_, c)| c.id == id)
+        .unwrap()
+        .1
+        .source
+    {
+        Source::Text { font, .. } => font.clone(),
+        _ => unreachable!(),
+    };
+    let named = |query: &str| {
+        Some(crate::timeline::Font::Named {
+            query: query.into(),
+            dirs: vec![PathBuf::from("/proj/fonts")],
+            found: None,
+        })
+    };
+    assert_eq!(font("a"), named("Inter Bold"));
+    assert_eq!(font("b"), named("Inter"));
+    assert_eq!(font("b").unwrap().face(), None);
+    // A listed folder that is not there is an error, like a missing file.
+    let project: Project = serde_json::from_str(
+        r#"{"version": 1, "output": {"width": 64, "height": 36, "fps": 10}, "fonts": ["../shared/fonts"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        codes(resolve(
+            &project,
+            Path::new("/proj"),
+            &mut |_| unreachable!()
+        )),
+        [("font_unreadable", "/fonts/0".to_string())]
+    );
+}

@@ -37,8 +37,9 @@ pub struct Style<'a> {
     pub highlight: Option<(&'a str, [u8; 3])>,
     /// Distance between lines as a multiple of `size`; the font's own when `None`.
     pub line_height: Option<f32>,
-    /// A font file; a system sans-serif font when `None`.
-    pub font: Option<&'a Path>,
+    /// A font file and the index of the face in it (0 but in a
+    /// collection); a system sans-serif font when `None`.
+    pub font: Option<(&'a Path, u32)>,
 }
 
 /// A rendered piece of text or a shape: YUV 4:2:0 planes plus per-pixel opacity.
@@ -171,6 +172,12 @@ pub fn has_system_font() -> bool {
     crate::font::load(None).is_ok()
 }
 
+/// The family of the font a text with no font of its own is drawn with;
+/// `None` when no font is installed.
+pub fn default_font_name() -> Option<String> {
+    crate::font::load(None).ok().map(|face| face.name.clone())
+}
+
 /// Bumped whenever the same text is drawn differently, so that video
 /// pieces cached with text drawn before are not reused.
 pub const VERSION: u32 = 2;
@@ -197,8 +204,9 @@ pub struct Coverage {
     pub missing: String,
 }
 
-/// Which fonts draw `content` with `font` (the system's when `None`).
-pub fn coverage(content: &str, font: Option<&Path>) -> Result<Coverage> {
+/// Which fonts draw `content` with `font`, a file and the index of the
+/// face in it (the system's when `None`).
+pub fn coverage(content: &str, font: Option<(&Path, u32)>) -> Result<Coverage> {
     let main = crate::font::load(font)?;
     let mut found = Coverage {
         font: main.name.clone(),
@@ -504,7 +512,7 @@ mod tests {
         assert!(rasterize(&style("   ")).is_err());
         assert!(
             rasterize(&Style {
-                font: Some(Path::new("/nonexistent.ttf")),
+                font: Some((Path::new("/nonexistent.ttf"), 0)),
                 ..style("x")
             })
             .is_err()

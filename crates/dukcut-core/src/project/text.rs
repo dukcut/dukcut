@@ -75,7 +75,9 @@ pub struct TextRepr {
     /// Can be animated. White by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<Animated<Color>>,
-    /// A .ttf or .otf file, relative to the project file. A system sans-serif font when omitted.
+    /// A family with a weight and style (`"Inter Bold"`, `"Inter 600
+    /// Italic"`), found among the project's fonts then the installed ones,
+    /// or a .ttf or .otf file, relative to the project file. A system sans-serif font when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     font: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,7 +239,9 @@ pub struct TextStyle {
     /// the style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Animated<Color>>,
-    /// A .ttf or .otf file, relative to the project file.
+    /// A family with a weight and style (`"Inter Bold"`, `"Inter 600
+    /// Italic"`), found among the project's fonts then the installed ones,
+    /// or a .ttf or .otf file, relative to the project file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -16,7 +16,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result};
 use dukcut_core::caption::{self, Timing};
 use dukcut_core::project::{Align, BlendMode, Entrance, Frames, Text};
-use dukcut_core::{Clip, FrameRate, Playing, Source, Time, Timeline, Track};
+use dukcut_core::{Clip, Font, FrameRate, Playing, Source, Time, Timeline, Track};
 use dukcut_media::SoundPackets;
 use dukcut_render::flow;
 
@@ -186,7 +186,13 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
             )
         }
         Source::Text { text, font } => {
-            let font = font.as_deref().map(identity).transpose()?;
+            // The file drawn with, not the name that found it, so a font
+            // installed or replaced draws the text again.
+            let font = match font.as_ref().and_then(Font::face) {
+                None => None,
+                Some((path, 0)) => Some(identity(path)?),
+                Some((path, index)) => Some(format!("{} face {index}", identity(path)?)),
+            };
             // How text is shaped and drawn: its version changes every key.
             let drawn = dukcut_render::text::VERSION;
             let described = match Timing::of(text, fps) {

@@ -63,7 +63,7 @@ impl Compositor<'_> {
                 let caption = match self.captions.entry(key) {
                     Entry::Occupied(slot) => slot.into_mut(),
                     Entry::Vacant(slot) => slot.insert(
-                        caption_for(text, font.as_deref(), size)
+                        caption_for(text, font.as_ref().and_then(dukcut_core::Font::face), size)
                             .with_context(|| format!("clip {}", clip.id))?,
                     ),
                 };
@@ -71,17 +71,27 @@ impl Compositor<'_> {
             }
             Source::Text { text, font } => {
                 let content = drawn.3.as_deref().unwrap_or(&text.content);
-                let sprite = text_sprite(text, content, color, font.as_deref(), size)
-                    .with_context(|| format!("clip {}", clip.id))?;
+                let sprite = text_sprite(
+                    text,
+                    content,
+                    color,
+                    font.as_ref().and_then(dukcut_core::Font::face),
+                    size,
+                )
+                .with_context(|| format!("clip {}", clip.id))?;
                 // A number that changes width grows from the edge its
                 // text is aligned to, as wide as it ever gets.
                 if text.number.is_some() && text.align != Align::Center {
                     let widest = match self.widest.entry(key) {
                         Entry::Occupied(slot) => *slot.get(),
                         Entry::Vacant(slot) => *slot.insert(
-                            widest_text(text, font.as_deref(), size)
-                                .with_context(|| format!("clip {}", clip.id))?
-                                .width,
+                            widest_text(
+                                text,
+                                font.as_ref().and_then(dukcut_core::Font::face),
+                                size,
+                            )
+                            .with_context(|| format!("clip {}", clip.id))?
+                            .width,
                         ),
                     };
                     let side = match text.align {
@@ -103,7 +113,11 @@ impl Compositor<'_> {
 
 /// The widest picture a text clip shows over its clip: with its number at
 /// the widest it is written.
-fn widest_text(text: &Text, font: Option<&Path>, canvas: (u32, u32)) -> Result<text::Sprite> {
+fn widest_text(
+    text: &Text,
+    font: Option<(&Path, u32)>,
+    canvas: (u32, u32),
+) -> Result<text::Sprite> {
     let mut widest: Option<text::Sprite> = None;
     for content in text.widest() {
         let sprite = text_sprite(text, &content, [255; 3], font, canvas)?;
@@ -282,7 +296,7 @@ fn shape_sprite(
 pub(crate) fn text_picture(
     text: &Text,
     color: [u8; 3],
-    font: Option<&Path>,
+    font: Option<(&Path, u32)>,
     canvas: (u32, u32),
     fps: FrameRate,
 ) -> Result<text::Sprite> {
@@ -302,7 +316,11 @@ pub(crate) fn text_picture(
 
 /// Lays out a text clip that has `words` for a canvas of the given size:
 /// every word's place is fixed from then on, whatever it looks like.
-fn caption_for(text: &Text, font: Option<&Path>, canvas: (u32, u32)) -> Result<caption::Caption> {
+fn caption_for(
+    text: &Text,
+    font: Option<(&Path, u32)>,
+    canvas: (u32, u32),
+) -> Result<caption::Caption> {
     let ranges = text
         .word_ranges()
         .map_err(|index| anyhow::anyhow!("word {index} is not part of the text"))?;
@@ -396,7 +414,7 @@ fn text_style<'a>(
     text: &'a Text,
     content: &'a str,
     color: [u8; 3],
-    font: Option<&'a Path>,
+    font: Option<(&'a Path, u32)>,
     canvas: (u32, u32),
 ) -> text::Style<'a> {
     text::Style {
@@ -431,7 +449,7 @@ fn text_sprite(
     text: &Text,
     content: &str,
     color: [u8; 3],
-    font: Option<&Path>,
+    font: Option<(&Path, u32)>,
     canvas: (u32, u32),
 ) -> Result<text::Sprite> {
     text::rasterize(&text_style(text, content, color, font, canvas))

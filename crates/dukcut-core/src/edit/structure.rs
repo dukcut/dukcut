@@ -147,14 +147,14 @@ pub(super) fn set_project(
 ) -> Result<(), EditError> {
     for (name, value) in fields {
         let hint = match name.as_str() {
-            "note" | "check" | "metadata" => None,
+            "note" | "check" | "metadata" | "fonts" => None,
             "output" => Some("use set_output"),
             "assets" => Some("use add_asset, set_asset and remove_asset"),
             "tracks" => Some("use the track and clip operations"),
             "compositions" => Some("use add_composition and set_composition"),
             "styles" => Some("use add_style, set_style and remove_style"),
             "markers" => Some("use add_marker, set_marker and remove_marker"),
-            _ => Some("the project's own fields are note, check and metadata"),
+            _ => Some("the project's own fields are note, check, metadata and fonts"),
         };
         if let Some(hint) = hint {
             return Err(
@@ -171,6 +171,16 @@ pub(super) fn set_project(
                         )
                     })?,
                 ),
+            };
+            continue;
+        }
+        if name == "fonts" {
+            project.fonts = match value {
+                Value::Null => Vec::new(),
+                value => serde_json::from_value::<Vec<String>>(value.clone()).map_err(|error| {
+                    EditError::new(format!("fonts: {error}"))
+                        .hint(r#"{"fonts": ["../../media/fonts"]}: folders or font files"#)
+                })?,
             };
             continue;
         }

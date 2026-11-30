@@ -44,7 +44,13 @@ pub(super) fn text_edges<'s, 't>(
         let (from, to) = (seconds(shown.frames.start), seconds(shown.frames.end));
         // The color does not change where the letters fall, and a caption
         // leaves room for its words as large as they get.
-        let sprite = text_picture(text, [255; 3], font.as_deref(), canvas, timeline.fps)?;
+        let sprite = text_picture(
+            text,
+            [255; 3],
+            font.as_ref().and_then(dukcut_core::Font::face),
+            canvas,
+            timeline.fps,
+        )?;
         let insets = insets(clip, &sprite, canvas);
         let inset = insets.iter().copied().fold(f32::INFINITY, f32::min);
         let edge = if inset < 0.0 {

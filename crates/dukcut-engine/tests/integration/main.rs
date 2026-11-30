@@ -22,6 +22,7 @@ mod composition;
 mod easing;
 mod effects;
 mod flow;
+mod fonts;
 mod formats;
 mod frame_rate;
 mod gradients;

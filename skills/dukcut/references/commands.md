@@ -220,7 +220,7 @@ with the state before the edit on the top row and after it below.
 | `add_marker` | `id`, `at`, `duration`?, `note`?, `chapter`?, `clip`?, `composition`? | Marks a moment (or a stretch of `duration` seconds) on the project's timeline, a composition's, or a clip. Times are timeline seconds; a clip's marker must lie within the clip and is kept in seconds of its source |
 | `remove_marker` | `id` | Removes a marker |
 | `set_marker` | `id`, `at`?, `duration`?, `note`?, `chapter`?, `rename`? | Moves it, changes its length, note or chapter title (`""` removes either), or renames it |
-| `set_project` | `fields` | Sets the project's `note`, `check` (`{"ignore": ["jump_cut"]}`) or `metadata` (`{"title": "…", "artist": "…"}`, replaced whole); `null` removes one |
+| `set_project` | `fields` | Sets the project's `note`, `check` (`{"ignore": ["jump_cut"]}`), `fonts` (`["../../media/fonts"]`) or `metadata` (`{"title": "…", "artist": "…"}`, replaced whole); `null` removes one |
 | `mark_beats` | `clip`, `what`?, `every`?, `prefix`?, `range`? | Marks the music clip's `bars` (default, when told apart; else every 4th of the `beats`), `beats`, `accents` or `onsets` as markers on it, in its source seconds: `bar_N`, `beat_N`, `accent_N`, `onset_N` (numbered in the file; `prefix` changes the name). Replaces that clip's markers with the same prefix |
 | `snap` | `track` or `clips`, `of`, `to`?, `every`?, `within`? | Moves each cut of `track` (or at the edges of the `clips`) to the frame nearest the closest of clip `of`'s `beats` (or `bars`, `accents`, `onsets`) within `within` seconds (0.25): a rolling edit, the clip before the cut changes at its tail and the one after at its head. Cuts that cannot move stay; the notes say why |
 | `cut_silences` | `track`? or `clips`?, `min`?, `keep`?, `threshold_db`?, `range`? | Cuts the silences inside what `track` (or the `clips`; by default every track that does not duck) plays, as one `cut_ranges`: each silence of `min` seconds (0.5) or more below `threshold_db` (-35) keeps `keep` seconds (0.15) at either side, one at the start or end of the timeline is cut to its edge. Never cuts into a transcript's word, a gap with no clip listened to, a speed ramp or a composition with sound (the notes name those). Note `cut N silences, S`; nothing to cut fails (exit 2) |
@@ -335,6 +335,8 @@ redraws the frames it changed, with the same findings.
 | `text_too_small` | warning | Letters too small for a phone, at the scale held most of the clip | `size` × `scale` < 0.022 | Raise `text.size` |
 | `text_too_brief` | warning | Not on screen long enough to read (captions with word times exempt) | < 0.3 s + 1 s per 25 characters | Lengthen it (`trim` given) or say less |
 | `low_contrast_text` | warning | Letters too close in brightness to the picture around them, on most frames looked at; a contrasting `outline` ≥ 0.05 counts as readable | WCAG < 3:1 | `outline`, `background` box or another color |
+| `font_not_found` | warning | A `font` name no font has (project's or installed): the default font is drawn; lists close family names | any | Fix the name (`dukcut fonts`), or put the font files in the project's `fonts` folder |
+| `font_substituted` | warning | A `font` name asks for a weight, style or width its family lacks (or a weight of a variable font): the nearest face is drawn, named with its file | any | Name a face the family has (`dukcut fonts "FAMILY"`), or add that face's file to the project's fonts |
 | `font_fallback` | info | Characters the text's font lacks (emoji, another script) drawn from another installed font: the picture depends on the machine's fonts | any | Fine here; for the same picture everywhere, a `text.font` that has them |
 | `missing_glyph` | warning | Characters no installed font has: drawn as empty boxes | any | A `text.font` that has them, or remove them |
 | `clipping` | warning | The mix exceeds full scale | > 0 dBFS after the limiter | Lower `gain_db` or set `output.limiter` |
@@ -391,6 +393,8 @@ dukcut render PROJECT --variant vertical --for tiktok   # PROJECT.vertical.mp4
 dukcut presets                                          # --for values, settings and limits
 dukcut render PROJECT -o draft.mp4 --encoder auto       # hardware encoder if any, else software
 dukcut encoders                                         # which encoders work on this machine
+dukcut fonts --project p.json                           # fonts a text can name, the project's first
+dukcut fonts "Inter Semi Bold" --project p.json         # which face (file) a name finds, or close names
 ```
 
 Without `-o`, `render` writes `<project>.mp4` beside the project file, or
@@ -502,13 +506,14 @@ source, and `encode` high calls for a faster `--preset`.
 | `dukcut template TEMPLATE --set name=Ana -o out.json` | One project |
 | `dukcut template TEMPLATE --vars rows.json -o '{{index}}.json'` | One project per row |
 | `dukcut schema` / `dukcut schema --ops` | JSON Schema of the project format / of the operations |
+| `dukcut fonts [NAME] [--project P]` | The fonts a text can name by family: each face's weight, style and file, the project's own first / with NAME, the face it finds, what is missing (`missing`), or `similar` names; `--json`: `{"fonts": [...], "query": {"found", "missing", "similar"}}` |
 | `dukcut schema --answers` | JSON Schema of what each command prints with `--json`, by command |
 | `dukcut update` / `dukcut update v0.2.0` | Replaces the `dukcut` that runs it with the latest release / that one; does nothing when it is already that version |
 | `dukcut skills install` / `dukcut skills update` | Installs this skill, the version built into that `dukcut`, for Claude Code, Codex and OpenCode (or the agents named: `claude`, `codex`, `opencode`, `agents`; `--project` for the current directory's project) / replaces the copies already installed; each copy is `installed`, `current` or `linked` (left as it is) |
 
 `subtitles` options: `--track subs`, `--size 0.05`, `--y 0.8` (0 is the
 middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
-`--font FILE` (relative to the project file), `--color`, `--outline 0.12`,
+`--font NAME` (a family like `"Inter Bold"`, or a file relative to the project file), `--color`, `--outline 0.12`,
 `--outline-color`, `--upper` (capitals), `--dry-run`, `--preview out.png`.
 `--use STYLE` gives the clips `text.style` and only the look flags given
 (no default `--size`, no box; not with `--no-background`); with `--words`

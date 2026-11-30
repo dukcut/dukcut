@@ -411,6 +411,13 @@ every command's `--json` answer.
   emoji (in color) come from installed fonts, which `check` reports as
   `font_fallback` (or `missing_glyph`, empty boxes): for the same picture
   on any machine give a `text.font` that has every character.
+  Name a font by family, weight and style (`"font": "Inter Semi Bold"`,
+  `"Inter 600 Italic"`) or by file; `dukcut fonts [NAME] --project P`
+  lists what is there and which face a name finds. For the same text
+  everywhere, put the font files in a `fonts` folder beside the project
+  (searched first; more folders in the project's `fonts` list). `check`
+  says `font_not_found` (default font drawn; lists close names) or
+  `font_substituted` (nearest weight or style drawn).
 - Shapes are rectangles, ellipses, regular polygons, stars, lines, arrows
   and filled SVG path data (`shape.path`), in one color or a linear or
   radial `gradient` (stops can fade to clear: a scrim behind captions);

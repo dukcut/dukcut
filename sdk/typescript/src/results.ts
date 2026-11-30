@@ -30,6 +30,7 @@ export interface Answers {
   render: RenderResult;
   presets: PresetsResult;
   encoders: EncodersResult;
+  fonts: FontsResult;
   bench: BenchResult;
   template: TemplateResult;
   "template --list": TemplateListResult;
@@ -116,6 +117,43 @@ export interface EncoderInfo {
   available: boolean;
   /** Why not, when it is not available. */
   reason: string | null;
+}
+
+export interface FontsResult {
+  ok: true;
+  /** Without a query: every face, the project's first, then the installed ones. With one: empty. */
+  fonts: FontFace[];
+  /** With a query: how it was found. */
+  query?: FontQuery;
+}
+
+export interface FontQuery {
+  query: string;
+  /** The face drawn; null when no family has that name and the default font is drawn. */
+  found: FontFace | null;
+  /** What was asked and the face lacks, such as `weight 600 (Semi Bold)` or `italic`; empty when exact. */
+  missing: string[];
+  /** When nothing is found: the closest family names. */
+  similar: string[];
+}
+
+export interface FontFace {
+  family: string;
+  /** Weight and slope in words, such as `Semi Bold Italic`. */
+  style: string;
+  /** 100 (thin) to 900 (black); 400 is regular, 700 bold. */
+  weight: number;
+  italic: boolean;
+  /** Condensed, Expanded and so on; null when normal. */
+  stretch: string | null;
+  post_script_name: string;
+  path: string;
+  /** Its place in a font collection (`.ttc`); 0 in other files. */
+  index: number;
+  /** A variable font: only its default instance is drawn. */
+  variable: boolean;
+  /** One of the project's fonts rather than an installed one. */
+  project: boolean;
 }
 
 export interface BenchResult {

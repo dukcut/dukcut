@@ -14,7 +14,7 @@ ones on short-form video.
 | `text.content` | The words. Line breaks are kept; long lines wrap. May be left out when `words` is given |
 | `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
 | `text.color` | `"#rrggbb"`, default white. Can be animated |
-| `text.font` | A `.ttf`/`.otf` file relative to the project; a system sans-serif font when omitted. Characters it lacks come from other installed fonts, emoji from a color one; see [Scripts, fallback and emoji](#scripts-fallback-and-emoji) |
+| `text.font` | A font by name, `"Inter Bold"`, or a `.ttf`/`.otf` file relative to the project; a system sans-serif font when omitted (see [Fonts](#fonts)). Characters it lacks come from other installed fonts, emoji from a color one; see [Scripts, fallback and emoji](#scripts-fallback-and-emoji) |
 | `text.align` | `left`, `center` (default) or `right` |
 | `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
 | `text.background` | Color of a box behind the text |
@@ -100,6 +100,64 @@ captions](transcripts.md#word-by-word-captions)). `describe` shows a
 clip's style after its text (`text "Hello" style caption`), and `diff`
 lists a changed style with the number of clips using it.
 
+## Fonts
+
+`text.font` (and the `font` of a style, and `subtitles --font`) names a
+font by its family, weight and style, the way people write them, or by
+file:
+
+```json
+"font": "Inter"
+"font": "Inter Bold"
+"font": "Inter 600 Italic"
+"font": "Montserrat Extra Bold"
+"font": "DejaVu Sans Mono"
+"font": "Inter-SemiBold"
+"font": "fonts/Anton-Regular.ttf"
+```
+
+A value that ends in `.ttf`, `.otf`, `.ttc` or `.otc`, has a `/` or `\`
+in it, or is the name of a file beside the project, is a file, relative to
+the project file (the first face of a collection). Anything else is a
+name. Upper and lower case do not matter.
+
+A name is read as the longest family name there is, then the words after
+it: a weight (`Thin`, `Extra Light`, `Light`, `Regular`, `Medium`,
+`Semi Bold`, `Bold`, `Extra Bold`, `Black`, or a number from 1 to 1000),
+`Italic` or `Oblique`, and a width (`Condensed`, `Expanded`, `Semi
+Condensed` …). So `DejaVu Sans Mono` is that family, not DejaVu Sans in
+some "Mono" style. A PostScript name such as `Inter-Bold` names one face.
+When the family has no face of that weight or style, the nearest is drawn,
+chosen as CSS chooses (a missing 600 takes 700 before 500).
+
+Fonts are looked for, in order:
+
+1. in a `fonts` folder beside the project file (and its subfolders);
+2. in the folders and files of the project's `fonts` list, relative to
+   the project file: `"fonts": ["../../media/fonts"]`;
+3. among the fonts installed on the machine.
+
+A family found in 1 or 2 is matched among the project's faces alone, so
+its weights come from the files the project carries, never half from the
+machine. **For the same text on every machine, put the font files in the
+project's `fonts` folder** (or a folder in its `fonts` list) and name them
+by family, or name the files themselves.
+
+A name no font has is drawn with the default font, and a missing weight or
+style with its nearest neighbour; neither stops a render, since the
+machine that renders may have the font. `dukcut check` reports both:
+`font_not_found` (with the closest family names, so a typo shows) and
+`font_substituted` (with the face drawn and its file). `dukcut fonts`
+lists every family with its weights, styles and files, the project's first
+with `--project`; `dukcut fonts "Inter Semi Bold" --project project.json`
+shows which face a name finds.
+
+A variable font is drawn at its default instance: its axes are not set,
+so `"Inter 650"` with a variable Inter draws its default weight, and
+`check` says so (`font_substituted`). Use the static file of that weight
+for another. Renders keep text by the font file drawn, not by its name:
+installing or replacing a font draws the text again.
+
 ## Scripts, fallback and emoji
 
 Text is shaped the way browsers do it (HarfBuzz rules): letters are
@@ -128,8 +186,8 @@ fades still apply, and an outline goes around them.
 `dukcut check` names every character drawn from another font, and the
 font, as `font_fallback` (info), and characters no installed font has,
 which show as empty boxes, as `missing_glyph`. For the same picture on
-every machine, set `text.font` to a font file kept with the project that
-has every character the text uses; emoji always come from the machine's
+every machine, set `text.font` to a font kept with the project (see
+[Fonts](#fonts)) that has every character the text uses; emoji always come from the machine's
 emoji font.
 
 ## Styling parts of a text

@@ -65,6 +65,12 @@ pub struct Project {
     /// clip (those of compositions included) with `text.style`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub styles: BTreeMap<String, TextStyle>,
+    /// Font folders and files, relative to the project file, where a font
+    /// named by family (`"font": "Inter Bold"`) is looked for first, after
+    /// the `fonts` folder beside the project file and before the installed
+    /// fonts: `["../../media/fonts"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<String>,
     /// Bottom to top: later video tracks draw over earlier ones.
     #[serde(default)]
     pub tracks: Vec<Track>,

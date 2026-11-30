@@ -57,6 +57,7 @@ Every clip plays exactly one thing:
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](transcripts.md)). A path with `%04d` in its file name is a numbered image sequence, played at the asset's `fps` (the project's when omitted; see [Image sequences](images-and-shapes.md#image-sequences)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](compositions.md)) |
 | `styles` | Looks for text clips by id, used with `text.style`; a clip's own fields win (see [Styles](text-and-captions.md#styles)) |
+| `fonts` | Font folders and files, relative to the project file, searched for a font named by family (`"font": "Inter Bold"`) after the `fonts` folder beside the project and before the installed fonts (see [Fonts](text-and-captions.md#fonts)) |
 | `markers` | Named moments and stretches of the timeline, with notes, that edits keep in place (see [Markers and notes](markers-and-notes.md)). Also on compositions and clips. Those with a `chapter` title are the chapters of the rendered file (see [Chapters](markers-and-notes.md#chapters)) |
 | `metadata` | Tags written into the rendered file: `title`, `artist`, `comment`, `date`, `copyright`, each optional; nothing else is written (see [Metadata](rendering.md#metadata)) |
 | `note` | Free text on the project, a track, a clip or a composition: intent, a to-do. Changes nothing rendered |

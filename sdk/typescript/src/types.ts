@@ -71,7 +71,7 @@ export interface Text {
   /** Letter height as a fraction of the canvas height. Default 0.06. */
   size?: number;
   color?: Animated<Color>;
-  /** A .ttf or .otf file, relative to the project file. */
+  /** A family with a weight and style (`"Inter Bold"`, `"Inter 600 Italic"`), found among the project's fonts then the installed ones, or a .ttf/.otf file relative to the project file. */
   font?: string;
   align?: "left" | "center" | "right";
   /** Widest a line may be, as a fraction of the canvas width. Default 0.9. */
@@ -127,7 +127,7 @@ export interface TextStyle {
   size?: number;
   /** Can be animated: keyframe times are seconds of each clip that uses the style. */
   color?: Animated<Color>;
-  /** A .ttf or .otf file, relative to the project file. */
+  /** A family with a weight and style (`"Inter Bold"`, `"Inter 600 Italic"`), found among the project's fonts then the installed ones, or a .ttf/.otf file relative to the project file. */
   font?: string;
   align?: "left" | "center" | "right";
   max_width?: number;
@@ -725,6 +725,8 @@ export interface Project {
   compositions?: Record<string, Composition>;
   /** Looks for text clips by id, used by any text clip (those of compositions included) with `text.style`. */
   styles?: Record<string, TextStyle>;
+  /** Font folders and files, relative to the project file, searched for fonts named by family after the `fonts` folder beside it and before the installed fonts. */
+  fonts?: string[];
   /** Bottom to top: later video tracks draw over earlier ones. */
   tracks: Track[];
   /** Named moments and stretches of the timeline. They follow cuts and ripple edits. */
@@ -817,7 +819,7 @@ export type Op =
   /** Moves, lengthens, renames or re-notes a marker; `note: ""` removes the note. */
   | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; chapter?: string; rename?: string }
   /** `{"note": null}` removes the project's note. */
-  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null; metadata?: Metadata | null } }
+  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null; metadata?: Metadata | null; fonts?: string[] | null } }
   /** Marks a clip's beats (bars by default when told apart, else every 4th beat) as markers on that clip: `bar_3`, `beat_12`. Replaces the clip's markers with the same prefix. */
   | { op: "mark_beats"; clip: string; what?: BeatPick; every?: number; prefix?: string; range?: Span }
   /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */

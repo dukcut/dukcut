@@ -167,11 +167,11 @@ fn family(font: &FontRef<'_>) -> Option<String> {
     })
 }
 
-/// The font a text uses: the file `path`, or a common system sans-serif
-/// font when `None`.
-pub(crate) fn load(path: Option<&Path>) -> Result<Arc<Face>> {
-    if let Some(path) = path {
-        return open(path, 0);
+/// The font a text uses: the face at an index of a file, or a common
+/// system sans-serif font when `None`.
+pub(crate) fn load(file: Option<(&Path, u32)>) -> Result<Arc<Face>> {
+    if let Some((path, index)) = file {
+        return open(path, index);
     }
     {
         let loaded = loaded().lock().unwrap();
@@ -205,7 +205,7 @@ pub(crate) fn load(path: Option<&Path>) -> Result<Arc<Face>> {
 }
 
 /// The fonts installed on this machine, listed once.
-fn system() -> &'static fontdb::Database {
+pub(crate) fn system() -> &'static fontdb::Database {
     static SYSTEM: OnceLock<fontdb::Database> = OnceLock::new();
     SYSTEM.get_or_init(|| {
         let mut database = fontdb::Database::new();

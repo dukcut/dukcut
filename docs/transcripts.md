@@ -369,8 +369,9 @@ little larger), `pill` (a box behind the word being said) or `plain`
 (times only, to style by hand). `--active-color '#rrggbb'` sets the color
 of the word being said. Short cues suit this: `--max-words 3`.
 
-Every caption takes the same look from `--font FILE` (relative to the
-project file), `--color '#rrggbb'`, `--outline 0.12` (a contour, as a
+Every caption takes the same look from `--font` (a family such as
+`"Inter Bold"`, or a file relative to the project file; see
+[Fonts](text-and-captions.md#fonts)), `--color '#rrggbb'`, `--outline 0.12` (a contour, as a
 fraction of the letter height) with `--outline-color`, and `--upper`
 (the words in capitals). To restyle captions already there, set one field
 of every clip of their track in one edit:

@@ -2,7 +2,7 @@
 //! frame-aligned [`Timeline`].
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -382,14 +382,64 @@ pub enum Source {
     Media(Media),
     Text {
         text: Text,
-        /// The font file to use; a system font when `None`.
-        font: Option<PathBuf>,
+        /// The font to use; a system font when `None`.
+        font: Option<Font>,
     },
     Shape(Shape),
     Composition(Nested),
     /// Nothing of its own: the clip's grade and effects change what is
     /// drawn beneath it.
     Adjustment,
+}
+
+/// The font of a text, as its `font` names it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Font {
+    /// A font file, the first face in it.
+    File(PathBuf),
+    /// A family, weight and style by name (`"Inter Bold"`), looked for in
+    /// `dirs` (the project's fonts) before the installed fonts.
+    Named {
+        query: String,
+        dirs: Vec<PathBuf>,
+        /// The file and the index of the face in it that the name finds,
+        /// once looked for (by the engine, when the project is loaded);
+        /// `None` until then, or when no font has that name.
+        found: Option<(PathBuf, u32)>,
+    },
+}
+
+impl Font {
+    /// The file and face to draw with; `None` for the default font.
+    pub fn face(&self) -> Option<(&Path, u32)> {
+        match self {
+            Font::File(path) => Some((path, 0)),
+            Font::Named { found, .. } => {
+                found.as_ref().map(|(path, index)| (path.as_path(), *index))
+            }
+        }
+    }
+}
+
+/// Whether a text's `font` names a file rather than a family: it ends in a
+/// font file's extension, has a path separator, or is the name of a file
+/// that exists relative to `base`.
+pub fn font_is_path(font: &str, base: &Path) -> bool {
+    let lower = font.to_ascii_lowercase();
+    [".ttf", ".otf", ".ttc", ".otc"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+        || font.contains('/')
+        || font.contains('\\')
+        || base.join(font).is_file()
+}
+
+/// Where fonts named by family are looked for before the installed ones:
+/// the `fonts` folder beside the project file, then the project's `fonts`.
+pub fn font_dirs(project: &project::Project, base: &Path) -> Vec<PathBuf> {
+    std::iter::once(base.join("fonts"))
+        .chain(project.fonts.iter().map(|dir| base.join(dir)))
+        .collect()
 }
 
 /// A composition as one clip plays it.

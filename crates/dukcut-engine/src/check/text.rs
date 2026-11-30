@@ -1,7 +1,7 @@
 //! Whether text can be read: large enough, and seen long enough.
 
 use dukcut_core::project::{Animated, CheckRule, Text};
-use dukcut_core::{Source, Timeline};
+use dukcut_core::{Font, Source, Timeline};
 
 use super::limits::{READ_BASE, READ_CHARS_PER_SECOND, SMALL_TEXT};
 use super::scope::Shown;
@@ -21,10 +21,24 @@ pub(super) fn readability(
             continue;
         };
         let path = shown.path();
+        if let Some(Font::Named { query, dirs, .. }) = font
+            && options.wants_any(&[CheckRule::FontNotFound, CheckRule::FontSubstituted])
+            && fonts_seen.insert(format!("{path} name"))
+            && let Some(finding) = named(timeline, shown, query, dirs, options)
+        {
+            findings.push(finding.about(&path, &track.id));
+        }
         if options.wants_any(&[CheckRule::FontFallback, CheckRule::MissingGlyph])
             && fonts_seen.insert(path.clone())
         {
-            fonts(timeline, shown, text, font.as_deref(), options, findings);
+            fonts(
+                timeline,
+                shown,
+                text,
+                font.as_ref().and_then(dukcut_core::Font::face),
+                options,
+                findings,
+            );
         }
         if options.wants(CheckRule::TextTooSmall)
             && let Some(finding) = too_small(timeline, shown, text)
@@ -42,13 +56,73 @@ pub(super) fn readability(
     }
 }
 
+/// A font named by family that no font has (`font_not_found`), or whose
+/// weight, slope or stretch is not there and a neighbour is drawn
+/// (`font_substituted`).
+fn named(
+    timeline: &Timeline,
+    shown: &Shown,
+    query: &str,
+    dirs: &[std::path::PathBuf],
+    options: &CheckOptions,
+) -> Option<Finding> {
+    use dukcut_render::family::{self, Lookup};
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    let (start, end) = (seconds(shown.frames.start), seconds(shown.frames.end));
+    let id = &shown.clip.id;
+    match family::find(query, dirs) {
+        Lookup::NotFound { similar } if options.wants(CheckRule::FontNotFound) => {
+            let default = dukcut_render::text::default_font_name()
+                .unwrap_or_else(|| "none is installed".to_string());
+            let close = match similar.is_empty() {
+                true => String::new(),
+                false => format!("; close names: {}", similar.join(", ")),
+            };
+            Some(Finding::new(
+                CheckRule::FontNotFound,
+                start,
+                end,
+                format!(
+                    "text {id}: no font named \"{query}\" among the project's fonts or the installed ones, so it is drawn with the default font ({default}){close}"
+                ),
+                "fix the name (`dukcut fonts` lists them), or put the font's files in a fonts folder beside the project file",
+            ))
+        }
+        Lookup::Found(found)
+            if options.wants(CheckRule::FontSubstituted) && !found.missing.is_empty() =>
+        {
+            let face = &found.face;
+            let variable = match face.variable {
+                true => {
+                    " It is a variable font: only its default instance is drawn, its axes are not set."
+                }
+                false => "",
+            };
+            Some(Finding::new(
+                CheckRule::FontSubstituted,
+                start,
+                end,
+                format!(
+                    "text {id}: font \"{query}\" has no {}, so {} {} ({}) is drawn.{variable}",
+                    found.missing.join(" or "),
+                    face.family,
+                    face.style,
+                    face.path.display(),
+                ),
+                "name a weight and style the family has (`dukcut fonts \"FAMILY\"` lists them), or add the font file that has it to the project's fonts folder",
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// Characters the text's font lacks: drawn from another installed font
 /// (`font_fallback`), or by none (`missing_glyph`).
 fn fonts(
     timeline: &Timeline,
     shown: &Shown,
     text: &Text,
-    font: Option<&std::path::Path>,
+    font: Option<(&std::path::Path, u32)>,
     options: &CheckOptions,
     findings: &mut Vec<Finding>,
 ) {

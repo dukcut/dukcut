@@ -730,6 +730,20 @@ instead, `{"kind": "bars", "count": 24, "layout": "center"}`; for bars
 around the photo, `"layout": "radial"`. A quiet recording fills them with
 `"gain_db": 10`, or a `floor_db` of `-45`.
 
+A background that drifts slowly keeps a still picture alive: give
+`output.background` a gradient that turns and shifts color over the clip
+(keys in seconds from the start), instead of `"#101418"`:
+
+```json
+"background": {"angle": [{"t": 0, "v": 160}, {"t": 45, "v": 250}],
+               "stops": [{"color": [{"t": 0, "v": "#101418"}, {"t": 45, "v": "#1c1030"}]},
+                         {"at": [{"t": 0, "v": 0.6}, {"t": 45, "v": 0.4}], "color": "#2b1d5c"},
+                         "#101418"]}
+```
+
+It is drawn again on every frame it moves, so keep its moves slow; a
+radial one can drift its `center` instead.
+
 ## Montage cut to the beat
 
 Many short clips, each lasting one bar (or two beats) and each starting on
@@ -971,6 +985,17 @@ S-curve for contrast that keeps black and white:
 Compare `intensity` values with `dukcut frame` before rendering; curves
 alone (no file) also lift shadows (`[[0, 0.06], [1, 1]]`) or cool the
 highlights (`"b": [[0, 0], [0.7, 0.74], [1, 1]]`).
+
+A look that fades in over two seconds: the curve's keys are whole curves
+with the same points, the first straight, and the LUT's `intensity` rises
+with it:
+
+```json
+"grade": {"curves": {"master": [
+            {"t": 0, "v": [[0, 0], [0.25, 0.25], [0.75, 0.75], [1, 1]]},
+            {"t": 2, "v": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "ease": "in_out"}]},
+          "lut": {"path": "looks/film.cube", "intensity": [{"t": 0, "v": 0}, {"t": 2, "v": 0.6}]}}
+```
 
 `"effects": {"vignette": 0.3}` darkens the corners to draw the eye in;
 keyframes make a flashback fade to gray or a title come into focus:

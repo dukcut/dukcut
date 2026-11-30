@@ -453,7 +453,7 @@ fn gradients_polygons_and_stars_resolve_and_are_validated() {
         panic!()
     };
     assert_eq!(
-        shape.gradient.as_ref().unwrap().positions(),
+        shape.gradient.as_ref().unwrap().positions(0.0),
         [0.0, 0.5, 1.0]
     );
 
@@ -490,7 +490,7 @@ fn gradients_polygons_and_stars_resolve_and_are_validated() {
         ]
     );
 
-    // The background takes a gradient, which cannot move.
+    // The background takes a gradient, which can move like any other.
     let background = |gradient: &str| {
         let json = format!(
             r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": {gradient}}},
@@ -506,15 +506,36 @@ fn gradients_polygons_and_stars_resolve_and_are_validated() {
         background(r##""#102030""##).unwrap().background,
         [0x10, 0x20, 0x30]
     );
+    let moving = background(
+        r##"{"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 90}], "stops": ["#000000", {"at": [{"t": 0, "v": 0.2}, {"t": 1, "v": 1}], "color": "#ffffff"}]}"##,
+    )
+    .unwrap();
+    let gradient = moving.background_gradient.unwrap();
+    assert!(!gradient.is_fixed());
+    assert!((gradient.positions(0.5)[1] - 0.6).abs() < 1e-9);
     assert_eq!(
         codes(background(
-            r##"{"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 90}], "stops": ["#000000"]}"##
+            r##"{"kind": "radial", "center": [{"t": 1, "v": [0, 0]}, {"t": 0, "v": [1, 1]}], "radius": [{"t": 0, "v": 0.5}, {"t": 1, "v": 0}],
+                 "stops": ["#000000", {"at": [{"t": 0, "v": 0.5}, {"t": 1, "v": 1.5}], "color": "#ffffff"}]}"##
         )),
         [
-            ("invalid_gradient", "/output/background/stops".to_string()),
-            ("invalid_animation", "/output/background/angle".to_string()),
+            (
+                "invalid_gradient",
+                "/output/background/stops/1/at".to_string()
+            ),
+            ("invalid_animation", "/output/background/center".to_string()),
+            ("invalid_value", "/output/background/radius".to_string()),
         ]
     );
+    // A stop that moves behind the one ahead of it is held at its place,
+    // as in CSS; one that does not move must be in order.
+    let crossing = background(
+        r##"{"stops": ["#000000", {"at": 0.5, "color": "#ff0000"}, {"at": [{"t": 0, "v": 0.8}, {"t": 1, "v": 0.2}], "color": "#ffffff"}, "#00ff00"]}"##,
+    )
+    .unwrap();
+    let gradient = crossing.background_gradient.unwrap();
+    assert_eq!(gradient.positions(0.0), [0.0, 0.5, 0.8, 1.0]);
+    assert_eq!(gradient.positions(1.0), [0.0, 0.5, 0.5, 1.0]);
 }
 
 #[test]
@@ -868,6 +889,45 @@ fn luts_are_read_at_resolve_and_curves_are_validated() {
         "{}",
         issues[2].message
     );
+
+    // Curves move through keyframes of whole curves with as many points.
+    let timeline = check(&tracks(&[clip(
+        "a",
+        0,
+        r#"{"curves": {"master": [{"t": 0, "v": [[0, 0], [0.5, 0.5], [1, 1]]}, {"t": 1, "v": [[0, 0], [0.5, 0.7], [1, 1]]}]}}"#,
+    )]))
+    .unwrap();
+    let grade = &timeline.tracks[0].clips[0].grade;
+    assert!(!grade.is_fixed() && !grade.is_neutral());
+    assert!(!timeline.tracks[0].clips[0].is_steady());
+    assert_eq!(
+        grade.curves.master.at(0.5).unwrap(),
+        [[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]
+    );
+    let issues = check(&tracks(&[
+            clip("a", 0, r#"{"curves": {"master": [{"t": 0, "v": [[0, 0], [1, 1]]}, {"t": 1, "v": [[0, 0], [0.5, 0.7], [1, 1]]}]}}"#),
+            clip("b", 1, r#"{"curves": {"r": [{"t": 1, "v": [[0, 0], [1, 1]]}, {"t": 0, "v": [[0, 0], [1, 1]]}]}}"#),
+            clip("c", 2, r#"{"curves": {"g": [{"t": 0, "v": [[0, 0], [1, 0.9]], "ease": "out_back"}, {"t": 1, "v": [[0, 0], [1, 1]]}]}}"#),
+        ]))
+        .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/clips/0/grade/curves/master"),
+            ("invalid_animation", "/tracks/0/clips/1/grade/curves/r"),
+            ("invalid_value", "/tracks/0/clips/2/grade/curves/g"),
+        ]
+    );
+    assert!(
+        issues[0].message.contains("2, 3 points"),
+        "{}",
+        issues[0].message
+    );
+    assert!(issues[0].hint.as_ref().unwrap().contains("same points"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

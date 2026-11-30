@@ -284,23 +284,29 @@ export interface Shape {
 
 /**
  * A fill that goes from one color to the next across the box of what it
- * fills: `{stops: ["#ff512f", "#dd2476"]}` runs from top to bottom.
+ * fills: `{stops: ["#ff512f", "#dd2476"]}` runs from top to bottom. Every
+ * number and color can be animated (the output background's too); the
+ * number of stops cannot.
  */
 export interface Gradient {
   /** Default `linear`. */
   kind?: "linear" | "radial";
   /** Direction of a `linear` gradient in degrees clockwise from up, as in CSS: 180 (default) top to bottom, 90 left to right. Can be animated. */
   angle?: Animated<number>;
-  /** Center of a `radial` gradient as fractions of the box. Default `[0.5, 0.5]`. */
-  center?: [number, number];
-  /** Where a `radial` gradient reaches its last stop, as a fraction of the box from `center`. The farthest corner when omitted. */
-  radius?: number;
+  /** Center of a `radial` gradient as fractions of the box. Default `[0.5, 0.5]`. Can be animated. */
+  center?: Animated<[number, number]>;
+  /** Where a `radial` gradient reaches its last stop, as a fraction of the box from `center`. The farthest corner when omitted. Can be animated. */
+  radius?: Animated<number>;
   /** Two or more, in order. */
   stops: GradientStop[];
 }
 
-/** `"#rrggbb"`, or a stop with its place (0–1, spread evenly when omitted) and opacity (default 1). */
-export type GradientStop = Color | { at?: number; color: Animated<Color>; opacity?: Animated<number> };
+/**
+ * `"#rrggbb"`, or a stop with its place (0–1, spread evenly when omitted)
+ * and opacity (default 1). A moving `at` behind the stop ahead is held at
+ * that stop's place, as in CSS.
+ */
+export type GradientStop = Color | { at?: Animated<number>; color: Animated<Color>; opacity?: Animated<number> };
 
 /** Which parts of a path that overlaps itself are filled, as in SVG. */
 export type FillRule = "nonzero" | "evenodd";
@@ -417,13 +423,15 @@ export type CurvePoints = [number, number][];
 /**
  * Tone curves on R'G'B': smooth, monotone between points (never
  * overshooting), level outside the first and last. `master` applies first,
- * then each component's own. Omitted curves change nothing. Not animatable.
+ * then each component's own. Omitted curves change nothing. Each can be
+ * animated: keyframes whose values are whole curves with the same number
+ * of points, mixed point by point.
  */
 export interface Curves {
-  master?: CurvePoints;
-  r?: CurvePoints;
-  g?: CurvePoints;
-  b?: CurvePoints;
+  master?: Animated<CurvePoints>;
+  r?: Animated<CurvePoints>;
+  g?: Animated<CurvePoints>;
+  b?: Animated<CurvePoints>;
 }
 
 /** A 3D or 1D LUT from a `.cube` file, on full-range BT.709 R'G'B'. */

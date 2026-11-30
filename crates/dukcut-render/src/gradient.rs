@@ -1,6 +1,8 @@
 //! Gradient fills: the color of each pixel of a box, and the ordered
 //! dithering that keeps a slow gradient from showing bands in 8 bits.
 
+use rayon::prelude::*;
+
 use crate::text::Sprite;
 
 /// Which way the colors go.
@@ -82,20 +84,31 @@ impl Gradient {
     /// Where the middle of each pixel of a `width`×`height` box lies along
     /// the gradient, row by row.
     pub fn positions(&self, width: u32, height: u32) -> Vec<f32> {
-        let (w, h) = (width as f32, height as f32);
-        let pixel = |column: u32, row: u32| (column as f32 + 0.5, row as f32 + 0.5);
+        let along = self.along(width, height);
         let mut out = Vec::with_capacity((width * height) as usize);
+        for row in 0..height {
+            for column in 0..width {
+                out.push(along.at(column, row));
+            }
+        }
+        out
+    }
+
+    /// How to find where a pixel of a `width`×`height` box lies.
+    fn along(&self, width: u32, height: u32) -> Along {
+        let (w, h) = (width as f32, height as f32);
         match self.kind {
             Kind::Linear { angle } => {
                 let radians = angle.to_radians();
                 let (dx, dy) = (radians.sin(), -radians.cos());
                 // As in CSS: long enough that the corners reach both ends.
                 let length = (w * dx).abs() + (h * dy).abs();
-                for row in 0..height {
-                    for column in 0..width {
-                        let (x, y) = pixel(column, row);
-                        out.push(((x - w / 2.0) * dx + (y - h / 2.0) * dy) / length + 0.5);
-                    }
+                Along::Linear {
+                    w,
+                    h,
+                    dx,
+                    dy,
+                    length,
                 }
             }
             Kind::Radial { center, radius } => {
@@ -107,19 +120,14 @@ impl Gradient {
                         })
                         .fold(0.0, f32::max)
                 });
-                for row in 0..height {
-                    for column in 0..width {
-                        let (x, y) = pixel(column, row);
-                        let distance = (x / w - center[0]).hypot(y / h - center[1]);
-                        out.push(match radius > 0.0 {
-                            true => distance / radius,
-                            false => 1.0,
-                        });
-                    }
+                Along::Radial {
+                    w,
+                    h,
+                    center,
+                    radius,
                 }
             }
         }
-        out
     }
 
     /// The R'G'B' color and opacity of each pixel of a `width`×`height`
@@ -129,6 +137,52 @@ impl Gradient {
             .into_iter()
             .map(|t| self.at(t))
             .collect()
+    }
+}
+
+/// Where the pixels of one box lie along a gradient.
+enum Along {
+    Linear {
+        w: f32,
+        h: f32,
+        dx: f32,
+        dy: f32,
+        length: f32,
+    },
+    Radial {
+        w: f32,
+        h: f32,
+        center: [f32; 2],
+        radius: f32,
+    },
+}
+
+impl Along {
+    /// Where the middle of the pixel in `column` and `row` lies.
+    #[inline]
+    fn at(&self, column: u32, row: u32) -> f32 {
+        let (x, y) = (column as f32 + 0.5, row as f32 + 0.5);
+        match *self {
+            Along::Linear {
+                w,
+                h,
+                dx,
+                dy,
+                length,
+            } => ((x - w / 2.0) * dx + (y - h / 2.0) * dy) / length + 0.5,
+            Along::Radial {
+                w,
+                h,
+                center,
+                radius,
+            } => {
+                let distance = (x / w - center[0]).hypot(y / h - center[1]);
+                match radius > 0.0 {
+                    true => distance / radius,
+                    false => 1.0,
+                }
+            }
+        }
     }
 }
 
@@ -161,16 +215,54 @@ pub fn rgb_to_yuv709(rgb: [f32; 3]) -> [f32; 3] {
     [16.0 + 219.0 * y, 128.0 + 224.0 * cb, 128.0 + 224.0 * cr]
 }
 
+/// Two rows of luma and the row of each chroma plane they share.
+type Rows<'a> = (&'a mut [u8], (&'a mut [u8], &'a mut [u8]));
+
 /// The gradient over a whole `width`×`height` picture (both even), opaque:
-/// stops that are not are drawn over black. For a background.
+/// stops that are not are drawn over black. For a background, drawn again
+/// on every frame where it moves: two rows at a time, straight into the
+/// planes, the pairs side by side on a large picture. Each pixel is worked
+/// out exactly as [`Sprite::from_colors_dithered`] would from
+/// [`Gradient::paint`], so the picture is the same either way.
 pub fn picture(gradient: &Gradient, width: u32, height: u32) -> Sprite {
-    let colors: Vec<[f32; 3]> = gradient
-        .paint(width, height)
-        .into_iter()
-        .map(|(color, opacity)| rgb_to_yuv709(color.map(|c| c * opacity)))
-        .collect();
-    let alpha = vec![255; colors.len()];
-    Sprite::from_colors_dithered(width, height, &colors, alpha, [16.0, 128.0, 128.0])
+    let (w, h) = (width as usize, height as usize);
+    let (cw, ch) = (w / 2, h / 2);
+    let along = gradient.along(width, height);
+    let mut luma = vec![0u8; w * h];
+    let (mut cb, mut cr) = (vec![0u8; cw * ch], vec![0u8; cw * ch]);
+    let pair = |(pair, (lumas, (cbs, crs))): (usize, Rows<'_>)| {
+        let mut colors = vec![[0f32; 3]; 2 * w];
+        for (at, color) in colors.iter_mut().enumerate() {
+            let (column, row) = ((at % w) as u32, (2 * pair + at / w) as u32);
+            let (rgb, opacity) = gradient.at(along.at(column, row));
+            *color = rgb_to_yuv709(rgb.map(|c| c * opacity));
+            lumas[at] = (color[0] + dither(column, row)).round().clamp(0.0, 255.0) as u8;
+        }
+        for c in 0..cw {
+            let block = [2 * c, 2 * c + 1, w + 2 * c, w + 2 * c + 1];
+            // As the sprite mixes a block of pixels all fully opaque.
+            let mean = |channel: usize| {
+                let sum: f32 = block.iter().map(|&at| colors[at][channel] * 255.0).sum();
+                let value = sum / 1020.0 + dither(pair as u32, c as u32);
+                value.round().clamp(0.0, 255.0) as u8
+            };
+            cbs[c] = mean(1);
+            crs[c] = mean(2);
+        }
+    };
+    let rows = luma
+        .chunks_mut(2 * w)
+        .zip(cb.chunks_mut(cw.max(1)).zip(cr.chunks_mut(cw.max(1))));
+    match w * h < 1 << 15 || cw == 0 {
+        true => rows.take(ch).enumerate().for_each(pair),
+        false => luma
+            .par_chunks_mut(2 * w)
+            .zip(cb.par_chunks_mut(cw).zip(cr.par_chunks_mut(cw)))
+            .take(ch)
+            .enumerate()
+            .for_each(pair),
+    }
+    Sprite::from_planes(width, height, [luma, cb, cr], vec![255; w * h])
 }
 
 #[cfg(test)]
@@ -315,6 +407,55 @@ mod tests {
         let g = two(Kind::Linear { angle: 90.0 }, [40; 3], [60; 3]);
         let (a, b) = (picture(&g, 256, 16), picture(&g, 256, 16));
         assert_eq!(a.layer().planes, b.layer().planes);
+    }
+
+    #[test]
+    fn a_picture_is_the_sprite_its_paint_makes() {
+        // How a background was drawn before it was drawn row by row.
+        let slow = |g: &Gradient, width: u32, height: u32| {
+            let colors: Vec<[f32; 3]> = g
+                .paint(width, height)
+                .into_iter()
+                .map(|(color, opacity)| rgb_to_yuv709(color.map(|c| c * opacity)))
+                .collect();
+            let alpha = vec![255; colors.len()];
+            Sprite::from_colors_dithered(width, height, &colors, alpha, [16.0, 128.0, 128.0])
+        };
+        let stop = |at: f32, color: [u8; 3], opacity: f32| Stop { at, color, opacity };
+        let stops = vec![
+            stop(0.1, [250, 20, 90], 1.0),
+            stop(0.4, [30, 200, 60], 0.3),
+            stop(0.4, [0, 0, 255], 1.0),
+            stop(0.9, [255, 255, 255], 0.0),
+        ];
+        for (kind, width, height) in [
+            (Kind::Linear { angle: 33.0 }, 320, 180),
+            (Kind::Linear { angle: 180.0 }, 6, 2),
+            (
+                Kind::Radial {
+                    center: [0.3, 0.6],
+                    radius: None,
+                },
+                258,
+                144,
+            ),
+            (
+                Kind::Radial {
+                    center: [0.5, 0.5],
+                    radius: Some(0.0),
+                },
+                8,
+                4,
+            ),
+        ] {
+            let g = Gradient {
+                kind,
+                stops: stops.clone(),
+            };
+            let (fast, slow) = (picture(&g, width, height), slow(&g, width, height));
+            assert_eq!(fast.layer().planes, slow.layer().planes, "{kind:?}");
+            assert_eq!(fast.layer().alpha, slow.layer().alpha);
+        }
     }
 
     #[test]

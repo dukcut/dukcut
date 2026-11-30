@@ -393,18 +393,27 @@ fn line_box(shape: &Shape, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
 }
 
 /// A shape's gradient as it is `local` seconds into its clip.
-pub(super) fn gradient_at(gradient: &Gradient, local: f64) -> gradient::Gradient {
+pub(crate) fn gradient_at(gradient: &Gradient, local: f64) -> gradient::Gradient {
     let kind = match gradient.kind {
         GradientKind::Linear => gradient::Kind::Linear {
             angle: gradient.angle.at(local).unwrap_or(180.0) as f32,
         },
         GradientKind::Radial => gradient::Kind::Radial {
-            center: gradient.center.map(|v| v as f32),
-            radius: gradient.radius.map(|v| v as f32),
+            center: gradient
+                .center
+                .at(local)
+                .unwrap_or([0.5, 0.5])
+                .map(|v| v as f32),
+            // An ease that overshoots can take it below 0: no circle.
+            radius: gradient
+                .radius
+                .as_ref()
+                .and_then(|radius| radius.at(local))
+                .map(|v| v.max(0.0) as f32),
         },
     };
     let stops = gradient
-        .positions()
+        .positions(local)
         .into_iter()
         .zip(&gradient.stops)
         .map(|(at, stop)| gradient::Stop {

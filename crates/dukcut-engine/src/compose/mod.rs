@@ -18,12 +18,13 @@ mod transition;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use dukcut_core::caption::WordsAt;
-use dukcut_core::{FrameRate, Media, Playing, Timeline};
+use dukcut_core::{FrameRate, Media, Playing, Timeline, project};
 use dukcut_media::VideoReader;
 use dukcut_render::cpu::{self, Yuv420Mut};
 use dukcut_render::look::Picture;
@@ -35,7 +36,7 @@ use transition::Spare;
 
 pub(crate) use clip::{crop_rect, placement};
 pub use mixer::Mixer;
-pub(crate) use sprite::{Fonts, sprite_rect, text_picture};
+pub(crate) use sprite::{Fonts, gradient_at, sprite_rect, text_picture};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
@@ -281,6 +282,8 @@ impl<'a> Compositor<'a> {
 
     /// Paints output frame `frame` over the whole of `canvas`.
     pub fn draw(&mut self, frame: i64, canvas: &mut Yuv420Mut<'_>) -> Result<()> {
+        self.background
+            .at(self.timeline.fps.frame_time(frame).as_secs_f64());
         // Filling the canvas is wasted work when the first layer covers it all.
         let mut cleared = false;
         let mut surface = Surface {
@@ -538,18 +541,26 @@ impl Group<'_> {
 }
 
 /// What the canvas shows where no clip covers it: one Y'CbCr color, or a
-/// gradient drawn once for each size of canvas.
+/// gradient drawn once for each size of canvas, and again only when it
+/// has moved.
 #[derive(Clone)]
 struct Background {
     color: [u8; 3],
     gradient: Option<Arc<Painted>>,
 }
 
-/// A background gradient, and its pictures by canvas size.
+/// A background gradient as written, the moment of the output frame being
+/// drawn (shared with the compositors of compositions, which draw the
+/// same background), and by canvas size the gradient last drawn with its
+/// picture.
 struct Painted {
-    gradient: gradient::Gradient,
-    pictures: Mutex<HashMap<(u32, u32), Arc<text::Sprite>>>,
+    gradient: project::Gradient,
+    seconds: AtomicU64,
+    pictures: Mutex<HashMap<(u32, u32), BackgroundPicture>>,
 }
+
+/// A background gradient as it was last drawn, and its picture.
+type BackgroundPicture = (gradient::Gradient, Arc<text::Sprite>);
 
 impl Background {
     fn of(timeline: &Timeline) -> Self {
@@ -557,10 +568,19 @@ impl Background {
             color: cpu::rgb_to_yuv709(timeline.background),
             gradient: timeline.background_gradient.as_ref().map(|gradient| {
                 Arc::new(Painted {
-                    gradient: sprite::gradient_at(gradient, 0.0),
+                    gradient: gradient.clone(),
+                    seconds: AtomicU64::new(0f64.to_bits()),
                     pictures: Mutex::new(HashMap::new()),
                 })
             }),
+        }
+    }
+
+    /// Shows the background as it is `seconds` into the output, for a
+    /// gradient that moves.
+    fn at(&self, seconds: f64) {
+        if let Some(painted) = &self.gradient {
+            painted.seconds.store(seconds.to_bits(), Ordering::Relaxed);
         }
     }
 
@@ -580,20 +600,24 @@ impl Background {
             return;
         };
         let (width, height) = (canvas.width, canvas.height);
-        let picture = painted
-            .pictures
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry((width, height))
-            .or_insert_with(|| {
-                let even = |side: u32| side.max(2).div_ceil(2) * 2;
-                Arc::new(gradient::picture(
-                    &painted.gradient,
-                    even(width),
-                    even(height),
-                ))
-            })
-            .clone();
+        let seconds = f64::from_bits(painted.seconds.load(Ordering::Relaxed));
+        let shown = sprite::gradient_at(&painted.gradient, seconds);
+        let picture = {
+            let mut pictures = painted
+                .pictures
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match pictures.get(&(width, height)) {
+                // Where it holds still, the picture already drawn.
+                Some((drawn, picture)) if *drawn == shown => picture.clone(),
+                _ => {
+                    let even = |side: u32| side.max(2).div_ceil(2) * 2;
+                    let picture = Arc::new(gradient::picture(&shown, even(width), even(height)));
+                    pictures.insert((width, height), (shown, picture.clone()));
+                    picture
+                }
+            }
+        };
         let layer = picture.layer();
         for p in 0..3 {
             let (w, h) = match p {

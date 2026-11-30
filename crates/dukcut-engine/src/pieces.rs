@@ -75,9 +75,10 @@ pub(crate) fn split<'a>(
         let next_copy = copies.peek().map_or(frames.end, |copy| copy.frames.start);
         let end = next_boundary.min(next_copy).min(frames.end);
         let key = hash(&format!(
-            "{common} {} {}",
+            "{common} {} {}{}",
             end - at,
-            on_screen(timeline, at, end)?
+            on_screen(timeline, at, end)?,
+            background_runs(timeline, at, end)
         ));
         pieces.push(Piece::Encode {
             frames: at..end,
@@ -95,8 +96,11 @@ fn common(timeline: &Timeline, settings: &str) -> String {
         "{FORMAT} {settings} {}x{} {:?} {:?}",
         timeline.width, timeline.height, timeline.fps, timeline.background
     );
-    // Only written when there is one, so older keys stay valid.
-    if let Some(gradient) = &timeline.background_gradient {
+    // Only written when there is one, so older keys stay valid. One that
+    // moves is written frame by frame instead (`background_runs`).
+    if let Some(gradient) = &timeline.background_gradient
+        && gradient.is_fixed()
+    {
         common.push_str(&format!(" gradient {gradient:?}"));
     }
     common
@@ -108,10 +112,39 @@ fn common(timeline: &Timeline, settings: &str) -> String {
 /// `settings` tells apart what is made of the picture.
 pub(crate) fn frame_key(timeline: &Timeline, frame: i64, settings: &str) -> Result<String> {
     Ok(hash(&format!(
-        "{} 1 {}",
+        "{} 1 {}{}",
         common(timeline, settings),
-        on_screen(timeline, frame, frame + 1)?
+        on_screen(timeline, frame, frame + 1)?,
+        background_runs(timeline, frame, frame + 1)
     )))
+}
+
+/// What a background gradient that moves shows from `frame` to `end`:
+/// each gradient with the number of frames it lasts, so a stretch where
+/// it holds still has the same key wherever it falls. Empty for any other
+/// background, whose keys stay as they were.
+fn background_runs(timeline: &Timeline, frame: i64, end: i64) -> String {
+    let Some(gradient) = timeline
+        .background_gradient
+        .as_ref()
+        .filter(|gradient| !gradient.is_fixed())
+    else {
+        return String::new();
+    };
+    let mut runs: Vec<(i64, String)> = Vec::new();
+    for at in frame..end {
+        let seconds = timeline.fps.frame_time(at).as_secs_f64();
+        let shown = format!("{:?}", crate::compose::gradient_at(gradient, seconds));
+        match runs.last_mut() {
+            Some((count, last)) if *last == shown => *count += 1,
+            _ => runs.push((1, shown)),
+        }
+    }
+    let runs: Vec<String> = runs
+        .iter()
+        .map(|(count, shown)| format!("{count}x{shown}"))
+        .collect();
+    format!(" background shows {}", runs.join(" "))
 }
 
 /// The part of [`frame_key`] that `clip`, of a timeline at `fps`, adds at
@@ -1391,10 +1424,53 @@ mod tests {
             r##", "gradient": {"angle": [{"t": 0, "v": 0}, {"t": 4, "v": 90}], "stops": ["#ff0000", "#0000ff"]}"##,
             r##", "gradient": {"stops": [{"color": [{"t": 0, "v": "#000000"}, {"t": 4, "v": "#ffffff"}]}, "#0000ff"]}"##,
             r##", "gradient": {"stops": ["#ff0000", {"color": "#0000ff", "opacity": [{"t": 0, "v": 0}, {"t": 4, "v": 1}]}]}"##,
+            r##", "gradient": {"stops": ["#ff0000", {"at": [{"t": 0, "v": 0}, {"t": 4, "v": 1}], "color": "#0000ff"}, "#00ff00"]}"##,
+            r##", "gradient": {"kind": "radial", "center": [{"t": 0, "v": [0, 0]}, {"t": 4, "v": [1, 1]}], "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"kind": "radial", "radius": [{"t": 0, "v": 0.2}, {"t": 4, "v": 1}], "stops": ["#ff0000", "#0000ff"]}"##,
         ] {
             let keys = keys_of(moving, "");
             assert_ne!(keys[0], keys[1], "{moving} moves");
         }
+    }
+
+    #[test]
+    fn fixed_gradients_and_curves_keep_their_keys() {
+        // Keys made before gradients and curves could be animated: a fixed
+        // one, written the long way, must keep them.
+        let background = |background: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": {background}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "card", "shape": {{"size": [0.5, 0.5]}}, "start": 0, "duration": 4}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            frame_key(&timeline, 0, "").unwrap()
+        };
+        let found = [
+            keys_of(
+                r##", "gradient": {"angle": 90, "stops": ["#ff0000", {"at": 0.3, "color": "#00ff00", "opacity": 0.5}, "#0000ff"]}"##,
+                "",
+            )[0]
+            .clone(),
+            keys_of(
+                r##", "gradient": {"kind": "radial", "center": [0.2, 0.3], "radius": 0.7, "stops": ["#ff0000", {"at": 1, "color": "#0000ff"}]}"##,
+                "",
+            )[0]
+            .clone(),
+            keys(r#", "grade": {"contrast": 1.1, "curves": {"master": [[0, 0], [0.5, 0.6], [1, 1]], "b": [[0, 0.1], [1, 0.9]]}}"#)[0].clone(),
+            background(r##"{"kind": "radial", "center": [0.4, 0.5], "radius": 0.9, "stops": ["#102030", {"at": 0.6, "color": "#405060"}]}"##),
+        ];
+        assert_eq!(
+            found,
+            [
+                "8655b24c16bbe19ec948af570d83af93",
+                "adf49b92027b248872186f44f2966a0a",
+                "753f1c10c143fbe9eea9cd15aa8db2ce",
+                "318be6893527ad75af8ef1c59b66d12c",
+            ]
+        );
     }
 
     #[test]
@@ -1421,6 +1497,56 @@ mod tests {
             key(r##", "background": {"stops": ["#000000", "#fffffe"]}"##),
             gradient
         );
+    }
+
+    #[test]
+    fn a_moving_background_is_keyed_by_what_it_shows() {
+        let keys = |angle: &str| {
+            let json = format!(
+                r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30,
+                       "background": {{"angle": {angle}, "stops": ["#000000", "#ffffff"]}}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "card", "shape": {{"size": [0.5, 0.5]}}, "start": 0, "duration": 6}}]}}]}}"##
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            let pieces: Vec<String> = split(&timeline, &(0..timeline.frames), &[], "")
+                .unwrap()
+                .into_iter()
+                .map(|piece| match piece {
+                    Piece::Encode { key, .. } => key,
+                    Piece::Copy(_) => unreachable!(),
+                })
+                .collect();
+            (pieces, frame_key(&timeline, 150, "").unwrap())
+        };
+        let (turning, last) = keys(r#"[{"t": 0, "v": 0}, {"t": 2, "v": 90}]"#);
+        assert_ne!(turning[0], turning[1], "it turns, then holds");
+        assert_eq!(turning[1], turning[2], "held, wherever it falls");
+        // Held at 90 degrees it shows what a fixed one would, the key
+        // made frame by frame; another way of getting there shares it.
+        let (eased, eased_last) =
+            keys(r#"[{"t": 0, "v": 45}, {"t": 1.5, "v": 90, "ease": "out"}]"#);
+        assert_ne!(eased[0], turning[0]);
+        assert_eq!(eased[1..], turning[1..]);
+        assert_eq!(eased_last, last);
+        let (fixed, _) = keys("90");
+        assert!(
+            !fixed.contains(&turning[1]),
+            "a fixed one keeps its own key"
+        );
+    }
+
+    #[test]
+    fn moving_curves_are_part_of_the_key() {
+        let fixed = keys(r#", "grade": {"curves": {"master": [[0, 0], [0.5, 0.6], [1, 1]]}}"#);
+        assert_eq!(fixed[0], fixed[1]);
+        let moving = keys(
+            r#", "grade": {"curves": {"master": [{"t": 0, "v": [[0, 0], [0.5, 0.5], [1, 1]]}, {"t": 4, "v": [[0, 0], [0.5, 0.6], [1, 1]]}]}}"#,
+        );
+        assert_ne!(moving[0], moving[1], "it moves from piece to piece");
+        assert!(!moving.contains(&fixed[0]));
     }
 
     #[test]

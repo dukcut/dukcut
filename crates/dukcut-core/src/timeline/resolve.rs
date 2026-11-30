@@ -71,7 +71,6 @@ pub fn resolve(
             gradient,
             "/output/background",
             "output background",
-            true,
         ));
     }
 

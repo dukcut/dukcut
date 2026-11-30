@@ -7,7 +7,7 @@ use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Look, Picture};
 
 use super::blur::Sample;
-use super::clip::{Placing, centered, look_at};
+use super::clip::{Placing, centered, curves_at, look_at};
 use super::mask::mask_for;
 use super::region::{bounds, mosaic_origin};
 use super::{Background, Compositor, Scratch, Surface, UNDER};
@@ -26,7 +26,8 @@ impl Compositor<'_> {
         let (clip, local, slot) = (placing.clip, placing.local, placing.slot);
         self.background.fill_first(surface.picture, cleared);
         let size = (slot.2, slot.3);
-        let mut look = look_at(clip, local, placing.fps, size.1 as f32);
+        let curves = curves_at(clip, local);
+        let mut look = look_at(clip, &curves, local, placing.fps, size.1 as f32);
         look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, size);
         // With motion blur, everything beneath it at moments of the
         // exposure, averaged.

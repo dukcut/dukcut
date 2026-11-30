@@ -194,7 +194,6 @@ pub(in crate::timeline) fn visualizer_issues(
             gradient,
             &format!("{}/visualizer/gradient", at.path),
             &format!("clip {}", at.id),
-            false,
         ));
     }
     issues.extend(extra);

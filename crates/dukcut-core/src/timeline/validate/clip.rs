@@ -370,28 +370,61 @@ pub(in crate::timeline) fn chroma_key_issue(clip: &project::Clip, at: ClipAt) ->
 /// Problems with the curves of the clip's grade.
 pub(in crate::timeline) fn curve_issues(clip: &project::Clip, at: ClipAt) -> Vec<Issue> {
     let mut issues = Vec::new();
-    for (name, points) in clip.grade.curves.all() {
-        let problem = if points.len() == 1 {
-            Some("needs at least two points, or none".to_string())
-        } else if points
-            .iter()
-            .flatten()
-            .any(|v| !(v.is_finite() && (0.0..=1.0).contains(v)))
-        {
-            Some("points must be between 0 and 1".to_string())
-        } else if points.windows(2).any(|pair| pair[1][0] <= pair[0][0]) {
-            Some("points must be in order of rising input, no two at the same input".to_string())
-        } else {
-            None
-        };
+    for (name, curve) in clip.grade.curves.all() {
+        let path = format!("grade/curves/{name}");
+        if let Some(problem) = curve.problem() {
+            issues.push(at.issue(
+                "invalid_animation",
+                &path,
+                format!("grade curve {name} {problem}"),
+            ));
+            continue;
+        }
+        let keys = curve.values();
+        if keys.iter().any(|points| points.len() != keys[0].len()) {
+            let counts: Vec<String> = keys.iter().map(|points| points.len().to_string()).collect();
+            issues.push(
+                at.issue(
+                    "invalid_value",
+                    &path,
+                    format!(
+                        "grade curve {name}: its keyframes have {} points, they must all have as many",
+                        counts.join(", ")
+                    ),
+                )
+                .hint("a keyframe mixes into the next point by point: give a straight curve the same points on the diagonal, like [[0, 0], [0.5, 0.5], [1, 1]]"),
+            );
+            continue;
+        }
+        // Every curve it goes through, overshoots included.
+        let problem = curve.swept().iter().find_map(|points| {
+            if points.len() == 1 {
+                Some("needs at least two points, or none".to_string())
+            } else if points
+                .iter()
+                .flatten()
+                .any(|v| !(v.is_finite() && (0.0..=1.0).contains(v)))
+            {
+                Some("points must be between 0 and 1".to_string())
+            } else if points.windows(2).any(|pair| pair[1][0] <= pair[0][0]) {
+                Some(
+                    "points must be in order of rising input, no two at the same input".to_string(),
+                )
+            } else {
+                None
+            }
+        });
         if let Some(problem) = problem {
             issues.push(
                 at.issue(
                     "invalid_value",
-                    &format!("grade/curves/{name}"),
+                    &path,
                     format!("grade curve {name}: {problem}"),
                 )
-                .hint("a curve is a list of [input, output] points from 0 to 1, like [[0, 0], [0.5, 0.6], [1, 1]]"),
+                .hint(match curve.fixed() {
+                    Some(_) => "a curve is a list of [input, output] points from 0 to 1, like [[0, 0], [0.5, 0.6], [1, 1]]",
+                    None => "a keyframe's value is a whole curve, a list of [input, output] points from 0 to 1, like [[0, 0], [0.5, 0.6], [1, 1]]; an ease that overshoots can take points past 0 or 1",
+                }),
             );
         }
     }

@@ -38,6 +38,7 @@ mod mattes;
 mod mixed_fonts;
 mod mixing;
 mod motion_blur;
+mod moving_fills;
 mod nesting;
 mod numbers;
 mod orientation;

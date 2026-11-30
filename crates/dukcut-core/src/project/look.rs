@@ -141,8 +141,8 @@ fn is_default_key_spill(value: &Animated<f64>) -> bool {
 }
 
 /// Color correction, in the order it applies: the basic corrections, then
-/// `curves`, then `lut`. Every number can be animated, apart from the
-/// points of the curves, and the defaults leave the picture as it is.
+/// `curves`, then `lut`. Every number can be animated, the curves too, and
+/// the defaults leave the picture as it is.
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Grade {
@@ -222,23 +222,54 @@ impl std::fmt::Debug for Grade {
 /// inputs rising. Between points the curve is a smooth monotone cubic that
 /// never overshoots them; before the first point and after the last it
 /// stays level. An omitted or empty curve leaves its components alone.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// Each curve can be animated with keyframes whose values are whole
+/// curves with the same number of points, mixed point by point.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Curves {
     /// Applies to R', G' and B' alike, before the curve of each.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub master: Vec<[f64; 2]>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub r: Vec<[f64; 2]>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub g: Vec<[f64; 2]>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub b: Vec<[f64; 2]>,
+    #[serde(default = "no_curve", skip_serializing_if = "is_no_curve")]
+    pub master: Animated<Vec<[f64; 2]>>,
+    #[serde(default = "no_curve", skip_serializing_if = "is_no_curve")]
+    pub r: Animated<Vec<[f64; 2]>>,
+    #[serde(default = "no_curve", skip_serializing_if = "is_no_curve")]
+    pub g: Animated<Vec<[f64; 2]>>,
+    #[serde(default = "no_curve", skip_serializing_if = "is_no_curve")]
+    pub b: Animated<Vec<[f64; 2]>>,
+}
+
+impl Default for Animated<Vec<[f64; 2]>> {
+    fn default() -> Self {
+        no_curve()
+    }
+}
+
+fn no_curve() -> Animated<Vec<[f64; 2]>> {
+    Animated::Fixed(Vec::new())
+}
+
+fn is_no_curve(curve: &Animated<Vec<[f64; 2]>>) -> bool {
+    matches!(curve, Animated::Fixed(points) if points.is_empty())
+}
+
+// Written by hand so that curves that do not move write their points as
+// they did before they could be animated: piece keys stay valid.
+impl std::fmt::Debug for Curves {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Curves");
+        for (name, curve) in self.all() {
+            match curve {
+                Animated::Fixed(points) => out.field(name, points),
+                keys => out.field(name, keys),
+            };
+        }
+        out.finish()
+    }
 }
 
 impl Curves {
     /// Each curve by name.
-    pub fn all(&self) -> [(&'static str, &Vec<[f64; 2]>); 4] {
+    pub fn all(&self) -> [(&'static str, &Animated<Vec<[f64; 2]>>); 4] {
         [
             ("master", &self.master),
             ("r", &self.r),
@@ -247,16 +278,28 @@ impl Curves {
         ]
     }
 
-    /// Whether no curve has any points.
-    pub fn is_empty(&self) -> bool {
-        self.all().iter().all(|(_, points)| points.is_empty())
+    pub(super) fn all_mut(&mut self) -> [&mut Animated<Vec<[f64; 2]>>; 4] {
+        [&mut self.master, &mut self.r, &mut self.g, &mut self.b]
     }
 
-    /// Whether every curve maps each value to itself.
+    /// Whether no curve has any points.
+    pub fn is_empty(&self) -> bool {
+        self.all().iter().all(|(_, curve)| is_no_curve(curve))
+    }
+
+    /// Whether every curve maps each value to itself all along.
     pub fn is_identity(&self) -> bool {
-        self.all()
-            .iter()
-            .all(|(_, points)| is_identity_curve(points))
+        self.all().iter().all(|(_, curve)| {
+            curve
+                .values()
+                .iter()
+                .all(|points| is_identity_curve(points))
+        })
+    }
+
+    /// Whether no curve is animated.
+    pub fn is_fixed(&self) -> bool {
+        self.all().iter().all(|(_, curve)| curve.fixed().is_some())
     }
 }
 
@@ -321,6 +364,7 @@ impl Grade {
         self.values()
             .iter()
             .all(|(_, value, _)| value.fixed().is_some())
+            && self.curves.is_fixed()
             && self
                 .lut
                 .as_ref()

@@ -140,10 +140,30 @@ pub fn gradient_summary(gradient: &Gradient) -> String {
         })
         .collect();
     let how = match gradient.kind {
-        GradientKind::Linear => format!("linear {}deg", shown(&gradient.angle)),
+        GradientKind::Linear => match gradient.angle.fixed() {
+            Some(_) => format!("linear {}deg", shown(&gradient.angle)),
+            None => "linear animated".into(),
+        },
+        GradientKind::Radial
+            if gradient.center.fixed().is_none()
+                || gradient
+                    .radius
+                    .as_ref()
+                    .is_some_and(|r| r.fixed().is_none()) =>
+        {
+            "radial animated".into()
+        }
         GradientKind::Radial => "radial".into(),
     };
-    format!("{how} gradient {}", stops.join(".."))
+    let moving = gradient.stops.iter().any(|stop| match stop {
+        GradientStop::At(stop) => stop.at.as_ref().is_some_and(|at| at.fixed().is_none()),
+        GradientStop::Color(_) => false,
+    });
+    let stops = stops.join("..");
+    match moving {
+        true => format!("{how} gradient {stops} moving stops"),
+        false => format!("{how} gradient {stops}"),
+    }
 }
 
 /// `text "Hello"`, with what [`words_summary`] says after it; a caption
@@ -553,13 +573,21 @@ fn settings(clip: &Clip) -> String {
                 write!(out, " {name} {}", shown(value)).unwrap();
             }
         }
-        let curves: Vec<&str> = clip
+        let curves: Vec<String> = clip
             .grade
             .curves
             .all()
             .into_iter()
-            .filter(|(_, points)| !crate::project::is_identity_curve(points))
-            .map(|(name, _)| name)
+            .filter(|(_, curve)| {
+                !curve
+                    .values()
+                    .iter()
+                    .all(|points| crate::project::is_identity_curve(points))
+            })
+            .map(|(name, curve)| match curve.fixed() {
+                Some(_) => name.to_string(),
+                None => format!("{name} animated"),
+            })
             .collect();
         if !curves.is_empty() {
             write!(out, " curves {}", curves.join("/")).unwrap();

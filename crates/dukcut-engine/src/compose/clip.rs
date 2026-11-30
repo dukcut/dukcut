@@ -8,6 +8,7 @@ use dukcut_core::{Clip, Fit, FrameRate, Media, Source};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, shape};
+use std::borrow::Cow;
 
 use super::blur::{Sample, Sweep};
 use super::mask::{cut, mask_for};
@@ -295,7 +296,8 @@ impl<'a> Compositor<'a> {
             ));
         }
         // Sprites are drawn at the canvas's own scale.
-        let mut look = look_at(clip, local, placing.fps, size.1 as f32);
+        let curves = curves_at(clip, local);
+        let mut look = look_at(clip, &curves, local, placing.fps, size.1 as f32);
         let picture = (sprite.width, sprite.height);
         look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, picture);
         let mut grown = 0;
@@ -723,7 +725,7 @@ impl Placing<'_> {
             && clip.crop.is_none()
             && radius_at(clip, self.local) <= 0.0
             && clip.mask.is_none()
-            && look_at(clip, self.local, self.fps, 1.0).is_neutral()
+            && look_at(clip, &curves_at(clip, self.local), self.local, self.fps, 1.0).is_neutral()
             && clip.chroma_key.is_none()
             && clip.luma_key.is_none()
             && clip.matte.is_none()
@@ -819,7 +821,8 @@ impl Placing<'_> {
                 &mut scratch.masked,
             ));
         }
-        let mut look = look_at(clip, local, self.fps, size.1 as f32 * density);
+        let curves = curves_at(clip, local);
+        let mut look = look_at(clip, &curves, local, self.fps, size.1 as f32 * density);
         look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, (width, height));
         let mut grown = 0;
         if !look.is_neutral() {
@@ -848,10 +851,27 @@ impl Placing<'_> {
     }
 }
 
-/// A clip's color correction and effects `local` seconds into it, for a
-/// picture with `unit` pixels per canvas height at scale 1, on a timeline
-/// at `fps`: its grain and glitch change with the frame of the clip.
-pub(super) fn look_at(clip: &Clip, local: f64, fps: FrameRate, unit: f32) -> Look<'_> {
+/// The points of a clip's curves `local` seconds into it, `master`, `r`,
+/// `g` and `b`: borrowed from the clip when they do not move, so a fixed
+/// curve costs what it did before curves could be animated.
+pub(super) fn curves_at(clip: &Clip, local: f64) -> [Cow<'_, [[f64; 2]]>; 4] {
+    clip.grade.curves.all().map(|(_, curve)| match curve {
+        Animated::Fixed(points) => Cow::Borrowed(points.as_slice()),
+        keys => Cow::Owned(keys.at(local).unwrap_or_default()),
+    })
+}
+
+/// A clip's color correction and effects `local` seconds into it, with
+/// its `curves` as [`curves_at`] gives them, for a picture with `unit`
+/// pixels per canvas height at scale 1, on a timeline at `fps`: its grain
+/// and glitch change with the frame of the clip.
+pub(super) fn look_at<'a>(
+    clip: &'a Clip,
+    curves: &'a [Cow<'a, [[f64; 2]]>; 4],
+    local: f64,
+    fps: FrameRate,
+    unit: f32,
+) -> Look<'a> {
     let grade = &clip.grade;
     let effects = &clip.effects;
     // Kept within each setting's range, which an overshooting ease can leave.
@@ -860,15 +880,10 @@ pub(super) fn look_at(clip: &Clip, local: f64, fps: FrameRate, unit: f32) -> Loo
         let (low, high, _) = look_range(name);
         value.at(local).unwrap_or(neutral).clamp(low, high) as f32
     };
-    let curves = &grade.curves;
+    let [master, r, g, b] = curves;
     Look {
         tone: Tone {
-            curves: Curves {
-                master: &curves.master,
-                r: &curves.r,
-                g: &curves.g,
-                b: &curves.b,
-            },
+            curves: Curves { master, r, g, b },
             lut: clip.lut.as_deref().map(|cube| Lut {
                 three_d: cube.three_d,
                 size: cube.size,

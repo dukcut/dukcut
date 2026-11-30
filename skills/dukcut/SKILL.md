@@ -384,7 +384,8 @@ every command's `--json` answer.
   jargon said in `--prompt "TheGrefg, Ibai"`, or they come out as they
   sound. It takes minutes (progress on stderr); run it in the background.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
-  saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
+  saturation, hue, white balance, tone `curves`, a `.cube` `lut`, all of
+  them animatable: a curve's keys are whole curves with as many points) and
   filtered with `effects` (lens bulge or pinch, RGB split, sharpen, glow,
   vignette, out-of-focus, directional, zoom and spin blurs, a
   `pixelate` mosaic, `glitch` hits, `scan_lines` and film `grain`, whose
@@ -467,7 +468,9 @@ every command's `--json` answer.
 - Shapes are rectangles, ellipses, regular polygons, stars, lines, arrows
   and filled SVG path data (`shape.path`), in one color or a linear or
   radial `gradient` (stops can fade to clear: a scrim behind captions);
-  `output.background` takes a gradient too. A whole `.svg` file works as an
+  `output.background` takes a gradient too, and every number and color of
+  a gradient (angle, center, radius, each stop's `at`, color and opacity)
+  takes keyframes: a drifting background, a shine across a shape. A whole `.svg` file works as an
   image asset. A `visualizer` clip draws the sound like a shape: `bars`
   (the spectrum), `waveform` (the whole clip's, filling with
   `played_color` as it plays, or scrolling with `seconds`) or `level` (a

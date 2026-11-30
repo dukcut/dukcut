@@ -591,7 +591,7 @@ impl Ease {
 }
 
 /// Values that can be interpolated.
-pub trait Blend: Copy {
+pub trait Blend: Clone {
     fn blend(self, other: Self, amount: f64) -> Self;
     /// The numbers that make up the value.
     fn components(&self) -> Vec<f64>;
@@ -644,6 +644,24 @@ impl Blend for Color {
 
     fn components(&self) -> Vec<f64> {
         self.0.iter().map(|&channel| channel as f64).collect()
+    }
+}
+
+/// A tone curve, point by point; curves with different numbers of points
+/// do not mix, and the first holds until the second takes over.
+impl Blend for Vec<[f64; 2]> {
+    fn blend(self, other: Vec<[f64; 2]>, amount: f64) -> Vec<[f64; 2]> {
+        if self.len() != other.len() {
+            return if amount < 1.0 { self } else { other };
+        }
+        self.into_iter()
+            .zip(other)
+            .map(|(a, b)| a.blend(b, amount))
+            .collect()
+    }
+
+    fn components(&self) -> Vec<f64> {
+        self.iter().flatten().copied().collect()
     }
 }
 
@@ -731,7 +749,7 @@ impl<T: Blend> Animated<T> {
     /// and after the last, the value holds. `None` only without any key.
     pub fn at(&self, seconds: f64) -> Option<T> {
         let keys = match self {
-            Animated::Fixed(value) => return Some(*value),
+            Animated::Fixed(value) => return Some(value.clone()),
             Animated::Keys(keys) => keys,
         };
         let next = keys.partition_point(|key| key.t <= seconds);
@@ -739,11 +757,11 @@ impl<T: Blend> Animated<T> {
             next.checked_sub(1).map(|index| &keys[index]),
             keys.get(next),
         ) {
-            (Some(from), Some(to)) => Some(
-                from.v
-                    .blend(to.v, from.ease.apply((seconds - from.t) / (to.t - from.t))),
-            ),
-            (Some(only), None) | (None, Some(only)) => Some(only.v),
+            (Some(from), Some(to)) => Some(from.v.clone().blend(
+                to.v.clone(),
+                from.ease.apply((seconds - from.t) / (to.t - from.t)),
+            )),
+            (Some(only), None) | (None, Some(only)) => Some(only.v.clone()),
             (None, None) => None,
         }
     }
@@ -751,7 +769,7 @@ impl<T: Blend> Animated<T> {
     /// The value, when it never changes.
     pub fn fixed(&self) -> Option<T> {
         match self {
-            Animated::Fixed(value) => Some(*value),
+            Animated::Fixed(value) => Some(value.clone()),
             Animated::Keys(_) => None,
         }
     }
@@ -759,8 +777,8 @@ impl<T: Blend> Animated<T> {
     /// Every value the property is set to.
     pub fn values(&self) -> Vec<T> {
         match self {
-            Animated::Fixed(value) => vec![*value],
-            Animated::Keys(keys) => keys.iter().map(|key| key.v).collect(),
+            Animated::Fixed(value) => vec![value.clone()],
+            Animated::Keys(keys) => keys.iter().map(|key| key.v.clone()).collect(),
         }
     }
 
@@ -798,11 +816,15 @@ impl<T: Blend> Animated<T> {
         };
         let mut out = Vec::new();
         for (index, key) in keys.iter().enumerate() {
-            out.push(key.v);
+            out.push(key.v.clone());
             if let Some(next) = keys.get(index + 1)
                 && key.ease.overshoots()
             {
-                out.extend((1..64).map(|n| key.v.blend(next.v, key.ease.apply(n as f64 / 64.0))));
+                out.extend((1..64).map(|n| {
+                    key.v
+                        .clone()
+                        .blend(next.v.clone(), key.ease.apply(n as f64 / 64.0))
+                }));
             }
         }
         out

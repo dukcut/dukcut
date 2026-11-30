@@ -27,7 +27,7 @@ the basic corrections first, then the curves, then the LUT:
 | `grade.hue` | Turns every color around the color wheel, in degrees: `120` takes red toward green and green toward blue. Default `0` |
 | `grade.temperature` | White balance, `-1` (cooler, toward blue) to `1` (warmer, toward orange), default `0`. Black stays black, the shift grows toward white, and brightness is kept |
 | `grade.tint` | White balance on the other axis, `-1` (toward green) to `1` (toward magenta), default `0` |
-| `grade.curves` | Tone curves: `master` on R', G' and B' alike, then `r`, `g` and `b` on each (see below) |
+| `grade.curves` | Tone curves: `master` on R', G' and B' alike, then `r`, `g` and `b` on each (see below). Can be animated |
 | `grade.lut.path` | A `.cube` LUT file, relative to the project file, applied last (see below) |
 | `grade.lut.intensity` | How much of the LUT's change to apply, `0` to `1`, default `1`. Can be animated |
 
@@ -47,7 +47,25 @@ Before the first point and after the last the curve stays level, so
 `[[0, 0.1], [1, 0.9]]` lifts black and lowers white. `master` applies to all
 three components first, then each component's own curve; a curve left out
 or empty changes nothing, and so does one whose points all lie on the
-diagonal from `[0, 0]` to `[1, 1]`. Points cannot be animated.
+diagonal from `[0, 0]` to `[1, 1]`.
+
+A curve moves through keyframes whose values are whole curves, all with the
+same number of points; between keys each point moves on its own, with the
+key's ease. A look that fades in over the first two seconds starts from a
+straight curve with its points on the diagonal:
+
+```json
+"grade": {"curves": {"master": [
+  {"t": 0, "v": [[0, 0], [0.25, 0.25], [0.75, 0.75], [1, 1]]},
+  {"t": 2, "v": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "ease": "in_out"}]},
+          "lut": {"path": "looks/teal-orange.cube",
+                  "intensity": [{"t": 0, "v": 0}, {"t": 2, "v": 0.7}]}}
+```
+
+Keyframes with different numbers of points are `invalid_value`, with a hint
+to add points on the diagonal to the straight one; points must stay inside
+`0`–`1` and in order on every frame, so an ease that overshoots them is
+refused. A curve that holds still costs what a fixed one does.
 
 `lut` reads an Adobe/Resolve `.cube` file: a 3D LUT (`LUT_3D_SIZE` from `2`
 to `256`, interpolated tetrahedrally) or a 1D one (`LUT_1D_SIZE`, one curve

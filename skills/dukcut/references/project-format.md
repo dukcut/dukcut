@@ -12,7 +12,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.width`, `output.height` | Even numbers of pixels |
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated. `"transparent"` makes an overlay: rendered to `.mov` (ProRes 4444) or `.webm` (VP9) with alpha, PNG frames with alpha |
+| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. Its gradient can be animated (keys in seconds from the start). `"transparent"` makes an overlay: rendered to `.mov` (ProRes 4444) or `.webm` (VP9) with alpha, PNG frames with alpha |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `output.motion_blur` | Motion blur for every clip on a video track without its own `motion_blur`: `{}` turns it on for a whole montage. Off by default. See [Motion blur](#motion-blur) |
@@ -524,10 +524,10 @@ work as on any shape. No need to write their SVG path by hand.
 |---|---|
 | `kind` | `linear` (default) or `radial` |
 | `stops` | Two or more, from the start to the end: `"#rrggbb"` or `{"at": 0.3, "color": "#rrggbb", "opacity": 0.5}`. Without `at`, stops are spread evenly between their neighbours (first `0`, last `1`), as in CSS; two at one `at` make a hard edge |
-| `stop.color`, `stop.opacity` | `opacity` `0` (clear) to `1` (default). Both can be animated |
+| `stop.at`, `stop.color`, `stop.opacity` | `opacity` `0` (clear) to `1` (default). All three can be animated |
 | `angle` | `linear` only. Degrees as in CSS `linear-gradient`: the way it goes, clockwise from up. `180` (default) top to bottom, `90` left to right, `0` bottom to top, `135` top-left to bottom-right. Can be animated |
-| `center` | `radial` only. `[x, y]` as fractions of the box, default `[0.5, 0.5]` |
-| `radius` | `radial` only. Where the last stop is reached, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner by default. An ellipse in a box that is not square |
+| `center` | `radial` only. `[x, y]` as fractions of the box, default `[0.5, 0.5]`. Can be animated |
+| `radius` | `radial` only. Where the last stop is reached, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner by default. An ellipse in a box that is not square. Can be animated |
 
 - It is laid over the shape's box (for a polygon, star or path, the box it
   fits in; for a line, the box around its points) and turns and scales with
@@ -539,11 +539,18 @@ work as on any shape. No need to write their SVG path by hand.
 - Where stops are not opaque the shape is see-through, and its shadow fades
   with it. The scrim behind captions: a black stop at opacity `0` going to
   one at `0.8` (see recipes).
-- Issues: `invalid_gradient` (fewer than two stops, `at` outside `0`–`1` or
-  out of order), `color_and_gradient`, `invalid_value` (`angle` on a radial
-  gradient, `center`/`radius` on a linear one). A background gradient
-  cannot be animated (`invalid_animation`); its stops that are not opaque
-  show black.
+- Every number and color moves with keyframes, on shapes, visualizers and
+  `output.background` (its keys in seconds from the start of the output);
+  the number of stops cannot change. A stop whose `at` moves behind the
+  one ahead is held at that one's place (CSS); fixed `at`s must be in
+  order. Colors move channel by channel in R'G'B'. Drawn again only on the
+  frames where it changes; where it holds, it renders and caches like a
+  fixed one.
+- Issues: `invalid_gradient` (fewer than two stops, `at` outside `0`–`1` on
+  any frame, fixed `at`s out of order), `color_and_gradient`,
+  `invalid_value` (`angle` on a radial gradient, `center`/`radius` on a
+  linear one), `invalid_animation` (keys out of order). A background's
+  stops that are not opaque show black.
 
 ## Sound visualizers
 
@@ -650,7 +657,7 @@ text, shapes), in this order (basic corrections, then curves, then the LUT):
 | `grade.hue` | Degrees around the color wheel, default `0`: `120` takes red toward green |
 | `grade.temperature` | White balance, `-1` cooler (blue) to `1` warmer (orange), default `0`. `0.2` is a gentle shift; black stays black |
 | `grade.tint` | `-1` toward green to `1` toward magenta, default `0` |
-| `grade.curves` | `{"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "r": …, "g": …, "b": …}`: `[input, output]` points in `0`–`1`, inputs rising, at least two. Smooth and never overshooting; level outside the first and last point. `master` first, then each component's. Not animatable |
+| `grade.curves` | `{"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "r": …, "g": …, "b": …}`: `[input, output]` points in `0`–`1`, inputs rising, at least two. Smooth and never overshooting; level outside the first and last point. `master` first, then each component's. Animated with keys whose `v` is a whole curve, all with the same number of points (`invalid_value` otherwise; add diagonal points to a straight one), mixed point by point |
 | `grade.lut` | `{"path": "looks/film.cube", "intensity": 0.7}`: a `.cube` file (3D or 1D, relative to the project file) applied last, on full-range BT.709 R'G'B'. `intensity` `0`–`1`, default `1`, can be animated |
 
 `effects` come after `grade`, always in this order, however they are

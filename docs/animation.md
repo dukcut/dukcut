@@ -6,10 +6,13 @@ motion between them.
 
 `scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
 `gain_db`, `audio.pan`, `text.color`, the `value` of a text's
-[`number`](text-and-captions.md#numbers-that-count), `shape.color`, a shape's `gradient.angle` and the
-`color` and `opacity` of its stops, the `size`, `position`, `radius` and
+[`number`](text-and-captions.md#numbers-that-count), `shape.color`, every
+number and color of a [gradient](images-and-shapes.md#gradients) (a shape's,
+a visualizer's or `output.background`'s: `angle`, `center`, `radius`, and the
+`at`, `color` and `opacity` of its stops), the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
-included, the points of `grade.curves` not; in `effects`, `lens`, `sharpen`,
+and the points of [`grade.curves`](color-and-effects.md#curves-and-luts)
+included; in `effects`, `lens`, `sharpen`,
 `vignette`, `blur`, `pixelate` and every number of `rgb_split`, `glow`, `directional_blur`,
 `zoom_blur` and `spin_blur`, their `center` included), the `tolerance`, `softness`
 and `spill` of a `chroma_key`, the `threshold` and `softness` of a
@@ -58,19 +61,28 @@ An ease that overshoots takes the value past its keys. Where a setting has
 a range, the value is held inside it (opacity, radius, crop, `pan`, the
 values of `grade` but `hue`, of `effects` but the `angle` of a
 `rgb_split` or `directional_blur`, and of `chroma_key` and `luma_key`,
-`lut.intensity`, a mask's values, a gradient stop's opacity, each channel
+`lut.intensity`, a mask's values, a gradient stop's opacity, a gradient's
+`radius` (at 0), each channel
 of a color; a `scale` at 0 or below shows nothing, or on an adjustment clip
 only the background); `position`, `rotation`,
 `gain_db`, `grade.hue`, the `angle` of an `rgb_split` or `directional_blur`
-and a gradient's `angle` move freely. A `speed` ramp takes only eases that stay
+and a gradient's `angle` and `center` move freely. A gradient stop's `at`
+and the points of a curve must stay from 0 to 1 the whole way: `validate`
+refuses an ease that takes them out. A `speed` ramp takes only eases that stay
 between its keys (`validate` names the others): back, elastic, a spring
 with bounce and a bezier with `y1` or `y2` outside 0 to 1 are refused there.
 
 ## Colors, gradients and crops
 
-Colors move channel by channel between their `"#rrggbb"` values. A shape
-whose gradient moves is drawn again on every frame, as one whose color
-moves is; a fixed gradient is drawn once. An animated
+Colors move channel by channel between their `"#rrggbb"` values, in R'G'B'
+as written (gamma-encoded, like CSS), gradient stops' colors too. A shape
+or a background whose gradient moves is drawn again on every frame where it
+changes, as one whose color moves is; a fixed gradient, and a moving one
+where it holds still, is drawn once. A background's keys are in seconds
+from the start of the output. The number of a gradient's stops is fixed; a
+stop whose `at` moves behind the one ahead of it is held at that one's
+place, as CSS does. A curve's keys are whole curves (see
+[Curves and LUTs](color-and-effects.md#curves-and-luts)). An animated
 `crop` moves in steps of two pixels of the asset, since its edges fall on
 even pixels: for a slow, smooth push-in animate `scale` and `position`
 instead. Keyframes on `speed` make a [speed ramp](speed.md).

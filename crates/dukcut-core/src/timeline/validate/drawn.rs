@@ -119,7 +119,6 @@ pub(in crate::timeline) fn shape_issues(shape: &Shape, at: ClipAt) -> Vec<Issue>
             gradient,
             &format!("{}/shape/gradient", at.path),
             &format!("clip {}", at.id),
-            false,
         ));
     }
     issues
@@ -572,12 +571,11 @@ pub(in crate::timeline) fn karaoke_issues(
 
 /// Problems with the limiter, loudness and ducking settings.
 /// What is wrong with a gradient found at JSON pointer `path`, said of
-/// `who`. `still` when it cannot be animated (the background).
+/// `who`.
 pub(in crate::timeline) fn gradient_issues(
     gradient: &project::Gradient,
     path: &str,
     who: &str,
-    still: bool,
 ) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut wrong = |code: &'static str, at: String, message: String, hint: &str| {
@@ -587,12 +585,8 @@ pub(in crate::timeline) fn gradient_issues(
             hint => issue.hint(hint),
         });
     };
-    let animation = |name: &str, problem: Option<&'static str>, moves: bool| match problem {
-        Some(problem) => Some(format!("gradient {name} {problem}")),
-        None if still && moves => Some(format!(
-            "the background's gradient {name} cannot be animated"
-        )),
-        None => None,
+    let animation = |name: &str, problem: Option<&'static str>| {
+        problem.map(|problem| format!("gradient {name} {problem}"))
     };
     if gradient.stops.len() < 2 {
         wrong(
@@ -608,36 +602,47 @@ pub(in crate::timeline) fn gradient_issues(
     let mut last = 0.0;
     for (index, stop) in gradient.stops.iter().enumerate() {
         let at = format!("{path}/stops/{index}");
-        if let Some(position) = stop.at() {
-            if !(0.0..=1.0).contains(&position) {
+        let place = match stop {
+            project::GradientStop::At(stop) => stop.at.as_ref(),
+            project::GradientStop::Color(_) => None,
+        };
+        if let Some(place) = place {
+            // Every place it goes through, overshoots included.
+            let places = place.swept();
+            if let Some(message) = animation("stop at", place.problem()) {
+                wrong("invalid_animation", format!("{at}/at"), message, "");
+            } else if let Some(position) = places.iter().find(|p| !(0.0..=1.0).contains(*p)) {
                 wrong(
                     "invalid_gradient",
                     format!("{at}/at"),
                     format!("stop {index} is at {position}, must be between 0 and 1"),
-                    "0 is the start of the gradient and 1 its end",
+                    match place.fixed() {
+                        Some(_) => "0 is the start of the gradient and 1 its end",
+                        None => "keep every keyframe, and an ease that overshoots, between 0 and 1",
+                    },
                 );
-            } else if position < last {
-                wrong(
-                    "invalid_gradient",
-                    format!("{at}/at"),
-                    format!("stop {index} is at {position}, before the stop ahead of it at {last}"),
-                    "list the stops in order from the start of the gradient to its end",
-                );
-            } else {
-                last = position;
+            } else if let Some(position) = place.fixed() {
+                // Fixed stops must be in order; one that moves is held
+                // at the place of the one ahead of it while it is behind.
+                if position < last {
+                    wrong(
+                        "invalid_gradient",
+                        format!("{at}/at"),
+                        format!(
+                            "stop {index} is at {position}, before the stop ahead of it at {last}"
+                        ),
+                        "list the stops in order from the start of the gradient to its end",
+                    );
+                } else {
+                    last = position;
+                }
             }
         }
         if let project::GradientStop::At(stop) = stop {
-            let color = animation("color", stop.color.problem(), stop.color.fixed().is_none());
-            if let Some(message) = color {
+            if let Some(message) = animation("color", stop.color.problem()) {
                 wrong("invalid_animation", format!("{at}/color"), message, "");
             }
-            let opacity = animation(
-                "opacity",
-                stop.opacity.problem(),
-                stop.opacity.fixed().is_none(),
-            );
-            if let Some(message) = opacity {
+            if let Some(message) = animation("opacity", stop.opacity.problem()) {
                 wrong("invalid_animation", format!("{at}/opacity"), message, "");
             } else if !stop
                 .opacity
@@ -655,11 +660,7 @@ pub(in crate::timeline) fn gradient_issues(
         }
     }
     let radial = gradient.kind == project::GradientKind::Radial;
-    if let Some(message) = animation(
-        "angle",
-        gradient.angle.problem(),
-        gradient.angle.fixed().is_none(),
-    ) {
+    if let Some(message) = animation("angle", gradient.angle.problem()) {
         wrong("invalid_animation", format!("{path}/angle"), message, "");
     } else if !gradient
         .angle
@@ -681,9 +682,13 @@ pub(in crate::timeline) fn gradient_issues(
             "a radial gradient goes out from its center",
         );
     }
-    if !gradient
+    if let Some(message) = animation("center", gradient.center.problem()) {
+        wrong("invalid_animation", format!("{path}/center"), message, "");
+    } else if !gradient
         .center
+        .values()
         .iter()
+        .flatten()
         .all(|v| v.is_finite() && v.abs() <= 4.0)
     {
         wrong(
@@ -692,7 +697,7 @@ pub(in crate::timeline) fn gradient_issues(
             "gradient center must be between -4 and 4".into(),
             "",
         );
-    } else if !radial && gradient.center != [0.5, 0.5] {
+    } else if !radial && gradient.center != Animated::Fixed([0.5, 0.5]) {
         wrong(
             "invalid_value",
             format!("{path}/center"),
@@ -700,8 +705,10 @@ pub(in crate::timeline) fn gradient_issues(
             r#"set "kind": "radial""#,
         );
     }
-    if let Some(radius) = gradient.radius {
-        if !(radius > 0.0 && radius <= 16.0) {
+    if let Some(radius) = &gradient.radius {
+        if let Some(message) = animation("radius", radius.problem()) {
+            wrong("invalid_animation", format!("{path}/radius"), message, "");
+        } else if !radius.values().iter().all(|r| *r > 0.0 && *r <= 16.0) {
             wrong(
                 "invalid_value",
                 format!("{path}/radius"),

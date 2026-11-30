@@ -312,6 +312,9 @@ impl Clip {
         if let Some(lut) = &mut self.grade.lut {
             lut.intensity.shift(seconds);
         }
+        for curve in self.grade.curves.all_mut() {
+            curve.shift(seconds);
+        }
         if let Some(key) = &mut self.chroma_key {
             key.tolerance.shift(seconds);
             key.softness.shift(seconds);

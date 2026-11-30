@@ -132,18 +132,19 @@ canvas; `radius` rounds every corner, the inner ones of a star included, and
 "gradient": {"angle": 90, "stops": ["#ff512f", {"at": 0.3, "color": "#f09819"}, "#dd2476"]}
 "gradient": {"kind": "radial", "center": [0.5, 0.4], "stops": ["#ffffff", "#1e1e2e"]}
 "gradient": {"stops": [{"color": "#000000", "opacity": 0}, {"color": "#000000", "opacity": 0.8}]}
+"gradient": {"angle": [{"t": 0, "v": 120}, {"t": 30, "v": 240}], "stops": ["#1e1e2e", "#3a1c71", "#d76d77"]}
 ```
 
 | Field | Meaning |
 |---|---|
 | `gradient.kind` | `linear` (default) or `radial` |
 | `gradient.stops` | Two or more colors from the start of the gradient to its end: `"#rrggbb"`, or `{"at": 0.3, "color": "#rrggbb", "opacity": 0.5}`. Stops without `at` are spread evenly between their neighbours (the first at `0`, the last at `1`), as in CSS; two at one place make a hard edge |
-| `stop.at` | Where the stop lies, `0` to `1`, in order |
+| `stop.at` | Where the stop lies, `0` to `1`, in order. Can be animated |
 | `stop.color` | `"#rrggbb"`. Can be animated |
 | `stop.opacity` | `0` (clear) to `1` (default). Can be animated |
 | `gradient.angle` | Direction of a `linear` gradient in degrees, as CSS `linear-gradient` reads it: the way the gradient goes, clockwise from up. `180` (default) runs from the top (first stop) to the bottom (last), `90` from left to right, `0` from bottom to top, `135` from the top-left corner to the bottom-right one. Can be animated |
-| `gradient.center` | Center of a `radial` gradient as fractions of the box, `[0, 0]` its top-left corner, default `[0.5, 0.5]` |
-| `gradient.radius` | How far from `center` a `radial` gradient reaches its last stop, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner when omitted. The circle is stretched with the box: an ellipse in a box that is not square |
+| `gradient.center` | Center of a `radial` gradient as fractions of the box, `[0, 0]` its top-left corner, default `[0.5, 0.5]`. Can be animated |
+| `gradient.radius` | How far from `center` a `radial` gradient reaches its last stop, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner when omitted. The circle is stretched with the box: an ellipse in a box that is not square. Can be animated |
 
 A gradient is laid over the box of what it fills: the shape's (the box
 `size` gives, or the one a polygon, a star or a path fits in; the box
@@ -161,8 +162,42 @@ Gradients are dithered (an 8×8 ordered pattern, the same on every render)
 when drawn, so slow ones show no bands in 8-bit video. `color` and
 `gradient` together are `color_and_gradient`; fewer than two stops, stops
 out of order or outside `0`–`1` are `invalid_gradient`. A background
-gradient cannot be animated (use a full-canvas shape for that), and stops
-that are not opaque show black through them.
+gradient's stops that are not opaque show black through them.
+
+### Moving gradients
+
+Every number and color of a gradient takes [keyframes](animation.md), on
+a shape, a visualizer and `output.background` alike; only the number of
+stops is fixed. A background's keys are in seconds from the start of the
+output, a clip's from the start of the clip. A stop whose `at` moves behind
+the one ahead of it is held at that one's place, as in CSS; stops whose
+`at` is fixed must still be in order. A background that turns
+slowly behind a title or an audiogram:
+
+```json
+"output": {"width": 1080, "height": 1920, "fps": 30,
+           "background": {"angle": [{"t": 0, "v": 160}, {"t": 30, "v": 250}],
+                          "stops": [{"color": [{"t": 0, "v": "#1e1e2e"}, {"t": 30, "v": "#2b1640"}]}, "#3a1c71", "#d76d77"]}}
+```
+
+A shine that sweeps across a shape moves a narrow light band through its
+stops' `at`, from its left edge to its right one in a second:
+
+```json
+"gradient": {"angle": 110, "stops": [
+  "#1f6feb",
+  {"at": [{"t": 0, "v": 0}, {"t": 1, "v": 1}], "color": "#1f6feb"},
+  {"at": [{"t": 0, "v": 0.05}, {"t": 1, "v": 1}], "color": "#9cc8ff"},
+  {"at": [{"t": 0, "v": 0.1}, {"t": 1, "v": 1}], "color": "#1f6feb"},
+  "#1f6feb"]}
+```
+
+A gradient is drawn again only on the frames where it changes, and a
+stretch where it holds still renders and caches as a fixed one does.
+A background that moves is a full-frame gradient worked out again on every
+frame where it changes, pixel by pixel, so keep it to the stretches that
+need it on long or 4K renders. Its dither stays put on the screen while the
+colors move, so it shows no crawling bands.
 
 ## Sound visualizers
 

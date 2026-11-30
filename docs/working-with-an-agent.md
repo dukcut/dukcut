@@ -64,7 +64,7 @@ questions at a time:
 | Sound | Music, how loud under the voice, loudness target |
 | Brand material | Logo, intro, outro, music files |
 | References | Videos to resemble, things never to do |
-| Working together | Approve step by step, or get a finished cut and correct it |
+| Working together | Approve step by step, or get a finished cut and correct it. Either way the agent reviews the pictures and the sound itself when the model can |
 
 You can decline; the agent then picks defaults and writes them down as
 such. It writes the answers into `STYLE.md` as short rules, removes the
@@ -86,6 +86,19 @@ belongs to a moment of the timeline is kept in the project instead, as
 
 `AGENTS.md` is yours too. Add what the agent should know about your setup;
 `init` will not replace it.
+
+## Reviewing the result
+
+The agent reviews the video itself. When the model can read images, watch
+video or hear audio, it opens the stills and the rendered file and checks
+them — layout on a still, motion and caption sync by watching, the mix by
+listening — and it does not ask you to validate what it can check. It still
+runs `dukcut check`, which measures what a glance misses. It asks you when
+a choice is about taste and is not already in `STYLE.md`.
+
+A model that cannot watch or listen says so, and uses `check` and stills
+for the sense it lacks. It does not claim to have seen or heard a file it
+could not open.
 
 <!-- nav -->
 

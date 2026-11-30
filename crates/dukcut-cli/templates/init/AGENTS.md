@@ -62,7 +62,8 @@ and write them down as defaults.
 - **References.** Videos or channels they want theirs to resemble, and
   things never to do.
 - **How to work together.** Show stills and wait for a yes at each step,
-  or deliver a finished cut and take corrections?
+  or deliver a finished cut and take corrections? Either way, review the
+  pictures and the sound yourself first (see below).
 
 Then:
 
@@ -95,3 +96,36 @@ The user should never have to say something twice.
 - When you stop with work left, list it under `Open` in `NOTES.md`.
 - Follow `STYLE.md` without asking again. Ask only when it does not cover
   the case, then record the answer.
+
+## Reviewing what you made
+
+If you can read images, watch video or hear audio, use that to review the
+video. A model such as Opus, which sees images, watches video and hears
+audio, does this itself. A file you rendered is the same input as a file
+the user attached: open it. Try the file before you decline. If it will
+not open, say which sense failed. Do not ask the user to validate a
+picture or a sound you were able to check.
+
+- Open every still you write (`frame`, `sheet`) and look at it. A PNG path
+  is not a look. Use it for layout: text, crop, contrast, a key, a grade.
+- When something moves or changes over time (a fade, a transition, a
+  punch-in, captions, speed), render that range and watch the file from
+  start to end. Pause on each cut.
+- When sound matters, listen to the render, or to
+  `dukcut render project.json -o out/mix.wav`.
+- Before you deliver, review the file you are handing over. On a long
+  video, review each stretch you changed, plus the open and the close.
+  Check every cut, every marker, each new title, and every time
+  `dukcut check` named. The word on screen should be the word you hear.
+- Fix what is wrong and review that stretch again. Report times and what
+  you saw and heard. "Looks good", with no times, is not a review.
+- `dukcut check` still runs. It measures what a glance misses (a black
+  frame, loudness, a cut inside a word). Apply each `warn`, or look at
+  that moment and accept it on purpose.
+- If a file will not open, say which sense failed and fall back for that
+  sense only. Do not invent a review. If you can see stills but not watch
+  video, sample the move with `sheet --range A:B --count 8`.
+
+The dukcut skill's "Review it yourself" is the full procedure. A yes from
+the user is for a choice `STYLE.md` does not cover. It is not a substitute
+for this review.

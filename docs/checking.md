@@ -1,13 +1,20 @@
 # Checking
 
-An agent can't watch or listen to a video. `dukcut check` does it for them:
-it reports likely mistakes, each with what it measured and a fix, often the
-exact edit to apply.
+`dukcut check` measures a project for likely mistakes and prints each one
+with what it measured and a fix, often the exact edit to apply. It catches
+what is easy to miss even when you can watch and listen: one black frame,
+text that fails a contrast ratio, a click, a cut inside a word, the
+loudness of the mix.
 
-`dukcut check` is how an agent that cannot watch or listen finds out what
-an edit got wrong. It prints one finding per line, earliest first, with the
-measured numbers and a fix (often the exact edit), then the loudness of the
-mix (an excerpt):
+An agent that can read images, watch video or hear audio still runs it,
+and also reviews the stills and the rendered file with those senses (the
+[agent skill](installation.md#agent-skill) says how). An agent that cannot
+watch or listen uses these findings, and the stills from `frame` and
+`sheet`, for the sense it lacks.
+
+The report is one finding per line, earliest first, with the measured
+numbers and a fix (often the exact edit), then the loudness of the mix
+(an excerpt):
 
 ```
 warn  upscaled  0.000-3.700  clip c1 is drawn 2.00× larger than its source (960x540), so it looks soft

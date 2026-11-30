@@ -15,6 +15,9 @@ fn media(seconds: f64, video: bool, audio: bool) -> MediaInfo {
             fps: FrameRate::new(30, 1),
             pixel_format: "yuv420p".into(),
             color: Default::default(),
+            rotation: 0,
+            mirrored: false,
+            rotation_ignored: false,
         }),
         audio: audio.then(|| AudioStreamInfo {
             codec: "aac".into(),

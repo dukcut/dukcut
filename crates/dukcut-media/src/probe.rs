@@ -29,10 +29,13 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
                 rate.numerator() > 0 && rate.denominator() > 0,
                 "video stream has no frame rate"
             );
+            // Sizes are those of the picture shown, turned upright.
+            let display = crate::orient::Display::of_stream(&stream);
+            let (width, height) = display.orientation.shown(decoder.width(), decoder.height());
             Ok(VideoStreamInfo {
                 codec: stream.parameters().id().name().to_string(),
-                width: decoder.width(),
-                height: decoder.height(),
+                width,
+                height,
                 fps: FrameRate::new(rate.numerator() as u32, rate.denominator() as u32),
                 pixel_format: decoder
                     .format()
@@ -40,6 +43,9 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
                     .map_or("unknown", |d| d.name())
                     .to_string(),
                 color: crate::color::describe(&crate::color::Tags::of_stream(&decoder)),
+                rotation: display.orientation.rotation(),
+                mirrored: display.orientation.mirrored(),
+                rotation_ignored: display.ignored,
             })
         })
         .transpose()

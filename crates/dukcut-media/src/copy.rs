@@ -212,7 +212,8 @@ pub struct CopySource {
 impl CopySource {
     /// Opens `path`, or returns `None` when its video cannot be copied:
     /// anything other than 8-bit 4:2:0 H.264 stored the way MP4 files do, in
-    /// the working colour space (BT.709, limited range, SDR). Untagged
+    /// the working colour space (BT.709, limited range, SDR), shown as
+    /// stored (no display matrix that turns it). Untagged
     /// properties count as what [`VideoReader`](crate::VideoReader) assumes
     /// for them, so untagged HD video is copied (decoded, it is taken as
     /// BT.709 too) and untagged SD video is not (it is taken as BT.601).
@@ -226,6 +227,11 @@ impl CopySource {
         };
         let parameters = stream.parameters();
         if parameters.id() != ffmpeg::codec::Id::H264 {
+            return Ok(None);
+        }
+        // Copied packets would lose the display matrix that turns them
+        // upright; such a source is decoded, turned and encoded again.
+        if crate::orient::Display::of_stream(&stream).is_turned() {
             return Ok(None);
         }
         let decoder = ffmpeg::codec::Context::from_parameters(parameters.clone())?

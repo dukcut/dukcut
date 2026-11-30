@@ -28,6 +28,7 @@ mod luts;
 mod mixing;
 mod motion_blur;
 mod nesting;
+mod orientation;
 mod punch;
 mod render;
 mod reverse;

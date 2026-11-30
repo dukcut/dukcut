@@ -157,6 +157,11 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                     _ => speed.push_str(" frames blend"),
                 }
             }
+            // Only written for a source turned upright, so the keys of
+            // the others stay valid; earlier versions drew it as stored.
+            if media.turned != (0, false) {
+                write!(speed, " turned {:?}", media.turned)?;
+            }
             format!(
                 "{} {:?} {} {:?}{speed}",
                 identity(&media.path)?,
@@ -502,6 +507,16 @@ mod tests {
     /// The keys of the pieces of one clip at the start of the timeline,
     /// with `fields` besides its id, asset and start.
     fn clip_keys(asset: &str, fields: &str) -> Vec<String> {
+        turned_clip_keys(asset, fields, (0, false))
+    }
+
+    /// Like [`clip_keys`], for a source whose file asks to be turned
+    /// `rotation` degrees clockwise and maybe mirrored.
+    fn turned_clip_keys(
+        asset: &str,
+        fields: &str,
+        (rotation, mirrored): (u32, bool),
+    ) -> Vec<String> {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
         // Written once: its modification time is part of every key.
@@ -526,6 +541,9 @@ mod tests {
                     fps: dukcut_core::FrameRate::new(30, 1),
                     pixel_format: "yuv420p".into(),
                     color: Default::default(),
+                    rotation,
+                    mirrored,
+                    rotation_ignored: false,
                 }),
                 audio: None,
             })
@@ -539,6 +557,25 @@ mod tests {
                 Piece::Copy(_) => unreachable!(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_turned_source_has_keys_of_its_own() {
+        // Earlier versions drew it as stored, so its pieces from then are
+        // wrong; sources that are not turned keep their keys.
+        let asset = r#"{"path": "a.mp4"}"#;
+        let fields = r#""in": 1, "duration": 4"#;
+        let upright = turned_clip_keys(asset, fields, (0, false));
+        assert_eq!(upright, clip_keys(asset, fields));
+        let others: Vec<_> = [(180, false), (0, true), (180, true)]
+            .into_iter()
+            .map(|turn| turned_clip_keys(asset, fields, turn))
+            .collect();
+        for keys in &others {
+            assert!(keys.iter().all(|key| !upright.contains(key)));
+        }
+        assert_ne!(others[0], others[1]);
+        assert_ne!(others[1], others[2]);
     }
 
     #[test]
@@ -694,6 +731,9 @@ mod tests {
                         fps: dukcut_core::FrameRate::new(30, 1),
                         pixel_format: "yuv420p".into(),
                         color: Default::default(),
+                        rotation: 0,
+                        mirrored: false,
+                        rotation_ignored: false,
                     }),
                     audio: None,
                 })

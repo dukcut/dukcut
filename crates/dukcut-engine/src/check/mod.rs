@@ -211,6 +211,9 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     if options.wants(CheckRule::Upscaled) {
         placement::enlarged(timeline, 0, frames.clone(), "", 1.0, &mut findings);
     }
+    if options.wants(CheckRule::IgnoredRotation) {
+        placement::ignored_rotation(timeline, 0, frames.clone(), "", &mut findings);
+    }
 
     for scope in &scope::scopes(timeline, frames.clone()) {
         structure::structure(timeline, scope, options, &no_picture, &mut findings);

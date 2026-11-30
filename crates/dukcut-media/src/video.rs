@@ -10,6 +10,7 @@ use ffmpeg_next as ffmpeg;
 
 use crate::Clock;
 use crate::color::{Colour, Fixup, Matrix, Tags, ToneMap, sws_table};
+use crate::orient::{Display, Orientation};
 
 /// Decoding forward this far is cheaper than seeking to a keyframe.
 const SEEK_AHEAD: Time = Time(3 * dukcut_core::time::FLICKS_PER_SECOND);
@@ -26,7 +27,9 @@ const WINDOW_BYTES: usize = 256 << 20;
 
 /// Random-access video decoding: the frame shown at any given time, as 8-bit
 /// YUV 4:2:0 (with an alpha plane when the source has transparency) in the
-/// working colour space: BT.709, limited range, SDR (see [`crate::color`]).
+/// working colour space: BT.709, limited range, SDR (see [`crate::color`]),
+/// turned upright as the stream's display matrix asks (see
+/// [`crate::orient`]).
 /// Asking for increasing times decodes sequentially; asking for decreasing
 /// ones with [`frame_at_backward`](Self::frame_at_backward) decodes a window
 /// of frames at a time.
@@ -43,6 +46,10 @@ pub struct VideoReader {
     raw: ffmpeg::frame::Video,
     /// Between the two steps of a conversion.
     stage: ffmpeg::frame::Video,
+    /// How pictures are turned upright.
+    orientation: Orientation,
+    /// A converted picture before it is turned.
+    unturned: ffmpeg::frame::Video,
     /// The frame at `current_time`, valid once that is set.
     current: ffmpeg::frame::Video,
     current_time: Option<Time>,
@@ -135,6 +142,7 @@ impl VideoReader {
         };
 
         let keyframes = keyframes(&stream, &clock);
+        let orientation = Display::of_stream(&stream).orientation;
         let mut context = ffmpeg::codec::Context::from_parameters(stream.parameters())?;
         context.set_threading(ffmpeg::threading::Config {
             kind: ffmpeg::threading::Type::Frame,
@@ -161,6 +169,8 @@ impl VideoReader {
             conversion: None,
             raw: ffmpeg::frame::Video::empty(),
             stage: ffmpeg::frame::Video::empty(),
+            orientation,
+            unturned: ffmpeg::frame::Video::empty(),
             current: ffmpeg::frame::Video::empty(),
             current_time: None,
             next: ffmpeg::frame::Video::empty(),
@@ -600,6 +610,14 @@ impl VideoReader {
                 };
                 tone.run(input, &mut self.next, peak, self.threads);
             }
+        }
+        if !self.orientation.is_upright() {
+            // `next` is turned into a picture of its own; the one it was
+            // is written to next time, unless it is a decoder's.
+            std::mem::swap(&mut self.next, &mut self.unturned);
+            let (width, height) = self.orientation.shown(width, height);
+            writable(&mut self.next, self.unturned.format(), width, height);
+            self.orientation.apply(&self.unturned, &mut self.next);
         }
         Ok(())
     }

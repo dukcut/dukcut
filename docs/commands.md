@@ -5,7 +5,7 @@ Every command at a glance, with a link to where it is explained.
 | Command | What it does | Read more |
 |---|---|---|
 | `init [DIR]` | Lay out a directory to edit videos in with a coding agent (`--video NAME` adds a video) | [Working with an agent](working-with-an-agent.md) |
-| `probe FILE` | Duration and stream properties of a media file, and how its color is read | [Source color](rendering.md#source-color) |
+| `probe FILE` | Duration and stream properties of a media file, and how its color and orientation are read | [Source color](rendering.md#source-color), [Source orientation](rendering.md#source-orientation) |
 | `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets (the `cut_silences` edit cuts the silences: [Transcripts](transcripts.md#removing-silences)) | [Beats](beats.md) |
 | `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
 | `correct TRANSCRIPT` | Replace words of a transcript (`--replace 'FROM=TO'`, `--dry-run`, `-o`), or list those recognition was unsure of (`--unsure [P]`) | [Correcting a transcript](transcripts.md#correcting-a-transcript) |

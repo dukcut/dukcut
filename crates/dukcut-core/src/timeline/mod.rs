@@ -413,6 +413,13 @@ pub struct Media {
     pub picture: Option<(u32, u32)>,
     /// A single image rather than moving video.
     pub still: bool,
+    /// How the source's pictures are turned to be shown upright, as its
+    /// file asks: degrees clockwise, and whether they are mirrored first.
+    /// `picture` is the size after it.
+    pub turned: (u32, bool),
+    /// The file asks for a turn dukcut does not do, so the pictures are
+    /// drawn as stored.
+    pub rotation_ignored: bool,
     /// Whether the clip contributes sound.
     pub audio: bool,
     /// Whether the asset has sound at all.

@@ -45,7 +45,8 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 ## Workflow
 
 1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
-   frame rate. `dukcut analyze file.mp4` lists silences and shot changes,
+   frame rate (the upright size: phone video stored on its side is turned,
+   and `rotation` says how). `dukcut analyze file.mp4` lists silences and shot changes,
    which is where to cut (`{"op":"cut_silences"}` cuts the silences in one
    edit), and for sound the tempo, beats, bars and accents
    (you cannot hear the music: this is how you know where its beats are). For speech, `dukcut transcribe file.mp4` writes

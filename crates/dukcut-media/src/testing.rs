@@ -40,6 +40,19 @@ pub struct Video<'a> {
 pub fn write_video(
     path: &Path,
     video: &Video,
+    fill: impl FnMut(u32, &mut VideoFrame),
+) -> Result<bool> {
+    write_video_with_matrix(path, video, None, fill)
+}
+
+/// Like [`write_video`], with a display matrix on the stream (nine numbers,
+/// row by row, as FFmpeg keeps them; see
+/// [`Orientation::matrix`](crate::Orientation::matrix)), the way phones
+/// store portrait video: pictures as `fill` draws them, which players turn.
+pub fn write_video_with_matrix(
+    path: &Path,
+    video: &Video,
+    matrix: Option<[i32; 9]>,
     mut fill: impl FnMut(u32, &mut VideoFrame),
 ) -> Result<bool> {
     crate::init();
@@ -94,6 +107,9 @@ pub fn write_video(
     let mut stream = output.add_stream(codec)?;
     stream.set_parameters(&encoder);
     stream.set_time_base(time_base);
+    if let Some(matrix) = matrix {
+        crate::orient::set_display_matrix(&mut stream, matrix);
+    }
     output.write_header()?;
     let stream_time_base = output.stream(0).context("no stream")?.time_base();
 

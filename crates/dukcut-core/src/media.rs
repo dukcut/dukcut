@@ -22,6 +22,18 @@ pub struct VideoStreamInfo {
     pub fps: FrameRate,
     pub pixel_format: String,
     pub color: VideoColor,
+    /// Degrees clockwise (0, 90, 180 or 270) the stored pictures are turned
+    /// to be shown upright, as the file's display matrix (or `rotate` tag)
+    /// asks: phones store portrait video this way. dukcut turns them, and
+    /// `width` and `height` are those of the picture shown.
+    #[schemars(extend("enum" = [0, 90, 180, 270]))]
+    pub rotation: u32,
+    /// Whether the pictures are also mirrored left to right, before the
+    /// rotation.
+    pub mirrored: bool,
+    /// The file asks for a turn other than quarter turns and mirrors,
+    /// which dukcut does not do: the pictures are drawn as stored.
+    pub rotation_ignored: bool,
 }
 
 /// What a video stream's numbers mean, as dukcut reads them. Names are

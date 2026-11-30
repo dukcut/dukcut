@@ -31,7 +31,7 @@ line from the next run, with `"killed": true` and no `exit`. `DUKCUT_LOG=off` tu
 
 | Command | Answer |
 |---|---|
-| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG) |
+| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG); its orientation (`rotation` 0/90/180/270 clockwise and `mirrored`, from the display matrix phones write: the size is the upright one, and dukcut turns the frames; `rotation_ignored` when the matrix is not a quarter turn, drawn as stored) |
 | `dukcut analyze FILE` | Its `loudness` in LUFS, its `tempo` (BPM, confidence, whether it varies), `bars`, `beats` (count and the first 16 times), `accents` and `onsets`, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
 | `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
@@ -322,6 +322,7 @@ redraws the frames it changed, with the same findings.
 | `black` | warning | The picture is black (dips and pictures fading in/out excluded) | luma ≤ 22, sampled once a second | Check `in`, or trim |
 | `short_clip` | warning | Footage seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen |
 | `upscaled` | warning | Media drawn larger than its source (crop, fit, largest scale, compositions); not SVGs or blurred clips | under 0.66 source px per output px | Larger source or less `scale` |
+| `ignored_rotation` | warning | Media whose file asks for a turn other than a quarter turn or mirror; drawn as stored | any clip of it | `rotation` on the clip, or an upright copy (`ffmpeg -i in.mp4 out.mp4`) |
 | `jump_cut` | info | Adjacent clips of one recording, framed alike, no transition, a little left out | 1.5 frames–0.3 s | Intended? else short dissolve or punch-in |
 | `repeated_frames` | warning | The next clip replays what the previous one of the same recording just played | 1.5 frames–0.5 s, under half the clip | `trim` `head` with `ripple` (given) |
 | `nothing_beneath` | warning | A `blend` mode or adjustment clip over nothing but the background | | Move it above the clips it should work on |
@@ -398,7 +399,8 @@ canvas, same size and frame rate, H.264 source and H.264 output in
 `output` to the main source's size and frame rate when the job is mostly
 cutting.
 Only BT.709, limited-range SDR sources are copied (untagged HD counts as
-that; untagged SD is BT.601 and is re-encoded).
+that; untagged SD is BT.601 and is re-encoded), and never one stored on its
+side (`rotation` or `mirrored` in `probe`).
 
 Every source is converted to BT.709, limited range, 8-bit SDR before
 compositing, whatever its own matrix, range or bit depth. HDR (PQ or HLG)

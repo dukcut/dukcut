@@ -5,6 +5,7 @@ mod color;
 mod copy;
 mod format;
 mod gif;
+mod orient;
 mod probe;
 pub mod svg;
 #[doc(hidden)]
@@ -20,6 +21,7 @@ pub use format::{
     AudioCodec, OutputFormat, ProresProfile, VideoCodec, available_codecs, output_format,
 };
 pub use gif::GifWriter;
+pub use orient::Orientation;
 pub use probe::probe;
 pub use video::{Around, VideoReader, alpha_plane};
 pub use writer::{AudioWriter, EncodeOptions, Writer, pcm24};

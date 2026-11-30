@@ -44,6 +44,7 @@ rules! {
     Black = "black",
     ShortClip = "short_clip",
     Upscaled = "upscaled",
+    IgnoredRotation = "ignored_rotation",
     JumpCut = "jump_cut",
     RepeatedFrames = "repeated_frames",
     NothingBeneath = "nothing_beneath",

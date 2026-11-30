@@ -333,6 +333,51 @@ pub(super) fn enlarged(
     }
 }
 
+/// Reports clips of a source whose file asks to be turned in a way
+/// dukcut does not do (anything but quarter turns and mirrors), so it is
+/// drawn as stored; compositions included.
+pub(super) fn ignored_rotation(
+    timeline: &Timeline,
+    offset: i64,
+    within: Range<i64>,
+    prefix: &str,
+    findings: &mut Vec<Finding>,
+) {
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    for track in &timeline.tracks {
+        for clip in &track.clips {
+            let shown = (clip.start_frame + offset).max(within.start)
+                ..(clip.end_frame + offset).min(within.end);
+            if shown.start >= shown.end || !clip.shows_picture() {
+                continue;
+            }
+            match &clip.source {
+                Source::Composition(nested) => ignored_rotation(
+                    &nested.timeline,
+                    offset + clip.start_frame - nested.first,
+                    shown,
+                    &format!("{prefix}{}/", clip.id),
+                    findings,
+                ),
+                Source::Media(media) if media.rotation_ignored => findings.push(
+                    Finding::new(
+                        CheckRule::IgnoredRotation,
+                        seconds(shown.start),
+                        seconds(shown.end),
+                        format!(
+                            "clip {} plays asset {}, whose file asks to be shown turned by other than a quarter turn; dukcut draws it as stored, which may be sideways or tilted",
+                            clip.id, media.asset
+                        ),
+                        "turn the clip with rotation if it looks wrong, or use a copy of the file made upright, such as ffmpeg -i in.mp4 out.mp4 makes",
+                    )
+                    .about(format!("{prefix}{}", clip.id), &track.id),
+                ),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Angles in radians that cover every turn `rotation` passes through:
 /// its keys (and, where an ease overshoots, the values it passes on the
 /// way), and steps of at most 5° between them.

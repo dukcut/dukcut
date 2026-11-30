@@ -106,7 +106,8 @@ with `"frames": "blend"` only where each output frame asks for a source frame's 
 that falls between two frames would be mixed), and
 nothing drawn over it nor an adjustment clip above it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
 with the same size and constant frame rate as the output, in the output's
-color: BT.709, limited range, SDR (see [Source color](#source-color)).
+color: BT.709, limited range, SDR (see [Source color](#source-color)),
+and not stored on its side (see [Source orientation](#source-orientation)).
 Untagged HD video counts as that, since it is decoded as BT.709 anyway, so
 copied and re-encoded stretches look the same; untagged SD video is BT.601
 and full-range video is full range, so neither is copied.
@@ -230,6 +231,31 @@ source loses any transparency; tone mapping is several times slower than
 decoding (on six cores, about as fast as FFmpeg's filters above); other
 primaries (BT.601's) and SDR transfer curves are not converted, as players
 do not convert them either; and there is no HDR or wide-gamut output.
+
+## Source orientation
+
+Phones store portrait video as landscape pictures with a display matrix
+(older files: a `rotate` tag) that tells players to turn them. dukcut
+turns them the same way when it reads them, so a source is always upright:
+its `width` and `height` in `dukcut probe` are those of the picture shown
+(1080x1920 for a portrait phone clip stored as 1920x1080), and frames,
+contact sheets, `analyze` and renders all see it upright. `probe` says
+how the file is stored:
+
+```
+rotation  turned 90° clockwise to be shown upright, as the file asks
+```
+
+With `--json`, `rotation` is the turn in degrees clockwise (0, 90, 180 or
+270) and `mirrored` whether the picture is also flipped left to right
+first, as a matrix can ask. A matrix that asks for anything else (a tilt
+of 45°, say) is not applied: the picture is drawn as stored,
+`rotation_ignored` is `true`, and `dukcut check` reports each clip of it
+as `ignored_rotation`.
+
+A turned source is never stream copied (its packets would lose the
+matrix), so its stretches are re-encoded. Pieces cached by a version of
+dukcut that drew such a source as stored are not reused.
 
 <!-- nav -->
 

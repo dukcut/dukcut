@@ -176,6 +176,12 @@ export interface ProbeResult {
     fps: number | string;
     pixel_format: string;
     color: VideoColor;
+    /** Degrees clockwise the stored pictures are turned to be shown upright, as the file's display matrix asks; `width` and `height` are those shown. */
+    rotation: 0 | 90 | 180 | 270;
+    /** Whether the pictures are also mirrored left to right, before the rotation. */
+    mirrored: boolean;
+    /** The file asks for a turn other than quarter turns and mirrors, which is not applied: drawn as stored. */
+    rotation_ignored: boolean;
   } | null;
   audio: { codec: string; sample_rate: number; channels: number } | null;
 }

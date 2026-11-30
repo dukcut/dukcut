@@ -36,6 +36,21 @@ pub fn probe_command(file: &Path, as_json: bool) -> Result<()> {
                 line += &format!("; HDR ({}), tone mapped to SDR", hdr.to_uppercase());
             }
             println!("{line}");
+            if video.rotation_ignored {
+                println!(
+                    "rotation  asked for, but not a quarter turn: drawn as stored (dukcut check reports it)"
+                );
+            } else if video.rotation != 0 || video.mirrored {
+                let mirrored = if video.mirrored {
+                    "mirrored, then "
+                } else {
+                    ""
+                };
+                println!(
+                    "rotation  {mirrored}turned {}° clockwise to be shown upright, as the file asks",
+                    video.rotation
+                );
+            }
         }
         if let Some(audio) = &info.audio {
             println!(

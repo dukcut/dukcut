@@ -9,6 +9,7 @@ mod lookup;
 mod markers;
 mod motion;
 mod punch;
+mod reframe;
 mod rhythm;
 mod silences;
 mod structure;
@@ -24,7 +25,7 @@ pub use censor::Hide;
 
 use crate::beats::{Pick, Rhythm};
 use crate::marker::{self, At, Span};
-use crate::motion::{Steady, SteadyRequest, Track, TrackRequest, Zoom};
+use crate::motion::{Reframe, ReframeRequest, Steady, SteadyRequest, Track, TrackRequest, Zoom};
 
 use crate::project::{Clip, Curve, Ease, Mask, Project, TrackKind};
 use crate::transcript::Transcript;
@@ -406,6 +407,34 @@ pub enum Op {
         #[serde(default)]
         crop: Option<Zoom>,
     },
+    /// Keeps the subject of the footage in the frame of another aspect:
+    /// the frame of `variant` (a 9:16 cut of a 16:9 project) is moved over
+    /// the picture, shot by shot, as the variant's `focus` keys; without
+    /// `variant`, each clip's `position` keys move its picture on the
+    /// project's own canvas. The subject is estimated without any model,
+    /// from what moves against the camera's motion, what looks like skin
+    /// and what stands out from its surroundings, kept where it persists;
+    /// the frame holds still while the subject stays in it, pans smoothly
+    /// when it walks out, and cuts when it jumps, never across a cut of
+    /// the picture. The notes give each shot's behaviour and confidence,
+    /// and the shots to look at. Applying it again replaces what it wrote.
+    Reframe {
+        /// A variant with `fit: cover`.
+        #[serde(default)]
+        variant: Option<String>,
+        /// The footage clips to follow; every video clip of the project's
+        /// own timeline by default. Where several show at once, the one on
+        /// top is followed.
+        #[serde(default)]
+        clips: Option<Vec<String>>,
+        /// Or the footage clips of this track.
+        #[serde(default)]
+        track: Option<String>,
+        /// From 0 (follows closely) to 1 (holds each framing as long as it
+        /// can); 0.5 by default.
+        #[serde(default)]
+        smooth: Option<f64>,
+    },
     /// Cuts the silences inside what the clips of `track` (or the `clips`
     /// listed) play, as `cut_ranges` would, leaving `keep` seconds of each
     /// silence at either side. Without `track` or `clips`, every track that
@@ -476,6 +505,35 @@ pub trait Context {
         let _ = (project, request);
         Err("this needs the pictures of the media, which only the dukcut command sees".into())
     }
+    /// Where the frame goes over the footage to keep its subject in view.
+    fn reframe(&self, project: &Project, request: &ReframeRequest) -> Result<Reframe, String> {
+        let _ = (project, request);
+        Err("this needs the pictures of the media, which only the dukcut command sees".into())
+    }
+}
+
+/// Checks a `reframe` and makes the engine's request of it, for the
+/// `dukcut reframe` command, which shows the plan without writing it.
+pub fn reframe_request(
+    project: &Project,
+    variant: Option<&str>,
+    clips: Option<&[String]>,
+    smooth: f64,
+) -> Result<ReframeRequest, EditError> {
+    reframe::request(
+        project,
+        &reframe::Ask {
+            variant,
+            clips,
+            track: None,
+            smooth,
+        },
+    )
+}
+
+/// The notes `reframe` gives for a plan.
+pub fn reframe_notes(plan: &Reframe, variant: Option<&str>) -> Vec<String> {
+    reframe::described(plan, variant)
 }
 
 /// The context of [`apply`]: no media to ask about.
@@ -852,6 +910,22 @@ fn apply_op(
             clip,
             strength.unwrap_or(0.7),
             crop.unwrap_or_default(),
+            notes,
+        )?,
+        Op::Reframe {
+            variant,
+            clips,
+            track,
+            smooth,
+        } => reframe::reframe(
+            project,
+            context,
+            &reframe::Ask {
+                variant: variant.as_deref(),
+                clips: clips.as_deref(),
+                track: track.as_deref(),
+                smooth: smooth.unwrap_or(crate::motion::SMOOTH),
+            },
             notes,
         )?,
         Op::SetProject { fields } => structure::set_project(project, fields)?,

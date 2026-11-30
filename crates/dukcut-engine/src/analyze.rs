@@ -191,7 +191,7 @@ pub struct Scene {
 }
 
 /// Bins of the brightness histograms frames are compared by.
-const BINS: usize = 32;
+pub(crate) const BINS: usize = 32;
 /// A gradual change is found by comparing each frame with the one this
 /// many seconds before it: longer than a dissolve usually is, and short
 /// enough that the picture does not drift far by moving.
@@ -313,7 +313,7 @@ fn histograms(path: &Path) -> Result<(Vec<Time>, Vec<[f64; BINS]>)> {
 
 /// The brightness distribution of a picture, from every 8th pixel in each
 /// direction: enough to characterize a frame.
-fn histogram(picture: &dukcut_media::VideoFrame) -> [f64; BINS] {
+pub(crate) fn histogram(picture: &dukcut_media::VideoFrame) -> [f64; BINS] {
     let (width, height, stride) = (
         picture.width() as usize,
         picture.height() as usize,
@@ -338,7 +338,7 @@ fn distance(a: &[f64; BINS], b: &[f64; BINS]) -> f64 {
 }
 
 /// The shot changes in frames shown at `times` with these histograms.
-fn changes(times: &[Time], histograms: &[[f64; BINS]], threshold: f64) -> Vec<Scene> {
+pub(crate) fn changes(times: &[Time], histograms: &[[f64; BINS]], threshold: f64) -> Vec<Scene> {
     let seconds: Vec<f64> = times.iter().map(|time| time.as_secs_f64()).collect();
     let cut: Vec<bool> = (0..histograms.len())
         .map(|i| i > 0 && distance(&histograms[i], &histograms[i - 1]) > threshold)

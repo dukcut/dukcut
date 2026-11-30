@@ -41,6 +41,7 @@ mod nesting;
 mod numbers;
 mod orientation;
 mod punch;
+mod reframe;
 mod render;
 mod reverse;
 mod shake;

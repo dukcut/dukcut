@@ -113,6 +113,15 @@ impl edit::Context for Media {
         crate::motion::steady(project, &self.project, request).map_err(|error| format!("{error:#}"))
     }
 
+    fn reframe(
+        &self,
+        project: &Project,
+        request: &dukcut_core::motion::ReframeRequest,
+    ) -> Result<dukcut_core::motion::Reframe, String> {
+        crate::motion::reframe(project, &self.project, request)
+            .map_err(|error| format!("{error:#}"))
+    }
+
     fn transcript(&self, path: &str) -> Result<Transcript, String> {
         let file = self.file(path);
         let text = std::fs::read_to_string(&file)

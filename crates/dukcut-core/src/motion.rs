@@ -131,6 +131,104 @@ pub struct Steady {
     pub cached: bool,
 }
 
+/// What to reframe: the footage of `clips` (every video clip of the
+/// project's own timeline when empty), followed by a virtual camera the
+/// size of the variant's canvas, or of the project's own canvas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReframeRequest {
+    /// The variant whose `focus` follows the subject; `None` moves each
+    /// clip's own `position` on the project's canvas.
+    pub variant: Option<String>,
+    pub clips: Vec<String>,
+    /// From 0 (follows closely) to 1 (holds as long as it can).
+    pub smooth: f64,
+}
+
+/// What [`ReframeRequest::smooth`] is when not given.
+pub const SMOOTH: f64 = 0.5;
+
+/// What the virtual camera does in a shot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Behaviour {
+    /// One framing for the whole shot: the subject stays inside it.
+    Locked,
+    /// Holds, and pans smoothly where the subject walks out of the frame.
+    Pan,
+    /// Holds, and jumps to a new framing where the subject jumps (or the
+    /// one moving changes) further than a pan should go.
+    Cut,
+    /// No clear subject: the frame stays in the middle.
+    Centred,
+}
+
+/// One shot of a reframe: a stretch of a clip between cuts of the picture.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReframeShot {
+    /// The clip it is part of.
+    pub clip: String,
+    /// Timeline seconds, from its first frame to the end of its last.
+    pub start: f64,
+    pub end: f64,
+    pub behaviour: Behaviour,
+    /// How sure the estimate of the subject is, from 0 to 1: how much of
+    /// what stands out (moves against the background, looks like skin,
+    /// differs from its surroundings) is in one place, and how strongly.
+    pub confidence: f64,
+    /// Below 0.35: look at this shot and set its framing by hand if it is
+    /// wrong.
+    pub low: bool,
+    /// The share of its frames whose subject box is inside the frame kept.
+    pub inside: f64,
+    /// Where the middle of the frame kept goes, as fractions of the
+    /// picture it is cut from (`[0.5, 0.5]` its middle): few keys, a step
+    /// where the frame cuts.
+    pub path: Vec<ReframeKey>,
+    /// How many times the frame pans, and cuts, within the shot.
+    pub pans: usize,
+    pub cuts: usize,
+    /// Two subjects far apart were seen in it.
+    pub two: bool,
+}
+
+/// The middle of the frame kept at one moment.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReframeKey {
+    /// Timeline seconds.
+    pub time: f64,
+    pub at: [f64; 2],
+}
+
+/// What is written for one animated value: a value on every frame, in the
+/// units of what it sets, and how near the keys must stay to it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReframePath {
+    /// The clip whose `position` it is; `None` for the variant's `focus`.
+    pub clip: Option<String>,
+    /// The frame the keys are counted from: the clip's first, or 0.
+    pub origin: i64,
+    /// The output frames, in order, and their timeline seconds.
+    pub frames: Vec<i64>,
+    pub times: Vec<f64>,
+    pub values: Vec<[f64; 2]>,
+    pub tolerance: [f64; 2],
+}
+
+/// A planned reframe.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reframe {
+    pub shots: Vec<ReframeShot>,
+    pub paths: Vec<ReframePath>,
+    /// Clips whose fit was `contain` and is now `cover`, so that their
+    /// picture fills the canvas and can be moved.
+    pub covered: Vec<String>,
+    /// The analysis was all kept from before.
+    pub cached: bool,
+}
+
+/// The confidence below which a shot is listed to look at.
+pub const LOW_CONFIDENCE: f64 = 0.35;
+
 /// The samples to keep so that straight lines between them come within
 /// `tolerance` of every sample: `values[i]` at `times[i]`, each component
 /// within its own tolerance. The first and last are always kept. Indices,

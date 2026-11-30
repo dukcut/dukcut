@@ -859,6 +859,28 @@ dukcut check project.json --variant vertical --for tiktok      # captions under 
 dukcut render project.json --variant vertical --for tiktok     # project.vertical.mp4
 ```
 
+A fixed `focus` crops the speaker as soon as they move. To follow them
+(a 16:9 interview into a 9:16 short), let `reframe` write the focus as
+keys, shot by shot, then check the shots it lists:
+
+```sh
+dukcut subtitles project.json                                      # captions on track subs (overlaid above)
+dukcut reframe project.json --variant vertical --sheet plan.png    # the plan, drawn: white frame, yellow subject
+dukcut edit project.json '{"op":"reframe","variant":"vertical"}'
+# note  reframe: clip a 26.133-47.183: holds, with 3 pans; confidence 0.91, subject inside on 100% of frames
+# note  reframe: look at 47.183-50.000 (low confidence): …
+dukcut frame project.json --variant vertical --at 48 -o check.png
+dukcut render project.json --variant vertical --for shorts
+```
+
+It has no face detector: it follows what moves against the camera, looks
+like skin and stands out, where that persists. Check every shot it lists
+and every shot marked `two subjects` (it follows the one that moves more,
+not who speaks: use the transcript), and screen recordings (it follows
+what changes on screen). Correct a shot by editing the variant's `focus`
+keys by hand. A vertical project playing wide footage works the same
+without `variant`: each clip's `position` keys move its picture.
+
 To make the project itself vertical instead:
 
 ```sh

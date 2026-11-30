@@ -99,6 +99,20 @@ fn run(cli: &Cli) -> Result<()> {
             range,
             variant,
         } => info::describe_command(project, at, clip, range, variant.as_deref(), as_json),
+        Command::Reframe {
+            project,
+            variant,
+            clips,
+            smooth,
+            sheet,
+        } => motion::reframe_command(
+            project,
+            variant.as_deref(),
+            clips,
+            *smooth,
+            sheet.as_deref(),
+            as_json,
+        ),
         Command::Track {
             project,
             clip,

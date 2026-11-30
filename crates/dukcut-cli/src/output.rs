@@ -43,6 +43,7 @@ pub fn schema() -> Schema {
         ("beats", generator.subschema_for::<BeatsAnswer>()),
         ("markers", generator.subschema_for::<Markers>()),
         ("track", generator.subschema_for::<TrackAnswer>()),
+        ("reframe", generator.subschema_for::<ReframeAnswer>()),
         (
             "markers --chapters",
             generator.subschema_for::<ChaptersAnswer>(),
@@ -357,6 +358,30 @@ pub struct BeatsAnswer {
     pub onsets: Vec<beats::Placed>,
     /// Why the file has nothing of `what` at all.
     pub missing: Option<String>,
+}
+
+/// `dukcut reframe`.
+#[derive(Serialize, JsonSchema)]
+pub struct ReframeAnswer {
+    pub ok: Yes,
+    /// The variant whose frame is placed; absent for the project's canvas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Each shot: its time, what the frame does, how sure the subject is,
+    /// and the path of the frame's middle.
+    pub shots: Vec<dukcut_core::motion::ReframeShot>,
+    /// The `reframe` edit's notes for this plan.
+    pub notes: Vec<String>,
+    /// Clips the edit makes `fit: cover` so that they fill the canvas.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub covered: Vec<String>,
+    /// The contact sheet written, with `--sheet`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// The analysis was kept in `.dukcut/analysis` from before.
+    pub cached: bool,
+    /// Seconds the plan took.
+    pub seconds: f64,
 }
 
 /// `dukcut track`.

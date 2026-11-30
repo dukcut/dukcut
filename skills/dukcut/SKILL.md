@@ -87,7 +87,13 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    position keys; `{"op":"stabilize","clip":"ID","strength":0.7}` steadies
    a handheld shot with position, rotation and scale keys and the zoom to
    hide the edges (see "A label that follows a person", "Censor a moving
-   face" and "Steady a handheld shot" in `references/recipes.md`).
+   face" and "Steady a handheld shot" in `references/recipes.md`). For a
+   vertical cut of wide footage, `{"op":"reframe","variant":"vertical"}`
+   writes the variant's `focus` keys that keep the subject in frame, shot
+   by shot (no face detector: motion, skin colour, contrast);
+   `dukcut reframe project.json --variant vertical --sheet plan.png` shows
+   the plan first, and the notes list the shots to check by hand (see
+   "Vertical video from horizontal footage").
 2. **Start the project.** Write the JSON file (format below), then
    `dukcut validate project.json`.
 3. **Edit.** `dukcut edit project.json '<op or array of ops>'`. The answer

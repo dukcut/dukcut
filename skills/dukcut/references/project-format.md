@@ -44,13 +44,15 @@ the project in memory (a failing one is an error at
 `/variants/NAME/ops/N`); the copy is resolved at the project's size; its
 picture is fitted into `width` × `height` with `fit` `cover` (default,
 crops; `focus` `[x, y]` fractions of the picture, default `[0.5, 0.5]`,
-says what stays in view) or `contain` (all of it, `background` around it,
+says what stays in view; keyframes in timeline seconds move it, which the
+`reframe` edit writes) or `contain` (all of it, `background` around it,
 the project's by default); the tracks in `overlay` are left out of that
 picture and drawn over it on the variant's canvas, so their `position` and
 text `size` are fractions of the variant's canvas. Use `overlay` for
 captions on a vertical cut so they are not cropped. `fps` sets another
-frame rate. The sound is the project's. There is no edit op for variants:
-edit the project file.
+frame rate. The sound is the project's. Variants are added by editing the
+project file; `{"op":"reframe","variant":"vertical"}` writes the focus keys
+that follow the subject.
 
 A `video` track's clips show their picture and play their own sound. An
 `audio` track's clips only contribute sound; put music and voice-over there.

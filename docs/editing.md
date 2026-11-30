@@ -72,6 +72,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `censor` | Hide a `region` of the picture (a mask on the canvas, its keyframes following what it hides) for a `range` or as long as a `clip` shows: an adjustment clip on a new track on top (or `track`) that pixelates it (`how`: `pixelate`, `blur`, `cover`; `amount`), with its feather added outside (see [Hiding part of the picture](compositing.md#hiding-part-of-the-picture)) |
 | `follow` | Glue a `clip` (or an adjustment clip's mask) to a `point` of the footage of clip `target` at `at`: the point is followed through the footage and written as `position` keys; the notes say where it was lost (see [Following a point](animation.md#following-a-point)) |
 | `stabilize` | Take the shake out of a clip's footage by `strength` (0 to 1, 0.7 by default), as `position`, `rotation` and `scale` keys combined with the clip's own, zoomed in to keep the frame covered (`crop`: `"auto"` or a zoom) (see [Stabilizing](animation.md#stabilizing)) |
+| `reframe` | Keep the subject in the frame of `variant` (its `focus` keys), or without one in the project's canvas (each clip's `position` keys, a `contain` clip made `cover`), shot by shot: held while it stays, panned when it walks, cut when it jumps; `clips` or `track`, `smooth` (0 to 1, 0.5). The notes give each shot's behaviour and confidence and the shots to look at (see [Reframing automatically](variants.md#reframing-automatically)) |
 | `set_project` | Set the project's `note`, `check`, `fonts` or `metadata` |
 
 ### Setting fields

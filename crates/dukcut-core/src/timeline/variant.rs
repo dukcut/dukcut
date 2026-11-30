@@ -65,17 +65,41 @@ pub fn project(
             );
         }
     }
-    for (axis, value) in ["x", "y"].iter().zip(variant.focus) {
-        if !(0.0..=1.0).contains(&value) {
-            issues.push(
-                Issue::new(
-                    "invalid_value",
-                    format!("{at}/focus"),
-                    format!("variant {name}: focus {axis} is {value}"),
-                )
-                .hint("use [x, y] fractions of the picture from 0 to 1; [0.5, 0.5] is its middle"),
-            );
+    let focuses: Vec<(String, [f64; 2])> = match &variant.focus {
+        Animated::Fixed(focus) => vec![(format!("{at}/focus"), *focus)],
+        Animated::Keys(keys) => keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| (format!("{at}/focus/{index}/v"), key.v))
+            .collect(),
+    };
+    for (path, focus) in focuses {
+        for (axis, value) in ["x", "y"].iter().zip(focus) {
+            if !(0.0..=1.0).contains(&value) {
+                issues.push(
+                    Issue::new(
+                        "invalid_value",
+                        path.clone(),
+                        format!("variant {name}: focus {axis} is {value}"),
+                    )
+                    .hint(
+                        "use [x, y] fractions of the picture from 0 to 1; [0.5, 0.5] is its middle",
+                    ),
+                );
+            }
         }
+    }
+    if let Animated::Keys(keys) = &variant.focus
+        && (keys.is_empty() || keys.windows(2).any(|pair| pair[1].t < pair[0].t))
+    {
+        issues.push(
+            Issue::new(
+                "invalid_value",
+                format!("{at}/focus"),
+                format!("variant {name}: focus keyframes must be at least one, in time order"),
+            )
+            .hint("give [x, y], or keyframes {\"t\": seconds, \"v\": [x, y]} in increasing t"),
+        );
     }
     let mut changed = project.clone();
     changed.variants.clear();
@@ -181,8 +205,10 @@ pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
     };
     // With cover the picture is larger than the canvas along one side;
     // it moves so that `focus` stays in view, from one edge to the other.
+    // The focus moves the picture by as much at every moment, so its
+    // keyframes are the position's, each value moved alike.
     let position = match variant.fit {
-        project::VariantFit::Contain => [0.0, 0.0],
+        project::VariantFit::Contain => Animated::Fixed([0.0, 0.0]),
         project::VariantFit::Cover => {
             let k = (canvas.0 / source.0).max(canvas.1 / source.1);
             let along = |size: f64, room: f64, focus: f64| {
@@ -192,10 +218,24 @@ pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
                     false => 0.0,
                 }
             };
-            [
-                along(source.0, canvas.0, variant.focus[0]),
-                along(source.1, canvas.1, variant.focus[1]),
-            ]
+            let placed = |focus: [f64; 2]| {
+                [
+                    along(source.0, canvas.0, focus[0]),
+                    along(source.1, canvas.1, focus[1]),
+                ]
+            };
+            match &variant.focus {
+                Animated::Fixed(focus) => Animated::Fixed(placed(*focus)),
+                Animated::Keys(keys) => Animated::Keys(
+                    keys.iter()
+                        .map(|key| project::Key {
+                            t: key.t,
+                            v: placed(key.v),
+                            ease: key.ease,
+                        })
+                        .collect(),
+                ),
+            }
         }
     };
     let frames = timeline.frames;
@@ -215,7 +255,7 @@ pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
         fit,
         radius: Animated::Fixed(0.0),
         scale: Animated::Fixed(1.0),
-        position: Animated::Fixed(position),
+        position,
         opacity: Animated::Fixed(1.0),
         rotation: Animated::Fixed(0.0),
         shake: None,

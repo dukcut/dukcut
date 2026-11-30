@@ -16,6 +16,7 @@ export interface Answers {
   beats: BeatsResult;
   markers: MarkersResult;
   track: TrackResult;
+  reframe: ReframeResult;
   "markers --chapters": ChaptersResult;
   words: WordsResult;
   "words --find": FindResult;
@@ -573,6 +574,43 @@ export interface TrackResult {
   lost: TrackLost[];
   /** Whether the analysis was kept in `.dukcut/analysis` from before. */
   cached: boolean;
+}
+
+/** One shot of a reframe: what the frame does over it. */
+export interface ReframeShot {
+  clip: string;
+  /** Timeline seconds. */
+  start: number;
+  end: number;
+  behaviour: "locked" | "pan" | "cut" | "centred";
+  /** How sure the estimate of the subject is, 0 to 1. */
+  confidence: number;
+  /** Look at this shot: confidence under 0.35, or the subject outside the frame on more than a tenth of its frames. */
+  low: boolean;
+  /** The share of its frames whose subject is inside the frame kept. */
+  inside: number;
+  /** The middle of the frame kept, as fractions of the picture it is cut from. */
+  path: { time: number; at: [number, number] }[];
+  pans: number;
+  cuts: number;
+  /** Two subjects far apart were seen. */
+  two: boolean;
+}
+
+/** What `dukcut reframe` answers. */
+export interface ReframeResult {
+  ok: true;
+  variant?: string;
+  shots: ReframeShot[];
+  /** The notes the `reframe` edit gives for this plan. */
+  notes: string[];
+  /** Clips the edit makes `fit: cover`. */
+  covered?: string[];
+  /** The contact sheet written, with `sheet`. */
+  sheet?: string;
+  cached: boolean;
+  /** Seconds the plan took. */
+  seconds: number;
 }
 
 export interface HistoryResult {

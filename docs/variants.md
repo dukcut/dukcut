@@ -36,7 +36,7 @@ Add them under `variants`, by name:
 | `width`, `height` | The variant's canvas, even numbers of pixels |
 | `fps` | Another frame rate; the project's when omitted |
 | `fit` | `cover` (default) fills the canvas and crops what is left over; `contain` shows the whole picture with `background` around it |
-| `focus` | With `cover`, the point of the project's picture kept in view, `[x, y]` fractions of it: `[0.5, 0.5]` (default) crops evenly, `[0, 0.5]` keeps the left edge, `[1, 0.5]` the right |
+| `focus` | With `cover`, the point of the project's picture kept in view, `[x, y]` fractions of it: `[0.5, 0.5]` (default) crops evenly, `[0, 0.5]` keeps the left edge, `[1, 0.5]` the right. It can be keyframes, `t` in timeline seconds, which is what [`reframe`](#reframing-automatically) writes |
 | `background` | `"#rrggbb"` or a gradient, shown around the picture with `contain`; the project's background when omitted |
 | `overlay` | Ids of tracks drawn straight onto the variant's canvas instead of being fitted with the rest |
 | `ops` | [Edit operations](editing.md#edit-operations), applied in order to a copy of the project before it is fitted |
@@ -86,8 +86,123 @@ see that its operations apply and its sizes are valid: each problem is an
 as one clip, `variant`, on a track of that name at the bottom, with the
 project's tracks above it.
 
-Variants are added by editing the project file; there is no edit
-operation for them yet.
+Variants are added by editing the project file; the `reframe` edit
+writes a variant's `focus`, below.
+
+## Reframing automatically
+
+A fixed `focus` is wrong as soon as the person moves or the shot changes.
+The `reframe` edit moves it for you: it finds the subject of the footage,
+shot by shot, and writes the variant's `focus` as keyframes that keep it
+in the vertical (or square) frame.
+
+```bash
+dukcut reframe project.json --variant vertical --sheet plan.png   # look first
+dukcut edit project.json '{"op": "reframe", "variant": "vertical"}'
+dukcut sheet project.json --variant vertical -o vertical.png      # check the result
+```
+
+`dukcut reframe` prints the plan without writing it: each shot's time,
+what the frame does, how confident it is and the path of the frame's
+middle. `--sheet` draws it on the whole picture, the frame kept in white
+and the subject found in yellow, a few frames a shot. That picture is the
+quickest way to judge it.
+
+| Field | Meaning |
+|---|---|
+| `variant` | A variant with `fit: cover`. Without it, the project's own canvas is the frame: each clip's `position` moves its picture instead (a vertical project playing wide footage), and a clip shown whole (`fit: contain`, the default) is made `cover` first |
+| `clips`, `track` | The footage to follow; every video clip of the project's own timeline by default. Where several show at once, the one on the highest track is followed |
+| `smooth` | 0 (follows closely) to 1 (holds each framing as long as it can); 0.5 by default |
+
+### What it looks at
+
+There is no face detector and no model: the subject is estimated from
+the picture, about eight times a second, from three signals.
+
+- **Motion**: what moves once the camera's own motion is taken out (found
+  as [`stabilize`](animation.md#stabilizing) finds it). Someone talking
+  moves; the wall behind them does not. The strongest signal.
+- **Skin colour**: cheap and often right, but biased: it misses skin under
+  coloured light and finds wood, sand and beige walls. One vote of three.
+- **Contrast**: what differs from its surroundings; finds a lone object on
+  a plain background.
+
+The signals are averaged over about a second (a subject stays; noise
+does not), with a light preference for the middle and the top of the
+picture, where faces are. The subject is the place around the strongest
+point; the confidence says how much of what stands out is there, and how
+strongly. Shots are cut where the picture cuts (as `dukcut analyze` finds
+them, dissolves included) and where clips change.
+
+### What the frame does
+
+Per shot, never across a cut:
+
+| Behaviour | When |
+|---|---|
+| `locked` | The subject stays inside the dead zone: one framing for the whole shot |
+| `pan` | It walks out of it: the frame holds, then pans with limited speed and acceleration, and holds again. A walk is one long pan |
+| `cut` | It jumps further than a third of the frame in a moment (or another subject takes over): the frame cuts to the new framing instead of whipping across |
+| `centred` | Nothing clear stands out: the frame stays in the middle |
+
+A framing is held for at least half a second to two seconds (with
+`smooth`), and the frame does not go somewhere and come back within
+twice that. A tall subject, someone from the chest up, sits a little
+above the middle, its top kept in. Captions and graphics on tracks the
+variant lists in `overlay` are not moved: they are drawn at the
+variant's size, over the reframed picture.
+
+### Checking and correcting
+
+The edit's notes give, per shot, what the frame does, its confidence and
+how often the subject was inside it, and list the shots to look at:
+those under 0.35 confidence or with the subject outside the frame on more
+than a tenth of its frames. Look at them with `dukcut frame --variant
+vertical --at T` or `dukcut reframe --sheet`. Where it is wrong, set the
+focus by hand: edit its keys in the variant (`"focus": [{"t": 12.9, "v":
+[0.3, 0.5]}, …]`), or write a fixed `focus` and drop the edit. Applying
+`reframe` again replaces the variant's focus.
+
+What it does not know, and where it goes wrong:
+
+- **Faces and who speaks.** Two people far apart: it follows the one that
+  moves more, and cuts between them when that changes, which is not
+  always who is speaking. The notes say `two subjects`; place those shots
+  by hand, using the [transcript](transcripts.md) to see who talks when.
+- **Gestures.** A hand brought to the lens outvotes a face; a short one is
+  ignored, a long one is followed.
+- **Screen recordings.** The subject is what changes on the screen: a
+  cursor, a page scrolling, a webcam inset. Often right, sometimes not.
+- **Low light and coloured light** weaken the skin vote; a still subject
+  on a busy background has only contrast to go on, and low confidence.
+
+The analysis works on the footage at most 128 pixels wide and is kept in
+`.dukcut/analysis` beside it, so planning again, or with another `smooth`,
+is instant. It decodes every frame of the footage once: a minute of
+1080p takes well under a minute, about three times as long as decoding
+it alone.
+
+### Recipe: a 16:9 interview into a 9:16 short
+
+```json
+"variants": {
+  "vertical": {
+    "width": 1080, "height": 1920,
+    "overlay": ["subs"],
+    "ops": [{"op": "set", "track": "subs", "fields": {"position": [0, 0.55], "text.size": 0.04}}]
+  }
+}
+```
+
+```bash
+dukcut subtitles project.json                       # captions on the track subs
+dukcut edit project.json '{"op": "reframe", "variant": "vertical"}'
+dukcut reframe project.json --variant vertical --sheet plan.png   # check the shots it lists
+dukcut render project.json --variant vertical --for shorts
+```
+
+The footage follows the speaker; the captions, overlaid, stay whole and
+readable at the variant's size.
 
 ## Export presets
 

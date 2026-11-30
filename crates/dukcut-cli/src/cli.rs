@@ -178,6 +178,33 @@ pub enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Plan where the frame of another aspect sits over the footage, shot
+    /// by shot, to keep its subject in view: what the `reframe` edit
+    /// writes, shown without writing it.
+    ///
+    /// With --variant, the frame is the variant's canvas over the
+    /// project's picture; without, the project's canvas over each clip's
+    /// picture. Prints each shot's time, behaviour (locked, pan, cut,
+    /// centred), confidence and the path of the frame's middle as
+    /// fractions of the picture. --sheet draws the frame kept (white) and
+    /// the subject found (yellow) on the whole picture, a few frames of
+    /// each shot.
+    Reframe {
+        project: PathBuf,
+        /// The variant whose frame is placed; the project's own canvas
+        /// over its clips when omitted.
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
+        /// Only this footage clip (repeat for more); every video clip by default.
+        #[arg(long = "clip", value_name = "ID")]
+        clips: Vec<String>,
+        /// From 0 (follows closely) to 1 (holds each framing as long as it can).
+        #[arg(long, default_value_t = dukcut_core::motion::SMOOTH)]
+        smooth: f64,
+        /// Write a contact sheet of the plan to this PNG file.
+        #[arg(long, value_name = "PNG")]
+        sheet: Option<PathBuf>,
+    },
     /// List the markers: where each is on the timeline (seconds and
     /// frames), its note and chapter title, what plays there, and for a
     /// clip's marker the clip and whether it is trimmed away. With

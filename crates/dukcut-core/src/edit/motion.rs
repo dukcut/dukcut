@@ -38,13 +38,19 @@ pub(super) struct Follow<'a> {
 }
 
 /// Where a clip is: on the project's own timeline, or the error.
-fn top_level<'p>(project: &'p Project, id: &str, op: &str) -> Result<&'p Clip, EditError> {
+pub(super) fn top_level<'p>(
+    project: &'p Project,
+    id: &str,
+    op: &str,
+) -> Result<&'p Clip, EditError> {
     let (scope, track, index) = locate(project, id)?;
     if scope.is_some() {
         return Err(EditError::new(format!(
             "clip {id} is inside a composition: {op} works on clips of the project's own timeline"
         ))
-        .hint("follow or stabilize the clip that plays the composition, or the footage before grouping it"));
+        .hint(format!(
+            "{op} the clip that plays the composition, or the footage before grouping it"
+        )));
     }
     let lane = &lanes(project, &scope)[track];
     if lane.kind == TrackKind::Audio {

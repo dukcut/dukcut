@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -465,6 +465,24 @@ export class Dukcut {
       ...(options.all ? ["--all"] : []),
     ];
     return this.ask<TrackResult>(["track", project, "--clip", clip, "--at", String(at), "--point", `${point[0]},${point[1]}`, ...flags]);
+  }
+
+  /**
+   * Plans where the frame of `variant` (or, without one, the project's own canvas over each clip) sits over the
+   * footage to keep its subject in view, shot by shot, as the `reframe` edit would write it, without writing it.
+   * `sheet` writes a contact sheet with the frame kept and the subject found drawn on the whole picture.
+   */
+  reframe(
+    project: string,
+    options: { variant?: string; clips?: string[]; smooth?: number; sheet?: string } = {},
+  ): Promise<ReframeResult> {
+    const flags = [
+      ...(options.variant !== undefined ? ["--variant", options.variant] : []),
+      ...(options.clips ?? []).flatMap((clip) => ["--clip", clip]),
+      ...(options.smooth !== undefined ? ["--smooth", options.smooth] : []),
+      ...(options.sheet !== undefined ? ["--sheet", options.sheet] : []),
+    ];
+    return this.ask<ReframeResult>(["reframe", project, ...flags]);
   }
 
   /** Writes a transcript of what is said in a media file, or converts one made elsewhere with `import`. */

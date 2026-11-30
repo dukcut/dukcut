@@ -51,7 +51,7 @@ pub use texture::{Glitch, Grain, MOST_HOLD};
 pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };
-pub use variant::{Variant, VariantFit};
+pub use variant::{MIDDLE as FOCUS_MIDDLE, Variant, VariantFit};
 
 pub const VERSION: u32 = 1;
 

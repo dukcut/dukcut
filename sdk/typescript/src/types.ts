@@ -879,8 +879,8 @@ export interface Variant {
   fps?: number | string;
   /** `cover` (the default) fills the canvas and crops; `contain` shows it all with `background` around it. */
   fit?: "cover" | "contain";
-  /** With `cover`, the point of the picture kept in view, `[x, y]` fractions of it; `[0.5, 0.5]` by default. */
-  focus?: [number, number];
+  /** With `cover`, the point of the picture kept in view, `[x, y]` fractions of it; `[0.5, 0.5]` by default. Keyframes are in timeline seconds (the `reframe` edit writes them). */
+  focus?: Animated<[number, number]>;
   /** Around the picture with `contain`, and wherever the project shows its own background. */
   background?: Color | Gradient;
   /** Ids of tracks drawn straight onto the variant's canvas, over the fitted picture, in its coordinates. */
@@ -951,7 +951,9 @@ export type Op =
   /** Glues `clip` (or its mask, `property: "mask"`) to a point of the footage of clip `target`: `point` on the canvas at `at`, followed through the footage, written as position keys. */
   | { op: "follow"; clip: string; target: string; at: At; point: [number, number]; offset?: [number, number]; property?: "position" | "mask"; range?: Span; size?: number; tolerance?: number }
   /** Takes the shake out of a clip's footage, as position, rotation and scale keys combined with its own. `strength` 0 to 1 (0.7), `crop` "auto" or a zoom. */
-  | { op: "stabilize"; clip: string; strength?: number; crop?: "auto" | number };
+  | { op: "stabilize"; clip: string; strength?: number; crop?: "auto" | number }
+  /** Keeps the subject of the footage in the frame of `variant` (its `focus` keys), or without one in the project's canvas (each clip's `position` keys), shot by shot: held while the subject stays, panned when it walks, cut when it jumps. `smooth` 0 to 1 (0.5). */
+  | { op: "reframe"; variant?: string; clips?: string[]; track?: string; smooth?: number };
 
 /** Which moments of a clip's rhythm an edit or `beats` uses. */
 export type BeatPick = "beats" | "bars" | "accents" | "onsets";

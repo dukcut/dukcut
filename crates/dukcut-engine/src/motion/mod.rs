@@ -15,6 +15,11 @@
 
 mod camera;
 mod patch;
+pub mod reframe;
+mod subject;
+
+pub use reframe::{Limits, Look, Planning, planning, reframe};
+pub use subject::{RATE, SUBJECT_WIDTH};
 
 use std::path::Path;
 

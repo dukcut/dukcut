@@ -40,9 +40,9 @@ type Fitting<'f> = dyn Fn(Vec<&(C, C)>) -> Option<Similar> + 'f;
 /// `z ↦ m·z + t`: a move, turn and zoom of points of a picture, in source
 /// pixels about the picture's centre.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-struct Similar {
-    m: C,
-    t: C,
+pub(super) struct Similar {
+    pub m: C,
+    pub t: C,
 }
 
 impl Similar {
@@ -51,7 +51,7 @@ impl Similar {
         t: C(0.0, 0.0),
     };
 
-    fn apply(self, z: C) -> C {
+    pub fn apply(self, z: C) -> C {
         self.m.mul(z).add(self.t)
     }
 
@@ -63,7 +63,7 @@ impl Similar {
         }
     }
 
-    fn inverse(self) -> Similar {
+    pub fn inverse(self) -> Similar {
         let m = C(1.0, 0.0).div(self.m);
         Similar {
             m,
@@ -94,7 +94,7 @@ fn picture(plane: &Plane, width: u32, height: u32) -> Yuv420<'_> {
 
 /// The motion from `a` to `b`, in source pixels about the centre of a
 /// `size` picture the planes are `factor` times smaller than.
-fn between(
+pub(super) fn between(
     motion: &mut Motion,
     a: &Plane,
     b: &Plane,

@@ -47,7 +47,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | Page | What you'll find |
 |---|---|
 | [Rendering](rendering.md) | Output formats and codecs, fast re-renders, stream copy, benchmarking, source color |
-| [Variants and presets](variants.md) | The same project at another aspect (vertical, square), and encoder settings and limits for YouTube, Shorts, TikTok, Reels and X |
+| [Variants and presets](variants.md) | The same project at another aspect (vertical, square), reframed automatically to follow its subject, and encoder settings and limits for YouTube, Shorts, TikTok, Reels and X |
 | [Generating projects](templates-and-sdk.md) | Making projects from data: templates and the TypeScript SDK |
 | [Commands](commands.md) | Every command, `--json` answers and exit codes |
 

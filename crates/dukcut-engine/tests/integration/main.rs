@@ -20,6 +20,7 @@ mod chapters;
 mod check;
 mod color;
 mod composition;
+mod crossfades;
 mod easing;
 mod effects;
 mod flow;

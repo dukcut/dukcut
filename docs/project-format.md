@@ -54,7 +54,7 @@ Every clip plays exactly one thing:
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](sound.md)) |
-| `track.audio` | Filters, EQ, noise gate, compressor, delay and reverb on the track's summed sound (see [Sound effects](sound.md#sound-effects)) |
+| `track.audio` | Filters, EQ, noise gate, compressor, delay and reverb on the track's summed sound (see [Sound effects](sound.md#sound-effects)), and `crossfade`, seconds the sound crosses over at every hard cut between its clips (see [Fades and crossfades](sound.md#fades-and-crossfades)) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](transcripts.md)). A path with `%04d` in its file name is a numbered image sequence, played at the asset's `fps` (the project's when omitted; see [Image sequences](images-and-shapes.md#image-sequences)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](compositions.md)) |
 | `styles` | Looks for text clips by id, used with `text.style`; a clip's own fields win (see [Styles](text-and-captions.md#styles)) |
@@ -89,11 +89,11 @@ Every clip plays exactly one thing:
 | `clip.luma_key` | Makes the dark (or bright) parts of the picture transparent: smoke or sparks shot on black, a white background (see [Luma key](compositing.md#luma-key)) |
 | `clip.matte` | Shows the picture only where another video track draws, which is then not drawn itself: `{"track": "title", "from": "alpha", "invert": false}` (see [Track mattes](compositing.md#track-mattes)) |
 | `clip.blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference` (see [Blend modes](compositing.md#blend-modes)) |
-| `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |
+| `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges; `audio.curve` shapes the sound's |
 | `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](transitions.md)) |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `clip.mute` | Silence the clip's own audio |
-| `clip.audio` | Noise reduction, which channels of the source play, filters, EQ, noise gate, compressor and pan of the clip's sound (see [Sound effects](sound.md#sound-effects)). `audio.pan` can be animated |
+| `clip.audio` | Noise reduction, which channels of the source play, filters, EQ, noise gate, compressor and pan of the clip's sound (see [Sound effects](sound.md#sound-effects)). `audio.pan` can be animated. `audio.crossfade` and `audio.split` cross the sound over, or move where it cuts, at the cut from the clip before (a J-cut or an L-cut), apart from the picture; `audio.curve` is the shape of its fades (see [Fades and crossfades](sound.md#fades-and-crossfades)) |
 
 Clip edges snap to the nearest output frame. The output's format is chosen
 when rendering, not in the project (see [Output formats](rendering.md#output-formats)).

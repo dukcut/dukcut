@@ -61,6 +61,75 @@ gain goes down smoothly before a peak, and recovers over `release` seconds
 (default `0.1`). It is off by default, so a project without it sounds as it
 did before; `"limiter": {}` turns it on with the defaults.
 
+## Fades and crossfades
+
+A clip's `fade_in` and `fade_out` fade its picture and its sound together.
+A transition crosses both over at a cut. To cross only the sound, leaving a
+hard picture cut, or to move where the sound cuts, use the clip's
+`audio.crossfade` and `audio.split`. Like `transition`, they belong to the
+clip that starts where another ends on the same track, and describe that
+cut.
+
+```json
+{"id": "b", "asset": "interview", "start": 4, "in": 12, "duration": 6,
+ "audio": {"crossfade": 0.02}}
+```
+
+| Field | Meaning |
+|---|---|
+| `audio.crossfade` | Clips: seconds over which the sound crosses from the clip before to this one, centred on where the sound cuts, whatever the picture does. 0 (default) to 10. Tracks: the same at every hard cut between its clips, see below |
+| `audio.split` | Clips only. Seconds by which this clip's sound starts before its picture (a J-cut): the clip before stops being heard that much earlier. Negative, the clip before goes on being heard under this one's picture (an L-cut). −30 to 30, default 0 |
+| `audio.curve` | Clips only. The shape of the sound's `fade_in` and `fade_out`, and of the crossfade into this clip (its `crossfade`, or its transition's): `linear`, `equal_power`, `s_curve`, `exp` or `log` |
+
+The sound cuts at the picture's cut moved back by `split`, and crosses over
+around that moment: half of the crossfade before it, half after. Each clip
+plays on into its source past its edge for as long as it is heard there, so
+the clip that comes in needs `split` plus half the crossfade of source
+before its `in`, and the one going out needs half the crossfade minus
+`split` after its end; when it is missing, the error says how much and
+gives the `trim` that makes room. The crossing must lie inside both clips,
+and both must play at speed 1. A fade on either side of that cut is
+refused: the crossfade already brings the sound in and out. Times are
+exact to the sample, so a crossfade can be shorter than a frame.
+
+The picture is not touched: every frame, and every piece in the render
+cache, stays as it was; only the sound is mixed again. With a transition
+on the same clip, the transition makes the picture and `crossfade` and
+`split` the sound.
+
+**Curves.** `x` is how far through the fade is, from 0 to 1; a fade out is
+the same curve backwards, and in a crossfade the sound going out fades out
+as the one coming in fades in.
+
+| `curve` | Gain | Use |
+|---|---|---|
+| `linear` | `x` | Two parts of one recording, which add up in phase. Unrelated sounds dip 3 dB in the middle of a crossfade |
+| `equal_power` | `sin(x·π/2)` | Unrelated sounds: their powers add up to 1, so the level holds through a crossfade |
+| `s_curve` | `(1 − cos(x·π))/2` | Slow at both ends; gains add up to 1 like `linear` |
+| `exp` | `(1000^x − 1)/999` | Even in decibels over 60 dB: a fade out drops quickly and lingers. The natural fade out of music |
+| `log` | `1 − exp(1 − x)` | A fade in that rises quickly; a fade out that holds, then drops |
+
+Without `curve`, fades are linear and a crossfade (a transition's too) is
+linear between two parts of one recording and equal power otherwise, as
+they always were.
+
+**Every cut of a track.** A cut in the middle of a waveform clicks. A
+track's `audio.crossfade` crosses the sound over at every hard cut between
+two of its clips: no transition there, no fade, no `crossfade` or `split`
+of the clip's own. Where a clip lacks the spare source it is shorter, and
+none where either clip plays at another speed. `0.01` hides the click
+without being heard:
+
+```json
+{"id": "v", "kind": "video", "audio": {"crossfade": 0.01}, "clips": [...]}
+```
+
+`cut_silences` and `cut_ranges` cut inside speech, where clicks come from:
+on a track with this setting every cut they make is crossed over. Between
+the two halves of a clip they cut through, and the halves the `split` op
+makes, the cut is a plain one; a clip left with no clip before it loses its
+`crossfade` and `split`, as it loses its transition.
+
 ## Measuring and partial renders
 
 `dukcut check` reports the integrated loudness and peak of the mix as it will
@@ -99,15 +168,18 @@ as it did before.
 
 The order is fixed. For each clip: its source at its `speed` and `pitch` →
 `denoise` → `channels` → `highpass` → `lowpass` → `eq` bands in order →
-`gate` → `compressor` → `gain_db`, fades and the transition's crossfade →
-`pan`. Then, on each track, the clips' sum → the track's `highpass` →
-`lowpass` → `eq` → `gate` → `compressor` → `delay` → `reverb` → ducking;
-then the tracks are added, brought to `output.loudness` and limited. In a
-transition each clip goes through its own chain before the two are
-crossfaded. A clip's chain starts from silence where it is first heard
-(its denoiser from the source just before, see [Denoise](#denoise)); a
-track's at the start of the timeline (inside a composition, where the clip
-that plays it starts).
+`gate` → `compressor` → `gain_db`, fades and the crossfade (the
+transition's or the clip's own, see [Fades and crossfades](#fades-and-crossfades))
+and a `split` → `pan`. Then, on each track, the clips' sum → the track's
+`highpass` → `lowpass` → `eq` → `gate` → `compressor` → `delay` → `reverb`
+→ ducking; then the tracks are added, brought to `output.loudness` and
+limited. In a transition or a crossfade each clip goes through its own
+chain, denoiser included, before the two are crossfaded; a clip heard past
+the edges of its picture (the half of a crossfade outside it, or a J- or
+L-cut) goes through it there too. A clip's chain starts from silence where
+it is first heard (its denoiser from the source just before, see
+[Denoise](#denoise)); a track's at the start of the timeline (inside a
+composition, where the clip that plays it starts).
 
 Denoise comes first so the gate, EQ and compressor work on clean sound
 (a compressor raises the noise in the pauses; a gate opens on it). Delay
@@ -115,7 +187,9 @@ and reverb come last, after the dynamics, so echoes and the room are not
 squashed by the compressor, and before ducking, so music ducked under a
 voice takes its reverb down with it. They are on tracks only: one space
 for all the clips of a track, whose tails overlap as they would in a
-room. To echo a single word, put that clip on a track of its own.
+room, and they hear the clips already crossed over, so a crossfade or a
+split edit sounds in the same room as the rest. To echo a single word, put
+that clip on a track of its own.
 
 ### Settings
 
@@ -190,10 +264,13 @@ too, and it would be taken for noise: name a stretch with `profile`.
 The denoiser's output is a frame late; the clip reads that far ahead in
 its source and the delay is taken back, so the sound stays where it was to
 the sample, with the picture and the other tracks. It starts on the 85 ms
-of source before the clip's first sample, so a cut between two clips of
+of source before the clip is first heard, so a cut between two clips of
 the same recording sounds as one piece (on silence when the clip plays its
-source at another speed or backwards). `amount` `0` leaves the sound
-exactly as it was.
+source at another speed or backwards). A clip heard past its picture's
+edges, in a crossfade or a split edit (see
+[Fades and crossfades](#fades-and-crossfades)), is denoised there too,
+from where its sound starts. `amount` `0` leaves the sound exactly as it
+was.
 
 At the default, a voice with a steady hiss loses about 18–20 dB of it in
 the pauses and keeps its level within 0.1 dB. Above about `0.7`, speech

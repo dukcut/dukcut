@@ -2,9 +2,11 @@
 
 use anyhow::{Context, Result};
 use dukcut_core::project::{Animated, Transition};
+use dukcut_core::timeline::AudioCut;
 use dukcut_core::{Clip, FrameRate, Playing, Source, Time, Timeline, Track};
 use dukcut_media::{AudioReader, ReverseAudioReader};
 
+use super::crossing;
 use crate::denoise::{self, Cleaned, Denoiser};
 use crate::sound::{self, Processor};
 use crate::speed::{Pace, Sped};
@@ -186,6 +188,9 @@ pub struct Mixer<'a> {
     /// Each track's sound during the last frame mixed.
     buses: Vec<Vec<f32>>,
     scratch: Vec<f32>,
+    /// For each track whose gains are worked out sample by sample (see
+    /// [`exact`]), how the sound crosses into each of its clips.
+    cuts: Vec<Option<Vec<Option<AudioCut>>>>,
 }
 
 impl<'a> Mixer<'a> {
@@ -200,6 +205,11 @@ impl<'a> Mixer<'a> {
                 .collect(),
             buses: timeline.tracks.iter().map(|_| Vec::new()).collect(),
             scratch: Vec::new(),
+            cuts: timeline
+                .tracks
+                .iter()
+                .map(|track| exact(track, timeline.fps))
+                .collect(),
         }
     }
 
@@ -247,19 +257,24 @@ impl<'a> Mixer<'a> {
         let (fps, rate) = (self.timeline.fps, self.timeline.sample_rate);
         self.scratch.clear();
         self.scratch.resize(samples * 2, 0.0);
-        for (((track, voices), bus), processor) in self
+        let first = fps.frame_time(frame).sample_index(rate);
+        for ((((track, voices), bus), processor), cuts) in self
             .timeline
             .tracks
             .iter()
             .zip(&mut self.sounds)
             .zip(&mut self.buses)
             .zip(&mut self.processors)
+            .zip(&self.cuts)
         {
             bus.clear();
             bus.resize(samples * 2, 0.0);
-            let heard = heard(track, frame);
-            voices.retain(|(open, ..)| heard.iter().any(|((index, _), _)| index == open));
-            for ((index, clip), weight) in heard {
+            let heard = match cuts {
+                None => heard(track, frame),
+                Some(cuts) => crossing::heard(track, cuts, frame, samples, fps, rate),
+            };
+            voices.retain(|(open, ..)| heard.iter().any(|((index, _), ..)| index == open));
+            for ((index, clip), weight, ramps) in heard {
                 let voice = match voices.iter().position(|(open, ..)| *open == index) {
                     Some(at) => at,
                     None => {
@@ -285,7 +300,16 @@ impl<'a> Mixer<'a> {
                 if let Some(own) = own {
                     own.process(heard);
                 }
-                add(bus, heard, clip, frame, fps, weight, samples);
+                // Fades, crossfades and split edits worked out sample by
+                // sample, after the clip's own chain like its gain.
+                let faded = match &ramps {
+                    Some(ramps) => {
+                        ramps.apply(heard, first);
+                        clip.audio.curve.is_none()
+                    }
+                    None => true,
+                };
+                add(bus, heard, clip, frame, fps, weight, samples, faded);
             }
             if let Some(processor) = processor {
                 processor.process(bus);
@@ -321,10 +345,25 @@ fn open_voice<'a>(
     Ok((sound, Some(Cleaned::new(denoiser, &preroll))))
 }
 
+/// The audio cuts of `track` when its gains are worked out sample by
+/// sample: some sound of it crosses over or splits apart from the
+/// picture, or a clip of it gives its fades a `curve`. `None` for every
+/// other track, mixed frame by frame as it always was.
+fn exact(track: &Track, fps: FrameRate) -> Option<Vec<Option<AudioCut>>> {
+    let cuts = track.audio_cuts(fps);
+    let curved = track.clips.iter().any(|clip| clip.audio.curve.is_some());
+    (curved || cuts.iter().any(Option::is_some)).then_some(cuts)
+}
+
+/// A clip heard during a frame, by index, with its weight at the start of
+/// the frame and at the start of the next, and the gains worked out
+/// sample by sample on a track that has them.
+pub(super) type Heard<'a> = ((usize, &'a Clip), [f32; 2], Option<crossing::Ramps>);
+
 /// The clips of `track` heard during `frame`, by index, each with its
 /// weight at the start of the frame and at the start of the next: two of
 /// them crossfading during a transition.
-fn heard(track: &Track, frame: i64) -> Vec<((usize, &Clip), [f32; 2])> {
+fn heard(track: &Track, frame: i64) -> Vec<Heard<'_>> {
     let heard = match track.playing(frame) {
         None => Vec::new(),
         Some(Playing::Clip(index, clip)) => vec![((index, clip), [1.0, 1.0])],
@@ -347,12 +386,15 @@ fn heard(track: &Track, frame: i64) -> Vec<((usize, &Clip), [f32; 2])> {
     heard
         .into_iter()
         .filter(|((_, clip), _)| clip.plays_audio())
+        .map(|(clip, weight)| (clip, weight, None))
         .collect()
 }
 
 /// Adds `heard`, what `clip` plays during `frame`, to `bus`, at its gain
 /// times `weight` and at its pan, both ramped across the frame's `samples`
-/// so fades and animated volume change smoothly rather than in steps.
+/// so fades and animated volume change smoothly rather than in steps. The
+/// gain has the clip's fades in it when `faded`.
+#[allow(clippy::too_many_arguments)]
 fn add(
     bus: &mut [f32],
     heard: &[f32],
@@ -361,11 +403,16 @@ fn add(
     fps: FrameRate,
     weight: [f32; 2],
     samples: usize,
+    faded: bool,
 ) {
     let position = (frame - clip.start_frame) as f64;
+    let gain = |position: f64| match faded {
+        true => clip.gain_at(position, fps),
+        false => clip.level_at(position, fps),
+    };
     let (from, to) = (
-        clip.gain_at(position, fps) as f32 * weight[0],
-        clip.gain_at(position + 1.0, fps) as f32 * weight[1],
+        gain(position) as f32 * weight[0],
+        gain(position + 1.0) as f32 * weight[1],
     );
     let step = (to - from) / samples.max(1) as f32;
     let pairs = bus

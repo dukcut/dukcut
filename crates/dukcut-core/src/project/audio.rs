@@ -82,8 +82,9 @@ impl Channels {
 /// Sound processing of one clip. Each part is off when omitted; it applies
 /// to the clip's sound after `speed` and `pitch`, in this order: `denoise`,
 /// `channels`, `highpass`, `lowpass`, `eq`, `gate`, `compressor`, then the
-/// clip's `gain_db`, fades and transition, then `pan`. Only `pan` can be
-/// animated.
+/// clip's `gain_db`, fades, crossfade and transition, then `pan`. Only `pan`
+/// can be animated. `crossfade` and `split` say how its sound takes over
+/// from the clip before it on its track, and `curve` the shape of its fades.
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClipAudio {
@@ -120,6 +121,25 @@ pub struct ClipAudio {
     /// other stays as it is. Can be animated.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub pan: Animated<f64>,
+    /// Seconds over which the sound crosses from the clip that ends where
+    /// this one starts on its track to this one, centred on where the
+    /// sound cuts, whatever the picture does: a hard picture cut keeps its
+    /// picture and gets a smooth sound. Both clips play on into their
+    /// spare source for half of it. From 0 (a hard cut) to 10.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub crossfade: f64,
+    /// Seconds by which this clip's sound starts before its picture at the
+    /// cut from the clip before it (a J-cut), while that clip's sound stops
+    /// as early; negative, the clip before goes on being heard under this
+    /// one's picture for that long (an L-cut). From -30 to 30.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub split: f64,
+    /// The shape of the sound's `fade_in` and `fade_out`, and of the
+    /// crossfade into this clip (its `crossfade`, or its transition's).
+    /// When omitted, fades are linear and a crossfade is linear between
+    /// two parts of one recording and `equal_power` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<FadeCurve>,
 }
 
 impl Default for ClipAudio {
@@ -133,7 +153,110 @@ impl Default for ClipAudio {
             gate: None,
             compressor: None,
             pan: fixed_zero(),
+            crossfade: 0.0,
+            split: 0.0,
+            curve: None,
         }
+    }
+}
+
+// Written out so that the fields added after the first ones (denoise and
+// crossfades) show only when they are set: the sound key
+// (`mix::sound_key` in the engine) is made from this, and a project that
+// does not use them keeps its key. Every field is named, so a new one does
+// not compile until it is listed here.
+impl std::fmt::Debug for ClipAudio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ClipAudio {
+            channels,
+            denoise,
+            highpass,
+            lowpass,
+            eq,
+            gate,
+            compressor,
+            pan,
+            crossfade,
+            split,
+            curve,
+        } = self;
+        let mut out = f.debug_struct("ClipAudio");
+        out.field("channels", channels)
+            .field("highpass", highpass)
+            .field("lowpass", lowpass)
+            .field("eq", eq)
+            .field("gate", gate)
+            .field("compressor", compressor)
+            .field("pan", pan);
+        if let Some(denoise) = denoise {
+            out.field("denoise", denoise);
+        }
+        if *crossfade != 0.0 {
+            out.field("crossfade", crossfade);
+        }
+        if *split != 0.0 {
+            out.field("split", split);
+        }
+        if let Some(curve) = curve {
+            out.field("curve", curve);
+        }
+        out.finish()
+    }
+}
+
+/// How the gain of a fade goes from silence to full, `x` being how far
+/// through it is (0 to 1); a fade out is the same curve backwards, and in a
+/// crossfade the outgoing sound fades out as the incoming one fades in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FadeCurve {
+    /// The gain changes evenly: `x`. Two crossfading parts of one
+    /// recording add up to the same level; unrelated sounds dip by 3 dB in
+    /// the middle.
+    Linear,
+    /// `sin(x × π/2)`: the powers of the two sounds of a crossfade add up
+    /// to 1, so unrelated sounds keep their loudness throughout.
+    EqualPower,
+    /// `(1 − cos(x × π)) / 2`: slow at both ends, quick in the middle; the
+    /// gains of a crossfade add up to 1, like `linear`.
+    SCurve,
+    /// Evenly in decibels over 60 dB, `(1000^x − 1) / 999`: a fade out
+    /// drops quickly, then lingers, which sounds like an even fade. The
+    /// natural fade out of music.
+    Exp,
+    /// The mirror of `exp`, `1 − exp(1 − x)`: a fade in rises quickly
+    /// then settles; a fade out holds the level and drops at the end.
+    Log,
+}
+
+impl FadeCurve {
+    /// `linear`, `equal_power`, ….
+    pub fn name(self) -> &'static str {
+        match self {
+            FadeCurve::Linear => "linear",
+            FadeCurve::EqualPower => "equal_power",
+            FadeCurve::SCurve => "s_curve",
+            FadeCurve::Exp => "exp",
+            FadeCurve::Log => "log",
+        }
+    }
+
+    /// The gain of a fade in `x` of the way through it, from 0 to 1.
+    pub fn rise(self, x: f64) -> f64 {
+        let x = x.clamp(0.0, 1.0);
+        let exp = |x: f64| (1000f64.powf(x) - 1.0) / 999.0;
+        match self {
+            FadeCurve::Linear => x,
+            FadeCurve::EqualPower => (x * std::f64::consts::FRAC_PI_2).sin(),
+            FadeCurve::SCurve => (1.0 - (x * std::f64::consts::PI).cos()) / 2.0,
+            FadeCurve::Exp => exp(x),
+            FadeCurve::Log => 1.0 - exp(1.0 - x),
+        }
+    }
+
+    /// The gain of a fade out `x` of the way through it.
+    pub fn fall(self, x: f64) -> f64 {
+        self.rise(1.0 - x)
     }
 }
 
@@ -157,32 +280,16 @@ impl ClipAudio {
         self.channels == Channels::Stereo
             && self.chain().is_empty()
             && self.pan.values().iter().all(|pan| *pan == 0.0)
-    }
-}
-
-// Written out rather than derived so that the parts added later show only
-// when they are set: the sound key is made of this text, and a project
-// that does not use them keeps its key.
-impl std::fmt::Debug for ClipAudio {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut out = f.debug_struct("ClipAudio");
-        out.field("channels", &self.channels)
-            .field("highpass", &self.highpass)
-            .field("lowpass", &self.lowpass)
-            .field("eq", &self.eq)
-            .field("gate", &self.gate)
-            .field("compressor", &self.compressor)
-            .field("pan", &self.pan);
-        if let Some(denoise) = &self.denoise {
-            out.field("denoise", denoise);
-        }
-        out.finish()
+            && self.crossfade == 0.0
+            && self.split == 0.0
+            && self.curve.is_none()
     }
 }
 
 /// Sound processing of a track's summed sound, in this order: `highpass`,
 /// `lowpass`, `eq`, `gate`, `compressor`, `delay`, `reverb`. Each part is
-/// off when omitted.
+/// off when omitted. `crossfade` smooths the sound at every hard cut between
+/// its clips.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TrackAudio {
@@ -209,6 +316,13 @@ pub struct TrackAudio {
     /// rings on past the end of a clip, to the end of the timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverb: Option<Reverb>,
+    /// Seconds over which the sound crosses over at every hard cut between
+    /// two of its clips (no transition, no fade there, no `crossfade` or
+    /// `split` of their own), to hide the click of a cut: 0.01 is enough.
+    /// Shorter where the clips lack the spare source; none where either
+    /// plays at another speed. From 0 (off) to 10.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub crossfade: f64,
 }
 
 impl TrackAudio {
@@ -226,20 +340,33 @@ impl TrackAudio {
     }
 }
 
-// Written out for the same reason as that of `ClipAudio`.
+// Written out for the same reason as `ClipAudio`'s.
 impl std::fmt::Debug for TrackAudio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let TrackAudio {
+            highpass,
+            lowpass,
+            eq,
+            gate,
+            compressor,
+            delay,
+            reverb,
+            crossfade,
+        } = self;
         let mut out = f.debug_struct("TrackAudio");
-        out.field("highpass", &self.highpass)
-            .field("lowpass", &self.lowpass)
-            .field("eq", &self.eq)
-            .field("gate", &self.gate)
-            .field("compressor", &self.compressor);
-        if let Some(delay) = &self.delay {
+        out.field("highpass", highpass)
+            .field("lowpass", lowpass)
+            .field("eq", eq)
+            .field("gate", gate)
+            .field("compressor", compressor);
+        if let Some(delay) = delay {
             out.field("delay", delay);
         }
-        if let Some(reverb) = &self.reverb {
+        if let Some(reverb) = reverb {
             out.field("reverb", reverb);
+        }
+        if *crossfade != 0.0 {
+            out.field("crossfade", crossfade);
         }
         out.finish()
     }
@@ -808,8 +935,10 @@ mod tests {
 
     #[test]
     fn sound_without_the_later_effects_reads_as_it_did_before_them() {
-        // The sound key is made of this text: a project that sets none of
-        // them keeps its key, and so its mixed sound in the cache.
+        // What `#[derive(Debug)]` printed before denoise, delay, reverb and
+        // crossfades existed. The sound key is made of this text: a project
+        // that sets none of them keeps its key, and so its mixed sound in
+        // the cache.
         assert_eq!(
             format!("{:?}", ClipAudio::default()),
             "ClipAudio { channels: Stereo, highpass: None, lowpass: None, eq: [], gate: None, compressor: None, pan: Fixed(0.0) }"
@@ -834,5 +963,37 @@ mod tests {
         };
         // 0.5, 0.25, ...: the tenth echo is the first under 1/1000.
         assert_eq!(delay.tail(), 5.0);
+        let crossed = ClipAudio {
+            crossfade: 0.02,
+            split: -0.5,
+            curve: Some(FadeCurve::Exp),
+            denoise: Some(Denoise::default()),
+            ..Default::default()
+        };
+        assert!(format!("{crossed:?}").ends_with(
+            "pan: Fixed(0.0), denoise: Denoise { amount: 0.5, profile: None }, crossfade: 0.02, split: -0.5, curve: Exp }"
+        ));
+        let track = TrackAudio {
+            crossfade: 0.01,
+            delay: Some(Delay::default()),
+            ..TrackAudio::default()
+        };
+        assert!(format!("{track:?}").ends_with("delay: Delay { time: 0.25, feedback: 0.35, mix: 0.3, ping_pong: false }, crossfade: 0.01 }"));
+    }
+
+    #[test]
+    fn every_curve_goes_from_silence_to_full() {
+        for curve in [
+            FadeCurve::Linear,
+            FadeCurve::EqualPower,
+            FadeCurve::SCurve,
+            FadeCurve::Exp,
+            FadeCurve::Log,
+        ] {
+            assert!(curve.rise(0.0).abs() < 1e-12 && (curve.rise(1.0) - 1.0).abs() < 1e-12);
+            assert_eq!(curve.fall(0.25), curve.rise(0.75));
+        }
+        assert!((FadeCurve::Exp.rise(0.5) - (1000f64.sqrt() - 1.0) / 999.0).abs() < 1e-12);
+        assert!((FadeCurve::SCurve.rise(0.25) + FadeCurve::SCurve.fall(0.25) - 1.0).abs() < 1e-12);
     }
 }

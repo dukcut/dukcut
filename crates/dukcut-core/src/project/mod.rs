@@ -31,8 +31,8 @@ mod visualizer;
 
 pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
 pub use audio::{
-    Chain, Channels, ClipAudio, Compressor, Delay, Denoise, Duck, EqBand, EqKind, Gate, Limiter,
-    Reverb, TrackAudio,
+    Chain, Channels, ClipAudio, Compressor, Delay, Denoise, Duck, EqBand, EqKind, FadeCurve, Gate,
+    Limiter, Reverb, TrackAudio,
 };
 pub use check::{CheckRule, CheckSettings, check_ignore_entry};
 pub use clip::{Adjustment, Clip, Fit, Frames, Pitch, Shadow};

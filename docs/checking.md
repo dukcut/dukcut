@@ -24,7 +24,7 @@ warn  audio_cut_mid_word  3.450-3.700  clip c1 ends in the middle of the word "p
 note  jump_cut  3.700-3.700  clips c1 and c2 show one recording with 0.120s of it left out: the picture jumps
       fix: fine if intended (a removed word); to smooth it, a short dissolve ({"op":"set","clip":"c2","fields":{"transition":{"kind":"dissolve","duration":0.1}}}) or a punch-in (scale 1.1 on c2)
 warn  abrupt_audio  3.700-3.710  the sound changes at the cut c1|c2 without a fade (the cut jumps by 0.14 in one sample within one recording): it may click
-      fix: cross the sound over with a 2-frame dissolve: {"op":"set","clip":"c2","fields":{"transition":{"kind":"dissolve","duration":0.067}}} (or move the sound to an audio track and fade it over 0.03 s)
+      fix: cross the sound over, leaving the picture cut: {"op":"set","clip":"c2","fields":{"audio.crossfade":0.02}} (or every cut of the track: {"op":"set_track","track":"v1","fields":{"audio.crossfade":0.01}}), or a 0.067s dissolve
 audio  -14.0 LUFS, peak -11.7 dBFS (-21.9 LUFS before normalization)
 ```
 
@@ -79,7 +79,7 @@ comes with a hint.
 | `stretched_audio` | warning | A clip keeps its pitch at a speed below 0.5 or above 2 (either way) | outside 0.5–2 | `pitch: shift`, or `mute` |
 | `loudness` | warning | Without `output.loudness`, the whole mix is far from what other videos play at (whole timeline only) | under −24 or over −10 LUFS | `set_output` `loudness: -14` |
 | `loudness` | info | With `output.loudness`, the mix stays under it because reaching it would take the limiter more than 3 dB off the peaks | 0.2 LU or more under | Fine as it is; or a lower target, or turn down what peaks |
-| `abrupt_audio` | warning | Sound that starts or stops at a hard cut (no fade, no transition, not continuing the same recording): a click or pop. Not where the video starts or ends | louder side ≥ −30 dBFS over 10 ms, and a level change of 20 dB or a one-sample jump over 0.05 and 4 × the waveform's step (within one recording: over 0.1 and 8 ×) | `fade_in`/`fade_out` 0.03, or a 2-frame dissolve between pictures |
+| `abrupt_audio` | warning | Sound that starts or stops at a hard cut (no fade, no transition, no audio crossfade or split, not continuing the same recording): a click or pop. Not where the video starts or ends | louder side ≥ −30 dBFS over 10 ms, and a level change of 20 dB or a one-sample jump over 0.05 and 4 × the waveform's step (within one recording: over 0.1 and 8 ×) | Between two clips, `audio.crossfade` 0.02 on the second (or on the track for every cut, see [Fades and crossfades](sound.md#fades-and-crossfades)); otherwise `fade_in`/`fade_out` 0.03 |
 | `audio_cut_mid_word` | warning | A hard cut inside a word of the asset's transcript (words with estimated times are skipped) | more than 0.03 s inside the word | The `trim` it gives, to the nearer edge of the word |
 | `music_over_voice` | warning | While words of a transcript are said (stretches of 1 s or more), another track that does not duck under the speaking track is nearly as loud | under 10 dB below the speech; tracks under −50 dBFS are left out | `duck` it under the voice, or lower it |
 | `mono_side` | warning | A clip whose source has sound on one channel only, with `channels` as recorded and no `pan` | the other channel 40 dB lower | `audio.channels` `left` or `right` |

@@ -227,3 +227,138 @@ fn a_reverb_and_echoes_ring_on_past_the_clip_and_die_away() {
     assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
     assert_eq!(report.findings[0].code, "tail_cut");
 }
+
+#[test]
+fn denoised_clips_cross_over_into_a_reverb_and_untouched_projects_sound_as_before() {
+    let dir = workspace("sound-effects-crossed");
+    // Noise at -39 dBFS throughout, a 1 kHz tone from 1 s, a click at 0.5 s.
+    let source = |seed: u64| {
+        move |t: f64| {
+            let tone = match t >= 1.0 {
+                true => 0.25 * (2.0 * std::f64::consts::PI * 1000.0 * t).sin(),
+                false => 0.0,
+            };
+            let click = if at(t) == at(0.5) { 0.8 } else { 0.0 };
+            0.02 * noise(t, seed) + tone + click
+        }
+    };
+    wav(&dir.join("noisy.wav"), 2.0, source(1), source(2));
+    let track = |audio: &str, clips: &[String]| {
+        format!(
+            r#"{{"id": "voice", "kind": "audio"{audio}, "clips": [{}]}}"#,
+            clips.join(", ")
+        )
+    };
+    // `b` cuts in at 1 s, its sound 0.35 s early (a J-cut) and crossing
+    // over in 0.1 s: it is heard from 0.6 s, on its source from 0.2 s,
+    // before its `in`, and `a` until 0.7 s.
+    let crossed = |track_audio: &str, clip_audio: &str| {
+        track(
+            track_audio,
+            &[
+                clip(
+                    "a",
+                    "noisy",
+                    0.0,
+                    1.0,
+                    1.0,
+                    &format!(r#", "audio": {{{clip_audio}}}"#),
+                ),
+                clip(
+                    "b",
+                    "noisy",
+                    1.0,
+                    0.6,
+                    0.5,
+                    &format!(
+                        r#", "audio": {{"crossfade": 0.1, "split": 0.35{}}}"#,
+                        match clip_audio {
+                            "" => String::new(),
+                            set => format!(", {set}"),
+                        }
+                    ),
+                ),
+            ],
+        )
+    };
+    let denoise = r#""denoise": {}"#;
+    let plain = pull(&load(&dir, "plain", &crossed("", "")), 0);
+    let cleaned = pull(&load(&dir, "cleaned", &crossed("", denoise)), 0);
+    // The stretch of `b` heard under `a`'s picture is denoised too ...
+    let (before, after) = (level(&plain, 0.75, 0.85), level(&cleaned, 0.75, 0.85));
+    assert!(after < before - 15.0, "noise {before:.1} -> {after:.1} dB");
+    // ... with its delay made up for: the click at 0.5 s of the source is
+    // still on its sample, at 0.9 s.
+    let peak = (at(0.85)..at(0.95))
+        .max_by(|a, b| cleaned[2 * a].abs().total_cmp(&cleaned[2 * b].abs()))
+        .unwrap();
+    assert_eq!(peak, at(0.9));
+    // ... and, once `a` is gone, to the bit as `b` sounds when it simply
+    // starts where its sound does: its denoiser starts on the same source
+    // just before, there as here.
+    let alone = pull(
+        &load(
+            &dir,
+            "alone",
+            &track(
+                "",
+                &[clip(
+                    "b",
+                    "noisy",
+                    0.6,
+                    0.2,
+                    0.9,
+                    &format!(r#", "audio": {{{denoise}}}"#),
+                )],
+            ),
+        ),
+        0,
+    );
+    assert_eq!(cleaned[2 * at(0.7)..], alone[2 * at(0.7)..]);
+
+    // On a track with a reverb, a range sounds exactly like the same
+    // stretch of the whole, from inside the crossing.
+    let room = load(
+        &dir,
+        "room",
+        &crossed(r#", "audio": {"reverb": {"mix": 0.3}}"#, denoise),
+    );
+    let whole = pull(&room, 0);
+    assert!(level(&whole, 0.65, 0.7) > -30.0);
+    let from = at(0.65);
+    assert_eq!(pull(&room, from as i64), whole[2 * from..]);
+
+    // Each setting at a value that does nothing leaves the sound as it was.
+    let untouched = track(
+        "",
+        &[
+            clip("a", "noisy", 0.0, 1.0, 1.0, ""),
+            clip("b", "noisy", 1.0, 0.6, 0.5, ""),
+        ],
+    );
+    let neutral = track(
+        r#", "audio": {"crossfade": 0, "delay": {"mix": 0}, "reverb": {"mix": 0}}"#,
+        &[
+            clip(
+                "a",
+                "noisy",
+                0.0,
+                1.0,
+                1.0,
+                r#", "audio": {"denoise": {"amount": 0}, "curve": "exp"}"#,
+            ),
+            clip(
+                "b",
+                "noisy",
+                1.0,
+                0.6,
+                0.5,
+                r#", "audio": {"crossfade": 0, "split": 0}"#,
+            ),
+        ],
+    );
+    assert_eq!(
+        pull(&load(&dir, "neutral", &neutral), 0),
+        pull(&load(&dir, "untouched", &untouched), 0)
+    );
+}

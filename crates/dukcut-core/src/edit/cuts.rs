@@ -161,6 +161,8 @@ fn cut(
                 rest.shift_keys(-(to - start));
                 rest.keep_words();
                 rest.transition = None;
+                rest.audio.crossfade = 0.0;
+                rest.audio.split = 0.0;
                 rest.fade_in = 0.0;
                 rest.fade_out = rest.fade_out.min(rest.duration);
                 clip.duration = tidy(from - start);

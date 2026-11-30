@@ -564,6 +564,18 @@ fn audible(
         {
             track.audio.reverb = None;
         }
+        // A fade curve does nothing on a clip that neither fades nor
+        // crosses over, and the track's crossfade nothing without a cut.
+        let cuts = track.audio_cuts(timeline.fps);
+        if track.audio.crossfade != 0.0 && cuts.iter().all(Option::is_none) {
+            track.audio.crossfade = 0.0;
+        }
+        for (n, clip) in track.clips.iter_mut().enumerate() {
+            let crosses = cuts[n].is_some() || cuts.get(n + 1).is_some_and(Option::is_some);
+            if clip.fade_in == 0 && clip.fade_out == 0 && clip.transition.is_none() && !crosses {
+                clip.audio.curve = None;
+            }
+        }
         for clip in &mut track.clips {
             clip.id.clear();
             if (clip.audio.denoise.as_ref()).is_some_and(|denoise| denoise.amount == 0.0) {
@@ -655,6 +667,13 @@ mod tests {
             r#", "audio": {"denoise": {"amount": 0}}"#,
         );
         assert_eq!(silent, plain);
+        // Nor do a crossfade of 0, a split of 0, a curve on a clip with no
+        // fade, or a track's crossfade on a track without a cut.
+        let uncrossed = key(
+            r#", "audio": {"crossfade": 0.01, "delay": {"mix": 0}}"#,
+            r#", "audio": {"crossfade": 0, "split": 0, "curve": "exp", "denoise": {"amount": 0}}"#,
+        );
+        assert_eq!(uncrossed, plain);
         // Each that does something changes it.
         let mut keys = vec![plain];
         for (track, clip) in [
@@ -664,6 +683,12 @@ mod tests {
             (r#", "audio": {"delay": {"ping_pong": true}}"#, ""),
             (r#", "audio": {"reverb": {}}"#, ""),
             (r#", "audio": {"reverb": {"damping": 0}}"#, ""),
+            ("", r#", "fade_in": 0.5"#),
+            ("", r#", "fade_in": 0.5, "audio": {"curve": "exp"}"#),
+            (
+                "",
+                r#", "fade_in": 0.5, "audio": {"curve": "exp", "denoise": {}}"#,
+            ),
         ] {
             let found = key(track, clip);
             assert!(!keys.contains(&found), "{track}{clip}");

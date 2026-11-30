@@ -55,7 +55,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `remove_clip` | Remove a clip; `ripple` closes the gap |
 | `move_clip` | Change a clip's `start` and/or `track` |
 | `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
-| `split` | Split a clip in two at a timeline time |
+| `split` | Split a clip in two at a timeline time. The cut between the halves is a plain one: no transition, fade, audio `crossfade` or `split` |
 | `set` | Set any fields of a `clip`, or of every clip of a `track`; `null` resets one to its default |
 | `set_track` | Set track fields, such as `duck` or `audio` |
 | `set_output` | Set output fields |

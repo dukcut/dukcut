@@ -594,6 +594,45 @@ and fade the first one's sound with `gain_db` keys
 (`[{"t": 4, "v": 0}, {"t": 5, "v": -60}]`), not `fade_out`, which would
 also darken its picture.
 
+## Hide a click at a cut
+
+A hard cut in the middle of a waveform clicks (`check` says `abrupt_audio`).
+Cross the sound over for 20 ms and leave the picture cut:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"b","fields":{"audio.crossfade":0.02}}'
+```
+
+For every cut of a track at once (after `cut_silences`, for one), set it on
+the track: `{"op":"set_track","track":"v1","fields":{"audio.crossfade":0.01}}`.
+It is shortened where a clip has no spare source, and skipped at cuts with a
+transition, a fade or speed changes.
+
+## Change of scene with the sound leading
+
+The next shot's sound starts under the current picture (a J-cut), crossing
+over the room tone for 0.3 s:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"b","fields":{"audio.split":0.8,"audio.crossfade":0.3}}'
+```
+
+`b` needs 0.95 s of source before its `in` (`split` + half the crossfade).
+A negative `split` is an L-cut: the first shot's sound goes on under the
+second picture. Picture frames and cached pieces stay as they were.
+
+## Fade music out naturally
+
+A linear fade out sounds like it drops at the end; `exp` fades evenly in
+decibels:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"song","fields":{"fade_out":4,"audio.curve":"exp"}}'
+```
+
+For a crossfade between two songs keep the default (`equal_power`), or use
+`s_curve` for a gentler start and end.
+
 ## Slow motion
 
 `speed` below `1` slows a clip down; `"frames": "blend"` makes the frames in

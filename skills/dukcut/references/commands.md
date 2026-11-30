@@ -355,7 +355,7 @@ redraws the frames it changed, with the same findings.
 | `stretched_audio` | warning | Pitch kept at a speed below 0.5 or above 2 (`-4` counts as 4) | | `pitch: shift` or `mute` |
 | `loudness` | warning | No `output.loudness` and the mix is far from usual levels (whole timeline only) | < −24 or > −10 LUFS | `set_output` `loudness: -14` |
 | `loudness` | info | `output.loudness` not reached: the limiter would take over 3 dB off the peaks | ≥ 0.2 LU under | fine; or a lower target, or tame the peaks |
-| `abrupt_audio` | warning | Sound starts/stops at a hard cut without fade: a click (not where the video starts or ends; jump cuts in one recording only when the jump is large) | ≥ −30 dBFS at the edge and a 20 dB step or a sample jump | `fade_in`/`fade_out` 0.03, or a 2-frame dissolve between pictures |
+| `abrupt_audio` | warning | Sound starts/stops at a hard cut without fade: a click (not where the video starts or ends; jump cuts in one recording only when the jump is large) | ≥ −30 dBFS at the edge and a 20 dB step or a sample jump | `audio.crossfade` 0.02 on the second clip of the cut (or on the track for all cuts); else `fade_in`/`fade_out` 0.03 |
 | `audio_cut_mid_word` | warning | A hard cut inside a transcript word | > 0.03 s inside | The `trim` given (to the nearer word edge) |
 | `music_over_voice` | warning | While words are said, another track not ducked under the speech is nearly as loud | < 10 dB below the voice, over ≥ 1 s | `duck` (op given) or lower it |
 | `mono_side` | warning | A clip's source has sound on one channel only | other side ≥ 40 dB lower | `audio.channels` `left`/`right` (op given) |

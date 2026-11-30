@@ -2960,3 +2960,28 @@ fn a_matte_follows_splits_and_cuts_and_its_track_stays_while_used() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_sound_crossing_goes_where_a_transition_would() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"audio.crossfade": 0.02, "audio.split": 0.5, "audio.curve": "exp"}},
+            {"op": "set_track", "track": "v1", "fields": {"audio.crossfade": 0.01}},
+            {"op": "split", "clip": "b", "at": 7}]"#,
+    )
+    .unwrap();
+    let (first, second) = (
+        p.clip_mut("b").unwrap().audio.clone(),
+        p.clip_mut("b_2").unwrap().audio.clone(),
+    );
+    assert_eq!((first.crossfade, first.split), (0.02, 0.5));
+    // The cut between the halves is a plain one; their fades keep the curve.
+    assert_eq!((second.crossfade, second.split), (0.0, 0.0));
+    assert_eq!(second.curve, Some(crate::project::FadeCurve::Exp));
+    assert_eq!(p.tracks[0].audio.crossfade, 0.01);
+    // With nothing left before it to cross from, it is dropped.
+    edit(&mut p, r#"{"op": "remove_clip", "clip": "a"}"#).unwrap();
+    let audio = &p.clip_mut("b").unwrap().audio;
+    assert_eq!((audio.crossfade, audio.split), (0.0, 0.0));
+}

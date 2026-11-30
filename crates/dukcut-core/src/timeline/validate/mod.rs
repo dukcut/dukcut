@@ -7,6 +7,7 @@ use super::Issue;
 
 mod audio;
 mod clip;
+mod crossfade;
 mod drawn;
 mod matte;
 mod transition;
@@ -18,6 +19,7 @@ pub(super) use clip::{
     loop_issue, mask_issues, overlap_issues, overrun_issue, shadow_issues, shutter_issue,
     speed_issue, time_issues,
 };
+pub(super) use crossfade::crossfade_issues;
 pub(super) use drawn::{FONT_HINT, gradient_issues, shape_issues, style_issues, text_issues};
 pub(super) use matte::link_mattes;
 pub(super) use transition::transition_issues;

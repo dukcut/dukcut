@@ -49,6 +49,8 @@ pub(crate) fn listened(timeline: &Timeline, hears: Hears) -> (Timeline, Option<u
         Hears::Clip(track, clip) => {
             let mut alone = heard.tracks[track].clips[clip].clone();
             alone.transition = None;
+            alone.audio.crossfade = 0.0;
+            alone.audio.split = 0.0;
             alone.lead_in = 0;
             alone.lead_out = 0;
             heard.tracks[track].clips = vec![alone];
@@ -70,14 +72,15 @@ pub(crate) fn listened(timeline: &Timeline, hears: Hears) -> (Timeline, Option<u
         }
     }
     for track in &mut heard.tracks {
+        // A clip that plays nothing still shapes how its neighbour's sound
+        // comes in or goes out: in a transition, or a crossing of sound.
+        let crosses = |clip: &dukcut_core::Clip| {
+            clip.transition.is_some() || clip.audio.crossfade != 0.0 || clip.audio.split != 0.0
+        };
+        let declicks = track.audio.crossfade != 0.0;
         let clips = std::mem::take(&mut track.clips);
         let crossed: Vec<bool> = (0..clips.len())
-            .map(|at| {
-                clips[at].transition.is_some()
-                    || clips
-                        .get(at + 1)
-                        .is_some_and(|next| next.transition.is_some())
-            })
+            .map(|at| declicks || crosses(&clips[at]) || clips.get(at + 1).is_some_and(crosses))
             .collect();
         track.clips = clips
             .into_iter()

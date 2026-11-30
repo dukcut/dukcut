@@ -622,6 +622,7 @@ fn settings(clip: &Clip) -> String {
     if clip.fade_in > 0 || clip.fade_out > 0 {
         write!(out, " fade {}/{} frames", clip.fade_in, clip.fade_out).unwrap();
     }
+    out.push_str(&crossing(&clip.audio));
     if let Some(entering) = &clip.transition {
         write!(out, " {}", transition(entering)).unwrap();
     }
@@ -630,6 +631,25 @@ fn settings(clip: &Clip) -> String {
         .is_some_and(|media| media.picture.is_some() && !media.audio && !media.still)
     {
         out.push_str(" silent");
+    }
+    out
+}
+
+/// How the clip's sound crosses in apart from the picture, and the curve of
+/// its fades: ` sound crossfade 0.020s`, ` sound leads 0.500s`, ` sound
+/// trails 0.800s`, ` curve exp`.
+fn crossing(audio: &crate::project::ClipAudio) -> String {
+    let mut out = String::new();
+    if audio.crossfade != 0.0 {
+        write!(out, " sound crossfade {:.3}s", audio.crossfade).unwrap();
+    }
+    match audio.split {
+        0.0 => {}
+        lead if lead > 0.0 => write!(out, " sound leads {lead:.3}s").unwrap(),
+        trail => write!(out, " sound trails {:.3}s", -trail).unwrap(),
+    }
+    if let Some(curve) = audio.curve {
+        write!(out, " curve {}", curve.name()).unwrap();
     }
     out
 }
@@ -993,7 +1013,11 @@ fn tracks(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &s
                 true => " matte",
                 false => "",
             },
-            sound(track.audio.chain()),
+            sound(track.audio.chain())
+                + &match track.audio.crossfade {
+                    0.0 => String::new(),
+                    seconds => format!(" crossfade {seconds:.3}s at cuts"),
+                },
             ducking(timeline, track),
             note(&track.note)
         )

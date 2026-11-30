@@ -611,8 +611,9 @@ pub fn apply_in(
     context: &dyn Context,
 ) -> Result<(), EditError> {
     apply_op(project, op, notes, context)?;
-    // Moving clips around can leave a transition with nothing before it to
-    // come in from; it is dropped (the change shows in the edit's reply).
+    // Moving clips around can leave a transition, or a crossing of sound,
+    // with nothing before it to come in from; it is dropped (the change
+    // shows in the edit's reply).
     // Fields set directly are left for validation to judge.
     if matches!(
         op,
@@ -631,8 +632,8 @@ pub fn apply_in(
     Ok(())
 }
 
-/// Removes the transitions of clips that no clip on their track ends
-/// right before, to the output frame.
+/// Removes the transitions, audio crossfades and split edits of clips
+/// that no clip on their track ends right before, to the output frame.
 fn drop_orphan_transitions(project: &mut Project) {
     let fps = project.output.fps;
     let frame = |seconds: f64| crate::Time::from_secs_f64(seconds).round_to_frame(fps);
@@ -647,6 +648,8 @@ fn drop_orphan_transitions(project: &mut Project) {
             let follows = ends.iter().any(|&(from, to)| to == start && from < start);
             if !follows {
                 clip.transition = None;
+                clip.audio.crossfade = 0.0;
+                clip.audio.split = 0.0;
             }
         }
     }

@@ -863,6 +863,13 @@ interface AudioFilters {
   eq?: EqBand[];
   gate?: Gate;
   compressor?: Compressor;
+  /**
+   * Seconds the sound crosses over, centred on where it cuts. On a track:
+   * at every hard cut between its clips (0.01 hides a click), shorter where
+   * the source runs out. On a clip: from the clip before it, whatever the
+   * picture does. 0 to 10; default 0.
+   */
+  crossfade?: number;
 }
 
 /** Sound processing of a track's summed sound, in this order, then `delay` and `reverb`. Each part is off when omitted. */
@@ -871,12 +878,15 @@ export interface TrackAudio extends AudioFilters {
   reverb?: Reverb;
 }
 
+/** The gain curve of a fade or crossfade. */
+export type FadeCurve = "linear" | "equal_power" | "s_curve" | "exp" | "log";
+
 /** Which channels of its source a clip plays: as recorded, one of them on both sides, their average, or swapped. */
 export type Channels = "stereo" | "left" | "right" | "mono" | "swap";
 
 /**
  * Sound processing of a clip: `denoise`, `channels`, then the filters, EQ,
- * gate and compressor, then the clip's gain, fades and transition, then `pan`.
+ * gate and compressor, then the clip's gain, fades, crossfade and transition, then `pan`.
  */
 export interface ClipAudio extends AudioFilters {
   /** Default `stereo`. */
@@ -885,6 +895,10 @@ export interface ClipAudio extends AudioFilters {
   denoise?: Denoise;
   /** Balance from -1 (left only) to 1 (right only); the side panned away from is lowered. Default 0. */
   pan?: Animated<number>;
+  /** Seconds the clip's sound starts before its picture at the cut from the clip before it (a J-cut); negative, that clip's sound goes on under this one (an L-cut). -30 to 30; default 0. */
+  split?: number;
+  /** Shape of the sound's fades and of the crossfade into this clip. Default: linear fades; crossfades linear within one recording, equal power otherwise. */
+  curve?: FadeCurve;
 }
 
 export type TrackKind = "video" | "audio";

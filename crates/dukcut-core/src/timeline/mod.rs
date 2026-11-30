@@ -18,12 +18,14 @@ use crate::project::{
 };
 use crate::{Fit, FrameRate, Time, TrackKind};
 
+mod crossing;
 mod resolve;
 #[cfg(test)]
 mod tests;
 mod validate;
 pub mod variant;
 
+pub use crossing::{AudioCut, crossfade_curve};
 pub use resolve::resolve;
 pub use validate::look_range;
 
@@ -905,8 +907,14 @@ impl Clip {
 
     /// Linear audio gain at `position` frames from the clip's start, fades included.
     pub fn gain_at(&self, position: f64, fps: FrameRate) -> f64 {
+        self.level_at(position, fps) * self.fade(position)
+    }
+
+    /// Linear audio gain at `position` frames from the clip's start from
+    /// its `gain_db` alone, without its fades.
+    pub fn level_at(&self, position: f64, fps: FrameRate) -> f64 {
         let seconds = position * fps.den as f64 / fps.num as f64;
-        10f64.powf(self.gain_db.at(seconds).unwrap_or(0.0) / 20.0) * self.fade(position)
+        10f64.powf(self.gain_db.at(seconds).unwrap_or(0.0) / 20.0)
     }
 
     /// Stereo balance at `position` frames from the clip's start, from -1 to 1.

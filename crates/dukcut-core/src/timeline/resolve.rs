@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::validate::{
-    ClipAt, animation_issues, audio_issues, chroma_key_issue, crop_issue, curve_issues,
-    fade_issues, gradient_issues, inapplicable_issues, link_mattes, link_visualizers, loop_issue,
-    mask_issues, mixing_issues, overlap_issues, overrun_issue, shadow_issues, shape_issues,
-    shutter_issue, speed_issue, style_issues, text_issues, time_issues, transition_issues,
-    visualizer_issues,
+    ClipAt, animation_issues, audio_issues, chroma_key_issue, crop_issue, crossfade_issues,
+    curve_issues, fade_issues, gradient_issues, inapplicable_issues, link_mattes, link_visualizers,
+    loop_issue, mask_issues, mixing_issues, overlap_issues, overrun_issue, shadow_issues,
+    shape_issues, shutter_issue, speed_issue, style_issues, text_issues, time_issues,
+    transition_issues, visualizer_issues,
 };
 use super::{
     Clip, Duck, Entering, Font, Hears, Issue, Media, Nested, Source, Timeline, Track, Visualizer,
@@ -366,6 +366,12 @@ fn resolve_tracks<'p>(
         if env.issues.len() == track_start {
             env.issues
                 .extend(transition_issues(&track_path, &mut clips, output.fps));
+            env.issues.extend(crossfade_issues(
+                &track_path,
+                track.audio.crossfade,
+                &clips,
+                output.fps,
+            ));
         }
         resolved_tracks.push(Track {
             id: track.id.clone(),

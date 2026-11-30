@@ -2710,3 +2710,61 @@ fn visualizers_find_what_they_hear_and_are_validated() {
         "{issues:?}"
     );
 }
+
+#[test]
+fn sound_crossings_are_validated_and_placed_in_flicks() {
+    let found = codes(check(
+        r#"[{"id": "v", "kind": "video", "clips": [
+                {"id": "a", "asset": "a", "start": 0, "in": 1, "duration": 2},
+                {"id": "b", "asset": "a", "start": 2, "in": 0.1, "duration": 2, "audio": {"split": 0.5}},
+                {"id": "c", "asset": "a", "start": 4, "in": 5, "duration": 1, "audio": {"crossfade": 3}},
+                {"id": "d", "asset": "a", "start": 6, "in": 5, "duration": 1, "audio": {"crossfade": 0.1}},
+                {"id": "e", "asset": "a", "start": 7, "in": 1, "duration": 1, "speed": 2, "audio": {"crossfade": 0.1}},
+                {"id": "e2", "asset": "a", "start": 8, "in": 1, "duration": 1},
+                {"id": "f", "asset": "a", "start": 9, "in": 1, "duration": 1, "fade_in": 0.1, "audio": {"split": -0.2}},
+                {"id": "g", "asset": "a", "start": 10, "in": 1, "duration": 0.5, "audio": {"crossfade": -1}}]},
+            {"id": "m", "kind": "audio", "audio": {"crossfade": 11}, "clips": []}]"#,
+    ));
+    assert_eq!(
+        found,
+        [
+            ("crossfade_handles", "/tracks/0/clips/1/audio".to_string()),
+            ("crossfade_too_long", "/tracks/0/clips/2/audio".to_string()),
+            (
+                "crossfade_without_previous",
+                "/tracks/0/clips/3/audio".to_string()
+            ),
+            ("crossfade_speed", "/tracks/0/clips/4/audio".to_string()),
+            (
+                "crossfade_and_fade",
+                "/tracks/0/clips/6/fade_in".to_string()
+            ),
+            (
+                "invalid_value",
+                "/tracks/0/clips/7/audio/crossfade".to_string()
+            ),
+            ("invalid_value", "/tracks/1/audio/crossfade".to_string()),
+        ]
+    );
+
+    // A J-cut with a crossfade, and the track's crossfade at the other
+    // cut, shortened to the source the clip has before its in.
+    let timeline = check(
+        r#"[{"id": "v", "kind": "video", "audio": {"crossfade": 0.2}, "clips": [
+                {"id": "a", "asset": "a", "start": 0, "in": 1, "duration": 2},
+                {"id": "b", "asset": "a", "start": 2, "in": 4, "duration": 2, "audio": {"split": 0.5, "crossfade": 0.1, "curve": "s_curve"}},
+                {"id": "c", "asset": "a", "start": 4, "in": 0.04, "duration": 2}]}]"#,
+    )
+    .unwrap();
+    let cuts = timeline.tracks[0].audio_cuts(timeline.fps);
+    let secs = |time: Time| (time.as_secs_f64() * 1000.0).round() / 1000.0;
+    assert!(cuts[0].is_none());
+    let j = cuts[1].unwrap();
+    assert_eq!(
+        (secs(j.start), secs(j.end), j.curve),
+        (1.45, 1.55, crate::project::FadeCurve::SCurve)
+    );
+    let declick = cuts[2].unwrap();
+    assert_eq!((secs(declick.start), secs(declick.end)), (3.96, 4.04));
+    assert_eq!(declick.curve, crate::project::FadeCurve::Linear);
+}

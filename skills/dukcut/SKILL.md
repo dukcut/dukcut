@@ -482,10 +482,13 @@ every command's `--json` answer.
   change size over time, but not change kind or path.
 - Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`),
   `audio.pan` and `audio.denoise` (spectral, for steady noise: hiss, fan,
-  hum; not traffic, voices or music behind); per clip or track `highpass`,
-  `lowpass`, `eq` bands, a noise `gate` and a `compressor`; per track a
-  `delay` (echoes) and a `reverb`, whose tails stop where the timeline
-  ends. No de-essing, pitch correction or voice changing.
+  hum; not traffic, voices or music behind); `audio.crossfade` and
+  `audio.split` cross the sound over or make a J/L-cut at a hard picture
+  cut, `audio.curve` shapes fades (`equal_power`, `exp`…); a track's
+  `audio.crossfade` (0.01) declicks every cut; per clip or track
+  `highpass`, `lowpass`, `eq` bands, a noise `gate` and a `compressor`;
+  per track a `delay` (echoes) and a `reverb`, whose tails stop where the
+  timeline ends. No de-essing, pitch correction or voice changing.
 - Transitions: dissolve, dip to a color, wipe, slide and push, and the
   montage camera moves zoom, whip pan and spin (motion blurred, mirrored
   edges so no background shows), between clips that meet on one track.

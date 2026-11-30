@@ -105,7 +105,7 @@ off when omitted.
 
 Order, per clip: source at its `speed` → `denoise` → `channels` →
 `highpass` → `lowpass` → `eq` → `gate` → `compressor` → `gain_db`, fades,
-transition crossfade → `pan`. Per track: sum of its clips → `highpass` →
+`crossfade` / `split` or transition crossfade → `pan`. Per track: sum of its clips → `highpass` →
 `lowpass` → `eq` → `gate` → `compressor` → `delay` → `reverb` → `duck`.
 Then the mix → `output.loudness` → limiter.
 
@@ -120,10 +120,20 @@ Then the mix → `output.loudness` → limiter.
 | `denoise` | Clips that play an asset only. `amount` (0.5, 0..1: noise down by up to `amount` × 40 dB; above 0.7 speech turns thin), `profile` (`[start, end]` source seconds of noise alone; default: the quietest tenth of the source). Spectral (Wiener gains, decision-directed SNR) for steady noise: hiss, fan, hum. The noise is measured once per source and kept in `.dukcut/analysis`; the sound stays where it was to the sample. `{}` suits a voice |
 | `delay` | Tracks only. `time` (0.25 s, 0.01..5), `feedback` (0.35, 0..0.95: each echo next to the last), `mix` (0.3: dry at `1 - mix`, first echo at `mix`), `ping_pong` (false: echoes alternate left and right) |
 | `reverb` | Tracks only. `mix` (0.15: dry at `1 - mix`), `decay` (0.6 s to fall 60 dB, 0.1..10: 0.3 small room, 1 hall, 3 cathedral), `damping` (0.5, 0 bright..1 dark), `pre_delay` (0.01 s, 0..0.5). Stereo, deterministic. `{}` is a subtle room |
+| `crossfade` | Clip: seconds the sound crosses over from the clip before it (which must end where it starts), centred on where the sound cuts; the picture still cuts hard. Track: the same at every hard cut between its clips (no transition, fade or own crossfade there), shortened to the spare source. 0..10 |
+| `split` | Clips only. Seconds the sound leads its picture at that cut (J-cut; the clip before stops as early); negative: the clip before goes on under this picture (L-cut). −30..30 |
+| `curve` | Clips only. Shape of the sound's fades and of the crossfade into it: `linear`, `equal_power` (`sin`), `s_curve`, `exp` (even in dB: natural music fade out), `log`. Default: linear fades; crossfades linear within one recording, equal power otherwise |
+
+`crossfade` and `split` need both clips at speed 1, no fade at that cut,
+and spare source: the incoming clip `split` + half the crossfade before its
+`in`, the outgoing one half the crossfade − `split` after its end (the
+error gives the `trim`). They never change the picture or its cached
+pieces. With a transition too, the transition makes the picture and these
+the sound.
 
 Ignored on clips without sound (text, shapes, adjustment clips, freeze
-frames, muted clips), like `gain_db`. With any of these but `channels` and
-`pan`, `render --range` mixes from the start of the timeline so the range
+frames, muted clips), like `gain_db`. With any of these but `channels`, `pan`,
+`crossfade`, `split` and `curve`, `render --range` mixes from the start of the timeline so the range
 sounds exactly like the full render.
 
 A delay's echoes and a reverb's tail ring on past the end of a clip, over

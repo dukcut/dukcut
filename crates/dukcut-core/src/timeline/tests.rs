@@ -2590,3 +2590,63 @@ fn mattes_and_luma_keys_resolve_and_are_validated() {
         "clip g: its track v2 is the matte of clip f, so it cannot have a matte of its own"
     );
 }
+
+#[test]
+fn visualizers_find_what_they_hear_and_are_validated() {
+    let timeline = check(
+        r#"[{"id": "voice", "kind": "audio", "clips": [
+                {"id": "late", "asset": "music", "start": 2, "duration": 1},
+                {"id": "talk", "asset": "music", "start": 0, "duration": 1}]},
+            {"id": "v1", "kind": "video", "clips": [
+                {"id": "bars", "visualizer": {}, "start": 0, "duration": 1},
+                {"id": "ring", "visualizer": {"kind": "level", "source": {"track": "voice"}},
+                 "start": 1, "duration": 1},
+                {"id": "wave", "visualizer": {"kind": "waveform", "source": {"clip": "late"}},
+                 "start": 2, "duration": 1}]}]"#,
+    )
+    .unwrap();
+    let hears: Vec<crate::Hears> = timeline.tracks[1]
+        .clips
+        .iter()
+        .map(|clip| match &clip.source {
+            Source::Visualizer(visualizer) => visualizer.hears,
+            _ => unreachable!(),
+        })
+        .collect();
+    // Clips by their place on the track, in time order.
+    use crate::Hears;
+    assert_eq!(hears, [Hears::Mix, Hears::Track(0), Hears::Clip(0, 1)]);
+    let bars = &timeline.tracks[1].clips[0];
+    assert!(bars.shows_picture() && !bars.plays_audio() && !bars.is_steady());
+
+    let issues = check(
+        r#"[{"id": "voice", "kind": "audio", "clips": [
+                {"id": "a", "visualizer": {}, "start": 0, "duration": 1}]},
+            {"id": "v1", "kind": "video", "clips": [
+                {"id": "b", "visualizer": {"count": 0}, "start": 0, "duration": 1},
+                {"id": "c", "visualizer": {"source": {"track": "nowhere"}}, "start": 1, "duration": 1},
+                {"id": "d", "visualizer": {"source": {"clip": "nothing"}}, "start": 2, "duration": 1},
+                {"id": "e", "visualizer": {"kind": "level", "count": 4, "low": 10}, "start": 3, "duration": 1},
+                {"id": "f", "visualizer": {}, "shape": {"size": [1, 1]}, "start": 4, "duration": 1}]}]"#,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("missing_stream", "/tracks/0/clips/0/visualizer"),
+            ("invalid_value", "/tracks/1/clips/0/visualizer/count"),
+            ("invalid_value", "/tracks/1/clips/3/visualizer/count"),
+            ("invalid_clip", "/tracks/1/clips/4"),
+            ("unknown_track", "/tracks/1/clips/1/visualizer/source/track"),
+            ("unknown_clip", "/tracks/1/clips/2/visualizer/source/clip"),
+        ]
+    );
+    assert!(
+        issues.iter().all(|issue| issue.hint.is_some()),
+        "{issues:?}"
+    );
+}

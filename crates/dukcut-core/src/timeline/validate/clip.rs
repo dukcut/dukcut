@@ -659,7 +659,9 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
                 );
             }
         }
-    } else if clip.chroma_key.is_some() && (clip.text.is_some() || clip.shape.is_some()) {
+    } else if clip.chroma_key.is_some()
+        && (clip.text.is_some() || clip.shape.is_some() || clip.visualizer.is_some())
+    {
         issues.push(
             at.issue(
                 "invalid_value",
@@ -669,7 +671,10 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
             .hint("text and shapes have no screen to key out; use mask to cut them"),
         );
     }
-    if !adjusting && clip.luma_key.is_some() && (clip.text.is_some() || clip.shape.is_some()) {
+    if !adjusting
+        && clip.luma_key.is_some()
+        && (clip.text.is_some() || clip.shape.is_some() || clip.visualizer.is_some())
+    {
         issues.push(
             at.issue(
                 "invalid_value",

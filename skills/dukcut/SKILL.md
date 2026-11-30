@@ -306,8 +306,8 @@ dukcut edit project.json '{"op":"snap","track":"v1","of":"song"}' --dry-run   # 
   source, `duration` how long it plays.
 - Tracks are listed bottom to top: later video tracks draw over earlier
   ones. Clips on one track cannot overlap.
-- A clip shows exactly one of `asset`, `text`, `shape` and `composition`,
-  or is an adjustment clip (`"adjustment": {}`) that changes what is
+- A clip shows exactly one of `asset`, `text`, `shape`, `visualizer` and
+  `composition`, or is an adjustment clip (`"adjustment": {}`) that changes what is
   beneath it.
 - Every clip needs an id that is unique in the project. Ids never change, so
   later edits can name the clip.
@@ -340,7 +340,7 @@ cut first and add music, titles and logos afterwards.
 ## Read these when you need them
 
 - [references/project-format.md](references/project-format.md): every field;
-  text (with styled and timed words for captions), images, shapes (boxes, polygons, stars, lines, arrows, SVG paths, gradients), masks, fades,
+  text (with styled and timed words for captions), images, shapes (boxes, polygons, stars, lines, arrows, SVG paths, gradients), sound visualizers, masks, fades,
   color correction and effects, chroma key, blend modes, adjustment clips,
   camera shake, motion blur, keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
@@ -468,7 +468,12 @@ every command's `--json` answer.
   and filled SVG path data (`shape.path`), in one color or a linear or
   radial `gradient` (stops can fade to clear: a scrim behind captions);
   `output.background` takes a gradient too. A whole `.svg` file works as an
-  image asset. A clip's
+  image asset. A `visualizer` clip draws the sound like a shape: `bars`
+  (the spectrum), `waveform` (the whole clip's, filling with
+  `played_color` as it plays, or scrolling with `seconds`) or `level` (a
+  disc that pulses: an avatar ring); `source` `{"track": "voice"}` or
+  `{"clip": id}` shows one sound, else the mix (as heard, before
+  `loudness` and `limiter`). A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and
   change size over time, but not change kind or path.
 - Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`) and

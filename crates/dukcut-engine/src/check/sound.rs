@@ -15,6 +15,56 @@ use super::{CheckOptions, Finding, Loudness, edges, levels};
 use crate::dynamics::LoudnessMeter;
 use crate::mix::{self, MOST_PUSH_DB, Master, Normalization};
 
+/// A visualizer whose sound has nothing in it for the whole of its clip
+/// draws nothing that moves: it names the wrong track or clip, or sits
+/// where nothing is heard.
+pub(super) fn silent_visualizers(
+    timeline: &Timeline,
+    frames: &Range<i64>,
+    findings: &mut Vec<Finding>,
+) -> anyhow::Result<()> {
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    for track in &timeline.tracks {
+        for clip in track
+            .clips
+            .iter()
+            .filter(|clip| frames.start < clip.end_frame && clip.start_frame < frames.end)
+        {
+            let dukcut_core::Source::Visualizer(visualizer) = &clip.source else {
+                continue;
+            };
+            let (before, after) = visualizer.look.hears_around().unwrap_or((0.0, 0.0));
+            let around = |s: f64| (s * timeline.fps.as_f64()).ceil() as i64;
+            let hears = clip.start_frame - around(before)..clip.end_frame + around(after);
+            let hearing = crate::listen::Hearing::of(timeline, visualizer.hears)?;
+            if hearing.plays_during(&hears) {
+                continue;
+            }
+            let whose = match visualizer.hears {
+                dukcut_core::Hears::Mix => "the mix".to_string(),
+                dukcut_core::Hears::Track(index) => format!("track {}", timeline.tracks[index].id),
+                dukcut_core::Hears::Clip(t, c) => {
+                    format!("clip {}", timeline.tracks[t].clips[c].id)
+                }
+            };
+            findings.push(
+                Finding::new(
+                    CheckRule::SilentVisualizer,
+                    seconds(clip.start_frame),
+                    seconds(clip.end_frame),
+                    format!(
+                        "visualizer {} shows {whose}, which plays no sound while it is on screen, so it draws nothing",
+                        clip.id
+                    ),
+                    "set visualizer.source to the track or clip that is heard there (one that is not muted), or move the clip over it",
+                )
+                .about(&clip.id, &track.id),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Keeping the pitch far from the source's own pace cuts the sound into
 /// audibly repeated or skipped pieces.
 pub(super) fn stretched_audio(

@@ -225,6 +225,7 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     structure::nothing_beneath(timeline, &frames, &mut findings);
     structure::empty_mattes(timeline, &frames, &mut findings);
     sound::stretched_audio(timeline, &frames, &mut findings);
+    sound::silent_visualizers(timeline, &frames, &mut findings)?;
 
     // Text is laid out for the real canvas to see where its edges fall.
     let mut texts = Vec::new();

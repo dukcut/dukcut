@@ -127,7 +127,7 @@ exactly like the full render.
 | Field | Meaning |
 |---|---|
 | `id` | Unique among all clips of the project, those inside compositions included |
-| `asset` / `text` / `shape` / `composition` / `adjustment` | What it shows, or `"adjustment": {}` for a clip that changes what is beneath it (see [Adjustment clips](#adjustment-clips)). Exactly one of the five |
+| `asset` / `text` / `shape` / `visualizer` / `composition` / `adjustment` | What it shows (a `visualizer` draws the sound, see [Sound visualizers](#sound-visualizers)), or `"adjustment": {}` for a clip that changes what is beneath it (see [Adjustment clips](#adjustment-clips)). Exactly one of the six |
 | `params` | Values for the params of the composition it plays. Compositions only |
 | `start` | Where the clip begins on the timeline |
 | `in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
@@ -544,6 +544,43 @@ work as on any shape. No need to write their SVG path by hand.
   gradient, `center`/`radius` on a linear one). A background gradient
   cannot be animated (`invalid_animation`); its stops that are not opaque
   show black.
+
+## Sound visualizers
+
+```json
+{"id": "bars", "start": 0, "duration": 30, "position": [0, 0.6],
+ "visualizer": {"kind": "bars", "source": {"track": "voice"}}}
+{"id": "wave", "start": 0, "duration": 30, "position": [0, 0.5],
+ "visualizer": {"kind": "waveform", "size": [0.9, 0.15], "played_color": "#ffd400"}}
+{"id": "ring", "start": 0, "duration": 30, "position": [0, -0.2],
+ "visualizer": {"kind": "level", "size": [0.4, 0.4], "inner": 0.7, "color": "#ff5a5f"}}
+```
+
+| Field | Meaning |
+|---|---|
+| `visualizer.kind` | `bars` (default, the spectrum), `waveform` (loudness along time) or `level` (loudness now, one value) |
+| `visualizer.source` | `{"track": id}` or `{"clip": id}` of the same timeline; the whole mix when omitted. Always as heard (volume, fades, filters, ducking), before `loudness` and `limiter` |
+| `visualizer.size` | Box as fractions of the canvas, default `[0.8, 0.25]`, centered on `position` |
+| `visualizer.layout` | `bottom` (default of `bars`), `center` (default of `waveform`), `radial` (default of `level`: a disc growing from `inner`) |
+| `visualizer.count` | Bars, `1`–`512`: `32` for `bars`, `64` for `waveform`; not for `level` |
+| `visualizer.gap` | Empty part of each bar's room, `0`–`0.9`, default `0.3` (`0` for `level`) |
+| `visualizer.round` | Round ends, default `true` |
+| `visualizer.color` / `visualizer.gradient` | White by default; animatable; a gradient over the whole box instead (not both: `color_and_gradient`) |
+| `visualizer.low`, `visualizer.high` | Band range of `bars` in Hz, default `50`–`12000`, log-spaced |
+| `visualizer.floor_db` | Quietest sound shown, `-120`–`-6`, default `-60`; full at 0 dB (a full-scale sine) |
+| `visualizer.gain_db` | Looks louder by this many dB, default `0`; a waveform is multiplied by it |
+| `visualizer.attack`, `visualizer.release` | Seconds to rise and fall, default `0.03` and `0.3` (`bars` and `level`) |
+| `visualizer.seconds` | Scrolling waveform of the last N seconds; the whole clip's when omitted |
+| `visualizer.played_color`, `visualizer.unplayed_opacity` | Whole-clip waveform: color of the part played (`color` when omitted), opacity of the rest (default `0.4`) |
+| `visualizer.inner` | Radial start as a fraction of the radius, default `0.5` |
+
+It is drawn like a shape: position, scale, rotation, opacity, fades,
+keyframes, masks, shadows, effects, blend modes and track mattes all apply,
+and it can itself be a matte. A frame depends only on the sound around it,
+so pieces, `--range` renders and `dukcut frame` agree exactly. Errors: on
+an audio track `missing_stream`; a source that names nothing
+`unknown_track`/`unknown_clip`. `check` reports `silent_visualizer` when
+its source plays nothing while it is on screen.
 
 ## Masks
 

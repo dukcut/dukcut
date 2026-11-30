@@ -12,6 +12,7 @@ pub mod look;
 pub mod reveal;
 pub mod shape;
 pub mod text;
+pub mod visualizer;
 
 use anyhow::{Context, Result};
 

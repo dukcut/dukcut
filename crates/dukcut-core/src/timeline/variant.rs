@@ -308,6 +308,9 @@ pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
         }
         tracks.push(track);
     }
+    // Tracks moved up one and clips that only showed a picture are gone:
+    // a visualizer finds what it hears again by id.
+    super::relink_visualizers(&mut tracks);
     Timeline {
         width: variant.width,
         height: variant.height,
@@ -323,7 +326,7 @@ fn silence_picture(track: &mut Track) {
     let mut dropped = false;
     for mut clip in std::mem::take(&mut track.clips) {
         match &mut clip.source {
-            Source::Text { .. } | Source::Shape(_) | Source::Adjustment => {
+            Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) | Source::Adjustment => {
                 // A transition into or out of it has nothing to go to.
                 if let Some(before) = kept.last_mut().filter(|_| clip.transition.is_some()) {
                     before.lead_out = 0;

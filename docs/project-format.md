@@ -37,6 +37,7 @@ Every clip plays exactly one thing:
 | `asset` | A video, a sound file or an image | [Images](images-and-shapes.md#images), [Speed](speed.md) |
 | `text` | Titles, labels and captions, with a look of their own or a shared `style` (outline, box, `letter_spacing`, `shadow`, tabular `digits`), parts in their own font, color and size (`text.words`), animated numbers (`text.number`), and letters, words or lines that come in and go out one after another (`text.animate`) | [Text and captions](text-and-captions.md) |
 | `shape` | Rectangles, ellipses, polygons, stars, lines, arrows, SVG paths | [Shapes](images-and-shapes.md#shapes) |
+| `visualizer` | Bars, a waveform or a level that follow the sound | [Sound visualizers](images-and-shapes.md#sound-visualizers) |
 | `composition` | A reusable block of clips | [Compositions](compositions.md) |
 | `adjustment` | Nothing of its own: it changes what the tracks beneath it show | [Adjustment clips](compositing.md#adjustment-clips) |
 
@@ -63,7 +64,7 @@ Every clip plays exactly one thing:
 | `note` | Free text on the project, a track, a clip or a composition: intent, a to-do. Changes nothing rendered |
 | `variants` | The project at other sizes, by name: `{"vertical": {"width": 1080, "height": 1920}}`, with how it is fitted and edit `ops` of its own, rendered with `--variant` (see [Variants](variants.md)) |
 | `check` | What `dukcut check` leaves out: `{"ignore": ["jump_cut", "upscaled:logo"]}` (see [Checking](checking.md)). Changes nothing rendered |
-| `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](compositing.md#adjustment-clips) that changes what is beneath it. Exactly one of the five |
+| `clip.asset` / `clip.text` / `clip.shape` / `clip.visualizer` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a [visualizer](images-and-shapes.md#sound-visualizers) of the sound, a composition id, or `{}` for an [adjustment clip](compositing.md#adjustment-clips) that changes what is beneath it. Exactly one of the six |
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
 | `clip.duration` | How long the clip plays |

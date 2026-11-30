@@ -697,6 +697,39 @@ For a dip at one moment that has nothing to do with speech, animate
 "gain_db": [{"t": 0, "v": -8}, {"t": 4.5, "v": -8}, {"t": 5, "v": -20}, {"t": 30, "v": -20}, {"t": 31, "v": -8}]
 ```
 
+## Audiogram: a podcast clip for social media
+
+A vertical clip of an episode: the cover, a waveform that fills as it
+plays, a ring that pulses with the voice around the host's photo, and
+captions from the transcript. Cut the stretch first (by words, see above),
+then:
+
+```json
+{"version": 1, "output": {"width": 1080, "height": 1920, "fps": 30, "background": "#101418"},
+ "assets": {"ep": {"path": "media/episode42.mp3", "transcript": "media/episode42.mp3.transcript.json"},
+            "cover": {"path": "media/cover.png"}, "host": {"path": "media/host.png"}},
+ "tracks": [
+  {"id": "voice", "kind": "audio", "clips": [{"id": "talk", "asset": "ep", "in": 812, "start": 0, "duration": 45}]},
+  {"id": "picture", "kind": "video", "clips": [
+    {"id": "art", "asset": "cover", "start": 0, "duration": 45, "position": [0, -0.45], "scale": 0.8, "radius": 0.02}]},
+  {"id": "sound", "kind": "video", "clips": [
+    {"id": "ring", "start": 0, "duration": 45, "position": [0, 0.15],
+     "visualizer": {"kind": "level", "size": [0.5, 0.28], "inner": 0.75, "color": "#7c3aed", "source": {"track": "voice"}}},
+    {"id": "wave", "start": 0, "duration": 45, "position": [0, 0.5],
+     "visualizer": {"kind": "waveform", "size": [0.85, 0.08], "count": 80, "played_color": "#ffd400", "source": {"track": "voice"}}}]},
+  {"id": "face", "kind": "video", "clips": [
+    {"id": "host", "asset": "host", "start": 0, "duration": 45, "position": [0, 0.15], "fit": "cover",
+     "scale": 0.36, "mask": {"kind": "ellipse"}}]}]}
+```
+
+Then add the captions (`dukcut subtitles project.json --words --style pop
+--max-words 3 --y 0.75`) and look at a few frames with `dukcut sheet`. The
+ring is a disc that never shrinks below `inner`, drawn under the round
+photo, so only its rim shows and grows with the voice. For spectrum bars
+instead, `{"kind": "bars", "count": 24, "layout": "center"}`; for bars
+around the photo, `"layout": "radial"`. A quiet recording fills them with
+`"gain_db": 10`, or a `floor_db` of `-45`.
+
 ## Montage cut to the beat
 
 Many short clips, each lasting one bar (or two beats) and each starting on

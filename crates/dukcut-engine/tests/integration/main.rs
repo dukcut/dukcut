@@ -54,3 +54,4 @@ mod tracking;
 mod transitions;
 mod typography;
 mod variants;
+mod visualizer;

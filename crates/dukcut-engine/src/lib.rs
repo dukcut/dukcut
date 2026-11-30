@@ -10,6 +10,7 @@ pub mod edits;
 pub mod history;
 pub mod image;
 mod interpolate;
+mod listen;
 pub mod mix;
 pub mod motion;
 mod pieces;
@@ -115,7 +116,8 @@ fn play_drawn(timeline: &mut Timeline, drawn: &HashMap<PathBuf, PathBuf>) {
                 }
             }
             Source::Composition(nested) => play_drawn(&mut nested.timeline, drawn),
-            Source::Text { .. } | Source::Shape(_) | Source::Adjustment => {}
+            Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) | Source::Adjustment => {
+            }
         }
     }
 }

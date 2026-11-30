@@ -138,6 +138,7 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
         }
         out.push_str(&blend);
         out.push_str(&describe(timeline.fps, clip, frame, end)?);
+        out.push_str(&heard(timeline, clip)?);
         // Only written for a clip with one, so other keys stay valid.
         if let Some(matte) = &clip.matte {
             write!(
@@ -153,12 +154,25 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
                 if clip.changes_picture() {
                     out.push_str(&blend);
                     out.push_str(&describe(timeline.fps, clip, frame, end)?);
+                    out.push_str(&heard(timeline, clip)?);
                 }
             }
             out.push('}');
         }
     }
     Ok(out)
+}
+
+/// The sound a visualizer clip of `timeline` shows, as a key that changes
+/// whenever that sound does; empty for any other clip.
+fn heard(timeline: &Timeline, clip: &Clip) -> Result<String> {
+    Ok(match &clip.source {
+        Source::Visualizer(visualizer) => format!(
+            " hears {}",
+            crate::listen::Hearing::of(timeline, visualizer.hears)?.key
+        ),
+        _ => String::new(),
+    })
 }
 
 /// What `clip` (of a timeline at `fps`) shows from `frame` to `end` of
@@ -281,6 +295,16 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
             format!("{described} text {drawn}")
         }
         Source::Shape(shape) => format!("{shape:?}"),
+        // The sound it shows is around these frames of the timeline (see
+        // `heard`), and a waveform of the whole clip shows how far into
+        // it they are.
+        Source::Visualizer(visualizer) => format!(
+            "visualizer {:?} frames {frame}..{end} of {}..{} {}",
+            visualizer.look,
+            clip.start_frame,
+            clip.end_frame,
+            dukcut_render::visualizer::VERSION
+        ),
         // What it shows at this frame, wherever the composition is
         // defined and whatever it is called.
         Source::Composition(nested) => format!(

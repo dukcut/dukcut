@@ -339,6 +339,7 @@ redraws the frames it changed, with the same findings.
 | `nothing_beneath` | warning | A `blend` mode or adjustment clip over nothing but the background | | Move it above the clips it should work on |
 | `weak_censor` | warning | An adjustment clip pixelating or blurring inside a mask (not inverted) too lightly to hide what is there, or fading while it does | `pixelate` < region's shorter side / 10; `blur` < side / 6 over a region ≤ half the canvas each way; opacity < 1, fades, transition | Bigger blocks, more blur or a cover; opacity 1, no fades |
 | `empty_matte` | warning | A clip with a track matte while the matte's track draws nothing, so it is hidden | | Move or lengthen the matte's clips, or trim the clip |
+| `silent_visualizer` | warning | A visualizer whose source plays nothing while it is on screen | whole clip | Point `visualizer.source` at the track or clip heard there |
 | `text_clipped` | warning | Text extends past the edge of the picture | | Move it in or make it smaller |
 | `text_near_edge` | warning | Text closer to an edge than screens reliably show | under 2.5% | Move it in |
 | `unsafe_area` | warning | Text in the title-safe margin, or on a vertical video under the top/bottom app controls | 5% each side; vertical (h ≥ 1.7 w): 7% top, 15% bottom | The `position` given |

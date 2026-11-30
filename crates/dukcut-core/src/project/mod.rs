@@ -27,6 +27,7 @@ mod text;
 mod texture;
 mod transition;
 mod variant;
+mod visualizer;
 
 pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
 pub use audio::{
@@ -54,6 +55,7 @@ pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };
 pub use variant::{MIDDLE as FOCUS_MIDDLE, Variant, VariantFit};
+pub use visualizer::{ANALYSIS_RATE, Layout, Listen, Visualizer, VisualizerKind};
 
 pub const VERSION: u32 = 1;
 

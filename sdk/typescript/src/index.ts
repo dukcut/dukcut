@@ -8,7 +8,7 @@ import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
 import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
-import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
+import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
 export type * from "./types.ts";
@@ -57,6 +57,11 @@ export class TrackBuilder {
 
   shape(shape: Shape, options: Timing & Placement): this {
     return this.clip({ shape, ...options });
+  }
+
+  /** Bars, a waveform or a level that follow the sound: the mix, or `source` one track or clip. */
+  visualizer(visualizer: Visualizer, options: Timing & Placement): this {
+    return this.clip({ visualizer, ...options });
   }
 
   /** Plays a composition as one unit; `params` sets the words it shows. */

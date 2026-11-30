@@ -25,6 +25,6 @@ pub use media::{
 pub use project::{Fit, Project, TrackKind};
 pub use time::{FrameRate, Time};
 pub use timeline::{
-    Clip, Entering, Font, Issue, Media, Playing, Source, Timeline, Track, font_dirs, font_is_path,
-    resolve,
+    Clip, Entering, Font, Hears, Issue, Media, Playing, Source, Timeline, Track, Visualizer,
+    font_dirs, font_is_path, resolve,
 };

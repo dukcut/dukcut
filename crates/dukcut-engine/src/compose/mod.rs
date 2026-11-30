@@ -89,6 +89,10 @@ pub struct Compositor<'a> {
     /// it grows from the edge it is aligned to.
     widest: HashMap<Slot, u32>,
     anchors: HashMap<Slot, f32>,
+    /// The sound each visualizer shows, by track and clip, and the bars
+    /// and how many were played that its sprite was last drawn with.
+    hearings: HashMap<(usize, usize), crate::listen::Hearing>,
+    heard: HashMap<Slot, (Vec<f32>, Option<usize>)>,
     scratch: Scratch,
     /// Threads each decoder may use; 0 for every core.
     decoder_threads: usize,
@@ -255,6 +259,8 @@ impl<'a> Compositor<'a> {
             units: HashMap::new(),
             widest: HashMap::new(),
             anchors: HashMap::new(),
+            hearings: HashMap::new(),
+            heard: HashMap::new(),
             scratch: Scratch::default(),
             decoder_threads: 0,
             spent: Spent::of(timeline),

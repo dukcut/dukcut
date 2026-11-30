@@ -10,6 +10,7 @@ mod clip;
 mod drawn;
 mod matte;
 mod transition;
+mod visualizer;
 
 pub(super) use audio::{audio_issues, mixing_issues};
 pub(super) use clip::{
@@ -20,6 +21,7 @@ pub(super) use clip::{
 pub(super) use drawn::{FONT_HINT, gradient_issues, shape_issues, style_issues, text_issues};
 pub(super) use matte::link_mattes;
 pub(super) use transition::transition_issues;
+pub(super) use visualizer::{link_visualizers, visualizer_issues};
 
 /// A clip's JSON pointer and id, to word the issues found in it.
 #[derive(Clone, Copy)]

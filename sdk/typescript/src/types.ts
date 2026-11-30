@@ -305,6 +305,56 @@ export type GradientStop = Color | { at?: number; color: Animated<Color>; opacit
 /** Which parts of a path that overlaps itself are filled, as in SVG. */
 export type FillRule = "nonzero" | "evenodd";
 
+/** Whose sound a visualizer shows: exactly one of `track` and `clip`. */
+export interface Listen {
+  /** Id of a track of the same timeline: its sound alone, ducked as it is heard. */
+  track?: string;
+  /** Id of a clip of the same timeline: its sound alone, with its volume and fades. */
+  clip?: string;
+}
+
+/** Pictures that follow the sound, drawn like a shape in a box of `size`. Never changes the sound. */
+export interface Visualizer {
+  /** `bars` (default): the spectrum; `waveform`: loudness along a stretch of time; `level`: loudness now, one value. */
+  kind?: "bars" | "waveform" | "level";
+  /** Whose sound: one track or one clip. The whole mix when omitted, before `loudness` and `limiter`. */
+  source?: Listen;
+  /** Width and height as fractions of the canvas. Default `[0.8, 0.25]`. */
+  size?: [number, number];
+  /** `bottom` (default of `bars`), `center` (default of `waveform`) or `radial` (default of `level`, a disc). */
+  layout?: "bottom" | "center" | "radial";
+  /** Bars, 1 to 512: default 32 for `bars`, 64 for `waveform`. Not for `level`. */
+  count?: number;
+  /** The part of each bar's room left empty, 0 to 0.9. Default 0.3 (0 for `level`). */
+  gap?: number;
+  /** Round ends. Default true. */
+  round?: boolean;
+  /** Default white. Not with `gradient`. */
+  color?: Animated<Color>;
+  /** A gradient over the whole box instead of `color`. */
+  gradient?: Gradient;
+  /** Lowest frequency `bars` show, in Hz. Default 50. */
+  low?: number;
+  /** Highest frequency `bars` show, in Hz. Default 12000. */
+  high?: number;
+  /** The quietest sound that shows, dB under a full-scale sine, -120 to -6. Default -60. */
+  floor_db?: number;
+  /** Makes the sound look louder by this many dB, -60 to 60. Default 0. */
+  gain_db?: number;
+  /** Seconds to rise to a louder sound, 0 to 2. Default 0.03. */
+  attack?: number;
+  /** Seconds to fall back, 0 to 2. Default 0.3. */
+  release?: number;
+  /** A scrolling `waveform` of the last this many seconds; the whole clip's when omitted. */
+  seconds?: number;
+  /** Color of what a whole-clip `waveform` has played. `color` when omitted. */
+  played_color?: Color;
+  /** Opacity of what a whole-clip `waveform` has still to play, 0 to 1. Default 0.4. */
+  unplayed_opacity?: number;
+  /** Where a `radial` layout starts, as a fraction of its radius, 0 to below 1. Default 0.5. */
+  inner?: number;
+}
+
 /** Shows only the part of a clip's picture inside a shape. Sizes are fractions of that picture. */
 export interface Mask {
   kind?: "rect" | "ellipse" | "path";
@@ -648,10 +698,12 @@ export interface Placement {
 }
 
 export interface Clip extends Placement {
-  /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`. */
+  /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`. */
   asset?: string;
   text?: Text;
   shape?: Shape;
+  /** Bars, a waveform or a level that follow the sound. */
+  visualizer?: Visualizer;
   /** Id of the composition to play as one unit: this clip's placement, look, fades and gain apply to all of it. */
   composition?: string;
   /** Values for the composition's `params`, by name. */

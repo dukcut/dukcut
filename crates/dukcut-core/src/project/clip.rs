@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, LumaKey, Marker, Mask, Matte,
-    MotionBlur, Shake, Shape, Text, Transition, black, fixed_one, fixed_origin, fixed_zero,
-    is_black, is_default, is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
+    MotionBlur, Shake, Shape, Text, Transition, Visualizer, black, fixed_one, fixed_origin,
+    fixed_zero, is_black, is_default, is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
 };
 
 /// Something placed on the timeline: a stretch of an asset, a piece of
@@ -19,20 +19,25 @@ pub struct Clip {
     /// Unique among all clips. Stays the same across edits.
     #[serde(default)]
     pub id: String,
-    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
+    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
-    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
+    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
-    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
+    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
+    /// Pictures that follow the sound: a waveform, spectrum bars or a
+    /// level, drawn like a shape. A clip has exactly one of `asset`,
+    /// `text`, `shape`, `visualizer`, `composition` and `adjustment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visualizer: Option<Visualizer>,
     /// Id of the composition to play: its clips, drawn and heard as one
     /// unit that this clip's `scale`, `position`, `opacity`, `rotation`,
     /// `shake`, `grade`, `effects`, fades, transition, `gain_db` and `audio` apply
     /// to as a whole. A clip has exactly one of `asset`, `text`, `shape`,
-    /// `composition` and `adjustment`.
+    /// `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composition: Option<String>,
     /// Values for the composition's `params`, by name; the others keep
@@ -43,8 +48,8 @@ pub struct Clip {
     /// applies its `scale`, `position`, `rotation`, `shake`, `grade` and
     /// `effects` to everything drawn beneath it, inside its `mask`, mixed in by its
     /// `opacity` and fades. A clip has
-    /// exactly one of `asset`, `text`, `shape`, `composition` and
-    /// `adjustment`.
+    /// exactly one of `asset`, `text`, `shape`, `visualizer`, `composition`
+    /// and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjustment: Option<Adjustment>,
     /// Where the clip begins on the timeline, in seconds.
@@ -284,6 +289,12 @@ impl Clip {
         if let Some(shape) = &mut self.shape {
             shape.color.shift(seconds);
             if let Some(gradient) = &mut shape.gradient {
+                gradient.shift(seconds);
+            }
+        }
+        if let Some(visualizer) = &mut self.visualizer {
+            visualizer.color.shift(seconds);
+            if let Some(gradient) = &mut visualizer.gradient {
                 gradient.shift(seconds);
             }
         }

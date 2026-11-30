@@ -52,6 +52,7 @@ rules! {
     NothingBeneath = "nothing_beneath",
     WeakCensor = "weak_censor",
     EmptyMatte = "empty_matte",
+    SilentVisualizer = "silent_visualizer",
     // Text.
     TextClipped = "text_clipped",
     TextNearEdge = "text_near_edge",

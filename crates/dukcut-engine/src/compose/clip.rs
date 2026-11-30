@@ -75,7 +75,7 @@ impl<'a> Compositor<'a> {
             Source::Composition(nested) => {
                 self.draw_composition(at, nested, &placing, surface, cleared)
             }
-            Source::Text { .. } | Source::Shape(_) => {
+            Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) => {
                 self.draw_sprite(at, &placing, surface, cleared)
             }
             Source::Adjustment => {

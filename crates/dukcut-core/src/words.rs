@@ -188,7 +188,10 @@ fn collect(
                         words.push(word);
                     }
                 }
-                Source::Text { .. } | Source::Shape(_) | Source::Adjustment => {}
+                Source::Text { .. }
+                | Source::Shape(_)
+                | Source::Visualizer(_)
+                | Source::Adjustment => {}
             }
         }
     }

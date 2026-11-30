@@ -6,7 +6,7 @@ use anyhow::Result;
 use dukcut_engine::check::{self, CheckOptions};
 
 use crate::cli::CheckArgs;
-use crate::common::{frames, load, optional_range};
+use crate::common::{frames, load_variant, optional_range};
 use crate::output::{self, Checked, CheckedAudio, Yes};
 
 /// `dukcut check`.
@@ -19,8 +19,21 @@ pub fn check_command(args: &CheckArgs, as_json: bool) -> Result<()> {
         only,
         skip,
         all,
+        variant,
+        preset_for,
     } = args;
-    let timeline = load(project)?;
+    let timeline = load_variant(project, variant.as_deref())?;
+    // Without --variant, every variant is made to see that it can be.
+    let mut variants = Vec::new();
+    if variant.is_none()
+        && let Ok(read) = dukcut_engine::read(project)
+    {
+        for name in read.variants.keys() {
+            if let Err(issues) = dukcut_engine::resolve_variant(&read, project, name) {
+                variants.extend(issues);
+            }
+        }
+    }
     let range = optional_range(&timeline, range)?;
     let options = CheckOptions {
         frames: range.map(|range| frames(&timeline, range)),
@@ -29,6 +42,8 @@ pub fn check_command(args: &CheckArgs, as_json: bool) -> Result<()> {
         only: only.clone(),
         skip: skip.clone(),
         cache: Some(check::cache_folder(project)),
+        preset: *preset_for,
+        variants,
     };
     let check::Report {
         findings,

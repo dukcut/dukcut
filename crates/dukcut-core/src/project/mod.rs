@@ -21,6 +21,7 @@ mod shake;
 mod shape;
 mod text;
 mod transition;
+mod variant;
 
 pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
 pub use audio::{
@@ -40,6 +41,7 @@ pub use text::{Align, Entrance, Karaoke, Text, TextRepr, TextStyle, Word, joined
 pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };
+pub use variant::{Variant, VariantFit};
 
 pub const VERSION: u32 = 1;
 
@@ -77,6 +79,11 @@ pub struct Project {
     /// at and accepted. Changes nothing that is rendered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<CheckSettings>,
+    /// The project at other sizes, by name: `{"vertical": {"width": 1080,
+    /// "height": 1920}}` makes a 9:16 copy of a 16:9 video to render with
+    /// `--variant vertical`, without a second project file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variants: BTreeMap<String, Variant>,
 }
 
 /// A named moment (`duration` 0) or stretch of a timeline, with an

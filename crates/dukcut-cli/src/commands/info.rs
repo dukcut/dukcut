@@ -8,7 +8,7 @@ use dukcut_core::edit::Op;
 use dukcut_core::transcript::Transcript;
 use dukcut_core::{FrameRate, Project, Time, Timeline, describe};
 
-use crate::common::{frame_at, frames, load, optional_range, summary, time_arg};
+use crate::common::{frame_at, frames, load_variant, optional_range, summary, time_arg};
 use crate::output::{self, Described, MarkerEntry, Markers, Playing, Summary, Validated, Yes};
 
 /// `dukcut probe`.
@@ -86,8 +86,8 @@ pub fn probe_command(file: &Path, fps: FrameRate, as_json: bool) -> Result<()> {
 }
 
 /// `dukcut validate`.
-pub fn validate_command(project: &Path, as_json: bool) -> Result<()> {
-    let timeline = load(project)?;
+pub fn validate_command(project: &Path, variant: Option<&str>, as_json: bool) -> Result<()> {
+    let timeline = load_variant(project, variant)?;
     if as_json {
         output::print(&Validated {
             ok: Yes,
@@ -105,9 +105,10 @@ pub fn describe_command(
     at: &Option<String>,
     clip: &Option<String>,
     range: &Option<String>,
+    variant: Option<&str>,
     as_json: bool,
 ) -> Result<()> {
-    let timeline = load(project)?;
+    let timeline = load_variant(project, variant)?;
     let at = at
         .as_deref()
         .map(|at| time_arg(&timeline, "--at", at))
@@ -136,8 +137,8 @@ pub fn describe_command(
 }
 
 /// `dukcut markers`.
-pub fn markers_command(project: &Path, as_json: bool) -> Result<()> {
-    let timeline = load(project)?;
+pub fn markers_command(project: &Path, variant: Option<&str>, as_json: bool) -> Result<()> {
+    let timeline = load_variant(project, variant)?;
     print_markers(as_json, &timeline);
     Ok(())
 }
@@ -217,6 +218,41 @@ fn print_markers(as_json: bool, timeline: &Timeline) {
     } else {
         lines.iter().for_each(|line| println!("{line}"));
     }
+}
+
+/// `dukcut presets`.
+pub fn presets_command(as_json: bool) -> Result<()> {
+    let presets = dukcut_engine::preset::PRESETS;
+    if as_json {
+        output::print(&output::PresetsAnswer { ok: Yes, presets });
+        return Ok(());
+    }
+    for preset in presets {
+        let mut limits = Vec::new();
+        if let Some([w, h]) = preset.aspect {
+            limits.push(format!("{w}:{h}"));
+        }
+        if let Some(seconds) = preset.max_duration {
+            limits.push(format!("at most {seconds}s"));
+        }
+        if let Some(fps) = preset.max_fps {
+            limits.push(format!("{fps} fps"));
+        }
+        if let Some([w, h]) = preset.max_size {
+            limits.push(format!("up to {w}x{h}"));
+        }
+        println!("{:<8}  {}", preset.name, preset.description);
+        println!(
+            "          {} crf {}, AAC {} kb/s, {} LUFS, .{}; {}",
+            preset.codec.name(),
+            preset.crf,
+            preset.audio_bitrate / 1000,
+            preset.loudness,
+            preset.extensions.join("/."),
+            limits.join(", ")
+        );
+    }
+    Ok(())
 }
 
 /// `dukcut schema`.

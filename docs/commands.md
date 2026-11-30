@@ -9,7 +9,7 @@ Every command at a glance, with a link to where it is explained.
 | `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets (the `cut_silences` edit cuts the silences: [Transcripts](transcripts.md#removing-silences)) | [Beats](beats.md) |
 | `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
 | `correct TRANSCRIPT` | Replace words of a transcript (`--replace 'FROM=TO'`, `--dry-run`, `-o`), or list those recognition was unsure of (`--unsure [P]`) | [Correcting a transcript](transcripts.md#correcting-a-transcript) |
-| `validate PROJECT` | Check a project without rendering it | [Project format](project-format.md) |
+| `validate PROJECT` | Check a project (or with `--variant`, one of its variants) without rendering it | [Project format](project-format.md) |
 | `describe PROJECT` | The timeline, compactly; or what plays at `--at`, one `--clip`, a `--range` | [Editing](editing.md) |
 | `beats PROJECT --clip ID` | A music clip's beats at their timeline times | [Beats on the timeline](beats.md#beats-on-the-timeline) |
 | `markers PROJECT` | The markers, their notes and what plays there | [Markers and notes](markers-and-notes.md) |
@@ -20,13 +20,18 @@ Every command at a glance, with a link to where it is explained.
 | `diff OLD NEW` | What changed between two versions of a project | [Editing](editing.md) |
 | `frame PROJECT --at T -o F.png` | Render one frame; a PNG with alpha for a transparent background | [Editing](editing.md), [Transparent output](rendering.md#transparent-output) |
 | `sheet PROJECT -o F.png` | A contact sheet: many labelled frames in one picture | [Editing](editing.md) |
-| `check PROJECT` | Look for likely mistakes, and measure the mix's loudness | [Checking](checking.md) |
-| `render PROJECT -o OUT` | Render to a video, a GIF or a sound file; an overlay with alpha for a transparent background | [Rendering](rendering.md), [Transparent output](rendering.md#transparent-output) |
+| `check PROJECT` | Look for likely mistakes, and measure the mix's loudness; `--for PRESET` adds a platform's limits | [Checking](checking.md) |
+| `render PROJECT [-o OUT]` | Render to a video, a GIF or a sound file; `--for PRESET` picks encoder settings for a platform; without `-o`, `<project>.mp4` beside the project; an overlay with alpha for a transparent background | [Rendering](rendering.md), [Presets](variants.md#export-presets), [Transparent output](rendering.md#transparent-output) |
+| `presets` | The export presets `--for` takes, with their settings and limits | [Export presets](variants.md#export-presets) |
 | `bench [PROJECT]` | How fast a project renders, and where the time goes; a standard project without one | [Benchmarking](rendering.md#benchmarking) |
 | `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |
 | `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |
 | `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
 | `skills install`, `skills update` | Install the agent skill, or update the copies installed | [Agent skill](installation.md#agent-skill) |
+
+`render`, `frame`, `sheet`, `check`, `describe`, `markers` and `validate`
+take `--variant NAME` to work on one of the project's
+[variants](variants.md), the project at another size.
 
 `dukcut help COMMAND` lists every flag of a command.
 
@@ -50,6 +55,8 @@ dukcut render project.json -o out.mov --codec prores   # for an editor
 dukcut render overlay.json -o overlay.mov   # ProRes 4444 with alpha, for a transparent background
 dukcut render project.json -o mix.wav       # the sound alone
 dukcut render project.json -o clip.gif --width 400 --fps 12
+dukcut render project.json --variant vertical --for tiktok   # project.vertical.mp4
+dukcut check project.json --variant vertical --for shorts    # the platform's limits
 dukcut bench project.json                   # how fast it renders, and what takes longest
 dukcut bench                                # the standard project, to compare machines
 dukcut update                               # the latest release (see Update)

@@ -735,6 +735,25 @@ picture.
 
 ## Vertical video from horizontal footage
 
+To keep the horizontal edit and make a vertical one beside it, add a
+variant rather than changing the project (see `project-format.md`,
+Variants): the whole picture is cropped with `cover`, `focus` keeps the
+subject in view, and the caption track is overlaid on the vertical canvas
+and moved by the variant's own `ops`:
+
+```json
+"variants": {"vertical": {"width": 1080, "height": 1920, "focus": [0.45, 0.5], "overlay": ["subs"],
+  "ops": [{"op": "set", "track": "subs", "fields": {"position": [0, 0.55], "text.size": 0.035}}]}}
+```
+
+```sh
+dukcut sheet project.json --variant vertical -o vertical.png   # look at it
+dukcut check project.json --variant vertical --for tiktok      # captions under the app's controls, limits
+dukcut render project.json --variant vertical --for tiktok     # project.vertical.mp4
+```
+
+To make the project itself vertical instead:
+
 ```sh
 dukcut edit project.json '{"op":"set_output","fields":{"width":1080,"height":1920}}'
 ```

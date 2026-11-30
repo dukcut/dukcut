@@ -269,6 +269,9 @@ pub(super) fn enlarged(
                     Some(size) => size,
                     None => continue,
                 },
+                Source::Composition(nested) if nested.fitted => {
+                    (nested.timeline.width, nested.timeline.height)
+                }
                 Source::Composition(_) => canvas,
                 _ => continue,
             };

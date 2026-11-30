@@ -346,6 +346,15 @@ redraws the frames it changed, with the same findings.
 | `offbeat_cut` | info | With `mark_beats` markers, a cut just missing a beat on a track otherwise cut on them | 0.04–0.25 s off | `snap` |
 | `unused_asset`, `unused_composition`, `unused_style` | info | Nothing plays or uses it (whole timeline only) | | `remove_asset`, `remove_composition`, `remove_style` |
 | `marker_past_end`, `hidden_marker` | info | A marker after the end, or trimmed out of view (whole timeline only) | | `set_marker`, or keep/remove it |
+| `invalid_variant` | warning | Without `--variant`: a variant whose `ops` fail or whose size, `focus` or `overlay` is wrong (message gives `/variants/NAME/...`) | | The hint given |
+| `preset_aspect` | warning | With `--for`: aspect is not the platform's (bars or cropping) | > 1% off | Add a variant at that aspect (hint gives it), `--variant` |
+| `preset_duration` | warning | With `--for`: longer than the platform takes | the preset's longest | `cut`, or `render --range` |
+| `preset_fps` | warning | With `--for`: frame rate above what it plays | 60 | Lower `output.fps` or a variant's `fps` |
+| `preset_size` | info | With `--for`: larger than it keeps; scaled down on upload | the preset's largest | A variant at that size |
+
+`--variant NAME` checks a variant as it renders (overlaid captions on its
+own canvas); `--for PRESET` adds the `preset_*` limits and hears the mix at
+the preset's loudness target when the project sets none.
 
 It also prints the loudness (LUFS) and peak of the mix as it will be
 rendered, after ducking, normalization and limiter: `audio  -14.0 LUFS, peak
@@ -374,7 +383,24 @@ dukcut render PROJECT -o hook.mp4 --range @start:@hook_end
 dukcut render PROJECT -o out.mov --codec prores   # for an editor
 dukcut render PROJECT -o mix.wav                  # only the sound
 dukcut render PROJECT -o clip.gif --width 400 --fps 12
+dukcut render PROJECT --variant vertical --for tiktok   # PROJECT.vertical.mp4
+dukcut presets                                          # --for values, settings and limits
 ```
+
+Without `-o`, `render` writes `<project>.mp4` beside the project file, or
+`<project>.<variant>.mp4` with `--variant`. `render`, `frame`, `sheet`,
+`check`, `describe`, `markers` and `validate` take `--variant NAME`; an
+unknown name is an `unknown_variant` error listing the names.
+
+`--for PRESET` (`youtube`: crf 18, AAC 384k; `shorts`, `tiktok`, `reels`,
+`x`: crf 20, AAC 192k; all H.264 in `.mp4`/`.mov`/`.m4v`, -14 LUFS) fills in
+settings left open. Flags win over it (`--crf`, `--codec`; with another
+codec its crf is not used), then the project's `output.loudness`/`limiter`,
+then the preset. Another extension without `--codec` is an error. It never
+changes size or fps: use a variant. `dukcut presets --json` answers
+`{"ok": true, "presets": [{"name", "description", "codec", "extensions",
+"crf", "audio_bitrate", "loudness", "aspect", "max_duration", "max_fps",
+"max_size"}]}` (limits `null` when none).
 
 The extension picks the format: `.mp4` (H.264, or `--codec hevc`/`av1`),
 `.mov` (H.264, `hevc`, `prores`), `.mkv` (any), `.webm` (VP9 or `av1`, Opus
@@ -391,6 +417,8 @@ video output is refused, naming those. It is encoded in one pass.
 | Option | Meaning |
 |---|---|
 | `--codec C` | `h264`, `hevc`, `prores`, `vp9`, `av1` or `gif` |
+| `--for P` | Settings for a platform: `youtube`, `shorts`, `tiktok`, `reels`, `x` |
+| `--variant V` | Render the project's variant `V` |
 | `--preset veryfast` | `ultrafast` … `veryslow`: slower is smaller at the same quality |
 | `--crf N` | Quality on the codec's scale, lower is better; default 23 (h264), 28 (hevc), 33 (vp9), 35 (av1) |
 | `--profile hq` | ProRes only: `proxy`, `lt`, `standard`, `hq`, `4444`; a transparent project is always `4444` |

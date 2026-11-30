@@ -27,6 +27,7 @@ export interface Answers {
   sheet: SheetResult;
   check: CheckResult;
   render: RenderResult;
+  presets: PresetsResult;
   bench: BenchResult;
   template: TemplateResult;
   "template --list": TemplateListResult;
@@ -47,6 +48,36 @@ export interface InvalidAnswer {
 export interface ErrorAnswer {
   ok: false;
   error: string;
+}
+
+/** `dukcut presets`: where a video can go, what each preset sets and the limits of its platform. */
+export interface PresetsResult {
+  ok: true;
+  presets: Preset[];
+}
+
+export interface Preset {
+  /** What `--for` takes. */
+  name: string;
+  description: string;
+  /** Video codec. */
+  codec: string;
+  /** File extensions the platform takes the codec in. */
+  extensions: string[];
+  /** Constant quality of the encoder, lower is better. */
+  crf: number;
+  /** Bit rate of the AAC sound, in bits per second. */
+  audio_bitrate: number;
+  /** Integrated loudness the mix is brought to when the project sets none, in LUFS. */
+  loudness: number;
+  /** Width and height of the picture the platform shows, as a ratio; null when it shows any. */
+  aspect: [number, number] | null;
+  /** Longest video it takes, in seconds. */
+  max_duration: number | null;
+  /** Highest frame rate it plays. */
+  max_fps: number | null;
+  /** Largest picture it keeps, `[width, height]` in either orientation. */
+  max_size: [number, number] | null;
 }
 
 export interface RenderResult {

@@ -54,6 +54,7 @@ pub fn schema() -> Schema {
         ("sheet", generator.subschema_for::<SheetAnswer>()),
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
+        ("presets", generator.subschema_for::<PresetsAnswer>()),
         ("bench", generator.subschema_for::<Benched>()),
         ("template", generator.subschema_for::<Made>()),
         ("template --list", generator.subschema_for::<Variables>()),
@@ -612,6 +613,13 @@ pub struct Rendered {
     pub duration: f64,
     /// Seconds it took, to the millisecond.
     pub elapsed: f64,
+}
+
+/// `dukcut presets`.
+#[derive(Serialize, JsonSchema)]
+pub struct PresetsAnswer {
+    pub ok: Yes,
+    pub presets: &'static [dukcut_engine::preset::Preset],
 }
 
 /// `dukcut bench`.

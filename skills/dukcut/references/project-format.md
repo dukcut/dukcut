@@ -23,6 +23,32 @@ relative to the project file, and unknown fields are rejected.
 | `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
 | `note` | Free text about the project, for whoever works on it next |
 | `check` | `{"ignore": ["jump_cut", "upscaled:logo"]}`: findings of `dukcut check` that were accepted, by code or `code:clip-or-track-id`. Changes nothing rendered |
+| `variants` | The project at other sizes, by name, rendered with `--variant NAME` (see [Variants](#variants)) |
+
+### Variants
+
+```json
+"variants": {
+  "vertical": {"width": 1080, "height": 1920, "focus": [0.4, 0.5], "overlay": ["subs"],
+    "ops": [{"op": "remove_track", "id": "lower_third"},
+            {"op": "set", "track": "subs", "fields": {"position": [0, 0.55], "text.size": 0.035}}]},
+  "square": {"width": 1080, "height": 1080, "fit": "contain", "background": "#101010"}
+}
+```
+
+A variant is the whole project drawn into another canvas, without a second
+project file. In order: its `ops` (any edit operations) change a copy of
+the project in memory (a failing one is an error at
+`/variants/NAME/ops/N`); the copy is resolved at the project's size; its
+picture is fitted into `width` × `height` with `fit` `cover` (default,
+crops; `focus` `[x, y]` fractions of the picture, default `[0.5, 0.5]`,
+says what stays in view) or `contain` (all of it, `background` around it,
+the project's by default); the tracks in `overlay` are left out of that
+picture and drawn over it on the variant's canvas, so their `position` and
+text `size` are fractions of the variant's canvas. Use `overlay` for
+captions on a vertical cut so they are not cropped. `fps` sets another
+frame rate. The sound is the project's. There is no edit op for variants:
+edit the project file.
 
 A `video` track's clips show their picture and play their own sound. An
 `audio` track's clips only contribute sound; put music and voice-over there.

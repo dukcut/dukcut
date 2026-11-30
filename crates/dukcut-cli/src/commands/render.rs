@@ -1,19 +1,35 @@
 //! `render`: a project to a video, GIF or audio file.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use dukcut_engine::{EncodeOptions, RenderOptions};
 
 use crate::cli::RenderArgs;
-use crate::common::{frames, load, optional_range, round};
+use crate::common::{Invalid, frames, load_variant, optional_range, round};
 use crate::output::{self, Rendered, Yes};
+
+/// Where a render goes when no file is named: `<project>.mp4` beside the
+/// project file, `<project>.<variant>.mp4` for a variant, so a variant
+/// never writes over the main render.
+fn default_output(project: &Path, variant: Option<&str>) -> PathBuf {
+    let stem = project
+        .file_stem()
+        .map_or("video".into(), |stem| stem.to_string_lossy().into_owned());
+    let name = match variant {
+        Some(variant) => format!("{stem}.{variant}.mp4"),
+        None => format!("{stem}.mp4"),
+    };
+    project.with_file_name(name)
+}
 
 /// `dukcut render`.
 pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
     let RenderArgs {
         project,
         output,
+        variant,
+        preset_for,
         range,
         codec,
         preset,
@@ -36,9 +52,26 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
         fps: *fps,
         ..Default::default()
     };
+    let output = &match output {
+        Some(output) => output.clone(),
+        None => default_output(project, variant.as_deref()),
+    };
+    // Explicit flags first, then the preset, then the encoder's defaults.
+    let encode = match preset_for {
+        Some(preset) => preset.encode(output, &encode).map_err(|message| {
+            let mut issue = dukcut_core::Issue::new("invalid_argument", "", message);
+            issue.hint = Some("name the output .mp4, or pass --codec to choose another".into());
+            Invalid::from(issue)
+        })?,
+        None => encode,
+    };
     // A format this build cannot write fails before the project is read.
     dukcut_engine::output_format(output, &encode)?;
-    let timeline = load(project)?;
+    let mut timeline = load_variant(project, variant.as_deref())?;
+    // The project's own loudness wins over the preset's.
+    if let Some(preset) = preset_for {
+        preset.apply(&mut timeline);
+    }
     let range = optional_range(&timeline, range)?;
     let cache = project
         .parent()

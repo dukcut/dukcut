@@ -216,7 +216,15 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
         // What it shows at this frame, wherever the composition is
         // defined and whatever it is called.
         Source::Composition(nested) => format!(
-            "composition {{{}}}",
+            "composition{} {{{}}}",
+            // Only written for a variant, so older keys stay valid.
+            match nested.fitted {
+                true => format!(
+                    " fitted {}x{}",
+                    nested.timeline.width, nested.timeline.height
+                ),
+                false => String::new(),
+            },
             on_screen(
                 &nested.timeline,
                 frame - clip.start_frame + nested.first,

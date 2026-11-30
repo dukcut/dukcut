@@ -62,6 +62,11 @@ pub fn load(project: &Path) -> Result<Timeline, Invalid> {
     dukcut_engine::load(project).map_err(Invalid)
 }
 
+/// Loads a project, or its variant `variant` when one is named.
+pub fn load_variant(project: &Path, variant: Option<&str>) -> Result<Timeline, Invalid> {
+    dukcut_engine::load_variant(project, variant).map_err(Invalid)
+}
+
 /// The seconds a `--at` stands for: a number, or a marker on the timeline.
 pub fn time_arg(timeline: &Timeline, flag: &str, text: &str) -> Result<f64, Invalid> {
     marker::seconds(text, &timeline.markers)

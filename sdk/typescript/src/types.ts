@@ -706,6 +706,30 @@ export interface Project {
   note?: string;
   /** How `dukcut check` treats the project. Changes nothing rendered. */
   check?: CheckSettings;
+  /** The project at other sizes, by name, for `--variant NAME`. */
+  variants?: Record<string, Variant>;
+}
+
+/** The project at another size: its whole picture fitted into `width` × `height`, after its `ops` change a copy of it. */
+export interface Variant {
+  /** Even number of pixels. */
+  width: number;
+  /** Even number of pixels. */
+  height: number;
+  /** Another frame rate; the project's when omitted. */
+  fps?: number | string;
+  /** `cover` (the default) fills the canvas and crops; `contain` shows it all with `background` around it. */
+  fit?: "cover" | "contain";
+  /** With `cover`, the point of the picture kept in view, `[x, y]` fractions of it; `[0.5, 0.5]` by default. */
+  focus?: [number, number];
+  /** Around the picture with `contain`, and wherever the project shows its own background. */
+  background?: Color | Gradient;
+  /** Ids of tracks drawn straight onto the variant's canvas, over the fitted picture, in its coordinates. */
+  overlay?: string[];
+  /** Edit operations applied in order to a copy of the project before it is fitted. */
+  ops?: Op[];
+  /** Free text about the variant. Changes nothing rendered. */
+  note?: string;
 }
 
 /** Settings of `dukcut check` for one project. */

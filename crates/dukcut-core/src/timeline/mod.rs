@@ -22,6 +22,7 @@ mod resolve;
 #[cfg(test)]
 mod tests;
 mod validate;
+pub mod variant;
 
 pub use resolve::resolve;
 pub use validate::look_range;
@@ -401,6 +402,10 @@ pub struct Nested {
     pub picture: bool,
     /// Whether the clip contributes its sound.
     pub audio: bool,
+    /// The whole project fitted into a variant's canvas: drawn at the
+    /// size of its own timeline, then fitted like a picture of that size,
+    /// rather than at the size of the canvas it is drawn on.
+    pub fitted: bool,
 }
 
 #[derive(Clone, Debug)]

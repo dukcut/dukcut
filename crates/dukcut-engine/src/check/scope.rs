@@ -59,7 +59,8 @@ pub(super) fn placed<'t>(
                     prefix: prefix.to_string(),
                 });
                 if let Source::Composition(nested) = &clip.source {
-                    let as_it_is = clip.scale == Animated::Fixed(1.0)
+                    let as_it_is = !nested.fitted
+                        && clip.scale == Animated::Fixed(1.0)
                         && clip.position == Animated::Fixed([0.0, 0.0])
                         && clip.rotation == Animated::Fixed(0.0)
                         && clip.shake.is_none()

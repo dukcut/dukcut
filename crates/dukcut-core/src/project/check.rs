@@ -73,6 +73,12 @@ rules! {
     UnusedStyle = "unused_style",
     MarkerPastEnd = "marker_past_end",
     HiddenMarker = "hidden_marker",
+    InvalidVariant = "invalid_variant",
+    // Delivery, with `--for`.
+    PresetAspect = "preset_aspect",
+    PresetDuration = "preset_duration",
+    PresetFps = "preset_fps",
+    PresetSize = "preset_size",
 }
 
 impl CheckRule {

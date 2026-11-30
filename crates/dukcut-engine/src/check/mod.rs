@@ -7,6 +7,7 @@
 //! the sound rules measure the mix a render makes, mixed once from start to
 //! end, with each track's level kept on the way.
 
+mod delivery;
 mod edges;
 mod levels;
 mod limits;
@@ -23,12 +24,13 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use dukcut_core::Timeline;
 use dukcut_core::project::CheckRule;
+use dukcut_core::{Issue, Timeline};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::compose::Mixer;
+use crate::preset::Preset;
 use memo::Memo;
 pub use memo::folder as cache_folder;
 
@@ -131,6 +133,13 @@ pub struct CheckOptions {
     /// (see [`cache_folder`]), so a later check only draws the frames
     /// that changed. Nothing is kept when `None`.
     pub cache: Option<PathBuf>,
+    /// Where the video goes (`--for`): its limits are checked, and its
+    /// loudness target is heard where the project sets none.
+    pub preset: Option<&'static Preset>,
+    /// Problems with the definitions of the project's variants, found
+    /// beforehand (see [`crate::resolve_variant`]), each reported as an
+    /// `invalid_variant` finding.
+    pub variants: Vec<Issue>,
 }
 
 impl Default for CheckOptions {
@@ -142,6 +151,8 @@ impl Default for CheckOptions {
             only: None,
             skip: Vec::new(),
             cache: None,
+            preset: None,
+            variants: Vec::new(),
         }
     }
 }
@@ -194,6 +205,16 @@ pub fn check(timeline: &Timeline, options: &CheckOptions) -> Result<Vec<Finding>
 /// The rules run in a fixed order: findings that start together are
 /// listed in it.
 pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
+    let targeted;
+    let timeline = match options.preset {
+        Some(preset) if timeline.loudness.is_none() => {
+            let mut changed = timeline.clone();
+            preset.apply(&mut changed);
+            targeted = changed;
+            &targeted
+        }
+        _ => timeline,
+    };
     let frames = options.frames.clone().unwrap_or(0..timeline.frames);
     let whole = frames == (0..timeline.frames);
     let mut findings = Vec::new();
@@ -230,6 +251,10 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
 
     if whole {
         structure::hygiene(timeline, options, &mut findings);
+        delivery::variants(&options.variants, &mut findings);
+    }
+    if let Some(preset) = options.preset {
+        delivery::limits(timeline, preset, &mut findings);
     }
     if options.wants(CheckRule::OffbeatCut) {
         rhythm::offbeat(timeline, &frames, &mut findings);

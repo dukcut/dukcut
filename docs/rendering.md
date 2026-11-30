@@ -374,4 +374,4 @@ may be copied and the irregular ones are re-encoded.
 
 ---
 
-[← Beats](beats.md) · [Contents](README.md) · [Generating projects →](templates-and-sdk.md)
+[← Beats](beats.md) · [Contents](README.md) · [Variants and presets →](variants.md)

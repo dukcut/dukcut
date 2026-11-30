@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand};
 use dukcut_core::FrameRate;
 use dukcut_core::beats::Pick;
 use dukcut_core::project::CheckRule;
+use dukcut_engine::preset::{self, Preset};
 use dukcut_engine::{ProresProfile, VideoCodec};
 
 #[derive(Parser)]
@@ -97,7 +98,12 @@ pub enum Command {
     /// `dukcut words --find` matches them; an empty TO removes them.
     Correct(CorrectArgs),
     /// Check a project without rendering it.
-    Validate { project: PathBuf },
+    Validate {
+        project: PathBuf,
+        /// Check the project's variant NAME instead.
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
+    },
     /// Summarize a project's timeline, or one part of it.
     ///
     /// Times and ranges take markers too: --at @hook_end, --range
@@ -113,6 +119,9 @@ pub enum Command {
         /// Only clips and markers touching START:END, in seconds or markers.
         #[arg(long)]
         range: Option<String>,
+        /// Show the project's variant NAME (see docs/variants.md).
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
     },
     /// The beats of a clip's sound where the clip plays them: in seconds
     /// of the timeline it is on, through its start, in, speed and
@@ -139,7 +148,12 @@ pub enum Command {
     /// List the markers: where each is on the timeline (seconds and
     /// frames), its note, what plays there, and for a clip's marker the
     /// clip and whether it is trimmed away.
-    Markers { project: PathBuf },
+    Markers {
+        project: PathBuf,
+        /// Show the project's variant NAME (see docs/variants.md).
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
+    },
     /// What is said on the timeline: the words of the assets' transcripts
     /// where the clips play them, in timeline seconds.
     Words {
@@ -218,6 +232,9 @@ pub enum Command {
         /// Scale the picture down to this width.
         #[arg(long)]
         width: Option<u32>,
+        /// Show the project's variant NAME (see docs/variants.md).
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
     },
     /// Render a contact sheet: many labelled frames in one PNG file.
     Sheet(SheetArgs),
@@ -262,6 +279,9 @@ pub enum Command {
         #[arg(long)]
         list: bool,
     },
+    /// List the export presets `render --for` and `check --for` take,
+    /// with the settings each chooses and the limits of its platform.
+    Presets,
     /// Print the JSON Schema of the project format.
     Schema {
         /// Print the schema of edit operations instead.
@@ -516,6 +536,9 @@ pub struct SheetArgs {
     /// Width of each frame in the sheet.
     #[arg(long, default_value_t = 480)]
     pub width: u32,
+    /// Show the project's variant NAME (see docs/variants.md).
+    #[arg(long, value_name = "NAME")]
+    pub variant: Option<String>,
 }
 
 #[derive(Args)]
@@ -540,13 +563,32 @@ pub struct CheckArgs {
     /// summed up after the first two.
     #[arg(long)]
     pub all: bool,
+    /// Check the project's variant NAME; without it, the definition of
+    /// every variant is checked (invalid_variant).
+    #[arg(long, value_name = "NAME")]
+    pub variant: Option<String>,
+    /// Also check the limits of where the video goes: aspect, length,
+    /// frame rate and size (the preset_* codes), with its loudness target
+    /// where the project sets none.
+    #[arg(long = "for", value_name = "PRESET", value_parser = parse_preset)]
+    pub preset_for: Option<&'static Preset>,
 }
 
 #[derive(Args)]
 pub struct RenderArgs {
     pub project: PathBuf,
+    /// The file to write; by default `<project>.mp4` beside the project
+    /// file, or `<project>.<variant>.mp4` with --variant.
     #[arg(short, long)]
-    pub output: PathBuf,
+    pub output: Option<PathBuf>,
+    /// Render the project's variant NAME (see docs/variants.md).
+    #[arg(long, value_name = "NAME")]
+    pub variant: Option<String>,
+    /// Encoder settings for where the video goes: youtube, shorts,
+    /// tiktok, reels or x (see `dukcut presets`). Flags given here and the
+    /// project's own output.loudness win over the preset's.
+    #[arg(long = "for", value_name = "PRESET", value_parser = parse_preset)]
+    pub preset_for: Option<&'static Preset>,
     /// Render only START:END, in seconds or markers (@intro:@outro,
     /// or @id for a marker that spans a stretch).
     #[arg(long)]
@@ -617,6 +659,10 @@ pub struct BenchArgs {
 fn parse_check_code(code: &str) -> Result<CheckRule, String> {
     CheckRule::parse(code)
         .ok_or_else(|| format!("not a check code; the codes are {}", CheckRule::codes()))
+}
+
+fn parse_preset(name: &str) -> Result<&'static Preset, String> {
+    preset::find(name).ok_or_else(|| format!("not a preset; the presets are {}", preset::names()))
 }
 
 fn parse_codec(text: &str) -> Result<VideoCodec, String> {

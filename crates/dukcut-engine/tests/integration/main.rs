@@ -40,3 +40,4 @@ mod sound;
 mod speed;
 mod styles;
 mod transitions;
+mod variants;

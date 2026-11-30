@@ -107,4 +107,4 @@ await dukcut.edit(path, [{ op: "mark_beats", clip: "song" }, { op: "snap", track
 
 ---
 
-[← Rendering](rendering.md) · [Contents](README.md) · [Commands →](commands.md)
+[← Variants and presets](variants.md) · [Contents](README.md) · [Commands →](commands.md)

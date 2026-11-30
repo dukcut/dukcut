@@ -13,6 +13,7 @@ mod interpolate;
 pub mod mix;
 mod pieces;
 mod plan;
+pub mod preset;
 mod render;
 mod sound;
 mod speed;
@@ -134,4 +135,24 @@ fn svg_picture(svg: &Path, base: &Path, canvas: (u32, u32)) -> anyhow::Result<Pa
 /// Reads, validates and resolves the project file at `path`.
 pub fn load(path: &Path) -> Result<Timeline, Vec<Issue>> {
     resolve(&read(path)?, path)
+}
+
+/// The timeline of the variant `name` of `project` (see
+/// [`dukcut_core::timeline::variant`]): the project changed by the
+/// variant's operations, with the media at hand for those that need it,
+/// resolved, and fitted into the variant's canvas.
+pub fn resolve_variant(project: &Project, path: &Path, name: &str) -> Result<Timeline, Vec<Issue>> {
+    use dukcut_core::timeline::variant;
+    let changed = variant::project(project, name, &edits::Media::new(path))?;
+    let timeline = resolve(&changed, path).map_err(|issues| variant::own_issues(name, issues))?;
+    Ok(variant::fit(timeline, &project.variants[name]))
+}
+
+/// Like [`load`], for the variant `name` when there is one.
+pub fn load_variant(path: &Path, name: Option<&str>) -> Result<Timeline, Vec<Issue>> {
+    let project = read(path)?;
+    match name {
+        Some(name) => resolve_variant(&project, path, name),
+        None => resolve(&project, path),
+    }
 }

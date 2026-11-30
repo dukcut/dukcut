@@ -75,6 +75,11 @@ comes with a hint.
 | `unused_style` | info | A style no text clip uses (whole timeline only) | | `remove_style` |
 | `marker_past_end` | info | A marker after the end of the timeline (whole timeline only) | | `set_marker` or `remove_marker` |
 | `hidden_marker` | info | Markers of a clip trimmed out of view, or of the part of a composition that is not played (whole timeline only) | | Keep them, or `remove_marker` |
+| `invalid_variant` | warning | Without `--variant`: a [variant](variants.md) that cannot be made, because an operation of its `ops` fails or a size, `focus` or `overlay` is wrong; the message gives where | | What the message's hint says |
+| `preset_aspect` | warning | With `--for`: the picture's aspect is not the platform's, so it is shown with bars or cropped | more than 1% off | Add a [variant](variants.md) at that aspect, render it with `--variant` |
+| `preset_duration` | warning | With `--for`: longer than the platform takes | the preset's longest | `cut`, or `render --range` |
+| `preset_fps` | warning | With `--for`: a frame rate above what the platform plays | 60 fps | Lower `output.fps`, or a variant's `fps` |
+| `preset_size` | info | With `--for`: a picture larger than the platform keeps; it scales it down on upload | the preset's largest | A variant at that size |
 
 ## What it looks at
 
@@ -95,6 +100,13 @@ with or without what was kept: an entry that does not match its frame, or is
 damaged, is measured again. It keeps the 50 000 entries used most recently
 (a few megabytes), and deleting the folder is always safe. The frames to draw
 are spread over every core, each taking a run of neighbouring frames.
+
+`--variant NAME` checks a [variant](variants.md) as it renders: overlaid
+tracks on its own canvas, so captions moved for a vertical cut are checked
+against its edges and the controls of short-video apps. `--for PRESET`
+adds the platform's limits (the `preset_*` codes) and measures the sound
+with the preset's loudness target where the project sets none, as
+`render --for` makes it. `dukcut presets` lists the presets.
 
 ## Picking rules and accepting findings
 

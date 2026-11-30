@@ -96,6 +96,13 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed. When rendering is slow, `dukcut
    bench project.json` says where the time goes and which clips cost most.
+   For a platform, `--for youtube|shorts|tiktok|reels|x` picks its encoder
+   settings (and -14 LUFS when the project sets no loudness), and `dukcut
+   check project.json --for tiktok` reports its limits (aspect, length,
+   fps, size). For another aspect of the same video (a 9:16 cut of a 16:9
+   edit), add a `variants` entry instead of a second project and render it
+   with `--variant vertical` (writes `project.vertical.mp4` when `-o` is
+   left out; see `references/project-format.md`).
    For a subtitle file to upload beside the video, `dukcut subtitles
    project.json --export out/video.srt` (or `.vtt`; `--from subs` for the
    captions on track `subs` as they are shown); it does not change the
@@ -236,7 +243,7 @@ cut first and add music, titles and logos afterwards.
   color correction and effects, chroma key, blend modes, adjustment clips,
   camera shake, motion blur, keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
-  markers and notes,
+  markers and notes, variants (the project at another aspect),
   mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.

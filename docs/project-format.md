@@ -59,6 +59,7 @@ Every clip plays exactly one thing:
 | `styles` | Looks for text clips by id, used with `text.style`; a clip's own fields win (see [Styles](text-and-captions.md#styles)) |
 | `markers` | Named moments and stretches of the timeline, with notes, that edits keep in place (see [Markers and notes](markers-and-notes.md)). Also on compositions and clips |
 | `note` | Free text on the project, a track, a clip or a composition: intent, a to-do. Changes nothing rendered |
+| `variants` | The project at other sizes, by name: `{"vertical": {"width": 1080, "height": 1920}}`, with how it is fitted and edit `ops` of its own, rendered with `--variant` (see [Variants](variants.md)) |
 | `check` | What `dukcut check` leaves out: `{"ignore": ["jump_cut", "upscaled:logo"]}` (see [Checking](checking.md)). Changes nothing rendered |
 | `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](compositing.md#adjustment-clips) that changes what is beneath it. Exactly one of the five |
 | `clip.start` | Where the clip begins on the timeline |

@@ -621,9 +621,16 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                     },
                     Source::Shape(shape) => format!("{shape:?}"),
                     Source::Composition(nested) => format!(
-                        "composition {} {} [{}]",
+                        "composition {} {}{} [{}]",
                         nested.picture,
                         nested.audio,
+                        match nested.fitted {
+                            true => format!(
+                                " fitted {}x{}",
+                                nested.timeline.width, nested.timeline.height
+                            ),
+                            false => String::new(),
+                        },
                         playing(&nested.timeline, frame - clip.start_frame + nested.first)
                             .join(" | ")
                     ),

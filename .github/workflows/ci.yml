@@ -150,7 +150,7 @@ jobs:
           # in the second part, all others in the third, so every test runs
           # exactly once. Each part takes about as long as the others.
           ENGINE_FIRST: "transitions:: flow:: motion_blur::"
-          ENGINE_SECOND: "effects:: mixing:: formats:: sound:: speed:: render:: cache:: reverse::"
+          ENGINE_SECOND: "effects:: mixing:: formats:: sound:: speed:: render:: cache:: reverse:: composition:: joins::"
         run: |
           filters=()
           case $PART in

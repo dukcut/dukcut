@@ -7,6 +7,7 @@
 //! the sound rules measure the mix a render makes, mixed once from start to
 //! end, with each track's level kept on the way.
 
+mod censor;
 mod delivery;
 mod edges;
 mod levels;
@@ -244,6 +245,9 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
 
     for scope in &scope::scopes(timeline, frames.clone()) {
         structure::structure(timeline, scope, options, &no_picture, &mut findings);
+        if options.wants(CheckRule::WeakCensor) {
+            censor::weak_censor(timeline, scope, &mut findings);
+        }
         if options.wants(CheckRule::AudioCutMidWord) {
             rhythm::mid_word(timeline, scope, &mut findings);
         }

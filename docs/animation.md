@@ -10,7 +10,7 @@ motion between them.
 `color` and `opacity` of its stops, the `size`, `position`, `radius` and
 `feather` of a `mask`, every value of `grade` and `effects` (`grade.lut.intensity`
 included, the points of `grade.curves` not; in `effects`, `lens`, `sharpen`,
-`vignette`, `blur` and every number of `rgb_split`, `glow`, `directional_blur`,
+`vignette`, `blur`, `pixelate` and every number of `rgb_split`, `glow`, `directional_blur`,
 `zoom_blur` and `spin_blur`, their `center` included), the `tolerance`, `softness`
 and `spill` of a `chroma_key`, the `amount`, `rotation` and `scale` of a
 [`shake`](#shake) and the `shutter` of a [`motion_blur`](#motion-blur) accept

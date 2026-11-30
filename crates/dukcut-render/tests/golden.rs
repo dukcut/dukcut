@@ -443,7 +443,7 @@ fn fixed_cases() -> Vec<(String, Canvas)> {
 }
 
 /// Number of seeded cases for each `look` function.
-const LOOK_CASES: [(u64, &str, u64); 14] = [
+const LOOK_CASES: [(u64, &str, u64); 16] = [
     (0, "look::grade", 120),
     (1, "look::sharpen", 60),
     (2, "look::vignette", 60),
@@ -458,7 +458,22 @@ const LOOK_CASES: [(u64, &str, u64); 14] = [
     (11, "look::zoom_blur", 40),
     (12, "look::spin_blur", 40),
     (13, "look::apply effects", 40),
+    (14, "look::pixelate", 60),
+    (15, "look::apply pixelate", 30),
 ];
+
+/// A random mosaic: blocks from none to larger than the picture, laid
+/// out from anywhere around it.
+fn mosaic(rng: &mut Rng) -> look::Pixelate {
+    look::Pixelate {
+        size: match rng.int(0, 3) {
+            0 => rng.float(0.0, 3.0),
+            1 => rng.float(0.0, 200.0),
+            _ => rng.float(2.0, 24.0),
+        },
+        origin: [rng.float(-300.0, 300.0), rng.float(-300.0, 300.0)],
+    }
+}
 
 /// Random curve points: none, or two to five with rising inputs.
 fn points(rng: &mut Rng) -> Vec<[f64; 2]> {
@@ -577,6 +592,20 @@ fn look_case(seed: u64, kind: u64) -> u64 {
         10 => look::directional_blur(&mut picture, &streak(&mut rng)),
         11 => look::zoom_blur(&mut picture, &zoom(&mut rng)),
         12 => look::spin_blur(&mut picture, &spin(&mut rng)),
+        14 => {
+            look::pixelate(&mut picture, &mosaic(&mut rng));
+            0
+        }
+        15 => {
+            let changes = look::Look {
+                grade: grade(&mut rng),
+                lens: rng.pick(&[0.0, 0.3]),
+                blur: rng.pick(&[0.0, 4.0]),
+                pixelate: mosaic(&mut rng),
+                ..Default::default()
+            };
+            look::apply(&source.layer(), &changes, &mut picture)
+        }
         13 => {
             let maybe = |rng: &mut Rng| rng.chance(0.5);
             let changes = look::Look {

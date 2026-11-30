@@ -2,7 +2,8 @@
 
 How a clip's picture sits over what is beneath it: show only part of it with
 a mask, give it a shadow, remove a green screen, blend it like a light leak,
-or change everything below it at once with an adjustment clip.
+change everything below it at once with an adjustment clip, or hide a face
+or a licence plate.
 
 ## Masks
 
@@ -185,6 +186,86 @@ it is copied from its source, even when it only moves the picture. While
 one moves the picture, `check` leaves the clips beneath it out of the rules
 about where text sits on the canvas (`text_clipped`, `text_near_edge`,
 `unsafe_area`, `low_contrast_text`).
+
+An adjustment clip with a mask, and no `scale`, `position`, `rotation` or
+`shake`, works only on the part of the frame its mask lets through and
+what its effects read around it, when its effects are among `blur`,
+`sharpen` and `pixelate` (any `grade` too): a heavy blur over a small
+region costs about the region, not the frame. Inside the region the
+pixels are those the whole frame would give, but for the blur's rounding,
+which can differ by one step.
+
+## Hiding part of the picture
+
+A face, a licence plate, a name on a screen: an adjustment clip with a
+mask, on a track above the footage, hides what every track beneath it
+shows inside the mask. The `censor` edit writes one:
+
+```bash
+dukcut edit project.json '{"op":"censor","clip":"street","region":{"kind":"ellipse","size":[0.12,0.3],"position":[0.2,-0.1]}}'
+```
+
+```json
+{"id": "censor", "adjustment": {}, "start": 0, "duration": 6,
+ "mask": {"kind": "ellipse", "size": [0.12, 0.3], "position": [0.2, -0.1]},
+ "effects": {"pixelate": 0.027}}
+```
+
+`region` is a [mask](#masks) on the canvas: `rect` (with `radius` for
+rounded corners) or `ellipse`, its `size` in fractions of the canvas each
+way and `position` from its middle, as for any clip. `how` picks one of
+three, from the strongest:
+
+| `how` | What it writes | Hides |
+|---|---|---|
+| `cover` | `"grade": {"contrast": 0}`: flat gray | Everything. A [shape](images-and-shapes.md#shapes) clip over the region does the same in any color or gradient |
+| `pixelate` (default) | `"effects": {"pixelate": …}`, blocks an eighth of the region's shorter side | Faces and text, with few enough blocks across them |
+| `blur` | `"effects": {"blur": …}`, a radius a quarter of the region's shorter side | Less: shapes and colors stay, and a light blur can be undone |
+
+`amount` sets the block side or the blur radius, in fractions of the
+canvas height. The stretch is `range` (`[start, end]` or a marker), or as
+long as a `clip` shows, its transitions included; it is rounded out to
+whole frames. The clip goes on a new video track on top (`censor`), or on
+the `track` named, which must be above the clip hidden; its id is
+`censor`, `censor2`, … or `id`.
+
+To follow something that moves, give `size` and `position` keyframes, in
+seconds from the start of the stretch, as on any clip:
+
+```json
+"region": {"kind": "ellipse", "size": [0.12, 0.3],
+           "position": [{"t": 0, "v": [0.2, -0.1]}, {"t": 1.5, "v": [0.35, -0.08], "ease": "linear"},
+                        {"t": 3, "v": [0.5, -0.05]}]}
+```
+
+The blocks of a mosaic are laid out from the middle of the mask, so they
+travel with it. A `feather` softens the edge; the edit adds it outside
+the region, growing the mask by the feather, so that everything inside
+the region asked for is hidden in full. `"invert": true` does the
+opposite: everything but the region is blurred or pixelated, a spotlight.
+
+What is hidden stays hidden: the mask applies on every frame the clip
+covers, the first and last included, and to whatever the tracks beneath
+show, transitions and motion blur included; a render of part of the
+timeline (`--range`) or from the cache makes the same frames, and nothing
+beneath an adjustment clip is ever copied from its source. To be safe:
+
+- Draw the region larger than the thing hidden, with room for how far it
+  moves between keyframes, for any `shake` on the footage and for the
+  streaks of its motion blur: the mask stays where its keyframes put it.
+- Prefer a cover, or a mosaic with few blocks across the region, to a
+  blur: a light blur leaves shapes readable. `check` reports
+  `weak_censor` when a mosaic has more than 10 blocks across the region's
+  shorter side, or a blur over a region at most half the canvas each way
+  has a radius under a sixth of that side, or the clip fades, dissolves
+  or is less than opaque (see [Checking](checking.md)).
+- Keep `opacity` at `1` and leave out `fade_in`, `fade_out` and
+  transitions on the censoring clip: while it fades, what it hides shows
+  through.
+- Make the censor its own track above everything: an adjustment clip
+  changes only the tracks beneath it.
+- After a ripple edit moves the clip hidden, move the censor with it, or
+  run `censor` again.
 
 ## Transparency
 

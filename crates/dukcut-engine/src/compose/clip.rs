@@ -11,6 +11,7 @@ use dukcut_render::{Yuv420, shape};
 
 use super::blur::{Sample, Sweep};
 use super::mask::{cut, mask_for};
+use super::region::mosaic_origin;
 use super::{Background, Compositor, Group, Scratch, Slot, Surface, UNDER, own_colors};
 use crate::interpolate;
 
@@ -279,7 +280,9 @@ impl<'a> Compositor<'a> {
             ));
         }
         // Sprites are drawn at the canvas's own scale.
-        let look = look_at(clip, local, size.1 as f32);
+        let mut look = look_at(clip, local, size.1 as f32);
+        let picture = (sprite.width, sprite.height);
+        look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, picture);
         let mut grown = 0;
         if !look.is_neutral() {
             grown = look::apply(&layer, &look, &mut scratch.looked);
@@ -735,7 +738,8 @@ impl Placing<'_> {
                 &mut scratch.masked,
             ));
         }
-        let look = look_at(clip, local, size.1 as f32 * density);
+        let mut look = look_at(clip, local, size.1 as f32 * density);
+        look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, (width, height));
         let mut grown = 0;
         if !look.is_neutral() {
             grown = look::apply(&layer, &look, &mut scratch.looked);
@@ -842,6 +846,11 @@ pub(super) fn look_at(clip: &Clip, local: f64, unit: f32) -> Look<'_> {
                 angle: within("spin_blur/angle", &blur.angle, 0.0),
                 center: center_at(&blur.center, local),
             }),
+        // Laid out from where the caller says; see `region::mosaic_origin`.
+        pixelate: look::Pixelate {
+            size: within("pixelate", &effects.pixelate, 0.0) * unit,
+            origin: [0.0; 2],
+        },
     }
 }
 

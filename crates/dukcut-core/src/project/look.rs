@@ -329,7 +329,8 @@ impl Grade {
 
 /// Filters over a clip's picture, applied after its color correction in
 /// the order they are listed: `lens`, `rgb_split`, `sharpen`, `glow`,
-/// `vignette`, `blur`, `directional_blur`, `zoom_blur`, `spin_blur`. Every
+/// `vignette`, `blur`, `directional_blur`, `zoom_blur`, `spin_blur`,
+/// `pixelate`. Every
 /// number can be animated, and the defaults leave the picture as it is:
 /// an effect written as an object is off until it is given, and its own
 /// defaults make a typical one.
@@ -375,6 +376,13 @@ pub struct Effects {
     /// Whirls the picture about a point, like a fast turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spin_blur: Option<SpinBlur>,
+    /// Turns the picture into a mosaic of flat blocks, each the mean of
+    /// what it covers: the side of a block, from 0 to 0.5, as a fraction
+    /// of the canvas height at scale 1, like `blur`. The blocks are laid
+    /// out from the middle of the clip's mask, or of its picture without
+    /// one, so they move with it. Applies last.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub pixelate: Animated<f64>,
 }
 
 impl Default for Effects {
@@ -389,6 +397,7 @@ impl Default for Effects {
             directional_blur: None,
             zoom_blur: None,
             spin_blur: None,
+            pixelate: fixed_zero(),
         }
     }
 }
@@ -418,6 +427,9 @@ impl std::fmt::Debug for Effects {
         }
         if let Some(blur) = &self.spin_blur {
             out.field("spin_blur", blur);
+        }
+        if !is_fixed_zero(&self.pixelate) {
+            out.field("pixelate", &self.pixelate);
         }
         out.finish()
     }
@@ -558,6 +570,7 @@ impl Effects {
         if let Some(blur) = &self.spin_blur {
             values.push(("spin_blur/angle", &blur.angle, 8.0));
         }
+        values.push(("pixelate", &self.pixelate, 0.0));
         values
     }
 
@@ -585,6 +598,7 @@ impl Effects {
         if let Some(blur) = &mut self.spin_blur {
             values.push(("spin_blur/angle", &mut blur.angle));
         }
+        values.push(("pixelate", &mut self.pixelate));
         values
     }
 
@@ -619,6 +633,7 @@ impl Effects {
         found.extend((self.directional_blur.iter()).map(|b| ("directional_blur", &b.amount)));
         found.extend(self.zoom_blur.iter().map(|b| ("zoom_blur", &b.amount)));
         found.extend(self.spin_blur.iter().map(|b| ("spin_blur", &b.angle)));
+        found.push(("pixelate", &self.pixelate));
         found.retain(|(_, value)| value.values().iter().any(|v| *v != 0.0));
         found
     }
@@ -628,9 +643,9 @@ impl Effects {
         self.active().is_empty()
     }
 
-    /// Whether any blur softens the picture at some moment.
+    /// Whether any blur, or the mosaic, softens the picture at some moment.
     pub fn softens(&self) -> bool {
-        self.active().iter().any(|(name, _)| name.ends_with("blur"))
+        (self.active().iter()).any(|(name, _)| name.ends_with("blur") || *name == "pixelate")
     }
 
     /// Whether no effect is animated.

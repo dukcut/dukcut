@@ -11,11 +11,13 @@ use rayon::prelude::*;
 use crate::Yuv420;
 
 mod glow;
+mod mosaic;
 mod planes;
 mod streaks;
 mod warp;
 
 pub use glow::{Glow, glow};
+pub use mosaic::{Pixelate, pixelate};
 pub use planes::sample;
 pub use streaks::{
     Spin, Streak, Zoom, directional_blur, directional_blur_plane, spin_blur, zoom_blur,
@@ -271,6 +273,8 @@ pub struct Look<'a> {
     pub zoom_blur: Zoom,
     /// See [`spin_blur`].
     pub spin_blur: Spin,
+    /// See [`pixelate`].
+    pub pixelate: Pixelate,
 }
 
 impl Look<'_> {
@@ -286,17 +290,19 @@ impl Look<'_> {
             && self.directional_blur.is_neutral()
             && self.zoom_blur.is_neutral()
             && self.spin_blur.is_neutral()
+            && self.pixelate.is_neutral()
     }
 }
 
 /// Makes `picture` a copy of `layer` changed by `look`: the color
 /// correction, the curves and the LUT, then the effects in a fixed order:
 /// the lens, the RGB split, sharpening, the glow, the vignette, the blur,
-/// the directional blur, the zoom blur and the spin blur. Returns how many
+/// the directional blur, the zoom blur, the spin blur and the mosaic.
+/// Returns how many
 /// pixels the picture grew by on each side, which only the effects that
 /// spread a picture with transparency past its edges do. The vignette and
 /// the centers of the zoom and spin blurs stay where they are on the
-/// picture as it was before it grew.
+/// picture as it was before it grew, and so do the blocks of the mosaic.
 pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 {
     picture.copy_from(layer);
     grade(picture, &look.grade);
@@ -310,7 +316,44 @@ pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 
     grown += directional_blur(picture, &look.directional_blur);
     grown += streaks::zoom_blur_within(picture, &look.zoom_blur, grown as usize);
     grown += streaks::spin_blur_within(picture, &look.spin_blur, grown as usize);
+    let origin = look.pixelate.origin.map(|v| v + grown as f32);
+    pixelate(
+        picture,
+        &Pixelate {
+            origin,
+            ..look.pixelate
+        },
+    );
     grown
+}
+
+/// How far from a pixel, at most, the picture can be that what [`apply`]
+/// makes of that pixel depends on, for a picture without transparency:
+/// `Some` when only the color correction, sharpening, the blur and the
+/// mosaic are on, `None` when an effect works on the picture as a whole.
+/// The color correction works on 2×2 blocks, so a part of a picture
+/// starting on even rows and columns, `reach` larger than a region on
+/// every side, gives that region the pixels the whole picture would, but
+/// for the rounding of the blur's running sums.
+pub fn reach(look: &Look<'_>) -> Option<u32> {
+    let local = look.lens == 0.0
+        && look.rgb_split.is_neutral()
+        && look.glow.is_neutral()
+        && look.vignette == 0.0
+        && look.directional_blur.is_neutral()
+        && look.zoom_blur.is_neutral()
+        && look.spin_blur.is_neutral();
+    if !local {
+        return None;
+    }
+    let deviation = look.blur.max(0.0) / 2.0;
+    // Three boxes reach `3 × (whole + 1)` samples; chroma samples are two
+    // pixels apart.
+    let boxes = |deviation: f32| BoxBlur::new(deviation).map_or(0, |b| 3 * (b.whole + 1));
+    let blur = boxes(deviation).max(2 * boxes(deviation / 2.0));
+    let sharpen = if look.sharpen > 0.0 { 1 } else { 0 };
+    let block = look.pixelate.block();
+    Some((blur + sharpen + block + 2) as u32)
 }
 
 /// `v` rounded to a code value between `low` and `high`.

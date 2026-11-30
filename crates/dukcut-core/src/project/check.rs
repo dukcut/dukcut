@@ -50,6 +50,7 @@ rules! {
     JumpCut = "jump_cut",
     RepeatedFrames = "repeated_frames",
     NothingBeneath = "nothing_beneath",
+    WeakCensor = "weak_censor",
     // Text.
     TextClipped = "text_clipped",
     TextNearEdge = "text_near_edge",

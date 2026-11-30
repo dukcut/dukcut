@@ -1,6 +1,7 @@
 //! Semantic edits: small operations that change a project without the caller
 //! rewriting its JSON.
 
+mod censor;
 mod clips;
 mod compositions;
 mod cuts;
@@ -18,9 +19,11 @@ use serde_json::{Map, Value};
 
 use std::collections::BTreeMap;
 
+pub use censor::Hide;
+
 use crate::beats::{Pick, Rhythm};
 use crate::marker::{self, At, Span};
-use crate::project::{Clip, Curve, Ease, Project, TrackKind};
+use crate::project::{Clip, Curve, Ease, Mask, Project, TrackKind};
 use crate::transcript::Transcript;
 use crate::{FrameRate, Issue};
 
@@ -309,6 +312,39 @@ pub enum Op {
         /// The ease of the way back, when it differs from `ease`.
         #[serde(default)]
         ease_out: Option<Ease>,
+    },
+    /// Hides a region of the picture for a stretch: adds an adjustment
+    /// clip with `region` as its mask on a new track on top (or on
+    /// `track`), which pixelates, blurs or covers what every track beneath
+    /// it shows there. The stretch is `range`, or as long as `clip` shows,
+    /// its transitions included. Times are rounded out to whole frames.
+    Censor {
+        #[serde(default)]
+        clip: Option<String>,
+        /// `[start, end]` in timeline seconds or marker references, or
+        /// `"@id"` for a marker that spans it.
+        #[serde(default)]
+        range: Option<Span>,
+        /// Where, as a mask on the canvas: `kind` (`rect`, `ellipse`,
+        /// `path`), `size`, `position`, `radius`, `feather`. Its keyframes
+        /// are seconds from the start of the stretch, so it can follow
+        /// what it hides. A feather is added outside the region, which is
+        /// hidden in full.
+        region: Mask,
+        /// `pixelate` (the default), `blur` or `cover`.
+        #[serde(default)]
+        how: Hide,
+        /// The side of a block, or the blur's radius, as a fraction of the
+        /// canvas height. By default an eighth of the region's shorter
+        /// side for a block, a quarter for a blur.
+        #[serde(default)]
+        amount: Option<f64>,
+        /// A video track of the project, above the clip it hides.
+        #[serde(default)]
+        track: Option<String>,
+        /// The new clip's id; `censor`, `censor2`, … by default.
+        #[serde(default)]
+        id: Option<String>,
     },
     /// Cuts the silences inside what the clips of `track` (or the `clips`
     /// listed) play, as `cut_ranges` would, leaving `keep` seconds of each
@@ -657,6 +693,27 @@ fn apply_op(
                 keep: keep.unwrap_or(0.15),
                 threshold_db: threshold_db.unwrap_or(SILENCE_DB),
                 range: range.as_ref(),
+            },
+            notes,
+        )?,
+        Op::Censor {
+            clip,
+            range,
+            region,
+            how,
+            amount,
+            track,
+            id,
+        } => censor::censor(
+            project,
+            &censor::Censor {
+                clip: clip.as_deref(),
+                range: range.as_ref(),
+                region,
+                how: *how,
+                amount: *amount,
+                track: track.as_deref(),
+                id: id.as_deref(),
             },
             notes,
         )?,

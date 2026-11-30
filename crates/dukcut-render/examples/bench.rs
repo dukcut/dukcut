@@ -149,13 +149,28 @@ fn main() -> anyhow::Result<()> {
             .build_global()?;
     }
     let (width, height) = (1920u32, 1080u32);
+    // What an adjustment clip blurring a 300-pixel region of a 1080p
+    // frame works on: the region and the blur's reach around it.
+    let region_blur = Look {
+        blur: 32.4,
+        ..Default::default()
+    };
+    let part = 300 + 2 * look::reach(&region_blur).unwrap_or(0);
     let pictures = [
         Picture::new(1920, 1080, false),
         Picture::new(1920, 1080, true),
         Picture::new(1280, 720, false),
         Picture::new(800, 40, true),
+        Picture::new(part, part, false),
     ];
-    let (full, masked, small, caption) = (0, 1, 2, 3);
+    let (full, masked, small, caption, region) = (0, 1, 2, 3, 4);
+    let mosaic = Look {
+        pixelate: look::Pixelate {
+            size: 32.4,
+            origin: [960.0, 540.0],
+        },
+        ..Default::default()
+    };
     let whole = Rect {
         x: 0.0,
         y: 0.0,
@@ -250,6 +265,9 @@ fn main() -> anyhow::Result<()> {
                 },
             ),
         ),
+        ("look_blur_region", Op::Look(region, region_blur)),
+        ("look_pixelate", Op::Look(full, mosaic)),
+        ("look_pixelate_region", Op::Look(region, mosaic)),
         (
             "look_lens",
             Op::Look(

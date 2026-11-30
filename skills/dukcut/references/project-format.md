@@ -614,7 +614,7 @@ text, shapes), in this order (basic corrections, then curves, then the LUT):
 
 `effects` come after `grade`, always in this order, however they are
 written: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
-`directional_blur`, `zoom_blur`, `spin_blur`. Lengths are fractions of the
+`directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`. Lengths are fractions of the
 canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
 (like `rotation`), centers offsets from the picture's middle (like
 `mask.position`: `[1, 1]` is the bottom-right corner).
@@ -630,6 +630,7 @@ canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
 | `effects.directional_blur` | `{"amount": 0.05, "angle": 0}`: a box streak `amount` long (`0`–`0.5`) centred on each point, along `angle` (`0` across, `90` up and down) |
 | `effects.zoom_blur` | `{"amount": 0.2, "center": [0, 0]}`: each point streaks toward `center` over `amount` (`0`–`1`) of its distance to it; the center stays sharp |
 | `effects.spin_blur` | `{"angle": 8, "center": [0, 0]}`: each point sweeps an arc of `angle` degrees (`0`–`90`) about `center`, half each way |
+| `effects.pixelate` | A mosaic, `0` to `0.5`: the side of a block, each the mean of what it covers (`0.04` hides a face a third of the frame high). Blocks are laid out from the middle of the clip's mask (or picture), so they move with it. Applies last |
 
 - The object effects are on as soon as they are written (`"glow": {}` is a
   typical glow) and off when their strength (`amount`, or `angle` for
@@ -731,7 +732,14 @@ alone.
 - `mask` limits it to a shape in the canvas's proportions (`"size": [0.5, 1],
   "position": [-0.5, 0]` is the left half); `opacity` and fades mix it in.
   The mask stays put; the moved picture shows inside it, the unmoved one
-  outside.
+  outside. Unmoved, with only `grade`, `blur`, `sharpen` and `pixelate`,
+  it works on the mask's region alone, so a heavy blur of a small region
+  is cheap.
+- To hide a region (a face, a plate), the `censor` edit writes such a clip
+  with `pixelate`, `blur` or `"grade": {"contrast": 0}` (a flat gray
+  cover); `check` reports `weak_censor` for a mosaic of more than 10
+  blocks across the region's shorter side, a blur under a sixth of it, or
+  a censor that fades.
 - Not allowed (`invalid_value`): `crop`, `radius`, `shadow`, `speed`,
   `chroma_key`, `blend`; nor an `asset`,
   `text`, `shape` or `composition` beside it (`invalid_clip`), nor an

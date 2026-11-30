@@ -388,7 +388,7 @@ export interface Lut {
 /**
  * Filters over a clip's picture, after its color correction, in this
  * order: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
- * `directional_blur`, `zoom_blur`, `spin_blur`. The defaults leave the
+ * `directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`. The defaults leave the
  * picture as it is; an effect written as an object is on once given, with
  * typical settings by default. Lengths are fractions of the canvas height
  * at scale 1; angles are degrees clockwise.
@@ -412,6 +412,8 @@ export interface Effects {
   zoom_blur?: ZoomBlur;
   /** Whirls about a point, like a fast turn. */
   spin_blur?: SpinBlur;
+  /** A mosaic: the side of a block as a fraction of the canvas height at scale 1, 0 to 0.5; each block is the mean of what it covers. Blocks are laid out from the middle of the clip's mask (or picture), so they move with it. Applies last. Default 0. */
+  pixelate?: Animated<number>;
 }
 
 /** Red moved along `angle` and blue the opposite way; green stays. */
@@ -904,7 +906,9 @@ export type Op =
   /** Cuts the silences inside what `track` (or `clips`; by default every track that does not duck) plays, as `cut_ranges` would, leaving `keep` seconds (default 0.15) at each side. Silences shorter than `min` (default 0.5) stay; below `threshold_db` (default -35) is silence. */
   | { op: "cut_silences"; track?: string; clips?: string[]; min?: number; keep?: number; threshold_db?: number; range?: Span }
   /** Holds the clips of `track` (or the one `clip`) that play in `range` `scale` times larger (default 1.15) as `scale` keyframes: in over `ramp` seconds (default 0.2, 0 a hard punch) ending at the start of `range`, back over `out` (default `ramp`) from its end. `to` is the point of the canvas to push in on, which stays put (default the clip's centre). */
-  | { op: "punch_in"; track?: string; clip?: string; range: Span; scale?: number; ramp?: number; out?: number; to?: [number, number]; ease?: Ease; ease_out?: Ease };
+  | { op: "punch_in"; track?: string; clip?: string; range: Span; scale?: number; ramp?: number; out?: number; to?: [number, number]; ease?: Ease; ease_out?: Ease }
+  /** Hides `region` (a mask on the canvas; its keyframes are seconds from the start of the stretch) for `range`, or as long as `clip` shows with its transitions: adds an adjustment clip (id `censor`, `censor2`, … or `id`) on a new track on top (or `track`) that pixelates (default), blurs or covers it in everything beneath. `amount` is the block side or blur radius in canvas heights (default an eighth, or a quarter, of the region's shorter side). A `feather` is added outside the region. */
+  | { op: "censor"; clip?: string; range?: Span; region: Mask; how?: "pixelate" | "blur" | "cover"; amount?: number; track?: string; id?: string };
 
 /** Which moments of a clip's rhythm an edit or `beats` uses. */
 export type BeatPick = "beats" | "bars" | "accents" | "onsets";

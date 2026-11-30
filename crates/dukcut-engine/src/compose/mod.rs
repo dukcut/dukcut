@@ -11,6 +11,7 @@ mod clip;
 mod mask;
 mod mixer;
 mod montage;
+pub(crate) mod region;
 mod sprite;
 mod transition;
 

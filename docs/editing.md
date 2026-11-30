@@ -69,6 +69,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](beats.md)) |
 | `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
 | `punch_in` | Push the picture of the clips of a `track` (or one `clip`) in on a `range`, hold it and bring it back, as `scale` keyframes (see [Animation](animation.md#punch-ins)) |
+| `censor` | Hide a `region` of the picture (a mask on the canvas, its keyframes following what it hides) for a `range` or as long as a `clip` shows: an adjustment clip on a new track on top (or `track`) that pixelates it (`how`: `pixelate`, `blur`, `cover`; `amount`), with its feather added outside (see [Hiding part of the picture](compositing.md#hiding-part-of-the-picture)) |
 | `set_project` | Set the project's `note`, `check`, `fonts` or `metadata` |
 
 ### Setting fields
@@ -102,7 +103,7 @@ restyles all its captions.
 ### Times can be markers
 
 Every time an operation takes (`cut`'s `start` and `end`, `cut_ranges`,
-`mark_beats`', `cut_silences`' and `punch_in`'s `range`,
+`mark_beats`', `cut_silences`', `punch_in`'s and `censor`'s `range`,
 `split`'s `at`, `move_clip`'s `start`, `add_marker`/`set_marker`'s `at`) can
 be a marker reference instead of a number, such as `"@hook_end"` (see
 [Markers and notes](markers-and-notes.md)). Times inside clips (`start`,

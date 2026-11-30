@@ -317,6 +317,9 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
     if let Some(mask) = &clip.mask {
         filters.push_str(&format!(" {mask:?}"));
     }
+    if crate::compose::region::blurs_part(clip) {
+        filters.push_str(" blurred within its mask");
+    }
     if let Some(key) = &clip.chroma_key {
         filters.push_str(&format!(" {key:?}"));
     }
@@ -997,6 +1000,30 @@ mod tests {
         let base = adjusted(r#"{"saturation": 0}"#, "#ff0000");
         assert_ne!(base, adjusted(r#"{"saturation": 0.5}"#, "#ff0000"));
         assert_ne!(base, adjusted(r#"{"saturation": 0}"#, "#00ff00"));
+    }
+
+    #[test]
+    fn a_mosaic_and_a_blur_worked_out_on_a_region_are_keyed() {
+        let key = |fields: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "a", "adjustment": {{}}, "start": 0, "duration": 2{fields}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            describe(timeline.fps, &timeline.tracks[0].clips[0], 0, 1).unwrap()
+        };
+        let mask = r#", "mask": {"size": [0.3, 0.3]}"#;
+        let region = " blurred within its mask";
+        // Made before the mosaic and the region: unchanged.
+        let graded = key(&format!(r#"{mask}, "grade": {{"saturation": 0}}"#));
+        assert!(!graded.contains(region) && !graded.contains("pixelate"));
+        assert!(!key(r#", "effects": {"blur": 0.05}"#).contains(region));
+        assert!(key(&format!(r#"{mask}, "effects": {{"blur": 0.05}}"#)).contains(region));
+        let mosaic = key(&format!(r#"{mask}, "effects": {{"pixelate": 0.05}}"#));
+        assert!(mosaic.contains("pixelate") && !mosaic.contains(region));
     }
 
     #[test]

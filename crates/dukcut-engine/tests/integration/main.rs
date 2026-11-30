@@ -15,6 +15,7 @@ mod bench;
 mod blending;
 mod cache;
 mod captions;
+mod censor;
 mod chapters;
 mod check;
 mod color;

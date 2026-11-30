@@ -341,7 +341,7 @@ cut first and add music, titles and logos afterwards.
   a looping sticker GIF over footage, an After Effects PNG sequence as an overlay,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
-  color looks, a look over the whole video, glow, an RGB split hit on the beat, an impact shake on a beat, a zoom blur punch, motion blur on gameplay, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
+  color looks, a look over the whole video, glow, an RGB split hit on the beat, an impact shake on a beat, a zoom blur punch, motion blur on gameplay, green screen, light leaks and overlays, hiding a face, a plate or a screen, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
 project format and of the edit operations; `dukcut schema --answers`, of
@@ -372,7 +372,8 @@ every command's `--json` answer.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
   filtered with `effects` (lens bulge or pinch, RGB split, sharpen, glow,
-  vignette, and out-of-focus, directional, zoom and spin blurs), or over everything
+  vignette, out-of-focus, directional, zoom and spin blurs, and a
+  `pixelate` mosaic), or over everything
   beneath an adjustment clip, whose `scale`, `position` and `rotation`
   also zoom, move and turn everything beneath it as one picture (a
   punch-in; the `punch_in` edit writes those keys for you on any clip). `shake` jitters a clip's picture, or on an adjustment clip
@@ -387,6 +388,15 @@ every command's `--json` answer.
   frame on one core. `chroma_key` removes one color (a green or
   blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
   `soft_light`, `darken`, `lighten`, `add` and `difference`.
+- To hide a face, a plate or a screen, the `censor` edit adds an
+  adjustment clip with a mask over the region on a new track on top:
+  `{"op":"censor","clip":"street","region":{"kind":"ellipse","size":[0.12,0.3],"position":[0.2,-0.1]}}`
+  pixelates it (`"how": "blur"` or `"cover"`), for as long as the clip
+  shows, transitions included. Give `position` keyframes to follow
+  something that moves, draw the region larger than what it hides, and
+  keep the censor opaque, unfaded. A mosaic with few blocks or a cover is
+  safer than a blur; `check` reports `weak_censor` when it hides too
+  little.
 - `speed` plays a clip faster, slower, frozen (`0`) or backwards (`-1`;
   the same stretch, `in` to `in + duration × |speed|`, from its end down
   to `in`), fixed or as a ramp that keeps one direction. Slow motion

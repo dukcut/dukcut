@@ -2,8 +2,8 @@
 
 Give footage a look: correct exposure and white balance, apply tone curves
 or a `.cube` LUT, then bend it like a lens, split its colors, sharpen it,
-make it glow, vignette it, or blur it: out of focus, along a direction,
-outward from a point or round one. All of it works on any clip, and every
+make it glow, vignette it, blur it (out of focus, along a direction,
+outward from a point or round one) or turn it into a mosaic. All of it works on any clip, and every
 value can be animated.
 
 ```json
@@ -83,6 +83,7 @@ order they are written in:
 7. `directional_blur`
 8. `zoom_blur`
 9. `spin_blur`
+10. `pixelate`
 
 So a glow is darkened by the vignette and streaked by a zoom blur, and the
 colors a split pulls apart are blurred with the rest. Lengths are
@@ -91,7 +92,7 @@ so they grow with `scale`; angles are degrees clockwise, as for
 `rotation`; centers are offsets from the middle of the picture, as for
 `mask.position`: `[1, 1]` is its bottom-right corner.
 
-`lens`, `sharpen`, `vignette` and `blur` are numbers. The others are
+`lens`, `sharpen`, `vignette`, `blur` and `pixelate` are numbers. The others are
 objects: written at all, even as `{}`, they are on, with the defaults in
 their tables, which make a typical one; their strength (`amount`, or
 `angle` for `spin_blur`) at `0` turns them off.
@@ -107,6 +108,7 @@ their tables, which make a typical one; their strength (`amount`, or
 | `effects.directional_blur` | Streaks along one direction: see [Directional blur](#directional-blur) |
 | `effects.zoom_blur` | Streaks outward from a point: see [Zoom blur](#zoom-blur) |
 | `effects.spin_blur` | Whirls about a point: see [Spin blur](#spin-blur) |
+| `effects.pixelate` | A mosaic of flat blocks, `0` to `0.5`: the side of a block as a fraction of the canvas height at scale `1`, like `blur`. See [Pixelate](#pixelate) |
 
 Every value can be animated, so a clip can fade to black and white or come
 into focus:
@@ -129,7 +131,9 @@ is `0`), and a clip whose `grade` or `effects` change its picture is never
 copied from its source (see [Stream copy](rendering.md#stream-copy)). To
 treat part of the picture, or everything the tracks below show at once, use
 an [adjustment clip](compositing.md#adjustment-clips) with a mask: there
-the effects work on the whole frame, and its borders are not darkened.
+the effects work on the whole frame, and its borders are not darkened. To
+hide a face, a plate or a screen, see
+[Hiding part of the picture](compositing.md#hiding-part-of-the-picture).
 
 ### Lens
 
@@ -252,6 +256,28 @@ Each point becomes the mean of the picture along an arc about the center,
 so the center stays sharp and the edges whirl. As for the zoom blur, each
 arc is read at up to 128 places, at most 1.5 pixels apart where arcs are
 longest.
+
+### Pixelate
+
+```json
+"effects": {"pixelate": 0.04}
+```
+
+| Field | Meaning |
+|---|---|
+| `effects.pixelate` | The side of a block, `0` to `0.5` of the canvas height at scale `1`, default `0`: `0.02` is a fine mosaic, `0.04` hides a face that fills a third of the frame's height. Can be animated |
+
+The picture becomes square blocks, each the mean of the picture it
+covers (luma and chroma alike, rounded), so a block does not flicker the
+way a picked pixel would, and a flat area keeps its color exactly. A block
+is a whole, even number of pixels of the picture, the nearest to the size
+asked for; below one pixel nothing changes. Blocks are laid out so that
+four meet at the middle of the clip's mask, or of its picture when it has
+none: when the mask moves to follow something, the blocks move with it
+and do not crawl. Blocks cut by the picture's edges are the mean of the
+part inside. On a picture with transparency the colors are weighted by
+opacity, and each block is as opaque as the mean of its pixels. It comes
+last, after the blurs, so whatever else is on, the result is flat blocks.
 
 <!-- nav -->
 

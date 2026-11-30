@@ -51,7 +51,9 @@ pub fn look_range(name: &str) -> (f64, f64, &'static str) {
         "brightness" | "temperature" | "tint" => (-1.0, 1.0, "between -1 and 1"),
         "contrast" | "saturation" | "sharpen" => (0.0, 4.0, "between 0 and 4"),
         "gamma" => (0.1, 10.0, "between 0.1 and 10"),
-        "blur" | "glow/radius" | "directional_blur/amount" => (0.0, 0.5, "between 0 and 0.5"),
+        "blur" | "glow/radius" | "directional_blur/amount" | "pixelate" => {
+            (0.0, 0.5, "between 0 and 0.5")
+        }
         "vignette" | "glow/threshold" | "zoom_blur/amount" => (0.0, 1.0, "between 0 and 1"),
         "lens" => (-1.0, 1.0, "between -1 and 1"),
         "rgb_split/amount" => (0.0, 0.1, "between 0 and 0.1"),
@@ -77,6 +79,7 @@ pub fn look_hint(name: &str) -> Option<&'static str> {
             "a fraction of each point's distance from the center: 0.2 is a punch-in"
         }
         "spin_blur/angle" => "degrees of arc: 8 is a quick turn, 30 a fast spin",
+        "pixelate" => "the side of a block, a fraction of the canvas height: 0.04 hides a face",
         _ => return None,
     })
 }

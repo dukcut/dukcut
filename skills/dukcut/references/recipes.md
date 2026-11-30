@@ -1073,23 +1073,36 @@ and only darkens; `overlay` and `soft_light` add contrast from a gray
 texture. Lower `opacity` to tone it down. A blended clip over nothing but
 the background is reported by `check` as `nothing_beneath`.
 
-## Blur part of the picture
+## Hide a face, a plate or a screen
 
-To hide a face, a plate or a screen, put an adjustment clip with a blur
-and a `mask` over the spot on a track above it. The mask is placed on the
-canvas: a region `[x, y, w, h]` (fractions of the picture) is
-`"size": [w, h]` at `"position": [2x + w - 1, 2y + h - 1]`:
+Find where it is with `dukcut frame`, then `censor` it. The region is a
+mask on the canvas: a box `[x, y, w, h]` (fractions of the picture, from
+the top left) is `"size": [w, h]` at `"position": [2x + w - 1, 2y + h - 1]`.
+Make it a little larger than what it hides:
 
-```json
-{"id": "hide", "kind": "video", "clips": [
-  {"id": "plate", "adjustment": {}, "start": 0, "duration": 4,
-   "mask": {"size": [0.25, 0.3], "position": [0.45, 0.4], "radius": 0.03, "feather": 0.01},
-   "effects": {"blur": 0.03}}]}
+```bash
+dukcut edit project.json '{"op":"censor","clip":"street","region":{"kind":"ellipse","size":[0.12,0.3],"position":[0.2,-0.1]}}'
 ```
 
-If the subject moves, animate the mask's `position` (and `size`) with
-keyframes. Check with `dukcut frame`. `"kind": "ellipse"` suits a face;
-`"grade": {"brightness": -1}` instead of the blur blacks it out.
+That adds a track `censor` on top with an adjustment clip that pixelates
+the region for as long as clip `street` shows (its transitions included).
+`"how": "cover"` grays it out entirely (or put a shape clip over it, in any
+color); `"how": "blur"` is the weakest. For a plate, `"kind": "rect"` with
+`"radius": 0.01`; for a stretch rather than a clip, `"range": [12, 15.5]`.
+
+When it moves, give the region keyframes, in seconds from the start of
+the stretch; one every half second or so on a walking subject, more on a
+fast one, then look at frames between them:
+
+```bash
+dukcut edit project.json '{"op":"censor","range":[12,15.5],"region":{"kind":"ellipse","size":[0.12,0.3],
+  "position":[{"t":0,"v":[0.2,-0.1]},{"t":1.5,"v":[0.35,-0.08]},{"t":3.5,"v":[0.5,-0.05]}]}}'
+dukcut sheet project.json -o hidden.png --range 12:15.5
+```
+
+Run `dukcut check`: `weak_censor` means the blocks are too small, the
+blur too light, or the censor fades. Do not give it `fade_in`, `fade_out`,
+a transition or an `opacity` below 1.
 
 ## Point at something, or spotlight it
 

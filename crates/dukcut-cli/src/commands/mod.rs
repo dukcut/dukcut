@@ -5,6 +5,7 @@ pub mod check;
 pub mod edit;
 pub mod info;
 pub mod init;
+pub mod motion;
 pub mod render;
 pub mod rhythm;
 pub mod skills;

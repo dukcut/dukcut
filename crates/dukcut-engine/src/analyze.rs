@@ -59,7 +59,7 @@ pub fn rhythm_cached(path: &Path, folder: &Path) -> Result<(Rhythm, bool)> {
 
 /// Writes `text` to `entry` in `folder` whole or not at all. Not being able
 /// to keep it is no reason to fail.
-fn keep(folder: &Path, entry: &Path, text: &str) {
+pub(crate) fn keep(folder: &Path, entry: &Path, text: &str) {
     if std::fs::create_dir_all(folder).is_ok() {
         let temporary = entry.with_extension(format!("{}.tmp", std::process::id()));
         if std::fs::write(&temporary, text).is_ok() {
@@ -79,7 +79,7 @@ pub fn rhythm_folder(project: &Path) -> PathBuf {
 
 /// The name of a file's cached analysis: its full path, size and
 /// modification time, and `what` (the analysis, its version and settings).
-fn file_key(path: &Path, what: &str) -> Result<String> {
+pub(crate) fn file_key(path: &Path, what: &str) -> Result<String> {
     let metadata =
         std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     let modified = metadata

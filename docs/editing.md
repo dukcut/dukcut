@@ -70,6 +70,8 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
 | `punch_in` | Push the picture of the clips of a `track` (or one `clip`) in on a `range`, hold it and bring it back, as `scale` keyframes (see [Animation](animation.md#punch-ins)) |
 | `censor` | Hide a `region` of the picture (a mask on the canvas, its keyframes following what it hides) for a `range` or as long as a `clip` shows: an adjustment clip on a new track on top (or `track`) that pixelates it (`how`: `pixelate`, `blur`, `cover`; `amount`), with its feather added outside (see [Hiding part of the picture](compositing.md#hiding-part-of-the-picture)) |
+| `follow` | Glue a `clip` (or an adjustment clip's mask) to a `point` of the footage of clip `target` at `at`: the point is followed through the footage and written as `position` keys; the notes say where it was lost (see [Following a point](animation.md#following-a-point)) |
+| `stabilize` | Take the shake out of a clip's footage by `strength` (0 to 1, 0.7 by default), as `position`, `rotation` and `scale` keys combined with the clip's own, zoomed in to keep the frame covered (`crop`: `"auto"` or a zoom) (see [Stabilizing](animation.md#stabilizing)) |
 | `set_project` | Set the project's `note`, `check`, `fonts` or `metadata` |
 
 ### Setting fields

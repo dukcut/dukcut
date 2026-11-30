@@ -115,6 +115,57 @@ result with `sheet` and `frame` before rendering. To redo them, `set`
 `scale` (and `position`, if you used `to`) back to `null` on those clips
 and apply the punches again.
 
+## A label that follows a person
+
+Read the point off a frame, follow it, look:
+
+```sh
+dukcut frame project.json --at 4.2 -o at.png     # the person's head is at about [0.31, -0.18]
+dukcut track project.json --clip interview --at 4.2 --point 0.31,-0.18
+# 52 keys; lost forward at 9.300: it no longer looks like the patch it started as
+dukcut edit project.json '{"op":"follow","clip":"name","target":"interview","at":4.2,"point":[0.31,-0.18],"offset":[0,-0.25]}'
+dukcut sheet project.json -o follow.png --range 4:9.3 --count 12
+```
+
+`point` is in `position` units on the canvas at `at`; `offset` keeps the
+label off the face (here an eighth of the canvas above it). Pick a point
+with detail (an eye, a collar, a logo), not a plain cheek or wall. The
+track stops where the patch is covered, turns away or leaves the frame,
+and the label holds there: end the label (`trim`) at the time the notes
+give, or follow again from after it with a `range` starting there.
+
+## Censor a moving face
+
+A masked adjustment clip blurs what is under its mask; `follow` with
+`property: "mask"` moves the mask with the face:
+
+```sh
+dukcut edit project.json '[{"op":"add_track","id":"fx","kind":"video"},
+  {"op":"add_clip","track":"fx","clip":{"id":"blur_face","adjustment":{},"start":3,"duration":6,
+    "mask":{"kind":"ellipse","size":[0.16,0.3],"feather":0.02},"effects":{"blur":0.03}}},
+  {"op":"follow","clip":"blur_face","target":"interview","at":3.5,"point":[0.12,-0.2],"property":"mask"}]'
+```
+
+Check every frame of it with `sheet` before rendering: where the notes say
+the track was lost, the mask stops moving, so make it larger or end the
+clip there and add another followed from the other side of the loss.
+
+## Steady a handheld shot
+
+```sh
+dukcut edit project.json '{"op":"stabilize","clip":"walk","strength":0.7}' --dry-run
+# note  stabilize: clip walk: 41 position, 12 scale and 30 rotation keys, zoomed in ×1.084; the picture moved 6.2 px a frame on average, now 0.9
+dukcut edit project.json '{"op":"stabilize","clip":"walk","strength":0.7}'
+```
+
+`strength` 0.5 to 0.8 smooths a walk and keeps the turns of the camera;
+1 locks a shot meant to be still (a tripod forgotten). The zoom is chosen
+so no edge shows, up to ×1.3; past that the notes say where edges show:
+lower `strength`, or give `"crop": 1.4`. It keeps the clip's own moves,
+so push in (`punch_in`) first, then stabilize. To redo it, `set` the
+clip's `position`, `scale` and `rotation` to `null` and apply it again.
+Rolling-shutter wobble and lens distortion are not corrected.
+
 ## Mark the moments, then cut between them
 
 Name a moment as soon as you find it, then work with the name: later cuts

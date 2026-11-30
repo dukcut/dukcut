@@ -11,6 +11,7 @@ pub mod history;
 pub mod image;
 mod interpolate;
 pub mod mix;
+pub mod motion;
 mod pieces;
 mod plan;
 pub mod preset;

@@ -7,6 +7,7 @@ mod compositions;
 mod cuts;
 mod lookup;
 mod markers;
+mod motion;
 mod punch;
 mod rhythm;
 mod silences;
@@ -23,9 +24,12 @@ pub use censor::Hide;
 
 use crate::beats::{Pick, Rhythm};
 use crate::marker::{self, At, Span};
+use crate::motion::{Steady, SteadyRequest, Track, TrackRequest, Zoom};
+
 use crate::project::{Clip, Curve, Ease, Mask, Project, TrackKind};
 use crate::transcript::Transcript;
 use crate::{FrameRate, Issue};
+pub use motion::FollowWhat;
 
 /// One edit. Times are timeline seconds, or a marker reference such as
 /// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
@@ -346,6 +350,62 @@ pub enum Op {
         #[serde(default)]
         id: Option<String>,
     },
+    /// Glues `clip` (a text, a shape, an image, or the mask of an
+    /// adjustment clip) to a point of the footage of clip `target`: the
+    /// point at `point` on the canvas at timeline second `at` is followed
+    /// through the footage, before and after `at`, and written as
+    /// `position` keys of `clip`, a key on as few frames as come within
+    /// `tolerance` pixels of the track. Where the track is lost (the point
+    /// leaves the picture or is covered) it stops, and the notes say
+    /// where; the clip holds its last position after it. Its earlier keys
+    /// of that position are replaced.
+    Follow {
+        clip: String,
+        /// The clip whose footage is followed: a video on the project's
+        /// own timeline.
+        target: String,
+        at: At,
+        /// Where the point is on the canvas at `at`, as `position` writes
+        /// it: `[0, 0]` the centre, `[1, 1]` the bottom-right corner.
+        point: [f64; 2],
+        /// Added to the tracked point, in `position` units: `[0, -0.2]`
+        /// keeps the clip a tenth of the canvas above it. `[0, 0]` by default.
+        #[serde(default)]
+        offset: Option<[f64; 2]>,
+        /// `position` (the default) or `mask`: the position of the mask of
+        /// an adjustment clip.
+        #[serde(default)]
+        property: Option<FollowWhat>,
+        /// Only this stretch of the timeline; where `clip` plays by default.
+        #[serde(default)]
+        range: Option<Span>,
+        /// The side of the patch of picture followed, as a fraction of the
+        /// footage's height; 0.08 by default.
+        #[serde(default)]
+        size: Option<f64>,
+        /// The most the keys may stray from the track, in canvas pixels;
+        /// 0.5 by default.
+        #[serde(default)]
+        tolerance: Option<f64>,
+    },
+    /// Takes the shake out of a clip's footage: the camera's motion from
+    /// frame to frame (moving, turning, zooming) is found, smoothed, and
+    /// the difference written as `position`, `rotation` and `scale` keys
+    /// of the clip, with what those already did kept, plus the zoom that
+    /// keeps the frame covered. Applying it again stabilizes the
+    /// stabilized clip again: set those three back to redo it.
+    Stabilize {
+        clip: String,
+        /// From 0 (unchanged) to 1 (held still as far as the crop allows):
+        /// how much of the motion is removed; lower keeps slow, intended
+        /// moves. 0.7 by default.
+        #[serde(default)]
+        strength: Option<f64>,
+        /// `"auto"` (the default): the least zoom that keeps the frame
+        /// covered, at most 1.3; or a zoom, from 1 to 4.
+        #[serde(default)]
+        crop: Option<Zoom>,
+    },
     /// Cuts the silences inside what the clips of `track` (or the `clips`
     /// listed) play, as `cut_ranges` would, leaving `keep` seconds of each
     /// silence at either side. Without `track` or `clips`, every track that
@@ -405,6 +465,16 @@ pub trait Context {
         Err(format!(
             "cannot read the transcript {path}: only the dukcut command reads files"
         ))
+    }
+    /// Where a point of a clip's footage goes, frame by frame.
+    fn track(&self, project: &Project, request: &TrackRequest) -> Result<Track, String> {
+        let _ = (project, request);
+        Err("this needs the pictures of the media, which only the dukcut command sees".into())
+    }
+    /// A clip's pose on every frame with the shake of its footage taken out.
+    fn steady(&self, project: &Project, request: &SteadyRequest) -> Result<Steady, String> {
+        let _ = (project, request);
+        Err("this needs the pictures of the media, which only the dukcut command sees".into())
     }
 }
 
@@ -746,6 +816,44 @@ fn apply_op(
                 notes,
             )?
         }
+        Op::Follow {
+            clip,
+            target,
+            at,
+            point,
+            offset,
+            property,
+            range,
+            size,
+            tolerance,
+        } => motion::follow(
+            project,
+            context,
+            &motion::Follow {
+                clip,
+                target,
+                at: seconds(project, None, at)?,
+                point: *point,
+                offset: offset.unwrap_or([0.0, 0.0]),
+                property: property.unwrap_or_default(),
+                range: range.as_ref(),
+                size: size.unwrap_or(crate::motion::PATCH),
+                tolerance: tolerance.unwrap_or(0.5),
+            },
+            notes,
+        )?,
+        Op::Stabilize {
+            clip,
+            strength,
+            crop,
+        } => motion::stabilize(
+            project,
+            context,
+            clip,
+            strength.unwrap_or(0.7),
+            crop.unwrap_or_default(),
+            notes,
+        )?,
         Op::SetProject { fields } => structure::set_project(project, fields)?,
     }
     Ok(())

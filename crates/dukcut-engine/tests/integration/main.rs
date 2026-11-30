@@ -48,6 +48,7 @@ mod sound;
 mod speed;
 mod styles;
 mod text_motion;
+mod tracking;
 mod transitions;
 mod typography;
 mod variants;

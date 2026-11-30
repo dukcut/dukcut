@@ -947,7 +947,11 @@ export type Op =
   /** Holds the clips of `track` (or the one `clip`) that play in `range` `scale` times larger (default 1.15) as `scale` keyframes: in over `ramp` seconds (default 0.2, 0 a hard punch) ending at the start of `range`, back over `out` (default `ramp`) from its end. `to` is the point of the canvas to push in on, which stays put (default the clip's centre). */
   | { op: "punch_in"; track?: string; clip?: string; range: Span; scale?: number; ramp?: number; out?: number; to?: [number, number]; ease?: Ease; ease_out?: Ease }
   /** Hides `region` (a mask on the canvas; its keyframes are seconds from the start of the stretch) for `range`, or as long as `clip` shows with its transitions: adds an adjustment clip (id `censor`, `censor2`, … or `id`) on a new track on top (or `track`) that pixelates (default), blurs or covers it in everything beneath. `amount` is the block side or blur radius in canvas heights (default an eighth, or a quarter, of the region's shorter side). A `feather` is added outside the region. */
-  | { op: "censor"; clip?: string; range?: Span; region: Mask; how?: "pixelate" | "blur" | "cover"; amount?: number; track?: string; id?: string };
+  | { op: "censor"; clip?: string; range?: Span; region: Mask; how?: "pixelate" | "blur" | "cover"; amount?: number; track?: string; id?: string }
+  /** Glues `clip` (or its mask, `property: "mask"`) to a point of the footage of clip `target`: `point` on the canvas at `at`, followed through the footage, written as position keys. */
+  | { op: "follow"; clip: string; target: string; at: At; point: [number, number]; offset?: [number, number]; property?: "position" | "mask"; range?: Span; size?: number; tolerance?: number }
+  /** Takes the shake out of a clip's footage, as position, rotation and scale keys combined with its own. `strength` 0 to 1 (0.7), `crop` "auto" or a zoom. */
+  | { op: "stabilize"; clip: string; strength?: number; crop?: "auto" | number };
 
 /** Which moments of a clip's rhythm an edit or `beats` uses. */
 export type BeatPick = "beats" | "bars" | "accents" | "onsets";

@@ -253,6 +253,110 @@ where the value already moves. To change one, set `scale` (and
 `{"op":"set","clip":"b","fields":{"scale":null,"position":null}}` removes
 every punch of clip `b`, or edit its keys with `set` as for any animation.
 
+## Following a point
+
+A label that stays on a person, a blur that stays on a face: `dukcut
+track` follows a point of a video through it, and the `follow` edit writes
+the track as `position` keys of another clip.
+
+```bash
+dukcut track project.json --clip interview --at 4.2 --point 0.31,-0.18
+dukcut edit project.json '{"op":"follow","clip":"name","target":"interview","at":4.2,"point":[0.31,-0.18],"offset":[0,-0.25]}'
+```
+
+`point` is where the point is on the canvas at `at`, in `position` units
+(`[0, 0]` the centre, `[1, 1]` the bottom-right corner): read it off a
+`dukcut frame` of that moment. The track is worked out in the footage's
+own pixels and put back on the canvas through the clip's `crop`, `fit`,
+`scale`, `position`, `rotation` and `shake` on each frame, and its source
+frame through `in`, `speed`, ramps, reversed and looped play, so it lands
+where the point is seen.
+
+| Field of `follow` | Meaning |
+|---|---|
+| `clip` | The clip that moves: a text, a shape, an image, a composition, or with `property: "mask"` an adjustment clip's mask |
+| `target` | The clip whose footage is followed: a video on the project's own timeline (not inside a composition) |
+| `at`, `point` | The moment (timeline seconds or a marker) and the point on the canvas then |
+| `offset` | Added to the point, in `position` units: `[0, -0.25]` keeps the clip an eighth of the canvas above it. `[0, 0]` by default |
+| `property` | `position` (the default), or `mask`: the `mask.position` of an adjustment clip that does not move its own picture, whose mask is then in canvas units. That is how a moving face is censored: a masked adjustment clip with a blur or pixelate, following the face |
+| `range` | Only this stretch of the timeline; by default wherever `clip` plays |
+| `size` | The side of the square of picture matched, as a fraction of the footage's height: `0.08` by default. Larger holds on better through noise; smaller keeps to a small thing |
+| `tolerance` | How far the keys may stray from the track, in canvas pixels: `0.5` by default. The track is thinned to as few keys as come that close, on frames, `linear` between |
+
+The square around the point on the frame at `at` is looked for on every
+frame after it and before it, searched around where it was going, matched
+against that first square (so the track does not drift) and placed
+between pixels. Where it no longer matches well (it is covered, turns,
+grows, blurs or changes its look) or reaches the edge of the picture, the
+track stops, and both `dukcut track` and the edit say where and why; the
+clip holds its last place after it. Pick a point with detail, a corner or
+a texture, not an even wall: one without detail is refused. To go on past
+a loss, follow again from a moment after it with a `range` that starts
+there, and keep both sets of keys by giving each its own stretch.
+
+The `follow` edit replaces the clip's earlier `position` keys (or its
+mask's). `dukcut track` prints the same keys the edit writes (`--all`
+every frame, with how alike each match was), and `--json` answers with
+them. The footage is matched at most 640 pixels wide: a 1080p frame at a
+third of its size, and a track is kept in `.dukcut/analysis` beside the
+video, so asking again is instant.
+
+What it does not do: follow something that turns, grows or changes its
+look a lot (it is lost), stretches of `frames: blend` or `flow` (the
+nearest source frame is used), or a clip inside a composition.
+
+## Stabilizing
+
+```bash
+dukcut edit project.json '{"op":"stabilize","clip":"handheld","strength":0.7}'
+```
+
+`stabilize` takes the shake out of a clip's footage. The camera's motion
+from each frame to the next (a move, a turn and a zoom) is found from the
+optical flow that slow motion uses, on frames at most 320 pixels wide,
+taking the motion most of the picture agrees on, so a person walking
+across the shot does not pull it along. A turn or zoom is only taken when
+it fits clearly more of the picture than a plain move does: from one frame
+to the next they are a fraction of a degree, as small as the error of
+the measure, which would otherwise add up to a turn that is not there. A
+slow roll of the camera is therefore kept, a sudden one taken out. The motions chained give the
+camera's path; the path is smoothed, and each frame is moved from where
+the camera put it to where the smoothed path does. That move is written
+as ordinary `position`, `rotation` and `scale` keys on the clip, thinned
+to as few as come within a quarter of a pixel (and a hundredth of a
+degree, and 0.02% of the scale), with a zoom about the clip's centre so
+no edge shows.
+
+| Field | Meaning |
+|---|---|
+| `clip` | A clip of a video on the project's own timeline |
+| `strength` | How much of the motion is taken out, from `0` (none) to `1` (held still, as far as the zoom allows). The smoothing is a Gaussian about `0.5 × strength / (1 − strength)` seconds wide: `0.5` smooths over half a second and keeps a deliberate pan, `0.8` over two seconds. `0.7` by default |
+| `crop` | `"auto"` (the default): the least zoom that keeps covered the part of the canvas the clip covered, at most `1.3`. Or a zoom from `1` to `4` to use as it is |
+
+The keys combine with what the clip already did: on each frame the
+stabilizing move is applied to the picture as the clip's own `position`,
+`scale` and `rotation` put it (a `punch_in`, a slow push), so those stay.
+That also means stabilizing twice stabilizes twice: to redo it, `set`
+`position`, `scale` and `rotation` back (`null`) and apply it again. A
+`punch_in` after it is refused, as the scale now moves; push in first,
+then stabilize. A `shake` of the clip still shakes it after.
+
+The edit's notes say how many keys it wrote, the zoom, and how far the
+picture moved on average from one frame to the next, before and after.
+Where holding it that still needs more than the zoom (a long pan at
+`strength` 1, a jolt), edges show on those frames and the notes name
+them: lower `strength` or give `crop` a larger zoom. Pairs of frames with
+nothing in common (a cut, a white flash) are taken to be still, and noted.
+The analysis is kept in `.dukcut/analysis` beside the video, so applying
+it again is instant. Reading and analysing a 10 s 1080p clip at 30 fps
+takes well under half a minute, most of it decoding; following a point
+through it about as long.
+
+Rolling shutter (the wobble of a fast pan on a phone), lens distortion
+and the parallax of a camera moving through a scene are not corrected:
+only a move, turn and zoom of the whole picture. A clip with
+`fit: stretch` out of its proportions is refused.
+
 ## Animation and edits
 
 Edits keep animations in place on the timeline: trimming or splitting a

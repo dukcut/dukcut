@@ -42,6 +42,7 @@ pub fn schema() -> Schema {
         ("describe", generator.subschema_for::<Described>()),
         ("beats", generator.subschema_for::<BeatsAnswer>()),
         ("markers", generator.subschema_for::<Markers>()),
+        ("track", generator.subschema_for::<TrackAnswer>()),
         (
             "markers --chapters",
             generator.subschema_for::<ChaptersAnswer>(),
@@ -356,6 +357,36 @@ pub struct BeatsAnswer {
     pub onsets: Vec<beats::Placed>,
     /// Why the file has nothing of `what` at all.
     pub missing: Option<String>,
+}
+
+/// `dukcut track`.
+#[derive(Serialize, JsonSchema)]
+pub struct TrackAnswer {
+    pub ok: Yes,
+    pub clip: String,
+    /// The timeline second the point was given at, and where it was.
+    pub at: f64,
+    pub point: [f64; 2],
+    /// How many frames it was followed on.
+    pub frames: usize,
+    /// The track as few keys as come within the tolerance of it: what the
+    /// `follow` edit writes, in timeline seconds.
+    pub keys: Vec<TrackKey>,
+    /// Every frame, with `--all`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub samples: Vec<dukcut_core::motion::TrackSample>,
+    /// Where it was lost, forward and backward of `at`.
+    pub lost: Vec<dukcut_core::motion::Lost>,
+    /// The analysis was kept in `.dukcut/analysis` from before.
+    pub cached: bool,
+}
+
+/// One key of a track.
+#[derive(Serialize, JsonSchema)]
+pub struct TrackKey {
+    /// Timeline seconds.
+    pub time: f64,
+    pub position: [f64; 2],
 }
 
 /// `dukcut probe`: the file's streams, chapters and tags.

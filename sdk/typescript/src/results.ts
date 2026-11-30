@@ -15,6 +15,7 @@ export interface Answers {
   describe: DescribeResult;
   beats: BeatsResult;
   markers: MarkersResult;
+  track: TrackResult;
   "markers --chapters": ChaptersResult;
   words: WordsResult;
   "words --find": FindResult;
@@ -533,6 +534,45 @@ export interface BeatsResult {
   onsets: PlacedBeat[];
   /** Why there is nothing of `what` in the file at all, such as no bars told apart. */
   missing: string | null;
+}
+
+/** Where a followed point is on one frame. */
+export interface TrackSample {
+  frame: number;
+  /** Timeline seconds. */
+  time: number;
+  /** On the canvas, in `position` units. */
+  position: [number, number];
+  /** In the footage's pixels from its top left. */
+  source: [number, number];
+  /** How alike the patch is to the one at `at`: 1 the same, 0 nothing alike. */
+  confidence: number;
+}
+
+/** Where a track stopped before the end of its stretch. */
+export interface TrackLost {
+  frame: number;
+  time: number;
+  /** `forward` (after `at`) or `backward` (before it). */
+  direction: string;
+  reason: string;
+}
+
+/** What `dukcut track` answers. */
+export interface TrackResult {
+  ok: true;
+  clip: string;
+  at: number;
+  point: [number, number];
+  /** How many frames it was followed on. */
+  frames: number;
+  /** The track as the `follow` edit writes it: few keys, in timeline seconds. */
+  keys: { time: number; position: [number, number] }[];
+  /** Every frame, with `all`. */
+  samples?: TrackSample[];
+  lost: TrackLost[];
+  /** Whether the analysis was kept in `.dukcut/analysis` from before. */
+  cached: boolean;
 }
 
 export interface HistoryResult {

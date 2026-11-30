@@ -8,6 +8,7 @@ pub mod diff;
 pub mod edit;
 pub mod marker;
 pub mod media;
+pub mod motion;
 pub mod path;
 pub mod project;
 pub mod sequence;

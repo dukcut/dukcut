@@ -79,7 +79,15 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    that removes what was found (`dukcut edit project.json "$(dukcut
    words project.json --fillers --cut)"`) To underline a phrase, push the picture
    in on it: `{"op":"punch_in","track":"v1","range":[41.2,43]}` (see
-   "Punch in on the key phrases" in `references/recipes.md`).
+   "Punch in on the key phrases" in `references/recipes.md`). To glue a
+   label (or a blur's mask) to something that moves in the footage,
+   `dukcut track project.json --clip ID --at T --point X,Y` follows the
+   point and says where it is lost, and `{"op":"follow","clip":"label",
+   "target":"ID","at":T,"point":[x,y],"offset":[0,-0.2]}` writes it as
+   position keys; `{"op":"stabilize","clip":"ID","strength":0.7}` steadies
+   a handheld shot with position, rotation and scale keys and the zoom to
+   hide the edges (see "A label that follows a person", "Censor a moving
+   face" and "Steady a handheld shot" in `references/recipes.md`).
 2. **Start the project.** Write the JSON file (format below), then
    `dukcut validate project.json`.
 3. **Edit.** `dukcut edit project.json '<op or array of ops>'`. The answer

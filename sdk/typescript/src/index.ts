@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -448,6 +448,23 @@ export class Dukcut {
       ...(options.every ? ["--every", options.every] : []),
     ];
     return this.ask<BeatsResult>(["beats", project, "--clip", clip, ...flags]);
+  }
+
+  /** Follows a point of a video clip's footage: `point` on the canvas (position units) at `at`. */
+  track(
+    project: string,
+    clip: string,
+    at: At,
+    point: [number, number],
+    options: { range?: TimeRange; size?: number; tolerance?: number; all?: boolean } = {},
+  ): Promise<TrackResult> {
+    const flags = [
+      ...rangeFlag(options.range),
+      ...(options.size !== undefined ? ["--size", options.size] : []),
+      ...(options.tolerance !== undefined ? ["--tolerance", options.tolerance] : []),
+      ...(options.all ? ["--all"] : []),
+    ];
+    return this.ask<TrackResult>(["track", project, "--clip", clip, "--at", String(at), "--point", `${point[0]},${point[1]}`, ...flags]);
   }
 
   /** Writes a transcript of what is said in a media file, or converts one made elsewhere with `import`. */

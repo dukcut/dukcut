@@ -12,6 +12,7 @@ Every command at a glance, with a link to where it is explained.
 | `validate PROJECT` | Check a project (or with `--variant`, one of its variants) without rendering it | [Project format](project-format.md) |
 | `describe PROJECT` | The timeline, compactly; or what plays at `--at`, one `--clip`, a `--range` | [Editing](editing.md) |
 | `beats PROJECT --clip ID` | A music clip's beats at their timeline times | [Beats on the timeline](beats.md#beats-on-the-timeline) |
+| `track PROJECT --clip ID --at T --point X,Y` | Follow a point of a video clip through it: the track as keys (`--tolerance` pixels), every frame with `--all`, and where it was lost; `--range`, `--size` | [Following a point](animation.md#following-a-point) |
 | `markers PROJECT` | The markers, their notes and what plays there; `--chapters` lists the chapters a render writes as lines for a video description (`--range` those of a ranged render) | [Markers and notes](markers-and-notes.md), [Chapters](markers-and-notes.md#chapters) |
 | `words PROJECT` | What is said on the timeline; `--find` searches it, `--fillers` finds hesitation sounds, `--cut` prints the `cut_ranges` edit that removes the matches (`--pad` keeps air) | [Words on the timeline](transcripts.md#words-on-the-timeline) |
 | `edit PROJECT OPS` | Apply edit operations, all or nothing (`--dry-run`, `--preview`) | [Edit operations](editing.md#edit-operations) |

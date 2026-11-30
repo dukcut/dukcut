@@ -186,3 +186,81 @@ fn hevc_pieces_join_into_one_stream() {
 fn av1_pieces_join_into_one_stream() {
     joins(VideoCodec::Av1, "libsvtav1");
 }
+
+/// Writes a piece of `frames` grey frames.
+fn piece(path: &Path, encode: &EncodeOptions, frames: usize) {
+    let mut writer =
+        Writer::create_piece(path, 64, 64, FrameRate::new(10, 1), encode, None).unwrap();
+    for _ in 0..frames {
+        writer
+            .write_video(|[y, u, v], _| {
+                y.fill(100);
+                u.fill(128);
+                v.fill(128);
+                Ok(())
+            })
+            .unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+/// x265 3.5 sets the decode times of a stream shorter than its reorder
+/// delay from memory it never wrote, so a short piece would differ from
+/// one render to the next, and could make the joined file undecodable.
+#[test]
+fn short_hevc_pieces_have_steady_decode_times() {
+    if VideoCodec::Hevc.encoder() != Some("libx265") {
+        eprintln!("SKIPPED: this FFmpeg build has no libx265 encoder");
+        return;
+    }
+    let dir = workspace("joins-short-hevc");
+    let encode = EncodeOptions {
+        codec: Some(VideoCodec::Hevc),
+        preset: Some("ultrafast".into()),
+        threads: Some(1),
+        ..Default::default()
+    };
+    for frames in 1..=3 {
+        let path = dir.join(format!("{frames}.mp4"));
+        piece(&path, &encode, frames);
+        let mut source = dukcut_media::CopySource::open_piece(&path).unwrap();
+        let mut found = Vec::new();
+        while let Some(packet) = source.next_packet().unwrap() {
+            found.push(packet.dts());
+        }
+        // Counted back from the start by x265's delay of two frames (MP4
+        // counts 10 frames a second in 1/10240 s).
+        let expected: Vec<_> = (0..frames as i64).map(|n| Some((n - 2) * 1024)).collect();
+        assert_eq!(found, expected, "{frames} frames");
+        let mut source = dukcut_media::CopySource::open_piece(&path).unwrap();
+        assert!(source.lead(FrameRate::new(10, 1)).unwrap() <= 2);
+    }
+}
+
+/// SVT-AV1 1.7 frees a table of its own, shared by the whole process,
+/// whenever an encoder closes: encoders opened and closed on several
+/// threads at once crashed the process until the writer took them in turn.
+#[test]
+fn av1_pieces_can_be_encoded_on_many_threads() {
+    if VideoCodec::Av1.encoder() != Some("libsvtav1") {
+        eprintln!("SKIPPED: this FFmpeg build has no libsvtav1 encoder");
+        return;
+    }
+    let dir = workspace("joins-threads-av1");
+    let encode = EncodeOptions {
+        codec: Some(VideoCodec::Av1),
+        preset: Some("ultrafast".into()),
+        threads: Some(1),
+        ..Default::default()
+    };
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            let (dir, encode) = (&dir, &encode);
+            scope.spawn(move || {
+                for round in 0..10 {
+                    piece(&dir.join(format!("{thread}-{round}.mp4")), encode, 3);
+                }
+            });
+        }
+    });
+}

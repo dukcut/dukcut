@@ -731,7 +731,8 @@ pub struct Benched {
     /// Seconds of video made per second.
     pub realtime: f64,
     /// Pieces encoded at once; 0 when the output was written in one pass
-    /// (anything but H.264 in MP4 or MOV), or nothing needed encoding.
+    /// (anything but H.264, HEVC or SVT-AV1 in MP4 or MOV), or nothing
+    /// needed encoding.
     pub workers: usize,
     /// This machine's cores.
     pub cores: usize,

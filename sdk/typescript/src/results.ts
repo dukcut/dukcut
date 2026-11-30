@@ -143,7 +143,7 @@ export interface BenchResult {
   frames_per_second: number;
   /** Seconds of video made per second. */
   realtime: number;
-  /** Pieces encoded at once; 0 when the output was written in one pass (anything but H.264 in MP4 or MOV), or nothing needed encoding. */
+  /** Pieces encoded at once; 0 when the output was written in one pass (anything but H.264, HEVC or SVT-AV1 in MP4 or MOV), or nothing needed encoding. */
   workers: number;
   /** This machine's cores. */
   cores: number;

@@ -28,6 +28,7 @@ mod gradients;
 mod hardware;
 mod interpolation;
 mod iteration;
+mod joins;
 mod keying;
 mod luts;
 mod mixing;

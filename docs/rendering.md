@@ -58,16 +58,31 @@ AAC, FLAC and PCM. Asking for anything else fails before rendering, naming
 what the build can write. A build against the system's FFmpeg usually has
 them all.
 
-Only H.264 in `.mp4`/`.mov`/`.m4v` is encoded in parallel pieces, cached in
-`.dukcut/cache` and stream-copied from sources; the codec and every encoder
-setting are part of a piece's cache key. Everything else is encoded in one
-pass, and so is any video a [hardware encoder](#hardware-encoders) writes.
+H.264 in `.mp4`/`.mov`/`.m4v`, HEVC in `.mp4`/`.mov` and AV1 (from SVT-AV1)
+in `.mp4` are encoded in parallel pieces and cached in `.dukcut/cache` (see
+[Fast re-renders](#fast-re-renders)); the codec, its encoder and every
+encoder setting are part of a piece's cache key, so a piece of one codec is
+never used for another. Only H.264 is also [stream-copied](#stream-copy) from
+sources. Everything else is encoded in one pass: `.mkv` and `.webm` outputs,
+ProRes, VP9, AV1 from libaom (used when SVT-AV1 is missing), a
+[transparent](#transparent-output) render, and any video a
+[hardware encoder](#hardware-encoders) writes.
 
 ## Fast re-renders
 
-Rendering to `.mp4`, `.mov` or `.m4v` works in pieces of at most two seconds,
-each starting at a keyframe. Pieces are encoded in parallel, one per core, and
-kept in `.dukcut/cache` next to the project.
+Rendering H.264, HEVC or AV1 to `.mp4`, `.mov` or `.m4v` (as
+[Output formats](#output-formats) lists) works in pieces of at most two
+seconds, each starting at a keyframe. Pieces are encoded in parallel, one per
+core, and kept in `.dukcut/cache` next to the project. Each piece's encoder
+runs on a fixed number of threads, so the same project makes the same bytes
+on any machine with the same FFmpeg build.
+
+The pieces are joined by copying their packets into one stream, which works
+because every piece encoded with the same settings starts with a keyframe
+(x264 and x265 with closed GOPs, SVT-AV1 with a key frame) and has the same
+header: H.264 and HEVC parameter sets, AV1 sequence header. The render
+compares each piece's header with the output's byte for byte and stops with
+an error rather than join one that differs.
 
 A piece is identified by what it shows (sources, settings, encoder options),
 not by where it sits on the timeline. After an edit, the next render encodes
@@ -128,8 +143,10 @@ file's tags and chapters; set them with `{"op": "set_project", "fields":
 
 ## Stream copy
 
-When rendering to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
-would show a source's frames unchanged are copied instead of re-encoded. A
+When rendering H.264 to `.mp4`, `.mov` or `.m4v`, stretches of the timeline that
+would show a source's frames unchanged are copied instead of re-encoded. HEVC
+and AV1 outputs encode every frame (in pieces): another encoder's parameter
+sets could not share a stream with theirs. A
 stretch qualifies when a single clip fills the canvas at full opacity, with
 no crop, rounding, turn, shadow, color correction, effect, chroma key, blend
 mode other than `normal`, change of speed (including playing backwards) or transition in progress, and

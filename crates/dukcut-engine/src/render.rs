@@ -308,8 +308,9 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         encoder,
         encoder_note: encoder_note.clone(),
     };
-    // Assembling a file from pieces relies on how MP4 stores H.264; other
-    // codecs are encoded in one go (see docs/rendering.md).
+    // Assembling a file from pieces relies on how MP4 stores H.264, HEVC
+    // and AV1; other containers are written in one go (see
+    // docs/rendering.md).
     let mp4 = output
         .extension()
         .and_then(|e| e.to_str())
@@ -322,10 +323,10 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             return Ok(done(timings));
         }
         Some(VideoCodec::Gif) => return Ok(done(encode_gif(timeline, &frames, output, &encode)?)),
-        // Pieces are H.264, which holds no transparency, and hardware
-        // pieces could not share a stream with copied packets or with each
-        // other (see docs/rendering.md).
-        Some(VideoCodec::H264) if mp4 && !encode.alpha && hardware.is_none() => {}
+        // Pieces are H.264, HEVC or AV1 (from SVT-AV1), none of which keeps
+        // transparency here, and hardware pieces could not share a stream
+        // with copied packets or with each other (see docs/rendering.md).
+        Some(codec) if pieceable(codec, encoder) && mp4 && !encode.alpha && hardware.is_none() => {}
         Some(_) => {
             let timings = encode_directly(timeline, &frames, output, &encode, &labels)?;
             return Ok(done(timings));
@@ -334,7 +335,9 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
 
     let mut timings = Timings::of(timeline);
     let preparing = Instant::now();
-    let plan = if options.reencode_all {
+    // Only H.264 is copied from sources (see `CopySource::open`): an
+    // HEVC or AV1 output encodes every frame, in pieces.
+    let plan = if options.reencode_all || codec != Some(VideoCodec::H264) {
         CopyPlan::default()
     } else {
         plan::plan(timeline, &frames)
@@ -345,7 +348,13 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         ..encode
     };
     // Every encoder setting, the codec first among them, shapes the pieces.
-    let settings = format!("{encode:?} {parameter_set_id:?}");
+    let mut settings = format!("{encode:?} {parameter_set_id:?}");
+    // H.264 keys stay as they were; AV1 has more than one encoder.
+    if let (Some(codec), Some(encoder)) = (codec, encoder)
+        && codec != VideoCodec::H264
+    {
+        settings.push_str(&format!(" {encoder}"));
+    }
     let pieces = pieces::split(timeline, &frames, &plan.segments, &settings)?;
     let cache = match &options.cache {
         Some(directory) => Cache::persistent(directory)?,
@@ -489,6 +498,21 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         .as_ref()
         .map(|key| SoundPackets::open(cache.sound(key)))
         .transpose()?;
+    // x264 states its reorder delay, which the writer reads from its own
+    // encoder; x265 (as FFmpeg 6 runs it) does not, so the pieces tell:
+    // the deepest of them sets the decode times of all.
+    let mut reorder_delay = plan.reorder_delay;
+    if codec != Some(VideoCodec::H264) {
+        let mut asked = HashSet::new();
+        for piece in &pieces {
+            if let Piece::Encode { key, .. } = piece
+                && asked.insert(key.as_str())
+            {
+                let lead = CopySource::open_piece(cache.path(key))?.lead(fps)?;
+                reorder_delay = reorder_delay.max(lead);
+            }
+        }
+    }
     let mut writer = match &sound {
         Some(sound) => Writer::create_for_copy_with_sound(
             output,
@@ -498,7 +522,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             sound,
             &encode,
             &plan.sets,
-            plan.reorder_delay,
+            reorder_delay,
             &labels,
         )?,
         None => Writer::create_for_copy(
@@ -509,7 +533,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             None,
             &encode,
             &plan.sets,
-            plan.reorder_delay,
+            reorder_delay,
             &labels,
         )?,
     };
@@ -525,8 +549,8 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                 (&segment.frames, source, Some(first))
             }
             Piece::Encode { frames, key } => {
-                let source =
-                    CopySource::open(cache.path(key))?.context("an encoded piece is unreadable")?;
+                let source = CopySource::open_piece(cache.path(key))?;
+                writer.check_piece(&source)?;
                 (frames, source, None)
             }
         };
@@ -588,6 +612,19 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         encoder,
         encoder_note,
     })
+}
+
+/// Whether `codec`, from `encoder`, can be encoded in pieces and joined:
+/// each piece starts on a keyframe, ends with nothing pending, and has the
+/// same header as every other piece encoded with the same settings, its
+/// bytes fixed by a set number of threads. libaom is left out: it is the
+/// fallback when SVT-AV1 is missing and its join was never verified.
+fn pieceable(codec: VideoCodec, encoder: Option<&str>) -> bool {
+    match codec {
+        VideoCodec::H264 | VideoCodec::Hevc => true,
+        VideoCodec::Av1 => encoder == Some("libsvtav1"),
+        _ => false,
+    }
 }
 
 /// Composites and encodes frame by frame into one encoder: the path for

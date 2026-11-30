@@ -1,5 +1,6 @@
-//! Reading H.264 packets so they can be written to the output without
-//! re-encoding.
+//! Reading packets so they can be written to the output without
+//! re-encoding: H.264 from sources, and H.264, HEVC or AV1 from the pieces
+//! a render encodes apart.
 //!
 //! Copied packets keep referring to the source's parameter sets (SPS/PPS) by
 //! id, while re-encoded stretches of the same output use the encoder's. Both
@@ -16,6 +17,7 @@ use ffmpeg::packet::Mut;
 use ffmpeg_next as ffmpeg;
 
 use crate::Clock;
+use crate::VideoCodec;
 use crate::color::{Colour, Tags};
 
 const NAL_IDR: u8 = 5;
@@ -88,22 +90,8 @@ impl ParameterSets {
     /// Parses start-code-delimited NAL units (what encoders produce).
     pub(crate) fn from_annex_b(data: &[u8]) -> Option<Self> {
         let mut sets = ParameterSets::default();
-        let mut starts = Vec::new();
-        let mut i = 0;
-        while i + 3 <= data.len() {
-            if data[i..i + 3] == [0, 0, 1] {
-                starts.push(i + 3);
-                i += 3;
-            } else {
-                i += 1;
-            }
-        }
-        for (n, &start) in starts.iter().enumerate() {
-            let mut end = starts.get(n + 1).map_or(data.len(), |next| next - 3);
-            while end > start && data[end - 1] == 0 {
-                end -= 1;
-            }
-            sets.insert(&data[start..end])?;
+        for unit in annex_b_units(data) {
+            sets.insert(unit)?;
         }
         Some(sets)
     }
@@ -127,6 +115,121 @@ impl ParameterSets {
         }
         (!sets.sps.is_empty() && !sets.pps.is_empty()).then_some(sets)
     }
+}
+
+/// The NAL units of start-code-delimited data.
+fn annex_b_units(data: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        if data[i..i + 3] == [0, 0, 1] {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut units = Vec::new();
+    for (n, &start) in starts.iter().enumerate() {
+        let mut end = starts.get(n + 1).map_or(data.len(), |next| next - 3);
+        while end > start && data[end - 1] == 0 {
+            end -= 1;
+        }
+        units.push(&data[start..end]);
+    }
+    units
+}
+
+/// The parameter sets of a video stream's header (`extradata`), one unit
+/// each and sorted, whichever layout holds them: start codes (what H.264
+/// and HEVC encoders write), `avcC` or `hvcC` (what MP4 files carry), or
+/// for AV1 the sequence header, bare or in `av1C`, as its OBU header byte
+/// (size flag cleared) followed by its payload. Two headers that read the
+/// same describe the same pictures. `None` when the data is malformed.
+pub(crate) fn header_units(codec: VideoCodec, data: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut units: Vec<Vec<u8>> = match codec {
+        _ if data.is_empty() => Vec::new(),
+        VideoCodec::H264 | VideoCodec::Hevc
+            if data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1]) =>
+        {
+            annex_b_units(data)
+                .into_iter()
+                .map(<[u8]>::to_vec)
+                .collect()
+        }
+        VideoCodec::H264 => {
+            let sets = ParameterSets::from_avcc(data)?;
+            sets.sps
+                .into_values()
+                .chain(sets.pps.into_values())
+                .collect()
+        }
+        VideoCodec::Hevc => {
+            // configurationVersion 1, 21 more bytes, then the arrays.
+            if data[0] != 1 {
+                return None;
+            }
+            let mut units = Vec::new();
+            let count = *data.get(22)?;
+            let mut at = 23;
+            for _ in 0..count {
+                let nalus = u16::from_be_bytes([*data.get(at + 1)?, *data.get(at + 2)?]);
+                at += 3;
+                for _ in 0..nalus {
+                    let length = u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?]) as usize;
+                    units.push(data.get(at + 2..at + 2 + length)?.to_vec());
+                    at += 2 + length;
+                }
+            }
+            units
+        }
+        VideoCodec::Av1 => {
+            // av1C: marker and version, then three bytes, then config OBUs.
+            let obus = match data[0] {
+                0x81 => data.get(4..)?,
+                _ => data,
+            };
+            av1_obus(obus)?
+                .into_iter()
+                .filter(|(kind, _, _)| *kind == OBU_SEQUENCE_HEADER)
+                .map(|(_, header, payload)| [&[header & !0b10][..], payload].concat())
+                .collect()
+        }
+        _ => return None,
+    };
+    units.sort();
+    Some(units)
+}
+
+const OBU_SEQUENCE_HEADER: u8 = 1;
+
+/// Splits a run of AV1 OBUs that carry their sizes (the low-overhead
+/// format MP4 and encoders use) into type, header byte and payload.
+fn av1_obus(mut data: &[u8]) -> Option<Vec<(u8, u8, &[u8])>> {
+    let mut obus = Vec::new();
+    while !data.is_empty() {
+        let header = data[0];
+        let kind = (header >> 3) & 0xf;
+        let mut at = 1 + ((header >> 2) & 1) as usize;
+        let size = match header & 0b10 {
+            0 => data.len().checked_sub(at)?,
+            _ => {
+                let mut size = 0usize;
+                for i in 0..8 {
+                    let byte = *data.get(at)?;
+                    at += 1;
+                    size |= ((byte & 0x7f) as usize) << (7 * i);
+                    if byte & 0x80 == 0 {
+                        break;
+                    }
+                }
+                size
+            }
+        };
+        obus.push((kind, header, data.get(at..at + size)?));
+        data = &data[at + size..];
+    }
+    Some(obus)
 }
 
 /// Reads Exp-Golomb codes from the start of a NAL unit payload.
@@ -207,6 +310,9 @@ pub struct CopySource {
     fps: FrameRate,
     size: (u32, u32),
     sets: ParameterSets,
+    codec: VideoCodec,
+    /// The stream header, as [`header_units`] reads it.
+    header: Vec<Vec<u8>>,
 }
 
 impl CopySource {
@@ -261,14 +367,104 @@ impl CopySource {
         let Some(sets) = ParameterSets::from_avcc(extradata) else {
             return Ok(None);
         };
+        let header = header_units(VideoCodec::H264, extradata).unwrap_or_default();
         Ok(Some(CopySource {
             stream: stream.index(),
             clock: Clock::of(&stream),
             fps: FrameRate::new(rate.numerator() as u32, rate.denominator() as u32),
             size: (decoder.width(), decoder.height()),
             sets,
+            codec: VideoCodec::H264,
+            header,
             input,
         }))
+    }
+
+    /// Opens a piece of a render that [`Writer::create_piece`] wrote:
+    /// H.264, HEVC or AV1 in MP4, its packets to be copied into the output
+    /// after [`Writer::check_piece`] has compared its header with the
+    /// output's.
+    ///
+    /// [`Writer::create_piece`]: crate::Writer::create_piece
+    /// [`Writer::check_piece`]: crate::Writer::check_piece
+    pub fn open_piece(path: impl AsRef<Path>) -> Result<Self> {
+        crate::init();
+        let path = path.as_ref();
+        let input = ffmpeg::format::input(path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        let stream = (input.streams().best(ffmpeg::media::Type::Video))
+            .with_context(|| format!("{} holds no video", path.display()))?;
+        let parameters = stream.parameters();
+        let codec = match parameters.id() {
+            ffmpeg::codec::Id::H264 => VideoCodec::H264,
+            ffmpeg::codec::Id::HEVC => VideoCodec::Hevc,
+            ffmpeg::codec::Id::AV1 => VideoCodec::Av1,
+            other => anyhow::bail!("an encoded piece holds {other:?} video"),
+        };
+        let extradata = unsafe {
+            let raw = parameters.as_ptr();
+            match (*raw).extradata.is_null() {
+                true => &[][..],
+                false => {
+                    std::slice::from_raw_parts((*raw).extradata, (*raw).extradata_size as usize)
+                }
+            }
+        };
+        // Packets are rewritten from 4-byte lengths to start codes.
+        let lengths_fit = match codec {
+            VideoCodec::H264 => extradata.get(4).is_some_and(|b| b & 3 == 3),
+            VideoCodec::Hevc => extradata.get(21).is_some_and(|b| b & 3 == 3),
+            _ => true,
+        };
+        anyhow::ensure!(lengths_fit, "an encoded piece uses short NAL lengths");
+        let header =
+            header_units(codec, extradata).context("an encoded piece has a malformed header")?;
+        let rate = stream.avg_frame_rate();
+        Ok(CopySource {
+            stream: stream.index(),
+            clock: Clock::of(&stream),
+            fps: FrameRate::new(
+                rate.numerator().max(1) as u32,
+                rate.denominator().max(1) as u32,
+            ),
+            size: unsafe {
+                let raw = parameters.as_ptr();
+                ((*raw).width as u32, (*raw).height as u32)
+            },
+            sets: ParameterSets::default(),
+            codec,
+            header,
+            input,
+        })
+    }
+
+    /// How many frames the first packet's decode time comes before its
+    /// presentation time (`fps` is the stream's rate): the reorder delay
+    /// of an encoded piece, which counts its packets from there. Reads the
+    /// first packet, so it is for a piece opened only to ask.
+    pub fn lead(&mut self, fps: FrameRate) -> Result<i64> {
+        let packet = self.next_packet()?.context("an encoded piece is empty")?;
+        let (Some(pts), Some(dts)) = (packet.pts(), packet.dts()) else {
+            return Ok(0);
+        };
+        let at = |ts| {
+            self.clock
+                .time(Some(ts))
+                .context("an encoded piece has no clock")
+        };
+        Ok((at(pts)? - at(dts)?).round_to_frame(fps).max(0))
+    }
+
+    /// The video codec of the stream.
+    pub fn codec(&self) -> VideoCodec {
+        self.codec
+    }
+
+    /// The parameter sets of its header (see [`Writer::check_piece`]).
+    ///
+    /// [`Writer::check_piece`]: crate::Writer::check_piece
+    pub(crate) fn header(&self) -> &Vec<Vec<u8>> {
+        &self.header
     }
 
     pub fn fps(&self) -> FrameRate {
@@ -327,10 +523,11 @@ impl CopySource {
         let pts = packet.pts().context("video packet has no timestamp")?;
         // Demuxers also flag recovery points; only an IDR resets the decoder.
         let key = packet.is_key()
-            && nal_units(packet.data().unwrap_or_default())
-                .context("malformed H.264 packet")?
-                .iter()
-                .any(|(_, header)| header & 0x1f == NAL_IDR);
+            && (self.codec != VideoCodec::H264
+                || nal_units(packet.data().unwrap_or_default())
+                    .context("malformed H.264 packet")?
+                    .iter()
+                    .any(|(_, header)| header & 0x1f == NAL_IDR));
         Ok(PacketInfo {
             time: self.clock.time(Some(pts)).unwrap(),
             pts,
@@ -459,6 +656,50 @@ mod tests {
             None,
             "2-byte NAL lengths are not supported"
         );
+    }
+
+    #[test]
+    fn headers_read_the_same_from_what_encoders_and_mp4_write() {
+        // HEVC: VPS, SPS and PPS with start codes, and in hvcC arrays.
+        let (vps, sps, pps) = ([0x40, 1, 0xc], [0x42, 1, 1, 0x60], [0x44, 1, 0xc1]);
+        let mut annex_b = Vec::new();
+        for unit in [&vps[..], &sps, &pps] {
+            annex_b.extend_from_slice(&[0, 0, 0, 1]);
+            annex_b.extend_from_slice(unit);
+        }
+        let mut hvcc = vec![1];
+        hvcc.extend_from_slice(&[0; 20]);
+        hvcc.extend_from_slice(&[0xff, 3]);
+        for unit in [&vps[..], &sps, &pps] {
+            hvcc.extend_from_slice(&[0x20 | (unit[0] >> 1), 0, 1, 0, unit.len() as u8]);
+            hvcc.extend_from_slice(unit);
+        }
+        let encoder = header_units(VideoCodec::Hevc, &annex_b).unwrap();
+        assert_eq!(encoder.len(), 3);
+        assert_eq!(header_units(VideoCodec::Hevc, &hvcc), Some(encoder));
+        let mut other = hvcc.clone();
+        *other.last_mut().unwrap() ^= 1;
+        assert_ne!(
+            header_units(VideoCodec::Hevc, &other),
+            header_units(VideoCodec::Hevc, &hvcc)
+        );
+        assert_eq!(header_units(VideoCodec::Hevc, &hvcc[..30]), None);
+
+        // AV1: a bare sequence header OBU, and one in av1C after its four
+        // bytes, with a temporal delimiter around it that does not count.
+        let sequence = [0x0a, 3, 0, 0, 0x24];
+        let mut bare = vec![0x12, 0];
+        bare.extend_from_slice(&sequence);
+        let mut av1c = vec![0x81, 0, 0x0c, 0];
+        av1c.extend_from_slice(&sequence);
+        let read = header_units(VideoCodec::Av1, &bare).unwrap();
+        assert_eq!(read, vec![vec![0x08, 0, 0, 0x24]]);
+        assert_eq!(header_units(VideoCodec::Av1, &av1c), Some(read));
+        assert_eq!(header_units(VideoCodec::Av1, &[0x0a, 9, 0]), None);
+
+        // H.264 reads its avcC too.
+        let mp4 = header_units(VideoCodec::H264, &avcc(&SPS0, &PPS0)).unwrap();
+        assert_eq!(mp4, vec![SPS0.to_vec(), PPS0.to_vec()]);
     }
 
     #[test]

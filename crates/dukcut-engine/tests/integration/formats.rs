@@ -488,13 +488,14 @@ fn pieces_of_different_codecs_never_mix() {
 
     let stats = dukcut_engine::render(&timeline, &first, &options(VideoCodec::H264)).unwrap();
     assert_eq!(stats.cached, 0);
-    let pieces = std::fs::read_dir(dir.join("cache")).unwrap().count();
     let mut encode = options(other);
     if other == VideoCodec::ProRes {
         encode.encode.preset = None;
     }
     let stats = dukcut_engine::render(&timeline, &second, &encode).unwrap();
     assert_eq!(stats.cached, 0, "{other} reused H.264 pieces");
+    // HEVC keeps pieces of its own beside them; ProRes keeps none.
+    let pieces = std::fs::read_dir(dir.join("cache")).unwrap().count();
     let stats = dukcut_engine::render(&timeline, &third, &options(VideoCodec::H264)).unwrap();
     assert_eq!(
         stats.cached, 30,

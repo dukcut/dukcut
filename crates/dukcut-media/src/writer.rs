@@ -113,6 +113,9 @@ pub struct Writer {
     /// Where copied sound goes, when the sound is copied rather than
     /// encoded.
     copied_audio: Option<Route>,
+    /// The parameter sets (AV1: sequence header) of the video stream's
+    /// header, one unit each, as [`copy::header_units`] reads them.
+    header: Vec<Vec<u8>>,
 }
 
 /// The sound of a [`Writer`].
@@ -135,6 +138,9 @@ struct VideoLane {
     packets: i64,
     /// Largest distance any packet travels between decode and display order.
     reorder_delay: i64,
+    /// Packets are copied in (from sources or encoded pieces), so decode
+    /// timestamps are derived here rather than taken from them.
+    assembled: bool,
 }
 
 struct VideoSettings {
@@ -311,7 +317,16 @@ impl VideoSettings {
             (VideoCodec::Hevc, _) => {
                 settings.set("preset", preset);
                 settings.set("crf", &crf);
-                settings.set("x265-params", "log-level=error:open-gop=0");
+                // x265 takes no thread count from FFmpeg: with one, the pool
+                // and a single frame thread are named here, so the bytes do
+                // not depend on the machine's cores (pieces rely on that).
+                let params = match self.options.threads {
+                    Some(threads) => {
+                        format!("log-level=error:open-gop=0:pools={threads}:frame-threads=1")
+                    }
+                    None => "log-level=error:open-gop=0".to_string(),
+                };
+                settings.set("x265-params", &params);
             }
             (VideoCodec::ProRes, _) => {
                 let profile = match self.options.alpha {
@@ -339,6 +354,11 @@ impl VideoSettings {
                     "preset",
                     &[12, 11, 10, 9, 8, 6, 4, 3, 2, 1][rank].to_string(),
                 );
+                // SVT-AV1 reads its parallelism from its own `lp`, not
+                // FFmpeg's thread count.
+                if let Some(threads) = self.options.threads {
+                    settings.set("svtav1-params", &format!("lp={threads}"));
+                }
             }
             (VideoCodec::Av1, _) => {
                 encoder.set_bit_rate(0);
@@ -401,7 +421,7 @@ impl Writer {
             options,
             &ParameterSets::default(),
             None,
-            0,
+            None,
             labels,
         )
     }
@@ -434,7 +454,7 @@ impl Writer {
             options,
             sources,
             id,
-            reorder_delay,
+            Some(reorder_delay),
             labels,
         )
     }
@@ -464,7 +484,7 @@ impl Writer {
             options,
             sources,
             id,
-            reorder_delay,
+            Some(reorder_delay),
             labels,
         )
     }
@@ -488,7 +508,7 @@ impl Writer {
             options,
             &ParameterSets::default(),
             parameter_set_id,
-            0,
+            None,
             &Labels::default(),
         )
     }
@@ -515,7 +535,7 @@ impl Writer {
         options: &EncodeOptions,
         sources: &ParameterSets,
         parameter_set_id: Option<u32>,
-        reorder_delay: i64,
+        reorder_delay: Option<i64>,
         labels: &Labels,
     ) -> Result<Self> {
         crate::init();
@@ -594,6 +614,21 @@ impl Writer {
             );
             set_extradata(&mut stream, &sets.to_annex_b());
         }
+        // What packets copied in must have been encoded against.
+        let header = unsafe {
+            let parameters = (*stream.as_ptr()).codecpar;
+            match (*parameters).extradata.is_null() {
+                true => Vec::new(),
+                false => copy::header_units(
+                    codec,
+                    std::slice::from_raw_parts(
+                        (*parameters).extradata,
+                        (*parameters).extradata_size as usize,
+                    ),
+                )
+                .context("unexpected encoder header")?,
+            }
+        };
         // has_b_frames is the encoder's own reorder delay.
         let encoder_delay = unsafe { (*encoder.as_ptr()).has_b_frames as i64 };
 
@@ -631,11 +666,19 @@ impl Writer {
         };
         let video = VideoLane {
             settings,
-            encoder: Some(encoder),
+            // An output assembled from copied packets only needed the
+            // encoder for its header. Flushed with no pictures, SVT-AV1
+            // never returns, so it is dropped; one is opened again if
+            // pictures are written.
+            encoder: match reorder_delay {
+                Some(_) => None,
+                None => Some(encoder),
+            },
             route: route(video_stream, video_time_base),
             next_frame: 0,
             packets: 0,
-            reorder_delay: reorder_delay.max(encoder_delay),
+            assembled: reorder_delay.is_some(),
+            reorder_delay: reorder_delay.unwrap_or(0).max(encoder_delay),
         };
         let audio = audio
             .map(|(encoder, stream, time_base)| AudioLane::new(encoder, route(stream, time_base)));
@@ -654,7 +697,36 @@ impl Writer {
             converted,
             audio,
             copied_audio,
+            header,
         })
+    }
+
+    /// Checks that the packets of `piece`, a file
+    /// [`create_piece`](Self::create_piece) wrote, can be copied into this
+    /// output: same codec, and every parameter set (for AV1, the sequence
+    /// header) its pictures refer to is in this output's header,
+    /// byte for byte. Pieces are encoded apart, so this holds only because
+    /// the same settings give the same header; a difference would decode
+    /// as garbage, so it is refused instead.
+    pub fn check_piece(&self, piece: &crate::CopySource) -> Result<()> {
+        let codec = self.video.settings.codec;
+        anyhow::ensure!(
+            piece.codec() == codec,
+            "an encoded piece is {}, not {codec}",
+            piece.codec()
+        );
+        let units = piece.header();
+        let fits = match codec {
+            // The output's header also holds the sources' sets.
+            VideoCodec::H264 => units.iter().all(|unit| self.header.contains(unit)),
+            _ => *units == self.header,
+        };
+        anyhow::ensure!(
+            fits,
+            "an encoded {codec} piece has a header of its own, so the pieces cannot be joined; \
+             this is a bug: render with an .mkv output to write the file in one pass"
+        );
+        Ok(())
     }
 
     /// Appends one video frame that `draw` paints straight into the encoder's
@@ -738,7 +810,11 @@ impl Writer {
     /// and together cover a contiguous run of frames.
     pub fn copy_video(&mut self, mut packet: ffmpeg::Packet, frame: i64) -> Result<()> {
         self.video.finish_encoding(&mut self.output)?;
-        copy::to_annex_b(&mut packet)?;
+        // The muxer takes H.264 and HEVC as the encoder writes them, with
+        // start codes; AV1 packets go back as they were read.
+        if self.video.settings.codec != VideoCodec::Av1 {
+            copy::to_annex_b(&mut packet)?;
+        }
         packet.set_pts(Some(frame));
         packet.set_duration(1);
         self.video.next_frame += 1;
@@ -869,7 +945,9 @@ impl VideoLane {
         mut packet: ffmpeg::Packet,
         output: &mut ffmpeg::format::context::Output,
     ) -> Result<()> {
-        if self.settings.codec == VideoCodec::H264 && self.settings.hardware.is_none() {
+        if (self.settings.codec == VideoCodec::H264 || self.assembled)
+            && self.settings.hardware.is_none()
+        {
             let dts = self.packets - self.reorder_delay;
             anyhow::ensure!(
                 packet.pts().is_some_and(|pts| pts >= dts),

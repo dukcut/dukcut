@@ -411,7 +411,10 @@ The extension picks the format: `.mp4` (H.264, or `--codec hevc`/`av1`),
 sound), `.gif`, and for the sound alone `.wav`, `.flac`, `.m4a`, `.mp3`,
 `.opus`, `.ogg`. An audio file is exactly the mix of a video render. HEVC,
 VP9, AV1, MP3, Opus and Vorbis depend on the FFmpeg build; when one is
-missing the error lists what this build can write.
+missing the error lists what this build can write. H.264, HEVC and AV1 (from
+SVT-AV1) in `.mp4`/`.mov`/`.m4v` render in cached pieces, so a re-render after
+a small edit encodes only what changed; only H.264 also stream-copies from
+sources. `.mkv`, `.webm` and the other codecs render in one pass, uncached.
 
 A project with `"background": "transparent"` keeps its transparency:
 `.mov` and `.mkv` get ProRes 4444 with alpha (no `--codec` needed),

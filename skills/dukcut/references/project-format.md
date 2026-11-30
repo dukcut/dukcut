@@ -267,7 +267,7 @@ Replacing a file renders again. `fps` on a single file is `invalid_value`.
 | `text.content` | The words. `\n` breaks a line; long lines wrap. May be left out when `words` is given |
 | `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
 | `text.color` | `"#rrggbb"`, default white. Can be animated |
-| `text.font` | A `.ttf` or `.otf` file relative to the project. A system sans-serif font when omitted |
+| `text.font` | A `.ttf` or `.otf` file relative to the project. A system sans-serif font when omitted. Characters it lacks, and emoji (in color), come from other installed fonts (`check`: `font_fallback`) |
 | `text.align` | `left`, `center` (default) or `right`: how lines line up with each other |
 | `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
 | `text.background` | Color of a box behind the text, for legibility over footage |

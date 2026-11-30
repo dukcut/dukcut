@@ -14,7 +14,7 @@ ones on short-form video.
 | `text.content` | The words. Line breaks are kept; long lines wrap. May be left out when `words` is given |
 | `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
 | `text.color` | `"#rrggbb"`, default white. Can be animated |
-| `text.font` | A `.ttf`/`.otf` file relative to the project; a system sans-serif font when omitted |
+| `text.font` | A `.ttf`/`.otf` file relative to the project; a system sans-serif font when omitted. Characters it lacks come from other installed fonts, emoji from a color one; see [Scripts, fallback and emoji](#scripts-fallback-and-emoji) |
 | `text.align` | `left`, `center` (default) or `right` |
 | `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
 | `text.background` | Color of a box behind the text |
@@ -98,6 +98,38 @@ carry only the look flags given on the command line (see [Word-by-word
 captions](transcripts.md#word-by-word-captions)). `describe` shows a
 clip's style after its text (`text "Hello" style caption`), and `diff`
 lists a changed style with the number of clips using it.
+
+## Scripts, fallback and emoji
+
+Text is shaped the way browsers do it (HarfBuzz rules): letters are
+kerned and joined into ligatures where the font says so, Arabic letters
+join, Indic letters form their clusters, and accents sit over the letter
+before them. Each line is put in order by the Unicode bidirectional
+algorithm, so Arabic and Hebrew read right to left, with numbers and
+Latin words inside them left to right. `align` keeps its meaning on the
+canvas: `right` puts a right-to-left line against the right edge, as it
+puts any line. Lines break where Unicode allows (between words, and
+between Chinese or Japanese characters); a word longer than a line is
+broken between its letters.
+
+A character the text's font does not have is drawn from another font
+installed on the machine: the first, in a fixed order, that has it
+(common sans-serif families first, then Noto Sans fonts, then the rest,
+catch-all bitmap fonts like Unifont last). The same machine always picks
+the same font, but another machine may have other fonts, so the picture
+can differ where the video is rendered. Emoji are drawn in their own
+colors from an installed color emoji font (Noto Color Emoji, Apple Color
+Emoji, Segoe UI Emoji): sequences such as families, skin tones, flags and
+keycaps are one emoji. The text's `color`, its `outline` color and the
+color a caption gives the word being said do not tint them; opacity and
+fades still apply, and an outline goes around them.
+
+`dukcut check` names every character drawn from another font, and the
+font, as `font_fallback` (info), and characters no installed font has,
+which show as empty boxes, as `missing_glyph`. For the same picture on
+every machine, set `text.font` to a font file kept with the project that
+has every character the text uses; emoji always come from the machine's
+emoji font.
 
 ## Styling parts of a text
 

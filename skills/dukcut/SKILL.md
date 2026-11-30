@@ -404,8 +404,11 @@ every command's `--json` answer.
   `styles` (`add_style`), and use it with `"text": {"style": "caption"}`
   (`dukcut subtitles --use caption`): a field set on the clip wins, and
   `set_style` restyles every clip that uses it.
-  Letters are placed left to right without complex shaping, so Arabic,
-  Hebrew and other joined or right-to-left scripts do not render correctly.
+  Text is shaped (kerning, joined Arabic, Indic clusters) and ordered
+  right to left where the script is; characters the font lacks and
+  emoji (in color) come from installed fonts, which `check` reports as
+  `font_fallback` (or `missing_glyph`, empty boxes): for the same picture
+  on any machine give a `text.font` that has every character.
 - Shapes are rectangles, ellipses, regular polygons, stars, lines, arrows
   and filled SVG path data (`shape.path`), in one color or a linear or
   radial `gradient` (stops can fade to clear: a scrim behind captions);

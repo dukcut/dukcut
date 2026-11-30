@@ -4,7 +4,9 @@
 pub mod caption;
 pub mod cpu;
 pub mod flow;
+mod font;
 pub mod gradient;
+mod layout;
 pub mod look;
 pub mod shape;
 pub mod text;

@@ -1,11 +1,12 @@
 //! Turns text into a picture layer with an alpha mask.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::Path;
 
-use anyhow::{Context, Result};
-use fontdue::layout::{CoordinateSystem, HorizontalAlign, Layout, LayoutSettings, TextStyle};
+use anyhow::Result;
+
+use crate::font::Face;
+use crate::layout::{Piece, Settings};
 
 use crate::Yuv420;
 use crate::cpu::rgb_to_yuv709;
@@ -165,90 +166,91 @@ impl Sprite {
     }
 }
 
-/// Fonts already loaded, by file (`None` is the system default).
-fn fonts() -> &'static Mutex<HashMap<Option<PathBuf>, Arc<fontdue::Font>>> {
-    static FONTS: OnceLock<Mutex<HashMap<Option<PathBuf>, Arc<fontdue::Font>>>> = OnceLock::new();
-    FONTS.get_or_init(Default::default)
-}
-
-fn parse(data: &[u8], index: u32) -> Result<fontdue::Font> {
-    let settings = fontdue::FontSettings {
-        collection_index: index,
-        ..Default::default()
-    };
-    fontdue::Font::from_bytes(data, settings)
-        .map_err(|error| anyhow::anyhow!("unusable font: {error}"))
-}
-
-fn system_font() -> Result<fontdue::Font> {
-    let mut database = fontdb::Database::new();
-    database.load_system_fonts();
-    // Common sans-serif families first, then whatever the system has.
-    let preferred = [
-        "DejaVu Sans",
-        "Liberation Sans",
-        "Noto Sans",
-        "Arial",
-        "Helvetica",
-        "FreeSans",
-    ];
-    let named = preferred.iter().find_map(|name| {
-        database.query(&fontdb::Query {
-            families: &[fontdb::Family::Name(name)],
-            ..Default::default()
-        })
-    });
-    let id = named
-        .or_else(|| database.faces().next().map(|face| face.id))
-        .context("no fonts are installed; set the text's font to a .ttf or .otf file")?;
-    database
-        .with_face_data(id, parse)
-        .context("system font could not be read")?
-}
-
-pub(crate) fn load(path: Option<&Path>) -> Result<Arc<fontdue::Font>> {
-    let mut fonts = fonts().lock().unwrap();
-    let key = path.map(Path::to_path_buf);
-    if let Some(font) = fonts.get(&key) {
-        return Ok(font.clone());
-    }
-    let font = match path {
-        Some(path) => {
-            let data = std::fs::read(path)
-                .with_context(|| format!("cannot read font {}", path.display()))?;
-            parse(&data, 0).with_context(|| format!("font {}", path.display()))?
-        }
-        None => system_font()?,
-    };
-    let font = Arc::new(font);
-    fonts.insert(key, font.clone());
-    Ok(font)
-}
-
 /// Whether text can be drawn without naming a font file.
 pub fn has_system_font() -> bool {
-    load(None).is_ok()
+    crate::font::load(None).is_ok()
+}
+
+/// Bumped whenever the same text is drawn differently, so that video
+/// pieces cached with text drawn before are not reused.
+pub const VERSION: u32 = 2;
+
+/// The distance between lines as a multiple of the font's own, for a
+/// `line_height` that is a multiple of the size.
+pub(crate) fn line_factor(face: &Face, size: f32, line_height: Option<f32>) -> f32 {
+    let natural = face.line_metrics(size)[2];
+    match line_height {
+        Some(multiple) if natural > 0.0 => multiple * size / natural,
+        _ => 1.0,
+    }
+}
+
+/// Characters of a text that its font lacks and are drawn from another,
+/// and those no installed font has.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Coverage {
+    /// The text's font.
+    pub font: String,
+    /// The characters each other font draws, by font, in order of use.
+    pub fallbacks: Vec<(String, String)>,
+    /// Characters drawn as empty boxes.
+    pub missing: String,
+}
+
+/// Which fonts draw `content` with `font` (the system's when `None`).
+pub fn coverage(content: &str, font: Option<&Path>) -> Result<Coverage> {
+    let main = crate::font::load(font)?;
+    let mut found = Coverage {
+        font: main.name.clone(),
+        ..Default::default()
+    };
+    for paragraph in content.split('\n') {
+        let shaped = crate::layout::shape(paragraph, &main, &|_| 0);
+        let mut starts: Vec<usize> = shaped.glyphs.iter().map(|g| g.cluster).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let end_of = |at: usize| {
+            starts
+                .iter()
+                .find(|&&s| s > at)
+                .copied()
+                .unwrap_or(paragraph.len())
+        };
+        let mut seen = std::collections::HashSet::new();
+        for glyph in &shaped.glyphs {
+            if !seen.insert(glyph.cluster) {
+                continue;
+            }
+            let chars: String = paragraph[glyph.cluster..end_of(glyph.cluster)]
+                .chars()
+                .filter(|&c| !crate::font::invisible(c) || c == '\u{200D}' || c == '\u{FE0F}')
+                .collect();
+            if chars.trim().is_empty() {
+                continue;
+            }
+            if glyph.glyph == 0 {
+                if !found.missing.contains(&chars) {
+                    found.missing.push_str(&chars);
+                }
+            } else if glyph.face.id != main.id {
+                match found
+                    .fallbacks
+                    .iter_mut()
+                    .find(|(name, _)| *name == glyph.face.name)
+                {
+                    Some((_, had)) if !had.contains(&chars) => had.push_str(&chars),
+                    Some(_) => {}
+                    None => found.fallbacks.push((glyph.face.name.clone(), chars)),
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Draws `style` into a sprite just large enough to hold it.
 pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
-    let font = load(style.font)?;
-    let mut layout = Layout::<bool>::new(CoordinateSystem::PositiveYDown);
-    layout.reset(&LayoutSettings {
-        max_width: Some(style.max_width.max(style.size)),
-        horizontal_align: match style.align {
-            Align::Left => HorizontalAlign::Left,
-            Align::Center => HorizontalAlign::Center,
-            Align::Right => HorizontalAlign::Right,
-        },
-        line_height: match (style.line_height, font.horizontal_line_metrics(style.size)) {
-            (Some(multiple), Some(metrics)) if metrics.new_line_size > 0.0 => {
-                multiple * style.size / metrics.new_line_size
-            }
-            _ => 1.0,
-        },
-        ..Default::default()
-    });
+    let face = crate::font::load(style.font)?;
     // The highlighted part is laid out with the rest, marked so its glyphs
     // can be colored apart.
     let content = style.content;
@@ -256,24 +258,32 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
         .highlight
         .and_then(|(part, _)| content.find(part).map(|at| at..at + part.len()))
         .filter(|range| !range.is_empty());
-    let pieces = match &marked {
-        Some(range) => vec![
-            (&content[..range.start], false),
-            (&content[range.clone()], true),
-            (&content[range.end..], false),
-        ],
-        None => vec![(content, false)],
-    };
-    for (piece, highlighted) in pieces.into_iter().filter(|(piece, _)| !piece.is_empty()) {
-        layout.append(
-            &[font.as_ref()],
-            &TextStyle::with_user_data(piece, style.size, 0, highlighted),
-        );
-    }
+    let pieces: Vec<Piece<bool>> = marked
+        .iter()
+        .map(|range| Piece {
+            start: range.start,
+            end: range.end,
+            scale: 1.0,
+            user: true,
+        })
+        .collect();
+    let layout = crate::layout::lay_out(
+        &face,
+        content,
+        &pieces,
+        false,
+        &Settings {
+            size: style.size,
+            max_width: Some(style.max_width.max(style.size)),
+            align: style.align,
+            line_height: line_factor(&face, style.size, style.line_height),
+            breaks: &[],
+        },
+    );
 
     // Lines are laid out inside the full wrapping width; keep only the part
     // that has ink, plus room for the background box.
-    let inked = || layout.glyphs().iter().filter(|glyph| glyph.width > 0);
+    let inked = || layout.glyphs.iter().filter(|glyph| glyph.width > 0);
     let left = inked().map(|glyph| glyph.x).fold(f32::INFINITY, f32::min);
     let right = inked()
         .map(|glyph| glyph.x + glyph.width as f32)
@@ -289,33 +299,43 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
     let even = |pixels: f32| (pixels.ceil() as u32).div_ceil(2) * 2;
     let (width, height) = (
         even(right - left + 2.0 * padding),
-        even(layout.height() + 2.0 * padding),
+        even(layout.height + 2.0 * padding),
     );
     let (w, h) = (width as usize, height as usize);
 
     let mut coverage = vec![0u8; w * h];
     let mut lit = vec![0u8; if marked.is_some() { w * h } else { 0 }];
+    // Glyphs in color (emoji): how much of each pixel they cover, and their
+    // Y'CbCr there.
+    let mut own: Vec<(u8, [f32; 3])> = Vec::new();
     for glyph in inked() {
-        let (metrics, bitmap) = font.rasterize_config(glyph.key);
+        let raster = &glyph.raster;
         let (x0, y0) = (
             (glyph.x - left + padding).round() as isize,
             (glyph.y + padding).round() as isize,
         );
-        for row in 0..metrics.height {
-            for column in 0..metrics.width {
+        if raster.color.is_some() && own.is_empty() {
+            own = vec![(0, [0.0; 3]); w * h];
+        }
+        for row in 0..raster.height {
+            for column in 0..raster.width {
                 let (x, y) = (x0 + column as isize, y0 + row as isize);
                 if (0..w as isize).contains(&x) && (0..h as isize).contains(&y) {
                     let at = y as usize * w + x as usize;
-                    let value = bitmap[row * metrics.width + column];
+                    let from = row * raster.width + column;
+                    let value = raster.alpha[from];
                     coverage[at] = coverage[at].max(value);
-                    if glyph.user_data {
+                    if let Some(colors) = &raster.color {
+                        if value >= own[at].0 {
+                            own[at] = (value, rgb_to_yuv709(colors[from]).map(f32::from));
+                        }
+                    } else if glyph.user {
                         lit[at] = lit[at].max(value);
                     }
                 }
             }
         }
     }
-
     let ink = rgb_to_yuv709(style.color).map(f32::from);
     let accent = style
         .highlight
@@ -343,6 +363,15 @@ pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
             _ => 0.0,
         };
         let ink: [f32; 3] = [0, 1, 2].map(|c| ink[c] + (accent[c] - ink[c]) * lit_share);
+        // Glyphs in color keep their own: the text's color and the
+        // highlight's do not tint them.
+        let ink: [f32; 3] = match own.get(at) {
+            Some(&(value, color)) if value > 0 && covered > 0 => {
+                let share = (value as f32 / covered as f32).min(1.0);
+                [0, 1, 2].map(|c| ink[c] + (color[c] - ink[c]) * share)
+            }
+            _ => ink,
+        };
         let line_share = contour.get(at).map_or(0.0, |&c| c as f32 / 255.0) * (1.0 - ink_share);
         let paper_share = paper_opacity * (1.0 - ink_share - line_share);
         let total = ink_share + line_share + paper_share;

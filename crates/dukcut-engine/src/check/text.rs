@@ -14,12 +14,18 @@ pub(super) fn readability(
     options: &CheckOptions,
     findings: &mut Vec<Finding>,
 ) {
+    let mut fonts_seen = std::collections::HashSet::new();
     for shown in texts {
         let (clip, track) = (shown.clip, shown.track);
-        let Source::Text { text, .. } = &clip.source else {
+        let Source::Text { text, font } = &clip.source else {
             continue;
         };
         let path = shown.path();
+        if options.wants_any(&[CheckRule::FontFallback, CheckRule::MissingGlyph])
+            && fonts_seen.insert(path.clone())
+        {
+            fonts(timeline, shown, text, font.as_deref(), options, findings);
+        }
         if options.wants(CheckRule::TextTooSmall)
             && let Some(finding) = too_small(timeline, shown, text)
         {
@@ -33,6 +39,70 @@ pub(super) fn readability(
         {
             findings.push(finding.about(&path, &track.id));
         }
+    }
+}
+
+/// Characters the text's font lacks: drawn from another installed font
+/// (`font_fallback`), or by none (`missing_glyph`).
+fn fonts(
+    timeline: &Timeline,
+    shown: &Shown,
+    text: &Text,
+    font: Option<&std::path::Path>,
+    options: &CheckOptions,
+    findings: &mut Vec<Finding>,
+) {
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    let (start, end) = (seconds(shown.frames.start), seconds(shown.frames.end));
+    // A font that cannot be read is reported when the project is loaded.
+    let Ok(coverage) = dukcut_render::text::coverage(&text.shown(), font) else {
+        return;
+    };
+    let path = shown.path();
+    if options.wants(CheckRule::FontFallback) && !coverage.fallbacks.is_empty() {
+        let used: Vec<String> = coverage
+            .fallbacks
+            .iter()
+            .map(|(name, chars)| format!("\"{chars}\" with {name}"))
+            .collect();
+        findings.push(
+            Finding::new(
+                CheckRule::FontFallback,
+                start,
+                end,
+                format!(
+                    "text {} draws {}, which its font {} lacks; how they look depends on the fonts installed where it is rendered",
+                    shown.clip.id,
+                    used.join(", "),
+                    coverage.font
+                ),
+                "set text.font to a font file that has these characters, kept with the project, for the same picture everywhere",
+            )
+            .info()
+            .about(&path, &shown.track.id),
+        );
+    }
+    if options.wants(CheckRule::MissingGlyph) && !coverage.missing.is_empty() {
+        let codes: Vec<String> = coverage
+            .missing
+            .chars()
+            .map(|c| format!("U+{:04X}", c as u32))
+            .collect();
+        findings.push(
+            Finding::new(
+                CheckRule::MissingGlyph,
+                start,
+                end,
+                format!(
+                    "text {} has characters no installed font can draw, shown as empty boxes: \"{}\" ({})",
+                    shown.clip.id,
+                    coverage.missing,
+                    codes.join(" ")
+                ),
+                "set text.font to a font file that has them, or install one, or remove them from the text",
+            )
+            .about(&path, &shown.track.id),
+        );
     }
 }
 

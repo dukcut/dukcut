@@ -12,12 +12,12 @@
 use std::ops::Range;
 
 use anyhow::Result;
-use fontdue::layout::{
-    CoordinateSystem, GlyphPosition, HorizontalAlign, Layout, LayoutSettings, TextStyle,
-};
 
 use crate::cpu::rgb_to_yuv709;
-use crate::text::{Align, Sprite, Style, dilate, load};
+use crate::layout::{Piece, Placed, Settings};
+use crate::text::{Align, Sprite, Style, dilate, line_factor};
+
+type GlyphPosition<U> = Placed<U>;
 
 /// A part of the text with a style of its own. Sizes are multiples of the
 /// text's.
@@ -111,6 +111,10 @@ struct Part {
     w: usize,
     h: usize,
     ink: Vec<u8>,
+    colored: bool,
+    /// Y'CbCr of each pixel of glyphs in color (emoji), which keep their
+    /// own; empty for letters.
+    paint: Vec<[f32; 3]>,
     /// Empty without an outline.
     contour: Vec<u8>,
 }
@@ -147,25 +151,9 @@ pub fn lay_out(
     owners: &[Range<usize>],
     room: Room,
 ) -> Result<Caption> {
-    let font = load(style.font)?;
+    let face = crate::font::load(style.font)?;
     let content = style.content;
     let max_width = style.max_width.max(style.size);
-    let mut layout = Layout::<(u32, u32)>::new(CoordinateSystem::PositiveYDown);
-    let settings = |max_width: Option<f32>| LayoutSettings {
-        max_width,
-        horizontal_align: match style.align {
-            Align::Left => HorizontalAlign::Left,
-            Align::Center => HorizontalAlign::Center,
-            Align::Right => HorizontalAlign::Right,
-        },
-        line_height: match (style.line_height, font.horizontal_line_metrics(style.size)) {
-            (Some(multiple), Some(metrics)) if metrics.new_line_size > 0.0 => {
-                multiple * style.size / metrics.new_line_size
-            }
-            _ => 1.0,
-        },
-        ..Default::default()
-    };
     let outline = style.outline.filter(|(_, width)| *width > 0.0);
     let reach = outline.map_or(0.0, |(_, width)| width.ceil());
     // Around the letters of a word, the box behind it.
@@ -183,34 +171,42 @@ pub fn lay_out(
         .collect();
     cuts.sort_unstable();
     cuts.dedup();
-    // Lays the pieces out, starting a line at each byte of `breaks`.
-    let fill = |layout: &mut Layout<(u32, u32)>, breaks: &[usize]| {
-        for pair in cuts.windows(2) {
+    // The pieces, each with its size, span and owner.
+    let tag = |index: Option<usize>| index.map_or(NONE, |index| index as u32);
+    let pieces: Vec<Piece<(u32, u32)>> = cuts
+        .windows(2)
+        .map(|pair| {
             let (from, to) = (pair[0], pair[1]);
-            if breaks.contains(&from) {
-                layout.append(
-                    &[font.as_ref()],
-                    &TextStyle::with_user_data("\n", style.size, 0, (NONE, NONE)),
-                );
-            }
             let span = spans
                 .iter()
                 .position(|span| span.range.start <= from && to <= span.range.end);
             let owner = owners
                 .iter()
                 .position(|owner| owner.start <= from && to <= owner.end);
-            let size = span.map_or(1.0, |index| spans[index].size);
-            let tag = |index: Option<usize>| index.map_or(NONE, |index| index as u32);
-            layout.append(
-                &[font.as_ref()],
-                &TextStyle::with_user_data(
-                    &content[from..to],
-                    style.size * size,
-                    0,
-                    (tag(span), tag(owner)),
-                ),
-            );
-        }
+            Piece {
+                start: from,
+                end: to,
+                scale: span.map_or(1.0, |index| spans[index].size),
+                user: (tag(span), tag(owner)),
+            }
+        })
+        .collect();
+    let line_height = line_factor(&face, style.size, style.line_height);
+    // Lays the pieces out, starting a line at each byte of `breaks`.
+    let fill = |max_width: Option<f32>, breaks: &[usize]| {
+        crate::layout::lay_out(
+            &face,
+            content,
+            &pieces,
+            (NONE, NONE),
+            &Settings {
+                size: style.size,
+                max_width,
+                align: style.align,
+                line_height,
+                breaks,
+            },
+        )
     };
     // How wide each word is where it grows: its letters with their
     // contour, or its box.
@@ -226,25 +222,25 @@ pub fn lay_out(
     let breaks = match spaced {
         // Words that grow need wider gaps, so lines are broken knowing
         // them: measured on one long line, then broken where they fit.
-        true => {
-            layout.reset(&settings(None));
-            fill(&mut layout, &[]);
-            line_breaks(layout.glyphs(), owners, content, max_width, |a, b| {
-                room.gap(grown_width(a[0], a[1]), grown_width(b[0], b[1]))
-            })
-        }
+        true => line_breaks(
+            &fill(None, &[]).glyphs,
+            owners,
+            content,
+            max_width,
+            |a, b| room.gap(grown_width(a[0], a[1]), grown_width(b[0], b[1])),
+        ),
         false => Vec::new(),
     };
-    layout.reset(&settings(Some(max_width)));
-    fill(&mut layout, &breaks);
-    let mut glyphs = layout.glyphs().clone();
+    let layout = fill(Some(max_width), &breaks);
+    let mut glyphs = layout.glyphs.clone();
     if spaced {
-        let lines = layout.lines().cloned().unwrap_or_default();
-        for line in &lines {
-            let range = line.glyph_start..(line.glyph_end + 1).min(glyphs.len());
-            widen_gaps(&mut glyphs[range], style.align, max_width, |a, b| {
-                room.gap(grown_width(a[0], a[1]), grown_width(b[0], b[1]))
-            });
+        for line in &layout.lines {
+            widen_gaps(
+                &mut glyphs[line.glyphs.clone()],
+                style.align,
+                max_width,
+                |a, b| room.gap(grown_width(a[0], a[1]), grown_width(b[0], b[1])),
+            );
         }
     }
 
@@ -262,20 +258,16 @@ pub fn lay_out(
 
     // The boxes behind words and spans, line by line, in layout pixels:
     // as wide as their letters and as tall as the line.
-    let lines = layout.lines().cloned().unwrap_or_default();
-    let line_of = |glyph: usize| {
-        lines
-            .iter()
-            .find(|line| (line.glyph_start..=line.glyph_end).contains(&glyph))
-    };
+    let lines = &layout.lines;
+    let line_of = |glyph: usize| lines.iter().find(|line| line.glyphs.contains(&glyph));
     let boxes = |wanted: &dyn Fn((u32, u32)) -> bool| -> Vec<Rect> {
         let mut out: Vec<(usize, Rect)> = Vec::new();
         for (index, glyph) in glyphs.iter().enumerate() {
-            if glyph.width == 0 || !wanted(glyph.user_data) {
+            if glyph.width == 0 || !wanted(glyph.user) {
                 continue;
             }
             let Some(line) = line_of(index) else { continue };
-            let key = line.glyph_start;
+            let key = line.glyphs.start;
             let (x0, x1) = (glyph.x, glyph.x + glyph.width as f32);
             match out.iter_mut().find(|(start, _)| *start == key) {
                 Some((_, rect)) => {
@@ -316,7 +308,7 @@ pub fn lay_out(
         .collect();
     let mut ink_boxes: Vec<Option<Rect>> = vec![None; owners.len()];
     for glyph in inked() {
-        let owner = glyph.user_data.1;
+        let owner = glyph.user.1;
         if owner == NONE {
             continue;
         }
@@ -342,7 +334,7 @@ pub fn lay_out(
     // so the text stays centered.
     let (inner_x, inner_y) = (
         [left - padding, right + padding],
-        [-padding, layout.height() + padding],
+        [-padding, layout.height + padding],
     );
     let mut extra: [f32; 2] = [0.0, 0.0];
     let mut reach_out = |rect: &Rect, center: Option<[f32; 2]>| {
@@ -374,7 +366,7 @@ pub fn lay_out(
     let even = |pixels: f32| (pixels.ceil() as u32).div_ceil(2) * 2;
     let (width, height) = (
         even(right - left + 2.0 * (padding + extra[0])),
-        even(layout.height() + 2.0 * (padding + extra[1])),
+        even(layout.height + 2.0 * (padding + extra[1])),
     );
     let offset = [-left + padding + extra[0], padding + extra[1]];
     let moved = |rect: &Rect| {
@@ -398,17 +390,17 @@ pub fn lay_out(
     let margin = reach as i32 + 1;
     let mut parts: Vec<Part> = Vec::new();
     for glyph in inked() {
-        let (span, owner) = glyph.user_data;
+        let (span, owner) = glyph.user;
         let (x0, y0) = (
             (glyph.x + offset[0]).round() as i32,
             (glyph.y + offset[1]).round() as i32,
         );
         let (x1, y1) = (x0 + glyph.width as i32, y0 + glyph.height as i32);
         let tag = |value: u32| (value != NONE).then_some(value as usize);
-        let part = match parts
-            .iter_mut()
-            .position(|part| part.span == tag(span) && part.owner == tag(owner))
-        {
+        let colored = glyph.raster.color.is_some();
+        let part = match parts.iter_mut().position(|part| {
+            part.span == tag(span) && part.owner == tag(owner) && part.colored == colored
+        }) {
             Some(index) => &mut parts[index],
             None => {
                 parts.push(Part {
@@ -419,6 +411,8 @@ pub fn lay_out(
                     w: 0,
                     h: 0,
                     ink: Vec::new(),
+                    paint: Vec::new(),
+                    colored,
                     contour: Vec::new(),
                 });
                 parts.last_mut().unwrap()
@@ -434,25 +428,39 @@ pub fn lay_out(
         part.w -= part.x as usize;
         part.h -= part.y as usize;
         part.ink = vec![0; part.w * part.h];
+        if part.colored {
+            part.paint = vec![[0.0; 3]; part.w * part.h];
+        }
     }
     for glyph in inked() {
-        let (span, owner) = glyph.user_data;
+        let (span, owner) = glyph.user;
         let tag = |value: u32| (value != NONE).then_some(value as usize);
+        let raster = &glyph.raster;
         let part = parts
             .iter_mut()
-            .find(|part| part.span == tag(span) && part.owner == tag(owner))
+            .find(|part| {
+                part.span == tag(span)
+                    && part.owner == tag(owner)
+                    && part.colored == raster.color.is_some()
+            })
             .expect("every glyph has its part");
-        let (metrics, bitmap) = font.rasterize_config(glyph.key);
         let (x0, y0) = (
             (glyph.x + offset[0]).round() as i32 - part.x,
             (glyph.y + offset[1]).round() as i32 - part.y,
         );
-        for row in 0..metrics.height {
-            for column in 0..metrics.width {
+        for row in 0..raster.height {
+            for column in 0..raster.width {
                 let (x, y) = (x0 + column as i32, y0 + row as i32);
                 if (0..part.w as i32).contains(&x) && (0..part.h as i32).contains(&y) {
                     let at = y as usize * part.w + x as usize;
-                    part.ink[at] = part.ink[at].max(bitmap[row * metrics.width + column]);
+                    let from = row * raster.width + column;
+                    let value = raster.alpha[from];
+                    if let Some(colors) = &raster.color
+                        && value >= part.ink[at]
+                    {
+                        part.paint[at] = rgb_to_yuv709(colors[from]).map(f32::from);
+                    }
+                    part.ink[at] = part.ink[at].max(value);
                 }
             }
         }
@@ -496,7 +504,7 @@ pub fn lay_out(
 fn word_extents(glyphs: &[GlyphPosition<(u32, u32)>]) -> Vec<(u32, [f32; 2])> {
     let mut words: Vec<(u32, [f32; 2])> = Vec::new();
     for glyph in glyphs.iter().filter(|glyph| glyph.width > 0) {
-        let owner = glyph.user_data.1;
+        let owner = glyph.user.1;
         if owner == NONE {
             continue;
         }
@@ -520,10 +528,12 @@ fn line_breaks(
     max_width: f32,
     gap: impl Fn([f32; 2], [f32; 2]) -> f32,
 ) -> Vec<usize> {
-    let words = word_extents(glyphs);
+    // In the order they are said, whatever the direction of the text.
+    let mut words = word_extents(glyphs);
+    words.sort_by_key(|&(owner, _)| owner);
     let mut breaks = Vec::new();
-    // The extent of the line so far: where it starts, and its width.
-    let mut line: Option<(f32, f32)> = None;
+    // The extent of the line so far, and how much its gaps widen it.
+    let mut line: Option<([f32; 2], f32)> = None;
     let mut previous: Option<(usize, [f32; 2])> = None;
     for &(owner, extent) in &words {
         let owner = owner as usize;
@@ -533,16 +543,17 @@ fn line_breaks(
             content.get(between).is_some_and(|text| text.contains('\n'))
         });
         line = match (line, previous) {
-            (Some((start, width)), Some((_, before))) if !forced => {
-                let wider = width + gap(before, extent);
-                if extent[1] - start + wider > max_width {
+            (Some((span, widened)), Some((_, before))) if !forced => {
+                let wider = widened + gap(before, extent);
+                let span = [span[0].min(extent[0]), span[1].max(extent[1])];
+                if span[1] - span[0] + wider > max_width {
                     breaks.push(owners[owner].start);
-                    Some((extent[0], 0.0))
+                    Some((extent, 0.0))
                 } else {
-                    Some((start, wider))
+                    Some((span, wider))
                 }
             }
-            _ => Some((extent[0], 0.0)),
+            _ => Some((extent, 0.0)),
         };
         previous = Some((owner, extent));
     }
@@ -579,7 +590,7 @@ fn widen_gaps(
     // Glyphs of no word, and spaces, move with the word before them.
     let mut shift = 0.0;
     for glyph in line.iter_mut() {
-        if let Some(&(_, own)) = shifts.iter().find(|(of, _)| *of == glyph.user_data.1) {
+        if let Some(&(_, own)) = shifts.iter().find(|(of, _)| *of == glyph.user.1) {
             shift = own;
         }
         glyph.x += shift - back;
@@ -658,7 +669,7 @@ fn each(
     mask: &[u8],
     center: [f32; 2],
     scale: f32,
-    mut visit: impl FnMut(usize, f32),
+    mut visit: impl FnMut(usize, f32, usize),
 ) {
     let (w, h) = (size.0 as i32, size.1 as i32);
     if scale == 1.0 {
@@ -671,7 +682,8 @@ fn each(
                 let x = part.x + column;
                 let value = mask[(row * part.w as i32 + column) as usize];
                 if value > 0 && (0..w).contains(&x) {
-                    visit((y * w + x) as usize, value as f32 / 255.0);
+                    let from = (row * part.w as i32 + column) as usize;
+                    visit((y * w + x) as usize, value as f32 / 255.0, from);
                 }
             }
         }
@@ -716,7 +728,9 @@ fn each(
             let u = center[0] + (x as f32 + 0.5 - center[0]) / scale - 0.5 - part.x as f32;
             let value = sample(u, v);
             if value > 0.0 {
-                visit((y * w + x) as usize, value);
+                let nearest = |at: f32, size: usize| (at.round().max(0.0) as usize).min(size - 1);
+                let from = nearest(v, part.h) * part.w + nearest(u, part.w);
+                visit((y * w + x) as usize, value, from);
             }
         }
     }
@@ -812,9 +826,16 @@ impl Caption {
             let mut line = vec![0f32; w * h];
             for part in self.parts.iter().filter(|part| in_back(part)) {
                 let look = look(part.owner);
-                each((w, h), part, &part.contour, [0.0; 2], 1.0, |at, value| {
-                    line[at] = line[at].max(value * look.opacity);
-                });
+                each(
+                    (w, h),
+                    part,
+                    &part.contour,
+                    [0.0; 2],
+                    1.0,
+                    |at, value, _| {
+                        line[at] = line[at].max(value * look.opacity);
+                    },
+                );
             }
             let outline = yuv(outline);
             for (at, &value) in line.iter().enumerate() {
@@ -827,8 +848,9 @@ impl Caption {
         for part in self.parts.iter().filter(|part| in_back(part)) {
             let look = look(part.owner);
             let color = yuv(ink_of(part));
-            each((w, h), part, &part.ink, [0.0; 2], 1.0, |at, value| {
+            each((w, h), part, &part.ink, [0.0; 2], 1.0, |at, value, from| {
                 let value = value * look.opacity;
+                let color = part.paint.get(from).copied().unwrap_or(color);
                 ink[at] = ink[at].max(value);
                 weight[at] += value;
                 for c in 0..3 {
@@ -860,9 +882,16 @@ impl Caption {
                 let outline = yuv(outline);
                 let mut line = vec![0f32; w * h];
                 for part in &mine {
-                    each((w, h), part, &part.contour, middle, scale, |at, value| {
-                        line[at] = line[at].max(value);
-                    });
+                    each(
+                        (w, h),
+                        part,
+                        &part.contour,
+                        middle,
+                        scale,
+                        |at, value, _| {
+                            line[at] = line[at].max(value);
+                        },
+                    );
                 }
                 for (at, &value) in line.iter().enumerate() {
                     canvas.over(at, outline, value * look.opacity);
@@ -870,7 +899,8 @@ impl Caption {
             }
             for part in &mine {
                 let color = yuv(ink_of(part));
-                each((w, h), part, &part.ink, middle, scale, |at, value| {
+                each((w, h), part, &part.ink, middle, scale, |at, value, from| {
+                    let color = part.paint.get(from).copied().unwrap_or(color);
                     canvas.over(at, color, value * look.opacity);
                 });
             }

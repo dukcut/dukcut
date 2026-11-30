@@ -335,6 +335,8 @@ redraws the frames it changed, with the same findings.
 | `text_too_small` | warning | Letters too small for a phone, at the scale held most of the clip | `size` × `scale` < 0.022 | Raise `text.size` |
 | `text_too_brief` | warning | Not on screen long enough to read (captions with word times exempt) | < 0.3 s + 1 s per 25 characters | Lengthen it (`trim` given) or say less |
 | `low_contrast_text` | warning | Letters too close in brightness to the picture around them, on most frames looked at; a contrasting `outline` ≥ 0.05 counts as readable | WCAG < 3:1 | `outline`, `background` box or another color |
+| `font_fallback` | info | Characters the text's font lacks (emoji, another script) drawn from another installed font: the picture depends on the machine's fonts | any | Fine here; for the same picture everywhere, a `text.font` that has them |
+| `missing_glyph` | warning | Characters no installed font has: drawn as empty boxes | any | A `text.font` that has them, or remove them |
 | `clipping` | warning | The mix exceeds full scale | > 0 dBFS after the limiter | Lower `gain_db` or set `output.limiter` |
 | `silence` | warning | A long stretch without sound | < −60 dBFS for 1 s | Add sound or cut it |
 | `stretched_audio` | warning | Pitch kept at a speed below 0.5 or above 2 (`-4` counts as 4) | | `pitch: shift` or `mute` |

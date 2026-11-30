@@ -187,7 +187,9 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
         }
         Source::Text { text, font } => {
             let font = font.as_deref().map(identity).transpose()?;
-            match Timing::of(text, fps) {
+            // How text is shaped and drawn: its version changes every key.
+            let drawn = dukcut_render::text::VERSION;
+            let described = match Timing::of(text, fps) {
                 // How far its words get on each frame of the piece, not
                 // when they are said: a piece after the last word looks
                 // the same wherever the words fall.
@@ -210,7 +212,8 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                     format!("{:?} {font:?}", text.without_times())
                 }
                 None => format!("{text:?} {font:?}"),
-            }
+            };
+            format!("{described} text {drawn}")
         }
         Source::Shape(shape) => format!("{shape:?}"),
         // What it shows at this frame, wherever the composition is

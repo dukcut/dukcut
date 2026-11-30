@@ -183,13 +183,13 @@ pub fn analyze(samples: &[f32]) -> Rhythm {
 }
 
 /// An in-place radix-2 FFT of one size.
-struct Fft {
+pub(crate) struct Fft {
     twiddles: Vec<(f64, f64)>,
     reversed: Vec<usize>,
 }
 
 impl Fft {
-    fn new(size: usize) -> Self {
+    pub(crate) fn new(size: usize) -> Self {
         let bits = size.trailing_zeros();
         let twiddles = (0..size / 2)
             .map(|k| {
@@ -203,7 +203,7 @@ impl Fft {
         Fft { twiddles, reversed }
     }
 
-    fn run(&self, re: &mut [f64], im: &mut [f64]) {
+    pub(crate) fn run(&self, re: &mut [f64], im: &mut [f64]) {
         let n = re.len();
         for (i, &j) in self.reversed.iter().enumerate() {
             if i < j {

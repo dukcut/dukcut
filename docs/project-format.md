@@ -37,6 +37,7 @@ Every clip plays exactly one thing:
 | `asset` | A video, a sound file or an image | [Images](images-and-shapes.md#images), [Speed](speed.md) |
 | `text` | Titles, labels and captions, with a look of their own or a shared `style` (outline, box, `letter_spacing`, `shadow`, tabular `digits`), parts in their own font, color and size (`text.words`), animated numbers (`text.number`), and letters, words or lines that come in and go out one after another (`text.animate`) | [Text and captions](text-and-captions.md) |
 | `shape` | Rectangles, ellipses, polygons, stars, lines, arrows, SVG paths | [Shapes](images-and-shapes.md#shapes) |
+| `visualizer` | Bars, a waveform or a level that follow the sound | [Sound visualizers](images-and-shapes.md#sound-visualizers) |
 | `composition` | A reusable block of clips | [Compositions](compositions.md) |
 | `adjustment` | Nothing of its own: it changes what the tracks beneath it show | [Adjustment clips](compositing.md#adjustment-clips) |
 
@@ -46,7 +47,7 @@ Every clip plays exactly one thing:
 |---|---|
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` or a [gradient](images-and-shapes.md#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated. `"transparent"` makes an overlay, rendered into ProRes 4444 `.mov`, VP9 `.webm` or PNG frames (see [Transparent output](rendering.md#transparent-output)) |
+| `output.background` | `"#rrggbb"` or a [gradient](images-and-shapes.md#gradients) shown where no clip covers the canvas, default black. A gradient can be [animated](images-and-shapes.md#moving-gradients), its keys in seconds from the start. `"transparent"` makes an overlay, rendered into ProRes 4444 `.mov`, VP9 `.webm` or PNG frames (see [Transparent output](rendering.md#transparent-output)) |
 | `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](sound.md)) |
 | `output.limiter` | A peak limiter on the mix, off by default (see [Sound](sound.md)) |
 | `output.motion_blur` | Motion blur for every clip on a video track without a `motion_blur` of its own: `{}` blurs what moves at a half-frame shutter, in footage too. Off when omitted (see [Motion blur](animation.md#motion-blur)) |
@@ -63,7 +64,7 @@ Every clip plays exactly one thing:
 | `note` | Free text on the project, a track, a clip or a composition: intent, a to-do. Changes nothing rendered |
 | `variants` | The project at other sizes, by name: `{"vertical": {"width": 1080, "height": 1920}}`, with how it is fitted and edit `ops` of its own, rendered with `--variant` (see [Variants](variants.md)) |
 | `check` | What `dukcut check` leaves out: `{"ignore": ["jump_cut", "upscaled:logo"]}` (see [Checking](checking.md)). Changes nothing rendered |
-| `clip.asset` / `clip.text` / `clip.shape` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a composition id, or `{}` for an [adjustment clip](compositing.md#adjustment-clips) that changes what is beneath it. Exactly one of the five |
+| `clip.asset` / `clip.text` / `clip.shape` / `clip.visualizer` / `clip.composition` / `clip.adjustment` | What the clip plays: an asset id, text, a shape, a [visualizer](images-and-shapes.md#sound-visualizers) of the sound, a composition id, or `{}` for an [adjustment clip](compositing.md#adjustment-clips) that changes what is beneath it. Exactly one of the six |
 | `clip.start` | Where the clip begins on the timeline |
 | `clip.in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
 | `clip.duration` | How long the clip plays |
@@ -83,8 +84,10 @@ Every clip plays exactly one thing:
 | `clip.motion_blur` | Blurs what moves during each frame along its way, as a camera's open shutter would: what the clip moves (`scale`, `position`, `rotation`, `shake`; on an adjustment clip, everything beneath it) and, with `footage`, what moves inside a video. `{"shutter": 0.5, "footage": true}`, `{}` being those defaults; `shutter` from `0` to `2`, can be animated. Takes the place of `output.motion_blur`; `{"shutter": 0}` turns that off (see [Motion blur](animation.md#motion-blur)) |
 | `clip.shadow` | A soft shadow under the clip (see [Shadows](compositing.md#shadows)) |
 | `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](color-and-effects.md)) |
-| `clip.effects` | Lens distortion, RGB split, sharpen, glow, vignette, and blurs: out of focus, directional, zoom and spin (see [Color and effects](color-and-effects.md#effects)) |
+| `clip.effects` | Lens distortion, RGB split, sharpen, glow, vignette, blurs (out of focus, directional, zoom and spin), a mosaic, glitches, scan lines and film grain (see [Color and effects](color-and-effects.md#effects)) |
 | `clip.chroma_key` | Makes a color of the picture transparent: a green or blue screen (see [Chroma key](compositing.md#chroma-key)) |
+| `clip.luma_key` | Makes the dark (or bright) parts of the picture transparent: smoke or sparks shot on black, a white background (see [Luma key](compositing.md#luma-key)) |
+| `clip.matte` | Shows the picture only where another video track draws, which is then not drawn itself: `{"track": "title", "from": "alpha", "invert": false}` (see [Track mattes](compositing.md#track-mattes)) |
 | `clip.blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference` (see [Blend modes](compositing.md#blend-modes)) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](transitions.md)) |

@@ -11,11 +11,15 @@ use rayon::prelude::*;
 use crate::Yuv420;
 
 mod glow;
+mod mosaic;
+mod noise;
 mod planes;
 mod streaks;
 mod warp;
 
 pub use glow::{Glow, glow};
+pub use mosaic::{Pixelate, pixelate};
+pub use noise::{Glitch, Grain, ScanLines, glitch, grain, scan_lines};
 pub use planes::sample;
 pub use streaks::{
     Spin, Streak, Zoom, directional_blur, directional_blur_plane, spin_blur, zoom_blur,
@@ -271,6 +275,14 @@ pub struct Look<'a> {
     pub zoom_blur: Zoom,
     /// See [`spin_blur`].
     pub spin_blur: Spin,
+    /// See [`pixelate`].
+    pub pixelate: Pixelate,
+    /// See [`glitch`].
+    pub glitch: Glitch,
+    /// See [`scan_lines`].
+    pub scan_lines: ScanLines,
+    /// See [`grain`].
+    pub grain: Grain,
 }
 
 impl Look<'_> {
@@ -286,17 +298,22 @@ impl Look<'_> {
             && self.directional_blur.is_neutral()
             && self.zoom_blur.is_neutral()
             && self.spin_blur.is_neutral()
+            && self.pixelate.is_neutral()
+            && self.glitch.is_neutral()
+            && self.scan_lines.is_neutral()
+            && self.grain.is_neutral()
     }
 }
 
 /// Makes `picture` a copy of `layer` changed by `look`: the color
 /// correction, the curves and the LUT, then the effects in a fixed order:
 /// the lens, the RGB split, sharpening, the glow, the vignette, the blur,
-/// the directional blur, the zoom blur and the spin blur. Returns how many
+/// the directional blur, the zoom blur, the spin blur, the mosaic, the
+/// glitch, the scan lines and the grain. Returns how many
 /// pixels the picture grew by on each side, which only the effects that
 /// spread a picture with transparency past its edges do. The vignette and
 /// the centers of the zoom and spin blurs stay where they are on the
-/// picture as it was before it grew.
+/// picture as it was before it grew, and so do the blocks of the mosaic.
 pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 {
     picture.copy_from(layer);
     grade(picture, &look.grade);
@@ -310,7 +327,52 @@ pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 
     grown += directional_blur(picture, &look.directional_blur);
     grown += streaks::zoom_blur_within(picture, &look.zoom_blur, grown as usize);
     grown += streaks::spin_blur_within(picture, &look.spin_blur, grown as usize);
+    let origin = look.pixelate.origin.map(|v| v + grown as f32);
+    pixelate(
+        picture,
+        &Pixelate {
+            origin,
+            ..look.pixelate
+        },
+    );
+    glitch(picture, &look.glitch);
+    scan_lines(picture, &look.scan_lines);
+    grain(picture, &look.grain);
     grown
+}
+
+/// How far from a pixel, at most, the picture can be that what [`apply`]
+/// makes of that pixel depends on, for a picture without transparency:
+/// `Some` when only the color correction, sharpening, the blur and the
+/// mosaic are on, `None` when an effect works on the picture as a whole
+/// or, as the glitch, the scan lines and the grain, by where a pixel is
+/// on it.
+/// The color correction works on 2×2 blocks, so a part of a picture
+/// starting on even rows and columns, `reach` larger than a region on
+/// every side, gives that region the pixels the whole picture would, but
+/// for the rounding of the blur's running sums.
+pub fn reach(look: &Look<'_>) -> Option<u32> {
+    let local = look.lens == 0.0
+        && look.rgb_split.is_neutral()
+        && look.glow.is_neutral()
+        && look.vignette == 0.0
+        && look.directional_blur.is_neutral()
+        && look.zoom_blur.is_neutral()
+        && look.spin_blur.is_neutral()
+        && look.glitch.is_neutral()
+        && look.scan_lines.is_neutral()
+        && look.grain.is_neutral();
+    if !local {
+        return None;
+    }
+    let deviation = look.blur.max(0.0) / 2.0;
+    // Three boxes reach `3 × (whole + 1)` samples; chroma samples are two
+    // pixels apart.
+    let boxes = |deviation: f32| BoxBlur::new(deviation).map_or(0, |b| 3 * (b.whole + 1));
+    let blur = boxes(deviation).max(2 * boxes(deviation / 2.0));
+    let sharpen = if look.sharpen > 0.0 { 1 } else { 0 };
+    let block = look.pixelate.block();
+    Some((blur + sharpen + block + 2) as u32)
 }
 
 /// `v` rounded to a code value between `low` and `high`.
@@ -650,6 +712,97 @@ pub fn chroma_key(picture: &mut Picture, key: &ChromaKey) {
             let take = spill * along;
             *cb = code(128.0 + 224.0 * (c[0] - take * toward[0]), 16.0, 240.0);
             *cr = code(128.0 + 224.0 * (c[1] - take * toward[1]), 16.0, 240.0);
+        }
+    }
+}
+
+/// A luma key: which end of the brightness of a picture to make transparent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LumaKey {
+    /// Removes what is bright instead of what is dark.
+    pub keep_dark: bool,
+    /// How close to black (with `keep_dark`, white) a pixel may be and
+    /// still be removed entirely, as a fraction of the range from black to
+    /// white.
+    pub threshold: f32,
+    /// How much farther its opacity rises from 0 to 1. A hard edge when 0.
+    pub softness: f32,
+    /// Takes the black (with `keep_dark`, white) out of the colors of what
+    /// is left partly transparent.
+    pub unmultiply: bool,
+}
+
+/// Keys out the dark (or, with `keep_dark`, the bright) end of the
+/// picture: each pixel's opacity is multiplied by how far its luma (black
+/// 0, white 1) is from that end, 0 within `threshold` and rising to 1 over
+/// `softness` beyond it. With `unmultiply`, the colors of what is left
+/// partly transparent are taken as mixes of their own with black (or
+/// white) by that opacity, and given their own back: luma per pixel, the
+/// chroma of each 2×2 block by its pixels' mean opacity.
+pub fn luma_key(picture: &mut Picture, key: &LumaKey) {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let (threshold, softness) = (key.threshold.clamp(0.0, 1.0), key.softness.clamp(0.0, 1.0));
+    let shown = |luma: u8| {
+        let level = (luma as f32 - 16.0) / 219.0;
+        let away = match key.keep_dark {
+            true => 1.0 - level,
+            false => level,
+        };
+        let shown = match softness > 0.0 {
+            true => ((away - threshold) / softness).clamp(0.0, 1.0),
+            false => (away > threshold) as u8 as f32,
+        };
+        code(shown * 255.0, 0.0, 255.0)
+    };
+    let table: Vec<u8> = (0..=255u8).map(shown).collect();
+    let matte: Vec<u8> = picture.planes[0][..w * h]
+        .iter()
+        .map(|&luma| table[luma as usize])
+        .collect();
+    if key.unmultiply {
+        // What the partly clear pixels were mixed with.
+        let under = match key.keep_dark {
+            true => 235.0,
+            false => 16.0,
+        };
+        let own = |value: u8, under: f32, opacity: f32, (low, high): (f32, f32)| {
+            code(under + (value as f32 - under) / opacity, low, high)
+        };
+        for (luma, &opacity) in picture.planes[0][..w * h].iter_mut().zip(&matte) {
+            if opacity != 0 && opacity != 255 {
+                *luma = own(*luma, under, opacity as f32 / 255.0, (16.0, 235.0));
+            }
+        }
+        let (cw, ch) = picture.chroma_size();
+        let [_, u, v] = &mut picture.planes;
+        for cy in 0..ch {
+            for cx in 0..cw {
+                let (mut sum, mut count) = (0u32, 0u32);
+                for y in 2 * cy..(2 * cy + 2).min(h) {
+                    for x in 2 * cx..(2 * cx + 2).min(w) {
+                        sum += matte[y * w + x] as u32;
+                        count += 1;
+                    }
+                }
+                if sum == 0 || sum == 255 * count {
+                    continue;
+                }
+                let opacity = sum as f32 / (255 * count) as f32;
+                let at = cy * cw + cx;
+                u[at] = own(u[at], 128.0, opacity, (16.0, 240.0));
+                v[at] = own(v[at], 128.0, opacity, (16.0, 240.0));
+            }
+        }
+    }
+    match &mut picture.alpha {
+        None => picture.alpha = Some(matte),
+        Some(alpha) => {
+            for (alpha, shown) in alpha.iter_mut().zip(&matte) {
+                *alpha = ((*alpha as u32 * *shown as u32 + 127) / 255) as u8;
+            }
         }
     }
 }

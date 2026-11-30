@@ -6,9 +6,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, Marker, Mask, MotionBlur,
-    Shake, Shape, Text, Transition, black, fixed_one, fixed_origin, fixed_zero, is_black,
-    is_default, is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
+    Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, LumaKey, Marker, Mask, Matte,
+    MotionBlur, Shake, Shape, Text, Transition, Visualizer, black, fixed_one, fixed_origin,
+    fixed_zero, is_black, is_default, is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
 };
 
 /// Something placed on the timeline: a stretch of an asset, a piece of
@@ -19,20 +19,25 @@ pub struct Clip {
     /// Unique among all clips. Stays the same across edits.
     #[serde(default)]
     pub id: String,
-    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
+    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
-    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
+    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
-    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`.
+    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
+    /// Pictures that follow the sound: a waveform, spectrum bars or a
+    /// level, drawn like a shape. A clip has exactly one of `asset`,
+    /// `text`, `shape`, `visualizer`, `composition` and `adjustment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visualizer: Option<Visualizer>,
     /// Id of the composition to play: its clips, drawn and heard as one
     /// unit that this clip's `scale`, `position`, `opacity`, `rotation`,
     /// `shake`, `grade`, `effects`, fades, transition, `gain_db` and `audio` apply
     /// to as a whole. A clip has exactly one of `asset`, `text`, `shape`,
-    /// `composition` and `adjustment`.
+    /// `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composition: Option<String>,
     /// Values for the composition's `params`, by name; the others keep
@@ -43,8 +48,8 @@ pub struct Clip {
     /// applies its `scale`, `position`, `rotation`, `shake`, `grade` and
     /// `effects` to everything drawn beneath it, inside its `mask`, mixed in by its
     /// `opacity` and fades. A clip has
-    /// exactly one of `asset`, `text`, `shape`, `composition` and
-    /// `adjustment`.
+    /// exactly one of `asset`, `text`, `shape`, `visualizer`, `composition`
+    /// and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjustment: Option<Adjustment>,
     /// Where the clip begins on the timeline, in seconds.
@@ -134,6 +139,18 @@ pub struct Clip {
     /// that follows the clip's outline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chroma_key: Option<ChromaKey>,
+    /// Makes the dark (or bright) parts of the picture transparent, such
+    /// as the black around smoke or sparks. Applies after `chroma_key` and
+    /// before everything else that follows the clip's outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luma_key: Option<LumaKey>,
+    /// Shows the picture only where another video track's picture says, at
+    /// the same moment: through animated text, a moving shape, a logo, a
+    /// brush stroke. That track is not drawn itself. Applies to the
+    /// picture as it lands on the canvas: placed, faded and motion
+    /// blurred, before its shadow and blend mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte: Option<Matte>,
     /// How the picture combines with what is beneath it, defined on
     /// R'G'B': `normal` (the default) covers it, `multiply` darkens,
     /// `screen` lightens and so on. Mixed in by the picture's own
@@ -275,6 +292,12 @@ impl Clip {
                 gradient.shift(seconds);
             }
         }
+        if let Some(visualizer) = &mut self.visualizer {
+            visualizer.color.shift(seconds);
+            if let Some(gradient) = &mut visualizer.gradient {
+                gradient.shift(seconds);
+            }
+        }
         if let Some(mask) = &mut self.mask {
             mask.size.shift(seconds);
             mask.position.shift(seconds);
@@ -289,10 +312,16 @@ impl Clip {
         if let Some(lut) = &mut self.grade.lut {
             lut.intensity.shift(seconds);
         }
+        for curve in self.grade.curves.all_mut() {
+            curve.shift(seconds);
+        }
         if let Some(key) = &mut self.chroma_key {
             key.tolerance.shift(seconds);
             key.softness.shift(seconds);
             key.spill.shift(seconds);
+        }
+        if let Some(key) = &mut self.luma_key {
+            key.shift(seconds);
         }
     }
 

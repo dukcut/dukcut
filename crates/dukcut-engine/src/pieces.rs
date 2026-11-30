@@ -75,9 +75,10 @@ pub(crate) fn split<'a>(
         let next_copy = copies.peek().map_or(frames.end, |copy| copy.frames.start);
         let end = next_boundary.min(next_copy).min(frames.end);
         let key = hash(&format!(
-            "{common} {} {}",
+            "{common} {} {}{}",
             end - at,
-            on_screen(timeline, at, end)?
+            on_screen(timeline, at, end)?,
+            background_runs(timeline, at, end)
         ));
         pieces.push(Piece::Encode {
             frames: at..end,
@@ -95,8 +96,11 @@ fn common(timeline: &Timeline, settings: &str) -> String {
         "{FORMAT} {settings} {}x{} {:?} {:?}",
         timeline.width, timeline.height, timeline.fps, timeline.background
     );
-    // Only written when there is one, so older keys stay valid.
-    if let Some(gradient) = &timeline.background_gradient {
+    // Only written when there is one, so older keys stay valid. One that
+    // moves is written frame by frame instead (`background_runs`).
+    if let Some(gradient) = &timeline.background_gradient
+        && gradient.is_fixed()
+    {
         common.push_str(&format!(" gradient {gradient:?}"));
     }
     common
@@ -108,10 +112,39 @@ fn common(timeline: &Timeline, settings: &str) -> String {
 /// `settings` tells apart what is made of the picture.
 pub(crate) fn frame_key(timeline: &Timeline, frame: i64, settings: &str) -> Result<String> {
     Ok(hash(&format!(
-        "{} 1 {}",
+        "{} 1 {}{}",
         common(timeline, settings),
-        on_screen(timeline, frame, frame + 1)?
+        on_screen(timeline, frame, frame + 1)?,
+        background_runs(timeline, frame, frame + 1)
     )))
+}
+
+/// What a background gradient that moves shows from `frame` to `end`:
+/// each gradient with the number of frames it lasts, so a stretch where
+/// it holds still has the same key wherever it falls. Empty for any other
+/// background, whose keys stay as they were.
+fn background_runs(timeline: &Timeline, frame: i64, end: i64) -> String {
+    let Some(gradient) = timeline
+        .background_gradient
+        .as_ref()
+        .filter(|gradient| !gradient.is_fixed())
+    else {
+        return String::new();
+    };
+    let mut runs: Vec<(i64, String)> = Vec::new();
+    for at in frame..end {
+        let seconds = timeline.fps.frame_time(at).as_secs_f64();
+        let shown = format!("{:?}", crate::compose::gradient_at(gradient, seconds));
+        match runs.last_mut() {
+            Some((count, last)) if *last == shown => *count += 1,
+            _ => runs.push((1, shown)),
+        }
+    }
+    let runs: Vec<String> = runs
+        .iter()
+        .map(|(count, shown)| format!("{count}x{shown}"))
+        .collect();
+    format!(" background shows {}", runs.join(" "))
 }
 
 /// The part of [`frame_key`] that `clip`, of a timeline at `fps`, adds at
@@ -127,6 +160,8 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
     for (blend, clip) in timeline
         .tracks
         .iter()
+        // A matte's track shows only in the clips it is the matte of.
+        .filter(|track| !track.matte)
         .flat_map(|track| playing(track, frame))
     {
         // An adjustment clip changes what is beneath it, which is in the
@@ -136,8 +171,41 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
         }
         out.push_str(&blend);
         out.push_str(&describe(timeline.fps, clip, frame, end)?);
+        out.push_str(&heard(timeline, clip)?);
+        // Only written for a clip with one, so other keys stay valid.
+        if let Some(matte) = &clip.matte {
+            write!(
+                out,
+                " matte {} {} {{",
+                matte.from.name(),
+                match matte.invert {
+                    true => "inverted",
+                    false => "as it is",
+                }
+            )?;
+            for (blend, clip) in playing(&timeline.tracks[matte.track], frame) {
+                if clip.changes_picture() {
+                    out.push_str(&blend);
+                    out.push_str(&describe(timeline.fps, clip, frame, end)?);
+                    out.push_str(&heard(timeline, clip)?);
+                }
+            }
+            out.push('}');
+        }
     }
     Ok(out)
+}
+
+/// The sound a visualizer clip of `timeline` shows, as a key that changes
+/// whenever that sound does; empty for any other clip.
+fn heard(timeline: &Timeline, clip: &Clip) -> Result<String> {
+    Ok(match &clip.source {
+        Source::Visualizer(visualizer) => format!(
+            " hears {}",
+            crate::listen::Hearing::of(timeline, visualizer.hears)?.key
+        ),
+        _ => String::new(),
+    })
 }
 
 /// What `clip` (of a timeline at `fps`) shows from `frame` to `end` of
@@ -260,6 +328,16 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
             format!("{described} text {drawn}")
         }
         Source::Shape(shape) => format!("{shape:?}"),
+        // The sound it shows is around these frames of the timeline (see
+        // `heard`), and a waveform of the whole clip shows how far into
+        // it they are.
+        Source::Visualizer(visualizer) => format!(
+            "visualizer {:?} frames {frame}..{end} of {}..{} {}",
+            visualizer.look,
+            clip.start_frame,
+            clip.end_frame,
+            dukcut_render::visualizer::VERSION
+        ),
         // What it shows at this frame, wherever the composition is
         // defined and whatever it is called.
         Source::Composition(nested) => format!(
@@ -317,7 +395,13 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
     if let Some(mask) = &clip.mask {
         filters.push_str(&format!(" {mask:?}"));
     }
+    if crate::compose::region::blurs_part(clip) {
+        filters.push_str(" blurred within its mask");
+    }
     if let Some(key) = &clip.chroma_key {
+        filters.push_str(&format!(" {key:?}"));
+    }
+    if let Some(key) = &clip.luma_key {
         filters.push_str(&format!(" {key:?}"));
     }
     // Where in its noise each frame is follows from the shake's phase
@@ -1000,6 +1084,64 @@ mod tests {
     }
 
     #[test]
+    fn a_mosaic_and_a_blur_worked_out_on_a_region_are_keyed() {
+        let key = |fields: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "a", "adjustment": {{}}, "start": 0, "duration": 2{fields}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            describe(timeline.fps, &timeline.tracks[0].clips[0], 0, 1).unwrap()
+        };
+        let mask = r#", "mask": {"size": [0.3, 0.3]}"#;
+        let region = " blurred within its mask";
+        // Made before the mosaic and the region: unchanged.
+        let graded = key(&format!(r#"{mask}, "grade": {{"saturation": 0}}"#));
+        assert!(!graded.contains(region) && !graded.contains("pixelate"));
+        assert!(!key(r#", "effects": {"blur": 0.05}"#).contains(region));
+        assert!(key(&format!(r#"{mask}, "effects": {{"blur": 0.05}}"#)).contains(region));
+        let mosaic = key(&format!(r#"{mask}, "effects": {{"pixelate": 0.05}}"#));
+        assert!(mosaic.contains("pixelate") && !mosaic.contains(region));
+    }
+
+    #[test]
+    fn grain_and_glitch_key_each_frame_and_their_seed_and_leave_other_keys_alone() {
+        let key = |effects: &str, frame: i64| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "a", "adjustment": {{}}, "start": 0, "duration": 2, "effects": {effects}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            describe(timeline.fps, &timeline.tracks[0].clips[0], frame, frame + 1).unwrap()
+        };
+        // Made before grain and glitch, and with them off: unchanged.
+        let blurred = key(r#"{"blur": 0.01}"#, 0);
+        assert_eq!(blurred, key(r#"{"blur": 0.01, "grain": {"amount": 0}}"#, 0));
+        assert!(!blurred.contains("grain") && !blurred.contains(" of "));
+        for noisy in [
+            r#"{"grain": {}}"#,
+            r#"{"glitch": {}}"#,
+            r#"{"scan_lines": 0.1, "grain": {}}"#,
+        ] {
+            assert_ne!(key(noisy, 0), key(noisy, 1), "{noisy}: every frame its own");
+        }
+        assert_eq!(
+            key(r#"{"scan_lines": 0.5}"#, 0),
+            key(r#"{"scan_lines": 0.5}"#, 1)
+        );
+        assert_ne!(
+            key(r#"{"grain": {}}"#, 0),
+            key(r#"{"grain": {"seed": 1}}"#, 0)
+        );
+    }
+
+    #[test]
     fn speed_is_part_of_the_key_and_a_freeze_frame_is_steady() {
         let plain = media_keys("");
         assert_eq!(media_keys(r#", "speed": 1"#), plain);
@@ -1200,6 +1342,44 @@ mod tests {
     }
 
     #[test]
+    fn a_matte_is_part_of_the_key_of_what_it_mattes() {
+        let keys = |matte: &str, window: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "card", "shape": {{"size": [1, 1]}}, "start": 0, "duration": 2{matte}}}]}},
+                        {{"id": "w", "kind": "video", "clips": [
+                        {{"id": "window", "shape": {{"size": [{window}, 1]}}, "start": 0, "duration": 1}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            split(&timeline, &(0..timeline.frames), &[], "")
+                .unwrap()
+                .into_iter()
+                .map(|piece| match piece {
+                    Piece::Encode { key, .. } => key,
+                    Piece::Copy(_) => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let matte = r#", "matte": {"track": "w"}"#;
+        let (plain, matted) = (keys("", "0.5"), keys(matte, "0.5"));
+        assert_ne!(plain[0], matted[0]);
+        assert_ne!(matted[0], keys(matte, "0.6")[0], "the matte's own picture");
+        // Where the matte draws nothing, neither its track nor what it
+        // mattes shows, whatever the matte would be.
+        assert_eq!(matted[1], keys(matte, "0.6")[1]);
+        let inverted = keys(r#", "matte": {"track": "w", "invert": true}"#, "0.5");
+        let luma = keys(r#", "matte": {"track": "w", "from": "luma"}"#, "0.5");
+        assert!(inverted[0] != matted[0] && luma[0] != matted[0] && luma[0] != inverted[0]);
+        let keyed = |key: &str| media_keys(&format!(r#", "luma_key": {key}"#))[0].clone();
+        let plain = media_keys("")[0].clone();
+        assert!(keyed("{}") != plain && keyed("{}") != keyed(r#"{"keep": "dark"}"#));
+        assert_ne!(keyed("{}"), keyed(r#"{"unmultiply": false}"#));
+    }
+
+    #[test]
     fn shapes_and_backgrounds_without_gradients_keep_their_keys() {
         // The key as it was made before gradients, polygons and stars:
         // what the shape and the background write must not change.
@@ -1244,10 +1424,53 @@ mod tests {
             r##", "gradient": {"angle": [{"t": 0, "v": 0}, {"t": 4, "v": 90}], "stops": ["#ff0000", "#0000ff"]}"##,
             r##", "gradient": {"stops": [{"color": [{"t": 0, "v": "#000000"}, {"t": 4, "v": "#ffffff"}]}, "#0000ff"]}"##,
             r##", "gradient": {"stops": ["#ff0000", {"color": "#0000ff", "opacity": [{"t": 0, "v": 0}, {"t": 4, "v": 1}]}]}"##,
+            r##", "gradient": {"stops": ["#ff0000", {"at": [{"t": 0, "v": 0}, {"t": 4, "v": 1}], "color": "#0000ff"}, "#00ff00"]}"##,
+            r##", "gradient": {"kind": "radial", "center": [{"t": 0, "v": [0, 0]}, {"t": 4, "v": [1, 1]}], "stops": ["#ff0000", "#0000ff"]}"##,
+            r##", "gradient": {"kind": "radial", "radius": [{"t": 0, "v": 0.2}, {"t": 4, "v": 1}], "stops": ["#ff0000", "#0000ff"]}"##,
         ] {
             let keys = keys_of(moving, "");
             assert_ne!(keys[0], keys[1], "{moving} moves");
         }
+    }
+
+    #[test]
+    fn fixed_gradients_and_curves_keep_their_keys() {
+        // Keys made before gradients and curves could be animated: a fixed
+        // one, written the long way, must keep them.
+        let background = |background: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": {background}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "card", "shape": {{"size": [0.5, 0.5]}}, "start": 0, "duration": 4}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            frame_key(&timeline, 0, "").unwrap()
+        };
+        let found = [
+            keys_of(
+                r##", "gradient": {"angle": 90, "stops": ["#ff0000", {"at": 0.3, "color": "#00ff00", "opacity": 0.5}, "#0000ff"]}"##,
+                "",
+            )[0]
+            .clone(),
+            keys_of(
+                r##", "gradient": {"kind": "radial", "center": [0.2, 0.3], "radius": 0.7, "stops": ["#ff0000", {"at": 1, "color": "#0000ff"}]}"##,
+                "",
+            )[0]
+            .clone(),
+            keys(r#", "grade": {"contrast": 1.1, "curves": {"master": [[0, 0], [0.5, 0.6], [1, 1]], "b": [[0, 0.1], [1, 0.9]]}}"#)[0].clone(),
+            background(r##"{"kind": "radial", "center": [0.4, 0.5], "radius": 0.9, "stops": ["#102030", {"at": 0.6, "color": "#405060"}]}"##),
+        ];
+        assert_eq!(
+            found,
+            [
+                "8655b24c16bbe19ec948af570d83af93",
+                "adf49b92027b248872186f44f2966a0a",
+                "753f1c10c143fbe9eea9cd15aa8db2ce",
+                "318be6893527ad75af8ef1c59b66d12c",
+            ]
+        );
     }
 
     #[test]
@@ -1274,6 +1497,56 @@ mod tests {
             key(r##", "background": {"stops": ["#000000", "#fffffe"]}"##),
             gradient
         );
+    }
+
+    #[test]
+    fn a_moving_background_is_keyed_by_what_it_shows() {
+        let keys = |angle: &str| {
+            let json = format!(
+                r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30,
+                       "background": {{"angle": {angle}, "stops": ["#000000", "#ffffff"]}}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "card", "shape": {{"size": [0.5, 0.5]}}, "start": 0, "duration": 6}}]}}]}}"##
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            let pieces: Vec<String> = split(&timeline, &(0..timeline.frames), &[], "")
+                .unwrap()
+                .into_iter()
+                .map(|piece| match piece {
+                    Piece::Encode { key, .. } => key,
+                    Piece::Copy(_) => unreachable!(),
+                })
+                .collect();
+            (pieces, frame_key(&timeline, 150, "").unwrap())
+        };
+        let (turning, last) = keys(r#"[{"t": 0, "v": 0}, {"t": 2, "v": 90}]"#);
+        assert_ne!(turning[0], turning[1], "it turns, then holds");
+        assert_eq!(turning[1], turning[2], "held, wherever it falls");
+        // Held at 90 degrees it shows what a fixed one would, the key
+        // made frame by frame; another way of getting there shares it.
+        let (eased, eased_last) =
+            keys(r#"[{"t": 0, "v": 45}, {"t": 1.5, "v": 90, "ease": "out"}]"#);
+        assert_ne!(eased[0], turning[0]);
+        assert_eq!(eased[1..], turning[1..]);
+        assert_eq!(eased_last, last);
+        let (fixed, _) = keys("90");
+        assert!(
+            !fixed.contains(&turning[1]),
+            "a fixed one keeps its own key"
+        );
+    }
+
+    #[test]
+    fn moving_curves_are_part_of_the_key() {
+        let fixed = keys(r#", "grade": {"curves": {"master": [[0, 0], [0.5, 0.6], [1, 1]]}}"#);
+        assert_eq!(fixed[0], fixed[1]);
+        let moving = keys(
+            r#", "grade": {"curves": {"master": [{"t": 0, "v": [[0, 0], [0.5, 0.5], [1, 1]]}, {"t": 4, "v": [[0, 0], [0.5, 0.6], [1, 1]]}]}}"#,
+        );
+        assert_ne!(moving[0], moving[1], "it moves from piece to piece");
+        assert!(!moving.contains(&fixed[0]));
     }
 
     #[test]

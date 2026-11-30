@@ -453,7 +453,7 @@ fn gradients_polygons_and_stars_resolve_and_are_validated() {
         panic!()
     };
     assert_eq!(
-        shape.gradient.as_ref().unwrap().positions(),
+        shape.gradient.as_ref().unwrap().positions(0.0),
         [0.0, 0.5, 1.0]
     );
 
@@ -490,7 +490,7 @@ fn gradients_polygons_and_stars_resolve_and_are_validated() {
         ]
     );
 
-    // The background takes a gradient, which cannot move.
+    // The background takes a gradient, which can move like any other.
     let background = |gradient: &str| {
         let json = format!(
             r##"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": {gradient}}},
@@ -506,15 +506,36 @@ fn gradients_polygons_and_stars_resolve_and_are_validated() {
         background(r##""#102030""##).unwrap().background,
         [0x10, 0x20, 0x30]
     );
+    let moving = background(
+        r##"{"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 90}], "stops": ["#000000", {"at": [{"t": 0, "v": 0.2}, {"t": 1, "v": 1}], "color": "#ffffff"}]}"##,
+    )
+    .unwrap();
+    let gradient = moving.background_gradient.unwrap();
+    assert!(!gradient.is_fixed());
+    assert!((gradient.positions(0.5)[1] - 0.6).abs() < 1e-9);
     assert_eq!(
         codes(background(
-            r##"{"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 90}], "stops": ["#000000"]}"##
+            r##"{"kind": "radial", "center": [{"t": 1, "v": [0, 0]}, {"t": 0, "v": [1, 1]}], "radius": [{"t": 0, "v": 0.5}, {"t": 1, "v": 0}],
+                 "stops": ["#000000", {"at": [{"t": 0, "v": 0.5}, {"t": 1, "v": 1.5}], "color": "#ffffff"}]}"##
         )),
         [
-            ("invalid_gradient", "/output/background/stops".to_string()),
-            ("invalid_animation", "/output/background/angle".to_string()),
+            (
+                "invalid_gradient",
+                "/output/background/stops/1/at".to_string()
+            ),
+            ("invalid_animation", "/output/background/center".to_string()),
+            ("invalid_value", "/output/background/radius".to_string()),
         ]
     );
+    // A stop that moves behind the one ahead of it is held at its place,
+    // as in CSS; one that does not move must be in order.
+    let crossing = background(
+        r##"{"stops": ["#000000", {"at": 0.5, "color": "#ff0000"}, {"at": [{"t": 0, "v": 0.8}, {"t": 1, "v": 0.2}], "color": "#ffffff"}, "#00ff00"]}"##,
+    )
+    .unwrap();
+    let gradient = crossing.background_gradient.unwrap();
+    assert_eq!(gradient.positions(0.0), [0.0, 0.5, 0.8, 1.0]);
+    assert_eq!(gradient.positions(1.0), [0.0, 0.5, 0.5, 1.0]);
 }
 
 #[test]
@@ -868,6 +889,45 @@ fn luts_are_read_at_resolve_and_curves_are_validated() {
         "{}",
         issues[2].message
     );
+
+    // Curves move through keyframes of whole curves with as many points.
+    let timeline = check(&tracks(&[clip(
+        "a",
+        0,
+        r#"{"curves": {"master": [{"t": 0, "v": [[0, 0], [0.5, 0.5], [1, 1]]}, {"t": 1, "v": [[0, 0], [0.5, 0.7], [1, 1]]}]}}"#,
+    )]))
+    .unwrap();
+    let grade = &timeline.tracks[0].clips[0].grade;
+    assert!(!grade.is_fixed() && !grade.is_neutral());
+    assert!(!timeline.tracks[0].clips[0].is_steady());
+    assert_eq!(
+        grade.curves.master.at(0.5).unwrap(),
+        [[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]
+    );
+    let issues = check(&tracks(&[
+            clip("a", 0, r#"{"curves": {"master": [{"t": 0, "v": [[0, 0], [1, 1]]}, {"t": 1, "v": [[0, 0], [0.5, 0.7], [1, 1]]}]}}"#),
+            clip("b", 1, r#"{"curves": {"r": [{"t": 1, "v": [[0, 0], [1, 1]]}, {"t": 0, "v": [[0, 0], [1, 1]]}]}}"#),
+            clip("c", 2, r#"{"curves": {"g": [{"t": 0, "v": [[0, 0], [1, 0.9]], "ease": "out_back"}, {"t": 1, "v": [[0, 0], [1, 1]]}]}}"#),
+        ]))
+        .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/clips/0/grade/curves/master"),
+            ("invalid_animation", "/tracks/0/clips/1/grade/curves/r"),
+            ("invalid_value", "/tracks/0/clips/2/grade/curves/g"),
+        ]
+    );
+    assert!(
+        issues[0].message.contains("2, 3 points"),
+        "{}",
+        issues[0].message
+    );
+    assert!(issues[0].hint.as_ref().unwrap().contains("same points"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -2501,5 +2561,152 @@ fn text_animation_is_checked_and_styles_carry_it() {
             "invalid_value",
             "/styles/title/animate/out/scale".to_string()
         )]
+    );
+}
+
+#[test]
+fn mattes_and_luma_keys_resolve_and_are_validated() {
+    let timeline = check_with(
+        r#"{"inner": {"tracks": [
+            {"id": "in_shown", "kind": "video", "clips": [
+                {"id": "in_a", "shape": {"size": [1, 1]}, "start": 0, "duration": 1,
+                 "matte": {"track": "in_words"}}]},
+            {"id": "in_words", "kind": "video", "clips": [
+                {"id": "in_t", "shape": {"size": [0.5, 0.5]}, "start": 0, "duration": 1}]}]}}"#,
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "shot", "asset": "a", "start": 0, "duration": 2,
+                 "matte": {"track": "words", "from": "luma", "invert": true},
+                 "luma_key": {"keep": "dark", "softness": [{"t": 0, "v": 0}, {"t": 2, "v": 0.5}]}},
+                {"id": "nest", "composition": "inner", "start": 2, "duration": 1}]},
+            {"id": "words", "kind": "video", "clips": [
+                {"id": "t", "shape": {"size": [0.5, 0.5]}, "start": 0, "duration": 1}]}]"#,
+    )
+    .unwrap();
+    let shot = &timeline.tracks[0].clips[0];
+    let matte = shot.matte.as_ref().unwrap();
+    assert_eq!((matte.track, matte.track_id.as_str()), (1, "words"));
+    assert!(matte.invert && matte.from == project::MatteFrom::Luma);
+    assert!(timeline.tracks[1].matte && !timeline.tracks[0].matte);
+    let key = shot.luma_key.as_ref().unwrap();
+    assert_eq!((key.threshold.fixed(), key.unmultiply), (Some(0.1), true));
+    assert!(!shot.is_steady(), "an animated key changes the picture");
+    let Source::Composition(nested) = &timeline.tracks[0].clips[1].source else {
+        unreachable!()
+    };
+    assert!(nested.timeline.tracks[1].matte, "inside a composition too");
+    assert_eq!(
+        nested.timeline.tracks[0].clips[0]
+            .matte
+            .as_ref()
+            .unwrap()
+            .track,
+        1
+    );
+
+    let issues = check(
+        r##"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "asset": "a", "start": 0, "duration": 1, "matte": {"track": "nowhere"}},
+                {"id": "b", "asset": "a", "start": 1, "duration": 1, "matte": {"track": "v1"}},
+                {"id": "c", "asset": "a", "start": 2, "duration": 1, "matte": {"track": "m"}},
+                {"id": "d", "adjustment": {}, "start": 3, "duration": 1, "matte": {"track": "v2"},
+                 "luma_key": {}},
+                {"id": "e", "text": {"content": "Hi"}, "start": 4, "duration": 1,
+                 "luma_key": {"threshold": 2}},
+                {"id": "f", "asset": "a", "start": 5, "duration": 1, "matte": {"track": "v2"}}]},
+            {"id": "v2", "kind": "video", "clips": [
+                {"id": "g", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "matte": {"track": "v3"}},
+                {"id": "h", "adjustment": {}, "start": 1, "duration": 1}]},
+            {"id": "v3", "kind": "video", "clips": []},
+            {"id": "m", "kind": "audio", "clips": [
+                {"id": "i", "asset": "music", "start": 0, "duration": 1, "matte": {"track": "nowhere"}}]}]"##,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/clips/3/luma_key"),
+            ("invalid_value", "/tracks/0/clips/3/matte"),
+            ("invalid_value", "/tracks/0/clips/4/luma_key/threshold"),
+            ("invalid_value", "/tracks/0/clips/4/luma_key"),
+            ("unknown_track", "/tracks/0/clips/0/matte/track"),
+            ("invalid_value", "/tracks/0/clips/1/matte/track"),
+            ("invalid_value", "/tracks/0/clips/2/matte/track"),
+            ("invalid_value", "/tracks/1/clips/0/matte"),
+            ("invalid_value", "/tracks/1/clips/1/adjustment"),
+        ],
+        "a matte on an audio track is ignored like other picture settings"
+    );
+    // The range of a number says what to use already.
+    assert!(
+        (issues.iter().enumerate()).all(|(n, issue)| n == 2 || issue.hint.is_some()),
+        "{issues:?}"
+    );
+    assert_eq!(
+        issues[7].message,
+        "clip g: its track v2 is the matte of clip f, so it cannot have a matte of its own"
+    );
+}
+
+#[test]
+fn visualizers_find_what_they_hear_and_are_validated() {
+    let timeline = check(
+        r#"[{"id": "voice", "kind": "audio", "clips": [
+                {"id": "late", "asset": "music", "start": 2, "duration": 1},
+                {"id": "talk", "asset": "music", "start": 0, "duration": 1}]},
+            {"id": "v1", "kind": "video", "clips": [
+                {"id": "bars", "visualizer": {}, "start": 0, "duration": 1},
+                {"id": "ring", "visualizer": {"kind": "level", "source": {"track": "voice"}},
+                 "start": 1, "duration": 1},
+                {"id": "wave", "visualizer": {"kind": "waveform", "source": {"clip": "late"}},
+                 "start": 2, "duration": 1}]}]"#,
+    )
+    .unwrap();
+    let hears: Vec<crate::Hears> = timeline.tracks[1]
+        .clips
+        .iter()
+        .map(|clip| match &clip.source {
+            Source::Visualizer(visualizer) => visualizer.hears,
+            _ => unreachable!(),
+        })
+        .collect();
+    // Clips by their place on the track, in time order.
+    use crate::Hears;
+    assert_eq!(hears, [Hears::Mix, Hears::Track(0), Hears::Clip(0, 1)]);
+    let bars = &timeline.tracks[1].clips[0];
+    assert!(bars.shows_picture() && !bars.plays_audio() && !bars.is_steady());
+
+    let issues = check(
+        r#"[{"id": "voice", "kind": "audio", "clips": [
+                {"id": "a", "visualizer": {}, "start": 0, "duration": 1}]},
+            {"id": "v1", "kind": "video", "clips": [
+                {"id": "b", "visualizer": {"count": 0}, "start": 0, "duration": 1},
+                {"id": "c", "visualizer": {"source": {"track": "nowhere"}}, "start": 1, "duration": 1},
+                {"id": "d", "visualizer": {"source": {"clip": "nothing"}}, "start": 2, "duration": 1},
+                {"id": "e", "visualizer": {"kind": "level", "count": 4, "low": 10}, "start": 3, "duration": 1},
+                {"id": "f", "visualizer": {}, "shape": {"size": [1, 1]}, "start": 4, "duration": 1}]}]"#,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("missing_stream", "/tracks/0/clips/0/visualizer"),
+            ("invalid_value", "/tracks/1/clips/0/visualizer/count"),
+            ("invalid_value", "/tracks/1/clips/3/visualizer/count"),
+            ("invalid_clip", "/tracks/1/clips/4"),
+            ("unknown_track", "/tracks/1/clips/1/visualizer/source/track"),
+            ("unknown_clip", "/tracks/1/clips/2/visualizer/source/clip"),
+        ]
+    );
+    assert!(
+        issues.iter().all(|issue| issue.hint.is_some()),
+        "{issues:?}"
     );
 }

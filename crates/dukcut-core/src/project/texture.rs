@@ -1,0 +1,242 @@
+//! Film grain and digital damage: effects whose picture is noise that
+//! changes from frame to frame.
+//!
+//! Their noise is a function of their `seed` and of the frame within the
+//! clip alone (its output frames, not its source's: a frozen picture
+//! still shimmers), so a frame looks the same however it is reached: in a
+//! full render, a range, any piece or any number of workers. Like a
+//! shake's, a `phase` keeps it in place on the timeline when an edit takes
+//! time off the clip's start.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{Animated, fixed_zero, is_default, is_fixed_zero, is_zero};
+use crate::time::{FrameRate, Time};
+
+/// Film grain: fine noise over the picture, strongest in the midtones,
+/// different on every frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Grain {
+    /// How strong it is, from 0 to 1: 0.15 is barely there, 0.3 fine
+    /// film grain, 0.6 heavy, 1 very coarse. Default 0.3.
+    #[serde(
+        default = "default_grain_amount",
+        skip_serializing_if = "is_default_grain_amount"
+    )]
+    pub amount: Animated<f64>,
+    /// How large a grain is, from 0 to 0.02, as a fraction of the canvas
+    /// height at scale 1 like `blur`, so it looks the same at any
+    /// resolution: 0.002 is about two pixels at 1080p. 0 makes every pixel
+    /// its own grain, as a sensor's noise. Default 0.002.
+    #[serde(
+        default = "default_grain_size",
+        skip_serializing_if = "is_default_grain_size"
+    )]
+    pub size: Animated<f64>,
+    /// How much of it is color, from 0 to 1: 0 is grain in brightness
+    /// alone, as film's, 1 colored specks as much as bright ones, as a
+    /// phone's in the dark. Default 0.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub chroma: Animated<f64>,
+    /// How much less of it there is in blacks and whites than in the
+    /// midtones, from 0 to 1: 0 puts as much everywhere, as a sensor's
+    /// noise, 1 none at all in pure black or white. Default 0.8.
+    #[serde(
+        default = "default_grain_response",
+        skip_serializing_if = "is_default_grain_response"
+    )]
+    pub response: Animated<f64>,
+    /// Another number gives other grain of the same character. Default 0.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub seed: u32,
+    /// Seconds into the grain at the clip's start. Edits that take time
+    /// off the clip's start (trimming its head, splitting it) set it, so
+    /// that every frame keeps its grain. Default 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub phase: f64,
+}
+
+/// Digital damage: bands of the picture torn sideways with their colors
+/// pulled apart, and blocks of it flattened or smeared, in a pattern that
+/// jumps every `hold` frames.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Glitch {
+    /// How much damage, from 0 to 1: how many bands tear and how far.
+    /// 0.15 is a flicker of bad signal, 0.5 a clear glitch, 1 a wreck.
+    /// Default 0.5. Animate it for a hit: up on a beat, back to 0 a few
+    /// frames later.
+    #[serde(
+        default = "default_glitch_amount",
+        skip_serializing_if = "is_default_glitch_amount"
+    )]
+    pub amount: Animated<f64>,
+    /// How many frames each pattern is held before the next, from 1 to
+    /// 60: 1 changes it on every frame, 2 or 3 stutters as real
+    /// glitches do. Default 2. It cannot be animated.
+    #[serde(default = "default_hold", skip_serializing_if = "is_default_hold")]
+    pub hold: u32,
+    /// How far red and blue part on a torn band, from 0 to 1, as a share
+    /// of how far the band moves (0.5 is about a seventh of it): 0 tears
+    /// without color fringes. Default 0.5.
+    #[serde(
+        default = "default_glitch_split",
+        skip_serializing_if = "is_default_glitch_split"
+    )]
+    pub split: Animated<f64>,
+    /// How many blocks are flattened to a few colors or smeared down from
+    /// their top rows, from 0 to 1, along with `amount`: 0 tears bands
+    /// only. Default 0.5.
+    #[serde(
+        default = "default_glitch_blocks",
+        skip_serializing_if = "is_default_glitch_blocks"
+    )]
+    pub blocks: Animated<f64>,
+    /// Another number gives another pattern of the same character.
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub seed: u32,
+    /// Seconds into the pattern at the clip's start, as for `grain`.
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub phase: f64,
+}
+
+macro_rules! default_value {
+    ($default:ident, $is_default:ident, $value:expr) => {
+        fn $default() -> Animated<f64> {
+            Animated::Fixed($value)
+        }
+
+        fn $is_default(value: &Animated<f64>) -> bool {
+            *value == $default()
+        }
+    };
+}
+
+default_value!(default_grain_amount, is_default_grain_amount, 0.3);
+default_value!(default_grain_size, is_default_grain_size, 0.002);
+default_value!(default_grain_response, is_default_grain_response, 0.8);
+default_value!(default_glitch_amount, is_default_glitch_amount, 0.5);
+default_value!(default_glitch_split, is_default_glitch_split, 0.5);
+default_value!(default_glitch_blocks, is_default_glitch_blocks, 0.5);
+
+fn default_hold() -> u32 {
+    2
+}
+
+fn is_default_hold(value: &u32) -> bool {
+    *value == default_hold()
+}
+
+/// The most frames a glitch's pattern can be held.
+pub const MOST_HOLD: u32 = 60;
+
+impl Default for Grain {
+    fn default() -> Self {
+        Grain {
+            amount: default_grain_amount(),
+            size: default_grain_size(),
+            chroma: fixed_zero(),
+            response: default_grain_response(),
+            seed: 0,
+            phase: 0.0,
+        }
+    }
+}
+
+impl Default for Glitch {
+    fn default() -> Self {
+        Glitch {
+            amount: default_glitch_amount(),
+            hold: default_hold(),
+            split: default_glitch_split(),
+            blocks: default_glitch_blocks(),
+            seed: 0,
+            phase: 0.0,
+        }
+    }
+}
+
+impl Grain {
+    /// Which frame of its noise the grain shows `local` seconds into its
+    /// clip, at `fps`.
+    pub fn frame_at(&self, local: f64, fps: FrameRate) -> i64 {
+        noise_frame(local, self.phase, fps)
+    }
+
+    /// Moves the grain the other way from the clip's start; see
+    /// [`shifted_phase`].
+    pub(super) fn shift(&mut self, seconds: f64) {
+        self.phase = shifted_phase(self.phase, seconds);
+    }
+}
+
+impl Glitch {
+    /// Which of its patterns the glitch shows `local` seconds into its
+    /// clip, at `fps`: one every `hold` frames.
+    pub fn pattern_at(&self, local: f64, fps: FrameRate) -> i64 {
+        noise_frame(local, self.phase, fps).div_euclid(self.hold.clamp(1, MOST_HOLD) as i64)
+    }
+
+    /// See [`Grain::shift`].
+    pub(super) fn shift(&mut self, seconds: f64) {
+        self.phase = shifted_phase(self.phase, seconds);
+    }
+}
+
+/// The frame of a noise with `phase` that `local` seconds into its clip
+/// falls on: the nearest at `fps`, counted on flicks so that the same
+/// moment reached two ways (a split clip's second half and the whole
+/// clip) gives the same frame.
+fn noise_frame(local: f64, phase: f64, fps: FrameRate) -> i64 {
+    Time::from_secs_f64(local + phase).round_to_frame(fps)
+}
+
+/// A noise's phase after its clip's keys move by `seconds`: it moves the
+/// other way, tidied when that changes it by far less than a flick.
+fn shifted_phase(phase: f64, seconds: f64) -> f64 {
+    let phase = phase - seconds;
+    let tidy = (phase * 1e6).round() / 1e6;
+    match (phase - tidy).abs() < 1e-12 {
+        true => tidy,
+        false => phase,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_read_from_an_empty_object_and_write_back_to_one() {
+        let grain: Grain = serde_json::from_str("{}").unwrap();
+        assert_eq!(grain, Grain::default());
+        assert_eq!(serde_json::to_string(&grain).unwrap(), "{}");
+        let glitch: Glitch = serde_json::from_str(r#"{"hold": 3, "seed": 4}"#).unwrap();
+        assert_eq!((glitch.hold, glitch.seed), (3, 4));
+        assert_eq!(glitch.amount, Animated::Fixed(0.5));
+    }
+
+    #[test]
+    fn the_frame_follows_the_clip_and_its_phase_and_a_pattern_holds() {
+        let fps = FrameRate::new(30, 1);
+        let mut grain = Grain::default();
+        assert_eq!(grain.frame_at(0.0, fps), 0);
+        assert_eq!(grain.frame_at(1.0, fps), 30);
+        // Its start trimmed by 0.5 s: the same moment, the same frame.
+        grain.shift(-0.5);
+        assert_eq!(grain.phase, 0.5);
+        assert_eq!(grain.frame_at(0.5, fps), 30);
+        let glitch = Glitch {
+            hold: 3,
+            ..Default::default()
+        };
+        let patterns: Vec<i64> = (0..7)
+            .map(|n| glitch.pattern_at(n as f64 / 30.0, fps))
+            .collect();
+        assert_eq!(patterns, [0, 0, 0, 1, 1, 1, 2]);
+    }
+}

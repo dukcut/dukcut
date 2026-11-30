@@ -16,7 +16,8 @@ mistakes without rendering it.
   what changed is encoded again.
 - **A full editor in a file.** Word-by-word captions, shapes, masks, color
   grading and LUTs, chroma key, blend modes, keyframes, transitions, speed
-  ramps, reusable compositions, ducking and loudness.
+  ramps, reusable compositions, ducking and loudness, and visualizers
+  (bars, waveform, a pulsing level) that follow the sound.
 - **Knows speech and music.** Transcripts on the timeline to cut by words,
   and beat detection to cut on the beat.
 
@@ -81,9 +82,9 @@ dukcut render project.json -o out.mp4
 **The project file**
 - [Project format](docs/project-format.md): the shape of a project and every field
 - [Text and captions](docs/text-and-captions.md): titles, styled words, captions word by word
-- [Images and shapes](docs/images-and-shapes.md): images, SVG, animated GIF/PNG/WebP, image sequences, shapes, arrows, gradients
+- [Images and shapes](docs/images-and-shapes.md): images, SVG, animated GIF/PNG/WebP, image sequences, shapes, arrows, gradients, sound visualizers
 - [Color and effects](docs/color-and-effects.md): color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin)
-- [Compositing](docs/compositing.md): masks, shadows, chroma key, blend modes, adjustment clips
+- [Compositing](docs/compositing.md): masks, shadows, chroma key, blend modes, adjustment clips, hiding a face or a plate
 - [Animation](docs/animation.md): keyframes, eases, camera shake and motion blur
 - [Transitions](docs/transitions.md): dissolve, dip, wipe, slide, push, zoom, whip, spin
 - [Speed](docs/speed.md): slow and fast motion, freeze frames, reverse, speed ramps, motion blur of footage
@@ -101,7 +102,7 @@ dukcut render project.json -o out.mp4
 
 **Output and automation**
 - [Rendering](docs/rendering.md): formats and codecs, fast re-renders, stream copy, benchmarking, source color
-- [Variants and presets](docs/variants.md): the same project at another aspect, and settings and limits for YouTube, Shorts, TikTok, Reels and X
+- [Variants and presets](docs/variants.md): the same project at another aspect, reframed to follow its subject, and settings and limits for YouTube, Shorts, TikTok, Reels and X
 - [Generating projects](docs/templates-and-sdk.md): templates and the TypeScript SDK
 - [Commands](docs/commands.md): every command, `--json` answers and exit codes
 

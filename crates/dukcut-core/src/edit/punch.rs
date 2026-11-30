@@ -266,7 +266,7 @@ fn plan(lo: i64, hi: i64, side_in: Side, side_out: Side, punch: &Punch) -> Vec<(
 /// Seconds from the clip's start (at frame `start`) to the start of
 /// `frame`, as the clip's keys write them: to the microsecond, and never
 /// after the frame, so that a jump falls on that frame and not the next.
-fn key_time(fps: FrameRate, start: i64, frame: i64) -> f64 {
+pub(super) fn key_time(fps: FrameRate, start: i64, frame: i64) -> f64 {
     let exact = (fps.frame_time(frame) - fps.frame_time(start)).as_secs_f64();
     let mut micros = (exact * 1e6).round();
     if micros / 1e6 > exact {
@@ -276,7 +276,7 @@ fn key_time(fps: FrameRate, start: i64, frame: i64) -> f64 {
 }
 
 /// `value` to the nanounit, so that 1.3 × 1.2 is written 1.56.
-fn fine(value: f64) -> f64 {
+pub(super) fn fine(value: f64) -> f64 {
     (value * 1e9).round() / 1e9
 }
 

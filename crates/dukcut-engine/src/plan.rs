@@ -161,6 +161,8 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
         && clip.grade.is_neutral()
         && clip.effects.is_neutral()
         && clip.chroma_key.is_none()
+        && clip.luma_key.is_none()
+        && clip.matte.is_none()
         && clip.blend == BlendMode::Normal
         && opacity >= 1.0
         && rect == whole
@@ -172,11 +174,13 @@ fn covered_above(timeline: &Timeline) -> Vec<Vec<Range<i64>>> {
     let mut covered = vec![Vec::new(); timeline.tracks.len()];
     let mut above: Vec<Range<i64>> = Vec::new();
     for index in (1..timeline.tracks.len()).rev() {
+        // A matte's track draws nothing by itself.
+        let track = &timeline.tracks[index];
         above.extend(
-            timeline.tracks[index]
+            track
                 .clips
                 .iter()
-                .filter(|clip| clip.changes_picture())
+                .filter(|clip| clip.changes_picture() && !track.matte)
                 .map(Clip::shown)
                 .filter(|range| range.start < range.end),
         );

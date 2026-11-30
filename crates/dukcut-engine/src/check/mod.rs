@@ -7,6 +7,7 @@
 //! the sound rules measure the mix a render makes, mixed once from start to
 //! end, with each track's level kept on the way.
 
+mod censor;
 mod delivery;
 mod edges;
 mod levels;
@@ -222,7 +223,9 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     let no_picture = structure::no_picture(timeline, &frames);
     structure::gaps(timeline, &no_picture, &mut findings);
     structure::nothing_beneath(timeline, &frames, &mut findings);
+    structure::empty_mattes(timeline, &frames, &mut findings);
     sound::stretched_audio(timeline, &frames, &mut findings);
+    sound::silent_visualizers(timeline, &frames, &mut findings)?;
 
     // Text is laid out for the real canvas to see where its edges fall.
     let mut texts = Vec::new();
@@ -244,6 +247,9 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
 
     for scope in &scope::scopes(timeline, frames.clone()) {
         structure::structure(timeline, scope, options, &no_picture, &mut findings);
+        if options.wants(CheckRule::WeakCensor) {
+            censor::weak_censor(timeline, scope, &mut findings);
+        }
         if options.wants(CheckRule::AudioCutMidWord) {
             rhythm::mid_word(timeline, scope, &mut findings);
         }

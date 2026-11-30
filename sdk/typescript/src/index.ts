@@ -7,8 +7,8 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
-import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
 export type * from "./types.ts";
@@ -57,6 +57,11 @@ export class TrackBuilder {
 
   shape(shape: Shape, options: Timing & Placement): this {
     return this.clip({ shape, ...options });
+  }
+
+  /** Bars, a waveform or a level that follow the sound: the mix, or `source` one track or clip. */
+  visualizer(visualizer: Visualizer, options: Timing & Placement): this {
+    return this.clip({ visualizer, ...options });
   }
 
   /** Plays a composition as one unit; `params` sets the words it shows. */
@@ -448,6 +453,41 @@ export class Dukcut {
       ...(options.every ? ["--every", options.every] : []),
     ];
     return this.ask<BeatsResult>(["beats", project, "--clip", clip, ...flags]);
+  }
+
+  /** Follows a point of a video clip's footage: `point` on the canvas (position units) at `at`. */
+  track(
+    project: string,
+    clip: string,
+    at: At,
+    point: [number, number],
+    options: { range?: TimeRange; size?: number; tolerance?: number; all?: boolean } = {},
+  ): Promise<TrackResult> {
+    const flags = [
+      ...rangeFlag(options.range),
+      ...(options.size !== undefined ? ["--size", options.size] : []),
+      ...(options.tolerance !== undefined ? ["--tolerance", options.tolerance] : []),
+      ...(options.all ? ["--all"] : []),
+    ];
+    return this.ask<TrackResult>(["track", project, "--clip", clip, "--at", String(at), "--point", `${point[0]},${point[1]}`, ...flags]);
+  }
+
+  /**
+   * Plans where the frame of `variant` (or, without one, the project's own canvas over each clip) sits over the
+   * footage to keep its subject in view, shot by shot, as the `reframe` edit would write it, without writing it.
+   * `sheet` writes a contact sheet with the frame kept and the subject found drawn on the whole picture.
+   */
+  reframe(
+    project: string,
+    options: { variant?: string; clips?: string[]; smooth?: number; sheet?: string } = {},
+  ): Promise<ReframeResult> {
+    const flags = [
+      ...(options.variant !== undefined ? ["--variant", options.variant] : []),
+      ...(options.clips ?? []).flatMap((clip) => ["--clip", clip]),
+      ...(options.smooth !== undefined ? ["--smooth", options.smooth] : []),
+      ...(options.sheet !== undefined ? ["--sheet", options.sheet] : []),
+    ];
+    return this.ask<ReframeResult>(["reframe", project, ...flags]);
   }
 
   /** Writes a transcript of what is said in a media file, or converts one made elsewhere with `import`. */

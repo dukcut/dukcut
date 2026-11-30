@@ -50,7 +50,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 |---|---|
 | `add_asset`, `remove_asset` | Register (with its `transcript`, and the `fps` of an image sequence, optionally) or drop a media file |
 | `set_asset` | Set asset fields, such as `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
-| `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips |
+| `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips; a track some clip's `matte` names is not removed until that `matte` is set to `null` |
 | `add_clip` | Add a clip to a track; an id is assigned when omitted |
 | `remove_clip` | Remove a clip; `ripple` closes the gap |
 | `move_clip` | Change a clip's `start` and/or `track` |
@@ -69,6 +69,10 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](beats.md)) |
 | `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
 | `punch_in` | Push the picture of the clips of a `track` (or one `clip`) in on a `range`, hold it and bring it back, as `scale` keyframes (see [Animation](animation.md#punch-ins)) |
+| `censor` | Hide a `region` of the picture (a mask on the canvas, its keyframes following what it hides) for a `range` or as long as a `clip` shows: an adjustment clip on a new track on top (or `track`) that pixelates it (`how`: `pixelate`, `blur`, `cover`; `amount`), with its feather added outside (see [Hiding part of the picture](compositing.md#hiding-part-of-the-picture)) |
+| `follow` | Glue a `clip` (or an adjustment clip's mask) to a `point` of the footage of clip `target` at `at`: the point is followed through the footage and written as `position` keys; the notes say where it was lost (see [Following a point](animation.md#following-a-point)) |
+| `stabilize` | Take the shake out of a clip's footage by `strength` (0 to 1, 0.7 by default), as `position`, `rotation` and `scale` keys combined with the clip's own, zoomed in to keep the frame covered (`crop`: `"auto"` or a zoom) (see [Stabilizing](animation.md#stabilizing)) |
+| `reframe` | Keep the subject in the frame of `variant` (its `focus` keys), or without one in the project's canvas (each clip's `position` keys, a `contain` clip made `cover`), shot by shot: held while it stays, panned when it walks, cut when it jumps; `clips` or `track`, `smooth` (0 to 1, 0.5). The notes give each shot's behaviour and confidence and the shots to look at (see [Reframing automatically](variants.md#reframing-automatically)) |
 | `set_project` | Set the project's `note`, `check`, `fonts` or `metadata` |
 
 ### Setting fields
@@ -102,7 +106,7 @@ restyles all its captions.
 ### Times can be markers
 
 Every time an operation takes (`cut`'s `start` and `end`, `cut_ranges`,
-`mark_beats`', `cut_silences`' and `punch_in`'s `range`,
+`mark_beats`', `cut_silences`', `punch_in`'s and `censor`'s `range`,
 `split`'s `at`, `move_clip`'s `start`, `add_marker`/`set_marker`'s `at`) can
 be a marker reference instead of a number, such as `"@hook_end"` (see
 [Markers and notes](markers-and-notes.md)). Times inside clips (`start`,

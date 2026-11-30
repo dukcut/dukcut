@@ -399,6 +399,11 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         runs[((done * workers as i64) / total.max(1)) as usize].push(*job);
         done += job.0.end - job.0.start;
     }
+    // The sound the visualizers of the pieces to draw show, measured once
+    // for all the workers.
+    if let (Some(first), Some(last)) = (missing.first(), missing.last()) {
+        crate::listen::prepare(timeline, &(first.0.start..last.0.end))?;
+    }
     timings.prepare = preparing.elapsed();
     let work = |run: Vec<(&Range<i64>, &str)>| -> Result<Timings> {
         let (width, height) = (timeline.width, timeline.height);
@@ -649,6 +654,7 @@ fn encode_directly(
         labels,
     )?;
     timings.encode += opening.elapsed();
+    crate::listen::prepare(timeline, frames)?;
     let mut compositor = Compositor::new(timeline);
     let opening = Instant::now();
     let mut mixer = Master::new(timeline)?;
@@ -750,6 +756,7 @@ fn encode_gif(
     let started = Instant::now();
     let mut timings = Timings::of(timeline);
     let source = (timeline.width, timeline.height);
+    crate::listen::prepare(timeline, frames)?;
     let mut writer = GifWriter::create(output, source, (width, height), fps)?;
     let mut compositor = Compositor::new(timeline);
     let mut drawing = Duration::ZERO;

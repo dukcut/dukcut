@@ -284,26 +284,82 @@ export interface Shape {
 
 /**
  * A fill that goes from one color to the next across the box of what it
- * fills: `{stops: ["#ff512f", "#dd2476"]}` runs from top to bottom.
+ * fills: `{stops: ["#ff512f", "#dd2476"]}` runs from top to bottom. Every
+ * number and color can be animated (the output background's too); the
+ * number of stops cannot.
  */
 export interface Gradient {
   /** Default `linear`. */
   kind?: "linear" | "radial";
   /** Direction of a `linear` gradient in degrees clockwise from up, as in CSS: 180 (default) top to bottom, 90 left to right. Can be animated. */
   angle?: Animated<number>;
-  /** Center of a `radial` gradient as fractions of the box. Default `[0.5, 0.5]`. */
-  center?: [number, number];
-  /** Where a `radial` gradient reaches its last stop, as a fraction of the box from `center`. The farthest corner when omitted. */
-  radius?: number;
+  /** Center of a `radial` gradient as fractions of the box. Default `[0.5, 0.5]`. Can be animated. */
+  center?: Animated<[number, number]>;
+  /** Where a `radial` gradient reaches its last stop, as a fraction of the box from `center`. The farthest corner when omitted. Can be animated. */
+  radius?: Animated<number>;
   /** Two or more, in order. */
   stops: GradientStop[];
 }
 
-/** `"#rrggbb"`, or a stop with its place (0–1, spread evenly when omitted) and opacity (default 1). */
-export type GradientStop = Color | { at?: number; color: Animated<Color>; opacity?: Animated<number> };
+/**
+ * `"#rrggbb"`, or a stop with its place (0–1, spread evenly when omitted)
+ * and opacity (default 1). A moving `at` behind the stop ahead is held at
+ * that stop's place, as in CSS.
+ */
+export type GradientStop = Color | { at?: Animated<number>; color: Animated<Color>; opacity?: Animated<number> };
 
 /** Which parts of a path that overlaps itself are filled, as in SVG. */
 export type FillRule = "nonzero" | "evenodd";
+
+/** Whose sound a visualizer shows: exactly one of `track` and `clip`. */
+export interface Listen {
+  /** Id of a track of the same timeline: its sound alone, ducked as it is heard. */
+  track?: string;
+  /** Id of a clip of the same timeline: its sound alone, with its volume and fades. */
+  clip?: string;
+}
+
+/** Pictures that follow the sound, drawn like a shape in a box of `size`. Never changes the sound. */
+export interface Visualizer {
+  /** `bars` (default): the spectrum; `waveform`: loudness along a stretch of time; `level`: loudness now, one value. */
+  kind?: "bars" | "waveform" | "level";
+  /** Whose sound: one track or one clip. The whole mix when omitted, before `loudness` and `limiter`. */
+  source?: Listen;
+  /** Width and height as fractions of the canvas. Default `[0.8, 0.25]`. */
+  size?: [number, number];
+  /** `bottom` (default of `bars`), `center` (default of `waveform`) or `radial` (default of `level`, a disc). */
+  layout?: "bottom" | "center" | "radial";
+  /** Bars, 1 to 512: default 32 for `bars`, 64 for `waveform`. Not for `level`. */
+  count?: number;
+  /** The part of each bar's room left empty, 0 to 0.9. Default 0.3 (0 for `level`). */
+  gap?: number;
+  /** Round ends. Default true. */
+  round?: boolean;
+  /** Default white. Not with `gradient`. */
+  color?: Animated<Color>;
+  /** A gradient over the whole box instead of `color`. */
+  gradient?: Gradient;
+  /** Lowest frequency `bars` show, in Hz. Default 50. */
+  low?: number;
+  /** Highest frequency `bars` show, in Hz. Default 12000. */
+  high?: number;
+  /** The quietest sound that shows, dB under a full-scale sine, -120 to -6. Default -60. */
+  floor_db?: number;
+  /** Makes the sound look louder by this many dB, -60 to 60. Default 0. */
+  gain_db?: number;
+  /** Seconds to rise to a louder sound, 0 to 2. Default 0.03. */
+  attack?: number;
+  /** Seconds to fall back, 0 to 2. Default 0.3. */
+  release?: number;
+  /** A scrolling `waveform` of the last this many seconds; the whole clip's when omitted. */
+  seconds?: number;
+  /** Color of what a whole-clip `waveform` has played. `color` when omitted. */
+  played_color?: Color;
+  /** Opacity of what a whole-clip `waveform` has still to play, 0 to 1. Default 0.4. */
+  unplayed_opacity?: number;
+  /** Where a `radial` layout starts, as a fraction of its radius, 0 to below 1. Default 0.5. */
+  inner?: number;
+}
 
 /** Shows only the part of a clip's picture inside a shape. Sizes are fractions of that picture. */
 export interface Mask {
@@ -367,13 +423,15 @@ export type CurvePoints = [number, number][];
 /**
  * Tone curves on R'G'B': smooth, monotone between points (never
  * overshooting), level outside the first and last. `master` applies first,
- * then each component's own. Omitted curves change nothing. Not animatable.
+ * then each component's own. Omitted curves change nothing. Each can be
+ * animated: keyframes whose values are whole curves with the same number
+ * of points, mixed point by point.
  */
 export interface Curves {
-  master?: CurvePoints;
-  r?: CurvePoints;
-  g?: CurvePoints;
-  b?: CurvePoints;
+  master?: Animated<CurvePoints>;
+  r?: Animated<CurvePoints>;
+  g?: Animated<CurvePoints>;
+  b?: Animated<CurvePoints>;
 }
 
 /** A 3D or 1D LUT from a `.cube` file, on full-range BT.709 R'G'B'. */
@@ -388,7 +446,8 @@ export interface Lut {
 /**
  * Filters over a clip's picture, after its color correction, in this
  * order: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
- * `directional_blur`, `zoom_blur`, `spin_blur`. The defaults leave the
+ * `directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`, `glitch`,
+ * `scan_lines`, `grain`. The defaults leave the
  * picture as it is; an effect written as an object is on once given, with
  * typical settings by default. Lengths are fractions of the canvas height
  * at scale 1; angles are degrees clockwise.
@@ -412,6 +471,46 @@ export interface Effects {
   zoom_blur?: ZoomBlur;
   /** Whirls about a point, like a fast turn. */
   spin_blur?: SpinBlur;
+  /** A mosaic: the side of a block as a fraction of the canvas height at scale 1, 0 to 0.5; each block is the mean of what it covers. Blocks are laid out from the middle of the clip's mask (or picture), so they move with it. Default 0. */
+  pixelate?: Animated<number>;
+  /** Bands torn sideways with their colors pulled apart, and damaged blocks, in a pattern that jumps every `hold` frames. */
+  glitch?: Glitch;
+  /** Darkens every other band of lines like a CRT or VHS, 0 to 1: 1 takes half the light out of the dark ones. Bands are 1/540 of the canvas height. Default 0. */
+  scan_lines?: Animated<number>;
+  /** Film grain, different on every frame; applies last. */
+  grain?: Grain;
+}
+
+/** Film grain: fine noise, strongest in the midtones, other on every frame of the clip (a frozen picture still shimmers). */
+export interface Grain {
+  /** Strength, 0 to 1: 0.15 barely there, 0.3 fine film grain, 0.6 heavy, 1 very coarse. Default 0.3. */
+  amount?: Animated<number>;
+  /** Grain size, 0 to 0.02 of the canvas height at scale 1 (0.002 is about two pixels at 1080p); 0 makes every pixel its own, as sensor noise. Default 0.002. */
+  size?: Animated<number>;
+  /** How much of it is color, 0 to 1. Default 0. */
+  chroma?: Animated<number>;
+  /** How much less of it in blacks and whites than in midtones, 0 to 1: 0 is even, as sensor noise. Default 0.8. */
+  response?: Animated<number>;
+  /** Another number gives other grain of the same character. Default 0. */
+  seed?: number;
+  /** Seconds into the noise at the clip's start; set by edits that trim the clip's start. Default 0. */
+  phase?: number;
+}
+
+/** Digital damage driven by `amount`. */
+export interface Glitch {
+  /** How much, 0 to 1: 0.15 a flicker of bad signal, 0.5 a clear glitch, 1 a wreck. Animate it for a hit. Default 0.5. */
+  amount?: Animated<number>;
+  /** Frames each pattern is held, 1 to 60: 1 changes it every frame, 2 or 3 stutters. Default 2. */
+  hold?: number;
+  /** How far red and blue part on a torn band, 0 to 1, as a share of how far it moves. Default 0.5. */
+  split?: Animated<number>;
+  /** How many blocks are flattened or smeared, 0 to 1, along with `amount`. Default 0.5. */
+  blocks?: Animated<number>;
+  /** Another number gives another pattern. Default 0. */
+  seed?: number;
+  /** Seconds into the pattern at the clip's start; set by edits. Default 0. */
+  phase?: number;
 }
 
 /** Red moved along `angle` and blue the opposite way; green stays. */
@@ -477,6 +576,28 @@ export interface ChromaKey {
   softness?: Animated<number>;
   /** How much of the screen's cast to take out of what is kept, 0 to 1. Default 0.5. */
   spill?: Animated<number>;
+}
+
+/** Makes the dark (or, with `keep: "dark"`, the bright) parts of a picture transparent. */
+export interface LumaKey {
+  /** `bright` (default) removes what is dark, `dark` removes what is bright. */
+  keep?: "bright" | "dark";
+  /** How close to black (or white) a pixel may be and still be removed entirely, 0 to 1. Default 0.1. */
+  threshold?: Animated<number>;
+  /** How much farther it fades back in: the soft edge, 0 to 1. Default 0.2. */
+  softness?: Animated<number>;
+  /** Takes the black (or white) out of the colors of what is left partly transparent. Default true. */
+  unmultiply?: boolean;
+}
+
+/** A track matte: the clip shows only where another video track draws. */
+export interface Matte {
+  /** Id of a video track of the same timeline; its clips are drawn only as this matte. */
+  track: string;
+  /** `alpha` (default): where the track covers; `luma`: its brightness times where it covers. */
+  from?: "alpha" | "luma";
+  /** Shows the clip where the matte does not let it through instead. */
+  invert?: boolean;
 }
 
 /**
@@ -585,10 +706,12 @@ export interface Placement {
 }
 
 export interface Clip extends Placement {
-  /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `composition` and `adjustment`. */
+  /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`. */
   asset?: string;
   text?: Text;
   shape?: Shape;
+  /** Bars, a waveform or a level that follow the sound. */
+  visualizer?: Visualizer;
   /** Id of the composition to play as one unit: this clip's placement, look, fades and gain apply to all of it. */
   composition?: string;
   /** Values for the composition's `params`, by name. */
@@ -597,6 +720,10 @@ export interface Clip extends Placement {
   adjustment?: Adjustment;
   /** Keys out a color of the picture of an asset or a composition. */
   chroma_key?: ChromaKey;
+  /** Keys out the dark (or bright) parts of the picture of an asset or a composition, after `chroma_key`. */
+  luma_key?: LumaKey;
+  /** Shows the picture only where another video track of the same timeline draws, at the same moment. That track is then never drawn itself. */
+  matte?: Matte;
   /** Where the clip begins on the timeline, in seconds. */
   start: number;
   /** Offset into the asset or composition where playback begins, in seconds. */
@@ -838,8 +965,8 @@ export interface Variant {
   fps?: number | string;
   /** `cover` (the default) fills the canvas and crops; `contain` shows it all with `background` around it. */
   fit?: "cover" | "contain";
-  /** With `cover`, the point of the picture kept in view, `[x, y]` fractions of it; `[0.5, 0.5]` by default. */
-  focus?: [number, number];
+  /** With `cover`, the point of the picture kept in view, `[x, y]` fractions of it; `[0.5, 0.5]` by default. Keyframes are in timeline seconds (the `reframe` edit writes them). */
+  focus?: Animated<[number, number]>;
   /** Around the picture with `contain`, and wherever the project shows its own background. */
   background?: Color | Gradient;
   /** Ids of tracks drawn straight onto the variant's canvas, over the fitted picture, in its coordinates. */
@@ -904,7 +1031,15 @@ export type Op =
   /** Cuts the silences inside what `track` (or `clips`; by default every track that does not duck) plays, as `cut_ranges` would, leaving `keep` seconds (default 0.15) at each side. Silences shorter than `min` (default 0.5) stay; below `threshold_db` (default -35) is silence. */
   | { op: "cut_silences"; track?: string; clips?: string[]; min?: number; keep?: number; threshold_db?: number; range?: Span }
   /** Holds the clips of `track` (or the one `clip`) that play in `range` `scale` times larger (default 1.15) as `scale` keyframes: in over `ramp` seconds (default 0.2, 0 a hard punch) ending at the start of `range`, back over `out` (default `ramp`) from its end. `to` is the point of the canvas to push in on, which stays put (default the clip's centre). */
-  | { op: "punch_in"; track?: string; clip?: string; range: Span; scale?: number; ramp?: number; out?: number; to?: [number, number]; ease?: Ease; ease_out?: Ease };
+  | { op: "punch_in"; track?: string; clip?: string; range: Span; scale?: number; ramp?: number; out?: number; to?: [number, number]; ease?: Ease; ease_out?: Ease }
+  /** Hides `region` (a mask on the canvas; its keyframes are seconds from the start of the stretch) for `range`, or as long as `clip` shows with its transitions: adds an adjustment clip (id `censor`, `censor2`, … or `id`) on a new track on top (or `track`) that pixelates (default), blurs or covers it in everything beneath. `amount` is the block side or blur radius in canvas heights (default an eighth, or a quarter, of the region's shorter side). A `feather` is added outside the region. */
+  | { op: "censor"; clip?: string; range?: Span; region: Mask; how?: "pixelate" | "blur" | "cover"; amount?: number; track?: string; id?: string }
+  /** Glues `clip` (or its mask, `property: "mask"`) to a point of the footage of clip `target`: `point` on the canvas at `at`, followed through the footage, written as position keys. */
+  | { op: "follow"; clip: string; target: string; at: At; point: [number, number]; offset?: [number, number]; property?: "position" | "mask"; range?: Span; size?: number; tolerance?: number }
+  /** Takes the shake out of a clip's footage, as position, rotation and scale keys combined with its own. `strength` 0 to 1 (0.7), `crop` "auto" or a zoom. */
+  | { op: "stabilize"; clip: string; strength?: number; crop?: "auto" | number }
+  /** Keeps the subject of the footage in the frame of `variant` (its `focus` keys), or without one in the project's canvas (each clip's `position` keys), shot by shot: held while the subject stays, panned when it walks, cut when it jumps. `smooth` 0 to 1 (0.5). */
+  | { op: "reframe"; variant?: string; clips?: string[]; track?: string; smooth?: number };
 
 /** Which moments of a clip's rhythm an edit or `beats` uses. */
 export type BeatPick = "beats" | "bars" | "accents" | "onsets";

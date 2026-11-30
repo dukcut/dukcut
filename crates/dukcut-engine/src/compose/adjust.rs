@@ -7,8 +7,9 @@ use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Look, Picture};
 
 use super::blur::Sample;
-use super::clip::{Placing, centered, look_at};
+use super::clip::{Placing, centered, curves_at, look_at};
 use super::mask::mask_for;
+use super::region::{bounds, mosaic_origin};
 use super::{Background, Compositor, Scratch, Surface, UNDER};
 
 impl Compositor<'_> {
@@ -25,7 +26,9 @@ impl Compositor<'_> {
         let (clip, local, slot) = (placing.clip, placing.local, placing.slot);
         self.background.fill_first(surface.picture, cleared);
         let size = (slot.2, slot.3);
-        let look = look_at(clip, local, size.1 as f32);
+        let curves = curves_at(clip, local);
+        let mut look = look_at(clip, &curves, local, placing.fps, size.1 as f32);
+        look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, size);
         // With motion blur, everything beneath it at moments of the
         // exposure, averaged.
         let motions: Vec<Motion> = match placing.samples(|scale, position| {
@@ -50,7 +53,16 @@ impl Compositor<'_> {
         let mask = (clip.mask.as_ref()).map(|mask| mask_for(masks, slot, mask, local, size));
         let opacity = placing.brush.opacity;
         if motions.is_empty() {
-            adjust(surface, &look, mask, opacity, canvas, looked);
+            // A look that reads only near each pixel needs only the part
+            // the mask lets through, and what it reads around it.
+            let part = match (mask, look::reach(&look), &surface.cover) {
+                (Some(mask), Some(reach), None) => match bounds(mask, size, reach) {
+                    Some(part) => Some(part),
+                    None => return,
+                },
+                _ => None,
+            };
+            adjust(surface, &look, mask, opacity, canvas, looked, part);
             return;
         }
         let (mut picture, mut cover) = moved.draw(surface, &self.background, &motions);
@@ -59,7 +71,7 @@ impl Compositor<'_> {
             cover: cover.as_mut(),
         };
         if !look.is_neutral() {
-            adjust(&mut beneath, &look, None, 1.0, canvas, looked);
+            adjust(&mut beneath, &look, None, 1.0, canvas, looked, None);
         }
         put(surface, &beneath, mask, opacity);
     }
@@ -260,10 +272,11 @@ fn put(
 }
 
 /// What an adjustment clip does: `look` applied to everything `surface`
-/// holds, mixed back in through `mask` (one value per pixel of the
-/// canvas) and by `opacity`. Inside a composition drawn apart, it changes
-/// the colors of what its clips drew, not how much of the canvas they
-/// cover. `canvas` and `looked` are scratch.
+/// holds, or to the `part` of it given (`[x, y, width, height]`, see
+/// [`bounds`]; never with a cover), mixed back in through `mask` (one
+/// value per pixel of the canvas) and by `opacity`. Inside a composition
+/// drawn apart, it changes the colors of what its clips drew, not how
+/// much of the canvas they cover. `canvas` and `looked` are scratch.
 fn adjust(
     surface: &mut Surface<'_, '_>,
     look: &Look<'_>,
@@ -271,20 +284,31 @@ fn adjust(
     opacity: f32,
     canvas: &mut Picture,
     looked: &mut Picture,
+    part: Option<[u32; 4]>,
 ) {
     let picture = &*surface.picture;
-    let (width, height) = (picture.width, picture.height);
+    let whole = [0, 0, picture.width, picture.height];
+    let [left, top, width, height] = part.unwrap_or(whole);
+    let strides = picture.strides.map(|s| s as usize);
+    let (x, y) = (left as usize, top as usize);
+    let offsets = [y * strides[0] + x, y / 2 * strides[1] + x / 2];
     canvas.copy_from(&Yuv420 {
         width,
         height,
         planes: [
-            &*picture.planes[0],
-            &*picture.planes[1],
-            &*picture.planes[2],
+            &picture.planes[0][offsets[0]..],
+            &picture.planes[1][offsets[1]..],
+            &picture.planes[2][offsets[1]..],
         ],
         strides: picture.strides,
         alpha: None,
     });
+    let mut look = *look;
+    look.pixelate.origin = [
+        look.pixelate.origin[0] - x as f32,
+        look.pixelate.origin[1] - y as f32,
+    ];
+    let look = &look;
     let (w, h) = (width as usize, height as usize);
     let (cw, ch) = canvas.chroma_size();
     let sizes = [(w, h), (cw, ch), (cw, ch)];
@@ -333,18 +357,19 @@ fn adjust(
         0 => &looked.planes[0][grown * lw + grown..],
         _ => &looked.planes[p][grown / 2 * lcw + grown / 2..],
     };
+    let canvas_width = surface.picture.width;
     let layer = Yuv420 {
         width,
         height,
         planes: [at(0), at(1), at(2)],
         strides: [lw as u32, lcw as u32, lcw as u32],
-        alpha: mask.map(|mask| (mask, width)),
+        alpha: mask.map(|mask| (&mask[y * canvas_width as usize + x..], canvas_width)),
     };
-    let whole = Rect {
-        x: 0.0,
-        y: 0.0,
+    let rect = Rect {
+        x: left as f32,
+        y: top as f32,
         width: width as f32,
         height: height as f32,
     };
-    cpu::draw(surface.picture, &layer, whole, opacity);
+    cpu::draw(surface.picture, &layer, rect, opacity);
 }

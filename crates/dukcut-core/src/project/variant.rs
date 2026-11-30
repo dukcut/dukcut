@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Background, is_default};
+use super::{Animated, Background, is_default};
 use crate::FrameRate;
 
 /// The project at another size: its whole picture fitted into a canvas
@@ -28,9 +28,11 @@ pub struct Variant {
     pub fit: VariantFit,
     /// With `cover`, the point of the project's picture kept in view, as
     /// `[x, y]` fractions of it: `[0.5, 0.5]` (the default) crops evenly
-    /// from both sides, `[0, 0.5]` keeps its left edge.
+    /// from both sides, `[0, 0.5]` keeps its left edge. It may move
+    /// through keyframes, their `t` in timeline seconds: the `reframe`
+    /// edit writes them to follow the subject.
     #[serde(default = "default_focus", skip_serializing_if = "is_default_focus")]
-    pub focus: [f64; 2],
+    pub focus: Animated<[f64; 2]>,
     /// Shown around the picture with `contain`, and wherever the project
     /// shows its own background; the project's background when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,10 +66,13 @@ pub enum VariantFit {
     Contain,
 }
 
-fn default_focus() -> [f64; 2] {
-    [0.5, 0.5]
+/// The middle of the picture: what `focus` is when not given.
+pub const MIDDLE: [f64; 2] = [0.5, 0.5];
+
+fn default_focus() -> Animated<[f64; 2]> {
+    Animated::Fixed(MIDDLE)
 }
 
-fn is_default_focus(focus: &[f64; 2]) -> bool {
+fn is_default_focus(focus: &Animated<[f64; 2]>) -> bool {
     *focus == default_focus()
 }

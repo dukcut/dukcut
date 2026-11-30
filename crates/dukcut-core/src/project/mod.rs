@@ -16,6 +16,7 @@ mod check;
 mod clip;
 mod color;
 mod look;
+mod matte;
 mod motion_blur;
 mod number;
 mod parts;
@@ -23,8 +24,10 @@ mod reveal;
 mod shake;
 mod shape;
 mod text;
+mod texture;
 mod transition;
 mod variant;
+mod visualizer;
 
 pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
 pub use audio::{
@@ -37,6 +40,7 @@ pub use look::{
     BlendMode, ChromaKey, Curves, DirectionalBlur, Effects, Glow, Grade, Lut, RgbSplit, SpinBlur,
     ZoomBlur, is_identity_curve,
 };
+pub use matte::{LumaKeep, LumaKey, Matte, MatteFrom};
 pub use motion_blur::{MotionBlur, SHUTTER_RANGE};
 pub use number::{Form, Number, PLACEHOLDER, Round, Sign};
 pub use reveal::{Motion, Moves, Order, Phase, Preset, Reveal, TextAnimate, Unit, UnitPose};
@@ -46,10 +50,12 @@ pub use text::{
     Align, Digits, Entrance, Karaoke, ShadowSetting, Text, TextRepr, TextShadow, TextStyle, Word,
     joined,
 };
+pub use texture::{Glitch, Grain, MOST_HOLD};
 pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };
-pub use variant::{Variant, VariantFit};
+pub use variant::{MIDDLE as FOCUS_MIDDLE, Variant, VariantFit};
+pub use visualizer::{ANALYSIS_RATE, Layout, Listen, Visualizer, VisualizerKind};
 
 pub const VERSION: u32 = 1;
 

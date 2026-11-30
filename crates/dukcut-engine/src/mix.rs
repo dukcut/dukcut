@@ -33,6 +33,9 @@ struct Chain<'a> {
     /// Each track's energy in each frame mixed, before ducking, when
     /// asked for (see [`Master::record_tracks`]).
     energy: Option<BTreeMap<i64, Vec<TrackEnergy>>>,
+    /// The one track whose sound goes into the mix, ducked as it is
+    /// heard; every track when `None`.
+    solo: Option<usize>,
 }
 
 /// One track's sound during one frame, before ducking and everything done
@@ -77,6 +80,7 @@ impl<'a> Chain<'a> {
                 false => Vec::new(),
             },
             energy: None,
+            solo: None,
         }
     }
 
@@ -107,7 +111,10 @@ impl<'a> Chain<'a> {
         out.resize(start + count * 2, 0.0);
         let mix = out[start..].as_chunks_mut::<2>().0;
         if self.delayed.is_empty() {
-            for bus in buses {
+            for (track, bus) in buses.iter().enumerate() {
+                if self.solo.is_some_and(|solo| solo != track) {
+                    continue;
+                }
                 for (out, heard) in mix.iter_mut().zip(bus.as_chunks::<2>().0) {
                     out[0] += heard[0];
                     out[1] += heard[1];
@@ -131,6 +138,9 @@ impl<'a> Chain<'a> {
                 };
                 delayed.push_back(sample(track, n));
                 let [left, right] = delayed.pop_front().unwrap_or_default();
+                if self.solo.is_some_and(|solo| solo != track) {
+                    continue;
+                }
                 out[0] += left * gain;
                 out[1] += right * gain;
             }
@@ -298,6 +308,8 @@ pub struct Master<'a> {
     /// What was kept while recording, from earlier chains (the mix
     /// started over).
     recorded: BTreeMap<i64, Vec<TrackEnergy>>,
+    /// The one track heard, see [`Master::solo`].
+    solo: Option<usize>,
 }
 
 impl<'a> Master<'a> {
@@ -339,7 +351,18 @@ impl<'a> Master<'a> {
             normalization,
             recording: false,
             recorded: BTreeMap::new(),
+            solo: None,
         }
+    }
+
+    /// The mix of `timeline` as it is before its loudness gain, with only
+    /// track `solo` in it when one is given: ducked, filtered and limited
+    /// (when the timeline has a limiter) as it is heard.
+    pub(crate) fn solo(timeline: &'a Timeline, solo: Option<usize>) -> Self {
+        let mut master = Master::with_gain(timeline, 1.0, None);
+        master.solo = solo;
+        master.chain.solo = solo;
+        master
     }
 
     /// Keeps each track's energy in every frame mixed from now on, before
@@ -408,6 +431,7 @@ impl<'a> Master<'a> {
         let kept = self.chain.energy.take();
         self.recorded.extend(kept.unwrap_or_default());
         self.chain = Chain::new(timeline, frame);
+        self.chain.solo = self.solo;
         if self.recording {
             self.chain.energy = Some(BTreeMap::new());
         }
@@ -521,6 +545,7 @@ fn audible(
     for track in &mut heard.tracks {
         track.id.clear();
         track.note = None;
+        track.matte = false;
         for clip in &mut track.clips {
             clip.id.clear();
             clip.note = None;
@@ -539,6 +564,8 @@ fn audible(
             clip.lut = None;
             clip.effects = Effects::default();
             clip.chroma_key = None;
+            clip.luma_key = None;
+            clip.matte = None;
             clip.blend = BlendMode::default();
             clip.frames = Frames::default();
             match &mut clip.source {
@@ -554,7 +581,9 @@ fn audible(
                     *nested.timeline = audible(&nested.timeline, files);
                 }
                 // Silent, whatever they show.
-                Source::Text { .. } | Source::Shape(_) => clip.source = Source::Adjustment,
+                Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) => {
+                    clip.source = Source::Adjustment
+                }
                 Source::Adjustment => {}
             }
         }

@@ -115,6 +115,57 @@ result with `sheet` and `frame` before rendering. To redo them, `set`
 `scale` (and `position`, if you used `to`) back to `null` on those clips
 and apply the punches again.
 
+## A label that follows a person
+
+Read the point off a frame, follow it, look:
+
+```sh
+dukcut frame project.json --at 4.2 -o at.png     # the person's head is at about [0.31, -0.18]
+dukcut track project.json --clip interview --at 4.2 --point 0.31,-0.18
+# 52 keys; lost forward at 9.300: it no longer looks like the patch it started as
+dukcut edit project.json '{"op":"follow","clip":"name","target":"interview","at":4.2,"point":[0.31,-0.18],"offset":[0,-0.25]}'
+dukcut sheet project.json -o follow.png --range 4:9.3 --count 12
+```
+
+`point` is in `position` units on the canvas at `at`; `offset` keeps the
+label off the face (here an eighth of the canvas above it). Pick a point
+with detail (an eye, a collar, a logo), not a plain cheek or wall. The
+track stops where the patch is covered, turns away or leaves the frame,
+and the label holds there: end the label (`trim`) at the time the notes
+give, or follow again from after it with a `range` starting there.
+
+## Censor a moving face
+
+A masked adjustment clip blurs what is under its mask; `follow` with
+`property: "mask"` moves the mask with the face:
+
+```sh
+dukcut edit project.json '[{"op":"add_track","id":"fx","kind":"video"},
+  {"op":"add_clip","track":"fx","clip":{"id":"blur_face","adjustment":{},"start":3,"duration":6,
+    "mask":{"kind":"ellipse","size":[0.16,0.3],"feather":0.02},"effects":{"blur":0.03}}},
+  {"op":"follow","clip":"blur_face","target":"interview","at":3.5,"point":[0.12,-0.2],"property":"mask"}]'
+```
+
+Check every frame of it with `sheet` before rendering: where the notes say
+the track was lost, the mask stops moving, so make it larger or end the
+clip there and add another followed from the other side of the loss.
+
+## Steady a handheld shot
+
+```sh
+dukcut edit project.json '{"op":"stabilize","clip":"walk","strength":0.7}' --dry-run
+# note  stabilize: clip walk: 41 position, 12 scale and 30 rotation keys, zoomed in ×1.084; the picture moved 6.2 px a frame on average, now 0.9
+dukcut edit project.json '{"op":"stabilize","clip":"walk","strength":0.7}'
+```
+
+`strength` 0.5 to 0.8 smooths a walk and keeps the turns of the camera;
+1 locks a shot meant to be still (a tripod forgotten). The zoom is chosen
+so no edge shows, up to ×1.3; past that the notes say where edges show:
+lower `strength`, or give `"crop": 1.4`. It keeps the clip's own moves,
+so push in (`punch_in`) first, then stabilize. To redo it, `set` the
+clip's `position`, `scale` and `rotation` to `null` and apply it again.
+Rolling-shutter wobble and lens distortion are not corrected.
+
 ## Mark the moments, then cut between them
 
 Name a moment as soon as you find it, then work with the name: later cuts
@@ -646,6 +697,53 @@ For a dip at one moment that has nothing to do with speech, animate
 "gain_db": [{"t": 0, "v": -8}, {"t": 4.5, "v": -8}, {"t": 5, "v": -20}, {"t": 30, "v": -20}, {"t": 31, "v": -8}]
 ```
 
+## Audiogram: a podcast clip for social media
+
+A vertical clip of an episode: the cover, a waveform that fills as it
+plays, a ring that pulses with the voice around the host's photo, and
+captions from the transcript. Cut the stretch first (by words, see above),
+then:
+
+```json
+{"version": 1, "output": {"width": 1080, "height": 1920, "fps": 30, "background": "#101418"},
+ "assets": {"ep": {"path": "media/episode42.mp3", "transcript": "media/episode42.mp3.transcript.json"},
+            "cover": {"path": "media/cover.png"}, "host": {"path": "media/host.png"}},
+ "tracks": [
+  {"id": "voice", "kind": "audio", "clips": [{"id": "talk", "asset": "ep", "in": 812, "start": 0, "duration": 45}]},
+  {"id": "picture", "kind": "video", "clips": [
+    {"id": "art", "asset": "cover", "start": 0, "duration": 45, "position": [0, -0.45], "scale": 0.8, "radius": 0.02}]},
+  {"id": "sound", "kind": "video", "clips": [
+    {"id": "ring", "start": 0, "duration": 45, "position": [0, 0.15],
+     "visualizer": {"kind": "level", "size": [0.5, 0.28], "inner": 0.75, "color": "#7c3aed", "source": {"track": "voice"}}},
+    {"id": "wave", "start": 0, "duration": 45, "position": [0, 0.5],
+     "visualizer": {"kind": "waveform", "size": [0.85, 0.08], "count": 80, "played_color": "#ffd400", "source": {"track": "voice"}}}]},
+  {"id": "face", "kind": "video", "clips": [
+    {"id": "host", "asset": "host", "start": 0, "duration": 45, "position": [0, 0.15], "fit": "cover",
+     "scale": 0.36, "mask": {"kind": "ellipse"}}]}]}
+```
+
+Then add the captions (`dukcut subtitles project.json --words --style pop
+--max-words 3 --y 0.75`) and look at a few frames with `dukcut sheet`. The
+ring is a disc that never shrinks below `inner`, drawn under the round
+photo, so only its rim shows and grows with the voice. For spectrum bars
+instead, `{"kind": "bars", "count": 24, "layout": "center"}`; for bars
+around the photo, `"layout": "radial"`. A quiet recording fills them with
+`"gain_db": 10`, or a `floor_db` of `-45`.
+
+A background that drifts slowly keeps a still picture alive: give
+`output.background` a gradient that turns and shifts color over the clip
+(keys in seconds from the start), instead of `"#101418"`:
+
+```json
+"background": {"angle": [{"t": 0, "v": 160}, {"t": 45, "v": 250}],
+               "stops": [{"color": [{"t": 0, "v": "#101418"}, {"t": 45, "v": "#1c1030"}]},
+                         {"at": [{"t": 0, "v": 0.6}, {"t": 45, "v": 0.4}], "color": "#2b1d5c"},
+                         "#101418"]}
+```
+
+It is drawn again on every frame it moves, so keep its moves slow; a
+radial one can drift its `center` instead.
+
 ## Montage cut to the beat
 
 Many short clips, each lasting one bar (or two beats) and each starting on
@@ -808,6 +906,28 @@ dukcut check project.json --variant vertical --for tiktok      # captions under 
 dukcut render project.json --variant vertical --for tiktok     # project.vertical.mp4
 ```
 
+A fixed `focus` crops the speaker as soon as they move. To follow them
+(a 16:9 interview into a 9:16 short), let `reframe` write the focus as
+keys, shot by shot, then check the shots it lists:
+
+```sh
+dukcut subtitles project.json                                      # captions on track subs (overlaid above)
+dukcut reframe project.json --variant vertical --sheet plan.png    # the plan, drawn: white frame, yellow subject
+dukcut edit project.json '{"op":"reframe","variant":"vertical"}'
+# note  reframe: clip a 26.133-47.183: holds, with 3 pans; confidence 0.91, subject inside on 100% of frames
+# note  reframe: look at 47.183-50.000 (low confidence): …
+dukcut frame project.json --variant vertical --at 48 -o check.png
+dukcut render project.json --variant vertical --for shorts
+```
+
+It has no face detector: it follows what moves against the camera, looks
+like skin and stands out, where that persists. Check every shot it lists
+and every shot marked `two subjects` (it follows the one that moves more,
+not who speaks: use the transcript), and screen recordings (it follows
+what changes on screen). Correct a shot by editing the variant's `focus`
+keys by hand. A vertical project playing wide footage works the same
+without `variant`: each clip's `position` keys move its picture.
+
 To make the project itself vertical instead:
 
 ```sh
@@ -866,12 +986,51 @@ Compare `intensity` values with `dukcut frame` before rendering; curves
 alone (no file) also lift shadows (`[[0, 0.06], [1, 1]]`) or cool the
 highlights (`"b": [[0, 0], [0.7, 0.74], [1, 1]]`).
 
+A look that fades in over two seconds: the curve's keys are whole curves
+with the same points, the first straight, and the LUT's `intensity` rises
+with it:
+
+```json
+"grade": {"curves": {"master": [
+            {"t": 0, "v": [[0, 0], [0.25, 0.25], [0.75, 0.75], [1, 1]]},
+            {"t": 2, "v": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "ease": "in_out"}]},
+          "lut": {"path": "looks/film.cube", "intensity": [{"t": 0, "v": 0}, {"t": 2, "v": 0.6}]}}
+```
+
 `"effects": {"vignette": 0.3}` darkens the corners to draw the eye in;
 keyframes make a flashback fade to gray or a title come into focus:
 
 ```json
 "grade": {"saturation": [{"t": 0, "v": 1}, {"t": 1.5, "v": 0}]},
 "effects": {"blur": [{"t": 0, "v": 0.03, "ease": "out"}, {"t": 0.5, "v": 0}]}
+```
+
+## Film look, grain and VHS
+
+Over clean phone footage, grain makes it read as film. Put it with the
+grade on one adjustment clip over everything, so cuts do not reset it:
+
+```json
+{"id": "film", "adjustment": {}, "start": 0, "duration": 60,
+ "grade": {"contrast": 1.1, "saturation": 0.9, "temperature": 0.08,
+           "curves": {"master": [[0, 0.04], [0.25, 0.2], [0.75, 0.8], [1, 0.97]]}},
+ "effects": {"vignette": 0.25, "grain": {"amount": 0.3}}}
+```
+
+`0.3` is fine grain that survives compression; `0.15` is barely there,
+`0.6` heavy and gritty. `size` `0.003` gives coarser 16 mm grain. Grain
+makes the file several times larger: render a long one with a higher
+`--crf` (`26`). Check it on a still with `dukcut frame`, at full size: a
+contact sheet scales the grain away.
+
+A VHS tape: grain with color in it, a slight fringe, scan lines and a weak
+glitch for the jitter:
+
+```json
+"grade": {"saturation": 0.8, "contrast": 0.9, "temperature": 0.05},
+"effects": {"rgb_split": {"amount": 0.003}, "blur": 0.002, "scan_lines": 0.25,
+            "glitch": {"amount": 0.08, "hold": 1, "split": 0.3, "blocks": 0},
+            "grain": {"amount": 0.35, "size": 0.003, "chroma": 0.5, "response": 0.5}}
 ```
 
 ## A look over the whole video
@@ -963,6 +1122,26 @@ beat, nothing by the end. Put each hit on its beat with `mark_beats`
 `add_clip` the others the same way. `0.004` held for the whole clip is a
 steady, subtle fringe instead. Vary `angle` from hit to hit so they do not
 all look the same; the directional blur adds a shake-like smear.
+
+## Glitch hit on a beat
+
+Digital damage for a few frames on a hit: an adjustment clip 0.2 s long
+whose `glitch.amount` drops from a peak to `0`.
+
+```json
+{"id": "hits", "kind": "video", "clips": [
+  {"id": "glitch_1", "adjustment": {}, "start": 8.3, "duration": 0.2,
+   "effects": {"glitch": {"amount": [{"t": 0, "v": 0.8}, {"t": 0.1, "v": 0.3}, {"t": 0.2, "v": 0}], "hold": 2, "seed": 1}}}]}
+```
+
+Find the beats (`dukcut beats project.json --clip song`), mark them
+(`{"op":"mark_beats","clip":"song","what":"beats"}`) and move each hit
+onto one: `{"op":"move_clip","clip":"glitch_1","start":"@beat_9"}`;
+`add_clip` the others with another `seed` each so no two look alike.
+`hold` `2` or `3` stutters like a real glitch, `1` boils. Pair it with an
+[RGB split hit](#rgb-split-hit-on-the-beat) or a cut on the same beat. A
+`censor` above still hides what it covers. Look at the frames with
+`dukcut sheet project.json --range 8.3:8.5 --count 6`.
 
 ## Impact shake on a beat
 
@@ -1073,23 +1252,75 @@ and only darkens; `overlay` and `soft_light` add contrast from a gray
 texture. Lower `opacity` to tone it down. A blended clip over nothing but
 the background is reported by `check` as `nothing_beneath`.
 
-## Blur part of the picture
+## Smoke and sparks shot on black
 
-To hide a face, a plate or a screen, put an adjustment clip with a blur
-and a `mask` over the spot on a track above it. The mask is placed on the
-canvas: a region `[x, y, w, h]` (fractions of the picture) is
-`"size": [w, h]` at `"position": [2x + w - 1, 2y + h - 1]`:
+`screen` lightens only; a `luma_key` gives the element real transparency,
+so it can also sit over a light picture, be masked, matted or rendered
+over a transparent background. `{"threshold": 0, "softness": 1}` turns
+brightness into opacity, and `unmultiply` (on by default) keeps the glow's
+color with no dark ring:
 
 ```json
-{"id": "hide", "kind": "video", "clips": [
-  {"id": "plate", "adjustment": {}, "start": 0, "duration": 4,
-   "mask": {"size": [0.25, 0.3], "position": [0.45, 0.4], "radius": 0.03, "feather": 0.01},
-   "effects": {"blur": 0.03}}]}
+{"id": "fx", "kind": "video", "clips": [
+  {"id": "smoke", "asset": "smoke_on_black", "start": 2, "duration": 6, "mute": true,
+   "luma_key": {"threshold": 0.03, "softness": 0.7}, "opacity": 0.9, "fade_in": 0.5}]}
 ```
 
-If the subject moves, animate the mask's `position` (and `size`) with
-keyframes. Check with `dukcut frame`. `"kind": "ellipse"` suits a face;
-`"grade": {"brightness": -1}` instead of the blur blacks it out.
+Raise `threshold` if the black of the stock is noisy or lifted; lower
+`softness` for a harder, denser element. `"keep": "dark"` knocks out a white
+background instead (a scanned logo, a drawing).
+
+## Video inside text
+
+Put the footage on one track with a `matte` naming a track above it that
+holds the text. The text is never drawn itself; the footage shows only
+through its letters, soft edges included, and follows it as it animates:
+
+```json
+{"id": "footage", "kind": "video", "clips": [
+  {"id": "city", "asset": "city", "start": 0, "duration": 4, "matte": {"track": "title"}}]},
+{"id": "title", "kind": "video", "clips": [
+  {"id": "word", "text": {"content": "TOKYO", "size": 0.4, "font": "Inter Black",
+   "animate": {"in": {"preset": "rise", "by": "letter"}}},
+   "start": 0, "duration": 4, "scale": [{"t": 0, "v": 1}, {"t": 4, "v": 1.15}]}]}
+```
+
+A background on a track below shows around the letters. `"invert": true`
+cuts the letters out of the footage instead. For a reveal through a brush
+stroke or an ink bleed, put the stroke video (white on black) on the matte
+track and use `"from": "luma"`; for a picture in a moving shape, a `shape`
+with keyframed `position` or `scale`. Where the matte's track draws
+nothing the footage is hidden: `check` reports `empty_matte`.
+## Hide a face, a plate or a screen
+
+Find where it is with `dukcut frame`, then `censor` it. The region is a
+mask on the canvas: a box `[x, y, w, h]` (fractions of the picture, from
+the top left) is `"size": [w, h]` at `"position": [2x + w - 1, 2y + h - 1]`.
+Make it a little larger than what it hides:
+
+```bash
+dukcut edit project.json '{"op":"censor","clip":"street","region":{"kind":"ellipse","size":[0.12,0.3],"position":[0.2,-0.1]}}'
+```
+
+That adds a track `censor` on top with an adjustment clip that pixelates
+the region for as long as clip `street` shows (its transitions included).
+`"how": "cover"` grays it out entirely (or put a shape clip over it, in any
+color); `"how": "blur"` is the weakest. For a plate, `"kind": "rect"` with
+`"radius": 0.01`; for a stretch rather than a clip, `"range": [12, 15.5]`.
+
+When it moves, give the region keyframes, in seconds from the start of
+the stretch; one every half second or so on a walking subject, more on a
+fast one, then look at frames between them:
+
+```bash
+dukcut edit project.json '{"op":"censor","range":[12,15.5],"region":{"kind":"ellipse","size":[0.12,0.3],
+  "position":[{"t":0,"v":[0.2,-0.1]},{"t":1.5,"v":[0.35,-0.08]},{"t":3.5,"v":[0.5,-0.05]}]}}'
+dukcut sheet project.json -o hidden.png --range 12:15.5
+```
+
+Run `dukcut check`: `weak_censor` means the blocks are too small, the
+blur too light, or the censor fades. Do not give it `fade_in`, `fade_out`,
+a transition or an `opacity` below 1.
 
 ## Point at something, or spotlight it
 

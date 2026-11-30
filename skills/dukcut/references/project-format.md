@@ -12,7 +12,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.width`, `output.height` | Even numbers of pixels |
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated. `"transparent"` makes an overlay: rendered to `.mov` (ProRes 4444) or `.webm` (VP9) with alpha, PNG frames with alpha |
+| `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. Its gradient can be animated (keys in seconds from the start). `"transparent"` makes an overlay: rendered to `.mov` (ProRes 4444) or `.webm` (VP9) with alpha, PNG frames with alpha |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `output.motion_blur` | Motion blur for every clip on a video track without its own `motion_blur`: `{}` turns it on for a whole montage. Off by default. See [Motion blur](#motion-blur) |
@@ -44,13 +44,15 @@ the project in memory (a failing one is an error at
 `/variants/NAME/ops/N`); the copy is resolved at the project's size; its
 picture is fitted into `width` × `height` with `fit` `cover` (default,
 crops; `focus` `[x, y]` fractions of the picture, default `[0.5, 0.5]`,
-says what stays in view) or `contain` (all of it, `background` around it,
+says what stays in view; keyframes in timeline seconds move it, which the
+`reframe` edit writes) or `contain` (all of it, `background` around it,
 the project's by default); the tracks in `overlay` are left out of that
 picture and drawn over it on the variant's canvas, so their `position` and
 text `size` are fractions of the variant's canvas. Use `overlay` for
 captions on a vertical cut so they are not cropped. `fps` sets another
-frame rate. The sound is the project's. There is no edit op for variants:
-edit the project file.
+frame rate. The sound is the project's. Variants are added by editing the
+project file; `{"op":"reframe","variant":"vertical"}` writes the focus keys
+that follow the subject.
 
 A `video` track's clips show their picture and play their own sound. An
 `audio` track's clips only contribute sound; put music and voice-over there.
@@ -125,7 +127,7 @@ exactly like the full render.
 | Field | Meaning |
 |---|---|
 | `id` | Unique among all clips of the project, those inside compositions included |
-| `asset` / `text` / `shape` / `composition` / `adjustment` | What it shows, or `"adjustment": {}` for a clip that changes what is beneath it (see [Adjustment clips](#adjustment-clips)). Exactly one of the five |
+| `asset` / `text` / `shape` / `visualizer` / `composition` / `adjustment` | What it shows (a `visualizer` draws the sound, see [Sound visualizers](#sound-visualizers)), or `"adjustment": {}` for a clip that changes what is beneath it (see [Adjustment clips](#adjustment-clips)). Exactly one of the six |
 | `params` | Values for the params of the composition it plays. Compositions only |
 | `start` | Where the clip begins on the timeline |
 | `in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
@@ -147,6 +149,8 @@ exactly like the full render.
 | `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves, `.cube` LUT. See [Color and effects](#color-and-effects) |
 | `effects` | Lens, RGB split, sharpen, glow, vignette, and blurs (out of focus, directional, zoom, spin). See [Color and effects](#color-and-effects) |
 | `chroma_key` | Removes a color, such as a green screen. Assets and compositions only. See [Chroma key](#chroma-key) |
+| `luma_key` | Removes what is dark (or bright): smoke or sparks shot on black, a white background. Assets and compositions only. See [Luma key](#luma-key) |
+| `matte` | Shows the picture only where another video track draws, which is then not drawn itself: `{"track": "title"}`. See [Track mattes](#track-mattes) |
 | `blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference`. See [Blend modes](#blend-modes) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
@@ -520,10 +524,10 @@ work as on any shape. No need to write their SVG path by hand.
 |---|---|
 | `kind` | `linear` (default) or `radial` |
 | `stops` | Two or more, from the start to the end: `"#rrggbb"` or `{"at": 0.3, "color": "#rrggbb", "opacity": 0.5}`. Without `at`, stops are spread evenly between their neighbours (first `0`, last `1`), as in CSS; two at one `at` make a hard edge |
-| `stop.color`, `stop.opacity` | `opacity` `0` (clear) to `1` (default). Both can be animated |
+| `stop.at`, `stop.color`, `stop.opacity` | `opacity` `0` (clear) to `1` (default). All three can be animated |
 | `angle` | `linear` only. Degrees as in CSS `linear-gradient`: the way it goes, clockwise from up. `180` (default) top to bottom, `90` left to right, `0` bottom to top, `135` top-left to bottom-right. Can be animated |
-| `center` | `radial` only. `[x, y]` as fractions of the box, default `[0.5, 0.5]` |
-| `radius` | `radial` only. Where the last stop is reached, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner by default. An ellipse in a box that is not square |
+| `center` | `radial` only. `[x, y]` as fractions of the box, default `[0.5, 0.5]`. Can be animated |
+| `radius` | `radial` only. Where the last stop is reached, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner by default. An ellipse in a box that is not square. Can be animated |
 
 - It is laid over the shape's box (for a polygon, star or path, the box it
   fits in; for a line, the box around its points) and turns and scales with
@@ -535,11 +539,55 @@ work as on any shape. No need to write their SVG path by hand.
 - Where stops are not opaque the shape is see-through, and its shadow fades
   with it. The scrim behind captions: a black stop at opacity `0` going to
   one at `0.8` (see recipes).
-- Issues: `invalid_gradient` (fewer than two stops, `at` outside `0`–`1` or
-  out of order), `color_and_gradient`, `invalid_value` (`angle` on a radial
-  gradient, `center`/`radius` on a linear one). A background gradient
-  cannot be animated (`invalid_animation`); its stops that are not opaque
-  show black.
+- Every number and color moves with keyframes, on shapes, visualizers and
+  `output.background` (its keys in seconds from the start of the output);
+  the number of stops cannot change. A stop whose `at` moves behind the
+  one ahead is held at that one's place (CSS); fixed `at`s must be in
+  order. Colors move channel by channel in R'G'B'. Drawn again only on the
+  frames where it changes; where it holds, it renders and caches like a
+  fixed one.
+- Issues: `invalid_gradient` (fewer than two stops, `at` outside `0`–`1` on
+  any frame, fixed `at`s out of order), `color_and_gradient`,
+  `invalid_value` (`angle` on a radial gradient, `center`/`radius` on a
+  linear one), `invalid_animation` (keys out of order). A background's
+  stops that are not opaque show black.
+
+## Sound visualizers
+
+```json
+{"id": "bars", "start": 0, "duration": 30, "position": [0, 0.6],
+ "visualizer": {"kind": "bars", "source": {"track": "voice"}}}
+{"id": "wave", "start": 0, "duration": 30, "position": [0, 0.5],
+ "visualizer": {"kind": "waveform", "size": [0.9, 0.15], "played_color": "#ffd400"}}
+{"id": "ring", "start": 0, "duration": 30, "position": [0, -0.2],
+ "visualizer": {"kind": "level", "size": [0.4, 0.4], "inner": 0.7, "color": "#ff5a5f"}}
+```
+
+| Field | Meaning |
+|---|---|
+| `visualizer.kind` | `bars` (default, the spectrum), `waveform` (loudness along time) or `level` (loudness now, one value) |
+| `visualizer.source` | `{"track": id}` or `{"clip": id}` of the same timeline; the whole mix when omitted. Always as heard (volume, fades, filters, ducking), before `loudness` and `limiter` |
+| `visualizer.size` | Box as fractions of the canvas, default `[0.8, 0.25]`, centered on `position` |
+| `visualizer.layout` | `bottom` (default of `bars`), `center` (default of `waveform`), `radial` (default of `level`: a disc growing from `inner`) |
+| `visualizer.count` | Bars, `1`–`512`: `32` for `bars`, `64` for `waveform`; not for `level` |
+| `visualizer.gap` | Empty part of each bar's room, `0`–`0.9`, default `0.3` (`0` for `level`) |
+| `visualizer.round` | Round ends, default `true` |
+| `visualizer.color` / `visualizer.gradient` | White by default; animatable; a gradient over the whole box instead (not both: `color_and_gradient`) |
+| `visualizer.low`, `visualizer.high` | Band range of `bars` in Hz, default `50`–`12000`, log-spaced |
+| `visualizer.floor_db` | Quietest sound shown, `-120`–`-6`, default `-60`; full at 0 dB (a full-scale sine) |
+| `visualizer.gain_db` | Looks louder by this many dB, default `0`; a waveform is multiplied by it |
+| `visualizer.attack`, `visualizer.release` | Seconds to rise and fall, default `0.03` and `0.3` (`bars` and `level`) |
+| `visualizer.seconds` | Scrolling waveform of the last N seconds; the whole clip's when omitted |
+| `visualizer.played_color`, `visualizer.unplayed_opacity` | Whole-clip waveform: color of the part played (`color` when omitted), opacity of the rest (default `0.4`) |
+| `visualizer.inner` | Radial start as a fraction of the radius, default `0.5` |
+
+It is drawn like a shape: position, scale, rotation, opacity, fades,
+keyframes, masks, shadows, effects, blend modes and track mattes all apply,
+and it can itself be a matte. A frame depends only on the sound around it,
+so pieces, `--range` renders and `dukcut frame` agree exactly. Errors: on
+an audio track `missing_stream`; a source that names nothing
+`unknown_track`/`unknown_clip`. `check` reports `silent_visualizer` when
+its source plays nothing while it is on screen.
 
 ## Masks
 
@@ -609,12 +657,13 @@ text, shapes), in this order (basic corrections, then curves, then the LUT):
 | `grade.hue` | Degrees around the color wheel, default `0`: `120` takes red toward green |
 | `grade.temperature` | White balance, `-1` cooler (blue) to `1` warmer (orange), default `0`. `0.2` is a gentle shift; black stays black |
 | `grade.tint` | `-1` toward green to `1` toward magenta, default `0` |
-| `grade.curves` | `{"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "r": …, "g": …, "b": …}`: `[input, output]` points in `0`–`1`, inputs rising, at least two. Smooth and never overshooting; level outside the first and last point. `master` first, then each component's. Not animatable |
+| `grade.curves` | `{"master": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], "r": …, "g": …, "b": …}`: `[input, output]` points in `0`–`1`, inputs rising, at least two. Smooth and never overshooting; level outside the first and last point. `master` first, then each component's. Animated with keys whose `v` is a whole curve, all with the same number of points (`invalid_value` otherwise; add diagonal points to a straight one), mixed point by point |
 | `grade.lut` | `{"path": "looks/film.cube", "intensity": 0.7}`: a `.cube` file (3D or 1D, relative to the project file) applied last, on full-range BT.709 R'G'B'. `intensity` `0`–`1`, default `1`, can be animated |
 
 `effects` come after `grade`, always in this order, however they are
 written: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
-`directional_blur`, `zoom_blur`, `spin_blur`. Lengths are fractions of the
+`directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`, `glitch`, `scan_lines`,
+`grain` (last, so nothing blurs it away). Lengths are fractions of the
 canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
 (like `rotation`), centers offsets from the picture's middle (like
 `mask.position`: `[1, 1]` is the bottom-right corner).
@@ -630,11 +679,21 @@ canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
 | `effects.directional_blur` | `{"amount": 0.05, "angle": 0}`: a box streak `amount` long (`0`–`0.5`) centred on each point, along `angle` (`0` across, `90` up and down) |
 | `effects.zoom_blur` | `{"amount": 0.2, "center": [0, 0]}`: each point streaks toward `center` over `amount` (`0`–`1`) of its distance to it; the center stays sharp |
 | `effects.spin_blur` | `{"angle": 8, "center": [0, 0]}`: each point sweeps an arc of `angle` degrees (`0`–`90`) about `center`, half each way |
+| `effects.pixelate` | A mosaic, `0` to `0.5`: the side of a block, each the mean of what it covers (`0.04` hides a face a third of the frame high). Blocks are laid out from the middle of the clip's mask (or picture), so they move with it |
+| `effects.glitch` | `{"amount": 0.5, "hold": 2, "split": 0.5, "blocks": 0.5, "seed": 0}`: up to 12 bands torn sideways (even pixels, wrapping) with red and blue pulled apart by `split`, and blocks flattened or smeared by `blocks`; the pattern jumps every `hold` frames (`1`–`60`, not animatable). `amount` `0`–`1`: `0.15` a flicker, `0.5` clear, `1` a wreck; animate it for a hit |
+| `effects.scan_lines` | `0` to `1`: every other band of lines (1/540 of the canvas height) darker, `1` by half. A CRT or VHS texture |
+| `effects.grain` | `{"amount": 0.3, "size": 0.002, "chroma": 0, "response": 0.8, "seed": 0}`: film grain, other on every frame of the clip (a freeze frame still shimmers). `amount` `0`–`1` (`0.15` barely there, `0.3` fine film, `0.6` heavy); `size` `0`–`0.02` of the canvas height (`0` = per pixel, sensor noise); `chroma` `0`–`1` colored specks; `response` `0`–`1` less in blacks and whites. Plain sensor noise: `{"amount": 0.5, "size": 0, "response": 0, "chroma": 0.6}` |
 
 - The object effects are on as soon as they are written (`"glow": {}` is a
   typical glow) and off when their strength (`amount`, or `angle` for
   `spin_blur`) is `0`. Every number in them can be animated, `center`
   included.
+- Grain and glitch are worked out from their `seed` and the frame within
+  the clip, so renders, ranges and pieces agree and moving the clip keeps
+  its cache. Edits set their `phase`; leave it out. A clip with either is
+  re-encoded on every frame, and grain makes the file much larger (5 s of
+  clean 1080p: 0.7 MB → 8.8 MB at `0.3`, 28 MB at `1`): raise `--crf` for
+  a long grainy video.
 - The zoom and spin blurs read each streak at up to 128 places, at most 1.5
   pixels apart where streaks are longest: longer streaks show fine bright
   detail as separate copies near their ends.
@@ -682,6 +741,61 @@ canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
   the keyed outline. `{}` gives the defaults; every number can be animated.
 - Assets and compositions only (`invalid_value` on text, shapes and
   adjustment clips; a gray `color` is one too). Never stream-copied.
+
+## Luma key
+
+```json
+{"id": "smoke", "asset": "smoke_on_black", "start": 0, "duration": 6,
+ "luma_key": {"keep": "bright", "threshold": 0.05, "softness": 0.6, "unmultiply": true}}
+```
+
+| Field | Meaning |
+|---|---|
+| `luma_key.keep` | `bright` (default) removes what is dark; `dark` removes what is bright (a white background) |
+| `luma_key.threshold` | How close to black (`keep: dark`: white) a pixel may be and still be removed entirely, `0` to `1`, default `0.1` |
+| `luma_key.softness` | How much farther it fades back to opaque, `0` (hard) to `1`, default `0.2` |
+| `luma_key.unmultiply` | Takes the black (`keep: dark`: white) out of the colors of what is left partly clear, so a glow keeps its color with no dark ring. Default `true` |
+
+- `{"threshold": 0, "softness": 1}` turns brightness into opacity: the key
+  for smoke, sparks, fire, dust and light leaks on black. Unlike
+  `blend: screen` the result has transparency, so it can be masked,
+  matted, shadowed, blended in any mode or rendered transparent.
+- Applies right after `chroma_key`, before `mask`, `grade`, `effects`,
+  `shadow` and `blend`. Every number can be animated.
+- Assets and compositions only (`invalid_value` on text, shapes and
+  adjustment clips). Never stream-copied.
+
+## Track mattes
+
+```json
+{"id": "footage", "kind": "video", "clips": [
+  {"id": "beach", "asset": "beach", "start": 0, "duration": 5, "matte": {"track": "title"}}]},
+{"id": "title", "kind": "video", "clips": [
+  {"id": "word", "text": {"content": "SUMMER", "size": 0.35}, "start": 0, "duration": 5}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `matte.track` | Id of a video track of the same timeline (project or composition) |
+| `matte.from` | `alpha` (default): where the track covers. `luma`: its brightness (black hidden, white shown) times where it covers |
+| `matte.invert` | `true` shows the clip where the matte does not let it through: a hole |
+
+- The matte's track is never drawn by itself; its clips (text with
+  `animate`, shapes, SVG paths, pictures, video with alpha, compositions)
+  are placed and animated in their own right. Several clips may name it.
+  Its clips are still heard (`mute` them if needed).
+- Where the track draws nothing the clip is hidden (with `invert`, shown):
+  `check` reports `empty_matte`.
+- Order: key, crop, corners, `mask`, `grade`, `effects`, then placed with
+  `scale`/`position`/`rotation`/`opacity`/fades/motion blur, then cut by
+  the matte (where its clips are on the canvas), then the shadow (cast by
+  what is left) and `blend`. In a transition the matte stays put.
+- Not allowed (`invalid_value`): the clip's own track or an audio track as
+  matte, a `matte` on a matte track's clip, an adjustment clip with a
+  matte or on a matte track. Unknown id: `unknown_track`.
+- `remove_track` of a matte's track is refused while a clip names it; set
+  that clip's `matte` to `null` first. Split, cut and ripple need nothing:
+  every piece stays on its track. Never stream-copied.
 
 ## Blend modes
 
@@ -731,9 +845,16 @@ alone.
 - `mask` limits it to a shape in the canvas's proportions (`"size": [0.5, 1],
   "position": [-0.5, 0]` is the left half); `opacity` and fades mix it in.
   The mask stays put; the moved picture shows inside it, the unmoved one
-  outside.
+  outside. Unmoved, with only `grade`, `blur`, `sharpen` and `pixelate`,
+  it works on the mask's region alone, so a heavy blur of a small region
+  is cheap.
+- To hide a region (a face, a plate), the `censor` edit writes such a clip
+  with `pixelate`, `blur` or `"grade": {"contrast": 0}` (a flat gray
+  cover); `check` reports `weak_censor` for a mosaic of more than 10
+  blocks across the region's shorter side, a blur under a sixth of it, or
+  a censor that fades.
 - Not allowed (`invalid_value`): `crop`, `radius`, `shadow`, `speed`,
-  `chroma_key`, `blend`; nor an `asset`,
+  `chroma_key`, `luma_key`, `matte`, `blend`; nor an `asset`,
   `text`, `shape` or `composition` beside it (`invalid_clip`), nor an
   `audio` track (`missing_stream`).
 - Transitions: `dissolve`, `dip`, `wipe`, `zoom`, `whip` and `spin` work
@@ -851,7 +972,8 @@ intro, an end card) or to move, fade or filter several clips together.
 `position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and `effects` (every number of
 `rgb_split`, `glow` and the blurs, their `center` included), the
-`tolerance`, `softness` and `spill` of a `chroma_key`, and the `amount`,
+`tolerance`, `softness` and `spill` of a `chroma_key`, the `threshold` and
+`softness` of a `luma_key`, and the `amount`,
 `rotation` and `scale` of a `shake` take either one value or a list of keyframes:
 
 ```json

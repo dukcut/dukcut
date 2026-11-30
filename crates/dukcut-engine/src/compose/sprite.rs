@@ -10,13 +10,14 @@ use dukcut_core::project::{
     Align, Entrance, FillRule, Gradient, GradientKind, Phase, Shape, ShapeKind, Text, Unit,
     UnitPose,
 };
-use dukcut_core::{Clip, Font, FrameRate, Source};
+use dukcut_core::{Clip, Font, FrameRate, Source, Visualizer};
 use dukcut_render::cpu::Rect;
 use dukcut_render::{caption, gradient, reveal, shape, text};
 
 use super::Compositor;
 use super::clip::{ClipAt, centered};
 use super::mask::{contained, mapped, outlines};
+use crate::listen::Hearing;
 
 impl Compositor<'_> {
     /// Makes sure the sprite of the text or shape clip `at` for a canvas of
@@ -30,6 +31,11 @@ impl Compositor<'_> {
     ) -> Result<()> {
         let (clip, fps) = (at.clip, self.timeline.fps);
         let key = (at.track, at.index, size.0, size.1);
+        if let Source::Visualizer(visualizer) = &clip.source {
+            return self
+                .refresh_visualizer(at, visualizer, local, size)
+                .with_context(|| format!("clip {}", clip.id));
+        }
         let color = match &clip.source {
             Source::Text { text, .. } => text.color.at(local),
             Source::Shape(shape) => shape.color.at(local),
@@ -171,6 +177,42 @@ impl Compositor<'_> {
 }
 
 impl Compositor<'_> {
+    /// Makes sure the sprite of the visualizer clip `at` for a canvas of
+    /// `size`, `local` seconds into it, shows the sound at its frame:
+    /// drawn again whenever its bars or its color change.
+    fn refresh_visualizer(
+        &mut self,
+        at: ClipAt<'_>,
+        visualizer: &Visualizer,
+        local: f64,
+        size: (u32, u32),
+    ) -> Result<()> {
+        let key = (at.track, at.index, size.0, size.1);
+        let look = &visualizer.look;
+        let color = look.color.at(local).map_or([255; 3], |color| color.0);
+        let fill = look
+            .gradient
+            .as_ref()
+            .map(|gradient| gradient_at(gradient, local));
+        let hearing = match self.hearings.entry((at.track, at.index)) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => slot.insert(Hearing::of(self.timeline, visualizer.hears)?),
+        };
+        let (values, played) =
+            crate::listen::values(hearing, visualizer, at.clip, at.frame, self.timeline.fps)?;
+        let drawn = (color, None, fill, None, None);
+        let heard = (values, played);
+        if self.sprites.get(&key).is_some_and(|(was, _)| *was == drawn)
+            && self.heard.get(&key) == Some(&heard)
+        {
+            return Ok(());
+        }
+        let sprite = crate::listen::sprite(look, &heard.0, heard.1, color, drawn.2.as_ref(), size);
+        self.sprites.insert(key, (drawn, sprite));
+        self.heard.insert(key, heard);
+        Ok(())
+    }
+
     /// How each unit of the text of the clip `at`, whose letters are in
     /// `color`, looks at its frame while its `animate` moves them, and
     /// the room its picture needs around it for that: `None` when every
@@ -351,18 +393,27 @@ fn line_box(shape: &Shape, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
 }
 
 /// A shape's gradient as it is `local` seconds into its clip.
-pub(super) fn gradient_at(gradient: &Gradient, local: f64) -> gradient::Gradient {
+pub(crate) fn gradient_at(gradient: &Gradient, local: f64) -> gradient::Gradient {
     let kind = match gradient.kind {
         GradientKind::Linear => gradient::Kind::Linear {
             angle: gradient.angle.at(local).unwrap_or(180.0) as f32,
         },
         GradientKind::Radial => gradient::Kind::Radial {
-            center: gradient.center.map(|v| v as f32),
-            radius: gradient.radius.map(|v| v as f32),
+            center: gradient
+                .center
+                .at(local)
+                .unwrap_or([0.5, 0.5])
+                .map(|v| v as f32),
+            // An ease that overshoots can take it below 0: no circle.
+            radius: gradient
+                .radius
+                .as_ref()
+                .and_then(|radius| radius.at(local))
+                .map(|v| v.max(0.0) as f32),
         },
     };
     let stops = gradient
-        .positions()
+        .positions(local)
         .into_iter()
         .zip(&gradient.stops)
         .map(|(at, stop)| gradient::Stop {

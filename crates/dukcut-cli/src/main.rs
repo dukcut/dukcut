@@ -11,7 +11,7 @@ use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches};
 use cli::{Cli, Command};
 use commands::{
-    bench, check, edit, info, init, render, rhythm, skills, stills, template, update, words,
+    bench, check, edit, info, init, motion, render, rhythm, skills, stills, template, update, words,
 };
 use common::{Invalid, report};
 
@@ -99,6 +99,42 @@ fn run(cli: &Cli) -> Result<()> {
             range,
             variant,
         } => info::describe_command(project, at, clip, range, variant.as_deref(), as_json),
+        Command::Reframe {
+            project,
+            variant,
+            clips,
+            smooth,
+            sheet,
+        } => motion::reframe_command(
+            project,
+            variant.as_deref(),
+            clips,
+            *smooth,
+            sheet.as_deref(),
+            as_json,
+        ),
+        Command::Track {
+            project,
+            clip,
+            at,
+            point,
+            range,
+            size,
+            tolerance,
+            all,
+        } => motion::track_command(
+            project,
+            &motion::TrackArgs {
+                clip,
+                at,
+                point: *point,
+                range,
+                size: *size,
+                tolerance: *tolerance,
+                all: *all,
+            },
+            as_json,
+        ),
         Command::Beats {
             project,
             clip,

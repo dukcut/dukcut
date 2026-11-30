@@ -1,12 +1,15 @@
 //! Semantic edits: small operations that change a project without the caller
 //! rewriting its JSON.
 
+mod censor;
 mod clips;
 mod compositions;
 mod cuts;
 mod lookup;
 mod markers;
+mod motion;
 mod punch;
+mod reframe;
 mod rhythm;
 mod silences;
 mod structure;
@@ -18,11 +21,16 @@ use serde_json::{Map, Value};
 
 use std::collections::BTreeMap;
 
+pub use censor::Hide;
+
 use crate::beats::{Pick, Rhythm};
 use crate::marker::{self, At, Span};
-use crate::project::{Clip, Curve, Ease, Project, TrackKind};
+use crate::motion::{Reframe, ReframeRequest, Steady, SteadyRequest, Track, TrackRequest, Zoom};
+
+use crate::project::{Clip, Curve, Ease, Mask, Project, TrackKind};
 use crate::transcript::Transcript;
 use crate::{FrameRate, Issue};
+pub use motion::FollowWhat;
 
 /// One edit. Times are timeline seconds, or a marker reference such as
 /// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
@@ -310,6 +318,123 @@ pub enum Op {
         #[serde(default)]
         ease_out: Option<Ease>,
     },
+    /// Hides a region of the picture for a stretch: adds an adjustment
+    /// clip with `region` as its mask on a new track on top (or on
+    /// `track`), which pixelates, blurs or covers what every track beneath
+    /// it shows there. The stretch is `range`, or as long as `clip` shows,
+    /// its transitions included. Times are rounded out to whole frames.
+    Censor {
+        #[serde(default)]
+        clip: Option<String>,
+        /// `[start, end]` in timeline seconds or marker references, or
+        /// `"@id"` for a marker that spans it.
+        #[serde(default)]
+        range: Option<Span>,
+        /// Where, as a mask on the canvas: `kind` (`rect`, `ellipse`,
+        /// `path`), `size`, `position`, `radius`, `feather`. Its keyframes
+        /// are seconds from the start of the stretch, so it can follow
+        /// what it hides. A feather is added outside the region, which is
+        /// hidden in full.
+        region: Mask,
+        /// `pixelate` (the default), `blur` or `cover`.
+        #[serde(default)]
+        how: Hide,
+        /// The side of a block, or the blur's radius, as a fraction of the
+        /// canvas height. By default an eighth of the region's shorter
+        /// side for a block, a quarter for a blur.
+        #[serde(default)]
+        amount: Option<f64>,
+        /// A video track of the project, above the clip it hides.
+        #[serde(default)]
+        track: Option<String>,
+        /// The new clip's id; `censor`, `censor2`, … by default.
+        #[serde(default)]
+        id: Option<String>,
+    },
+    /// Glues `clip` (a text, a shape, an image, or the mask of an
+    /// adjustment clip) to a point of the footage of clip `target`: the
+    /// point at `point` on the canvas at timeline second `at` is followed
+    /// through the footage, before and after `at`, and written as
+    /// `position` keys of `clip`, a key on as few frames as come within
+    /// `tolerance` pixels of the track. Where the track is lost (the point
+    /// leaves the picture or is covered) it stops, and the notes say
+    /// where; the clip holds its last position after it. Its earlier keys
+    /// of that position are replaced.
+    Follow {
+        clip: String,
+        /// The clip whose footage is followed: a video on the project's
+        /// own timeline.
+        target: String,
+        at: At,
+        /// Where the point is on the canvas at `at`, as `position` writes
+        /// it: `[0, 0]` the centre, `[1, 1]` the bottom-right corner.
+        point: [f64; 2],
+        /// Added to the tracked point, in `position` units: `[0, -0.2]`
+        /// keeps the clip a tenth of the canvas above it. `[0, 0]` by default.
+        #[serde(default)]
+        offset: Option<[f64; 2]>,
+        /// `position` (the default) or `mask`: the position of the mask of
+        /// an adjustment clip.
+        #[serde(default)]
+        property: Option<FollowWhat>,
+        /// Only this stretch of the timeline; where `clip` plays by default.
+        #[serde(default)]
+        range: Option<Span>,
+        /// The side of the patch of picture followed, as a fraction of the
+        /// footage's height; 0.08 by default.
+        #[serde(default)]
+        size: Option<f64>,
+        /// The most the keys may stray from the track, in canvas pixels;
+        /// 0.5 by default.
+        #[serde(default)]
+        tolerance: Option<f64>,
+    },
+    /// Takes the shake out of a clip's footage: the camera's motion from
+    /// frame to frame (moving, turning, zooming) is found, smoothed, and
+    /// the difference written as `position`, `rotation` and `scale` keys
+    /// of the clip, with what those already did kept, plus the zoom that
+    /// keeps the frame covered. Applying it again stabilizes the
+    /// stabilized clip again: set those three back to redo it.
+    Stabilize {
+        clip: String,
+        /// From 0 (unchanged) to 1 (held still as far as the crop allows):
+        /// how much of the motion is removed; lower keeps slow, intended
+        /// moves. 0.7 by default.
+        #[serde(default)]
+        strength: Option<f64>,
+        /// `"auto"` (the default): the least zoom that keeps the frame
+        /// covered, at most 1.3; or a zoom, from 1 to 4.
+        #[serde(default)]
+        crop: Option<Zoom>,
+    },
+    /// Keeps the subject of the footage in the frame of another aspect:
+    /// the frame of `variant` (a 9:16 cut of a 16:9 project) is moved over
+    /// the picture, shot by shot, as the variant's `focus` keys; without
+    /// `variant`, each clip's `position` keys move its picture on the
+    /// project's own canvas. The subject is estimated without any model,
+    /// from what moves against the camera's motion, what looks like skin
+    /// and what stands out from its surroundings, kept where it persists;
+    /// the frame holds still while the subject stays in it, pans smoothly
+    /// when it walks out, and cuts when it jumps, never across a cut of
+    /// the picture. The notes give each shot's behaviour and confidence,
+    /// and the shots to look at. Applying it again replaces what it wrote.
+    Reframe {
+        /// A variant with `fit: cover`.
+        #[serde(default)]
+        variant: Option<String>,
+        /// The footage clips to follow; every video clip of the project's
+        /// own timeline by default. Where several show at once, the one on
+        /// top is followed.
+        #[serde(default)]
+        clips: Option<Vec<String>>,
+        /// Or the footage clips of this track.
+        #[serde(default)]
+        track: Option<String>,
+        /// From 0 (follows closely) to 1 (holds each framing as long as it
+        /// can); 0.5 by default.
+        #[serde(default)]
+        smooth: Option<f64>,
+    },
     /// Cuts the silences inside what the clips of `track` (or the `clips`
     /// listed) play, as `cut_ranges` would, leaving `keep` seconds of each
     /// silence at either side. Without `track` or `clips`, every track that
@@ -370,6 +495,45 @@ pub trait Context {
             "cannot read the transcript {path}: only the dukcut command reads files"
         ))
     }
+    /// Where a point of a clip's footage goes, frame by frame.
+    fn track(&self, project: &Project, request: &TrackRequest) -> Result<Track, String> {
+        let _ = (project, request);
+        Err("this needs the pictures of the media, which only the dukcut command sees".into())
+    }
+    /// A clip's pose on every frame with the shake of its footage taken out.
+    fn steady(&self, project: &Project, request: &SteadyRequest) -> Result<Steady, String> {
+        let _ = (project, request);
+        Err("this needs the pictures of the media, which only the dukcut command sees".into())
+    }
+    /// Where the frame goes over the footage to keep its subject in view.
+    fn reframe(&self, project: &Project, request: &ReframeRequest) -> Result<Reframe, String> {
+        let _ = (project, request);
+        Err("this needs the pictures of the media, which only the dukcut command sees".into())
+    }
+}
+
+/// Checks a `reframe` and makes the engine's request of it, for the
+/// `dukcut reframe` command, which shows the plan without writing it.
+pub fn reframe_request(
+    project: &Project,
+    variant: Option<&str>,
+    clips: Option<&[String]>,
+    smooth: f64,
+) -> Result<ReframeRequest, EditError> {
+    reframe::request(
+        project,
+        &reframe::Ask {
+            variant,
+            clips,
+            track: None,
+            smooth,
+        },
+    )
+}
+
+/// The notes `reframe` gives for a plan.
+pub fn reframe_notes(plan: &Reframe, variant: Option<&str>) -> Vec<String> {
+    reframe::described(plan, variant)
 }
 
 /// The context of [`apply`]: no media to ask about.
@@ -660,6 +824,27 @@ fn apply_op(
             },
             notes,
         )?,
+        Op::Censor {
+            clip,
+            range,
+            region,
+            how,
+            amount,
+            track,
+            id,
+        } => censor::censor(
+            project,
+            &censor::Censor {
+                clip: clip.as_deref(),
+                range: range.as_ref(),
+                region,
+                how: *how,
+                amount: *amount,
+                track: track.as_deref(),
+                id: id.as_deref(),
+            },
+            notes,
+        )?,
         Op::PunchIn {
             track,
             clip,
@@ -689,6 +874,60 @@ fn apply_op(
                 notes,
             )?
         }
+        Op::Follow {
+            clip,
+            target,
+            at,
+            point,
+            offset,
+            property,
+            range,
+            size,
+            tolerance,
+        } => motion::follow(
+            project,
+            context,
+            &motion::Follow {
+                clip,
+                target,
+                at: seconds(project, None, at)?,
+                point: *point,
+                offset: offset.unwrap_or([0.0, 0.0]),
+                property: property.unwrap_or_default(),
+                range: range.as_ref(),
+                size: size.unwrap_or(crate::motion::PATCH),
+                tolerance: tolerance.unwrap_or(0.5),
+            },
+            notes,
+        )?,
+        Op::Stabilize {
+            clip,
+            strength,
+            crop,
+        } => motion::stabilize(
+            project,
+            context,
+            clip,
+            strength.unwrap_or(0.7),
+            crop.unwrap_or_default(),
+            notes,
+        )?,
+        Op::Reframe {
+            variant,
+            clips,
+            track,
+            smooth,
+        } => reframe::reframe(
+            project,
+            context,
+            &reframe::Ask {
+                variant: variant.as_deref(),
+                clips: clips.as_deref(),
+                track: track.as_deref(),
+                smooth: smooth.unwrap_or(crate::motion::SMOOTH),
+            },
+            notes,
+        )?,
         Op::SetProject { fields } => structure::set_project(project, fields)?,
     }
     Ok(())

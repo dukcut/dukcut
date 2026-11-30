@@ -40,6 +40,45 @@ fn color(value: &Animated<crate::project::Color>) -> String {
     value.fixed().map_or("animated".into(), String::from)
 }
 
+/// `bars 32 bottom 0.8x0.25 #ffffff of track voice`, `waveform 64
+/// center 0.8x0.25 #ffffff whole clip of the mix`, `level radial ...`.
+pub fn visualizer_summary(visualizer: &crate::project::Visualizer) -> String {
+    use crate::project::VisualizerKind;
+    let fill = match &visualizer.gradient {
+        None => color(&visualizer.color),
+        Some(gradient) => gradient_summary(gradient),
+    };
+    let count = match visualizer.kind {
+        VisualizerKind::Level => String::new(),
+        _ => format!(" {}", visualizer.count()),
+    };
+    let mut out = format!(
+        "{}{count} {} {}x{} {fill}",
+        visualizer.kind.name(),
+        visualizer.layout().name(),
+        visualizer.size[0],
+        visualizer.size[1],
+    );
+    match visualizer.kind {
+        VisualizerKind::Bars => write!(out, " {}-{} Hz", visualizer.low, visualizer.high).unwrap(),
+        VisualizerKind::Waveform => match visualizer.seconds {
+            Some(seconds) => write!(out, " last {seconds}s").unwrap(),
+            None => out.push_str(" whole clip"),
+        },
+        VisualizerKind::Level => {}
+    }
+    let source = visualizer.source.as_ref();
+    match (
+        source.and_then(|s| s.track.as_deref()),
+        source.and_then(|s| s.clip.as_deref()),
+    ) {
+        (Some(track), _) => write!(out, " of track {track}").unwrap(),
+        (None, Some(clip)) => write!(out, " of clip {clip}").unwrap(),
+        (None, None) => out.push_str(" of the mix"),
+    }
+    out
+}
+
 /// `rect 1x0.2 #000000`, `star 0.2x0.2 5 points linear gradient
 /// #ff512f..#dd2476`, or `arrow 2 points width 0.01 #000000`.
 fn shape_summary(shape: &Shape) -> String {
@@ -101,10 +140,30 @@ pub fn gradient_summary(gradient: &Gradient) -> String {
         })
         .collect();
     let how = match gradient.kind {
-        GradientKind::Linear => format!("linear {}deg", shown(&gradient.angle)),
+        GradientKind::Linear => match gradient.angle.fixed() {
+            Some(_) => format!("linear {}deg", shown(&gradient.angle)),
+            None => "linear animated".into(),
+        },
+        GradientKind::Radial
+            if gradient.center.fixed().is_none()
+                || gradient
+                    .radius
+                    .as_ref()
+                    .is_some_and(|r| r.fixed().is_none()) =>
+        {
+            "radial animated".into()
+        }
         GradientKind::Radial => "radial".into(),
     };
-    format!("{how} gradient {}", stops.join(".."))
+    let moving = gradient.stops.iter().any(|stop| match stop {
+        GradientStop::At(stop) => stop.at.as_ref().is_some_and(|at| at.fixed().is_none()),
+        GradientStop::Color(_) => false,
+    });
+    let stops = stops.join("..");
+    match moving {
+        true => format!("{how} gradient {stops} moving stops"),
+        false => format!("{how} gradient {stops}"),
+    }
 }
 
 /// `text "Hello"`, with what [`words_summary`] says after it; a caption
@@ -309,6 +368,7 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
         }
         Source::Text { text, .. } => text_summary(text),
         Source::Shape(shape) => shape_summary(shape),
+        Source::Visualizer(visualizer) => visualizer_summary(&visualizer.look),
         Source::Composition(nested) => format!(
             "composition {} {:.3}-{:.3}",
             nested.id,
@@ -373,6 +433,7 @@ fn animations(clip: &Clip) -> Vec<String> {
     let color = match &clip.source {
         Source::Text { text, .. } => Some(&text.color),
         Source::Shape(shape) => Some(&shape.color),
+        Source::Visualizer(visualizer) => Some(&visualizer.look.color),
         _ => None,
     };
     if let Some(color) = color {
@@ -447,6 +508,19 @@ fn settings(clip: &Clip) -> String {
         if let Some(key) = &clip.chroma_key {
             write!(out, " chroma_key {}", String::from(key.color)).unwrap();
         }
+        if let Some(key) = &clip.luma_key {
+            let keep = match key.keep {
+                crate::project::LumaKeep::Bright => "bright",
+                crate::project::LumaKeep::Dark => "dark",
+            };
+            write!(out, " luma_key keep {keep}").unwrap();
+        }
+        if let Some(matte) = &clip.matte {
+            write!(out, " matte {} {}", matte.track_id, matte.from.name()).unwrap();
+            if matte.invert {
+                out.push_str(" inverted");
+            }
+        }
         if let Some(crop) = &clip.crop {
             write!(out, " crop {}", shown(crop)).unwrap();
         }
@@ -499,13 +573,21 @@ fn settings(clip: &Clip) -> String {
                 write!(out, " {name} {}", shown(value)).unwrap();
             }
         }
-        let curves: Vec<&str> = clip
+        let curves: Vec<String> = clip
             .grade
             .curves
             .all()
             .into_iter()
-            .filter(|(_, points)| !crate::project::is_identity_curve(points))
-            .map(|(name, _)| name)
+            .filter(|(_, curve)| {
+                !curve
+                    .values()
+                    .iter()
+                    .all(|points| crate::project::is_identity_curve(points))
+            })
+            .map(|(name, curve)| match curve.fixed() {
+                Some(_) => name.to_string(),
+                None => format!("{name} animated"),
+            })
             .collect();
         if !curves.is_empty() {
             write!(out, " curves {}", curves.join("/")).unwrap();
@@ -794,6 +876,8 @@ pub fn gaps(timeline: &Timeline, frames: Range<i64>) -> Vec<Range<i64>> {
     let mut covered: Vec<Range<i64>> = timeline
         .tracks
         .iter()
+        // A matte's clips show only through the clips they are the matte of.
+        .filter(|track| !track.matte)
         .flat_map(|track| &track.clips)
         .filter(|clip| clip.shows_picture())
         .map(|clip| clip.start_frame..clip.end_frame)
@@ -890,9 +974,13 @@ fn tracks(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &s
     for track in &timeline.tracks {
         writeln!(
             out,
-            "{indent}{} {}{}{}{}",
+            "{indent}{} {}{}{}{}{}",
             track.id,
             kind(track),
+            match track.matte {
+                true => " matte",
+                false => "",
+            },
             sound(track.audio.chain()),
             ducking(timeline, track),
             note(&track.note)
@@ -1019,6 +1107,7 @@ fn playing(out: &mut String, timeline: &Timeline, frame: i64, indent: &str) -> b
                 let tint = match &clip.source {
                     Source::Text { text, .. } => Some(&text.color),
                     Source::Shape(shape) => Some(&shape.color),
+                    Source::Visualizer(visualizer) => Some(&visualizer.look.color),
                     Source::Media(_) | Source::Composition(_) | Source::Adjustment => None,
                 };
                 if let Some((None, Some(tint))) = tint.map(|tint| (tint.fixed(), tint.at(local))) {
@@ -1212,6 +1301,9 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             }
         }
         Source::Shape(shape) => writeln!(out, "shape     {}", shape_summary(shape)).unwrap(),
+        Source::Visualizer(visualizer) => {
+            writeln!(out, "visualizer {}", visualizer_summary(&visualizer.look)).unwrap()
+        }
         Source::Composition(nested) => {
             let (before, after) = clip.spare(fps);
             writeln!(

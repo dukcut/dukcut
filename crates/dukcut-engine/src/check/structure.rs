@@ -56,6 +56,7 @@ pub(super) fn nothing_beneath(
             let mut bare = vec![clip.start_frame.max(frames.start)..clip.end_frame.min(frames.end)];
             for below in timeline.tracks[..t]
                 .iter()
+                .filter(|track| !track.matte)
                 .flat_map(|track| &track.clips)
                 .filter(|below| below.shows_picture())
             {
@@ -96,6 +97,56 @@ pub(super) fn nothing_beneath(
                         seconds(range.end),
                         what.clone(),
                         hint,
+                    )
+                    .about(&clip.id, &track.id),
+                );
+            }
+        }
+    }
+}
+
+/// A clip with a track matte shows only where that track draws something;
+/// where it draws nothing at all, the clip is hidden.
+pub(super) fn empty_mattes(timeline: &Timeline, frames: &Range<i64>, findings: &mut Vec<Finding>) {
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    for track in &timeline.tracks {
+        for clip in &track.clips {
+            // Inverted, an empty matte hides nothing.
+            let Some(matte) = clip.matte.as_ref().filter(|matte| !matte.invert) else {
+                continue;
+            };
+            let mut bare = vec![clip.start_frame.max(frames.start)..clip.end_frame.min(frames.end)];
+            for shown in timeline.tracks[matte.track]
+                .clips
+                .iter()
+                .filter(|clip| clip.changes_picture())
+                .map(Clip::shown)
+            {
+                bare = bare
+                    .into_iter()
+                    .flat_map(|range| {
+                        [
+                            range.start..range.end.min(shown.start),
+                            range.start.max(shown.end)..range.end,
+                        ]
+                    })
+                    .filter(|range| range.start < range.end)
+                    .collect();
+            }
+            for range in bare.into_iter().filter(|range| range.start < range.end) {
+                findings.push(
+                    Finding::new(
+                        CheckRule::EmptyMatte,
+                        seconds(range.start),
+                        seconds(range.end),
+                        format!(
+                            "clip {} is matted by track {}, which draws nothing here, so it is hidden",
+                            clip.id, matte.track_id
+                        ),
+                        format!(
+                            "move or lengthen the clips of track {} to cover it, or trim clip {}",
+                            matte.track_id, clip.id
+                        ),
                     )
                     .about(&clip.id, &track.id),
                 );

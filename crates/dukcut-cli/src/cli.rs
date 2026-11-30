@@ -145,6 +145,66 @@ pub enum Command {
         #[arg(long, default_value_t = 1)]
         every: u32,
     },
+    /// Follow a point of a clip's footage through it, frame by frame.
+    ///
+    /// --point is where the point is on the canvas at --at, as `position`
+    /// writes it (`0,0` the centre, `1,1` the bottom-right corner). The
+    /// patch of picture around it is followed forward and back through
+    /// the clip (or --range), until it leaves the picture or no longer
+    /// looks like itself; where that happens is reported. Prints the track
+    /// as few keys as come within --tolerance pixels of it, as the
+    /// `follow` edit writes them; --all lists every frame.
+    Track {
+        project: PathBuf,
+        /// The clip whose footage is followed: a video.
+        #[arg(long)]
+        clip: String,
+        /// The time the point is given at: seconds, or a marker.
+        #[arg(long, value_name = "TIME")]
+        at: String,
+        /// Where the point is on the canvas at --at: X,Y in position units.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true, value_parser = parse_point)]
+        point: [f64; 2],
+        /// Only within START:END, in seconds or markers.
+        #[arg(long)]
+        range: Option<String>,
+        /// The side of the patch followed, as a fraction of the footage's height.
+        #[arg(long, default_value_t = dukcut_core::motion::PATCH)]
+        size: f64,
+        /// The most the keys may stray from the track, in canvas pixels.
+        #[arg(long, default_value_t = 0.5)]
+        tolerance: f64,
+        /// List every frame, not only the keys.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Plan where the frame of another aspect sits over the footage, shot
+    /// by shot, to keep its subject in view: what the `reframe` edit
+    /// writes, shown without writing it.
+    ///
+    /// With --variant, the frame is the variant's canvas over the
+    /// project's picture; without, the project's canvas over each clip's
+    /// picture. Prints each shot's time, behaviour (locked, pan, cut,
+    /// centred), confidence and the path of the frame's middle as
+    /// fractions of the picture. --sheet draws the frame kept (white) and
+    /// the subject found (yellow) on the whole picture, a few frames of
+    /// each shot.
+    Reframe {
+        project: PathBuf,
+        /// The variant whose frame is placed; the project's own canvas
+        /// over its clips when omitted.
+        #[arg(long, value_name = "NAME")]
+        variant: Option<String>,
+        /// Only this footage clip (repeat for more); every video clip by default.
+        #[arg(long = "clip", value_name = "ID")]
+        clips: Vec<String>,
+        /// From 0 (follows closely) to 1 (holds each framing as long as it can).
+        #[arg(long, default_value_t = dukcut_core::motion::SMOOTH)]
+        smooth: f64,
+        /// Write a contact sheet of the plan to this PNG file.
+        #[arg(long, value_name = "PNG")]
+        sheet: Option<PathBuf>,
+    },
     /// List the markers: where each is on the timeline (seconds and
     /// frames), its note and chapter title, what plays there, and for a
     /// clip's marker the clip and whether it is trimmed away. With
@@ -724,4 +784,16 @@ fn parse_fps(text: &str) -> Result<FrameRate, String> {
     FrameRate::parse(text)
         .or_else(|| text.parse().ok().and_then(FrameRate::from_f64))
         .ok_or_else(|| "expected frames per second, e.g. 12 or 25/2".into())
+}
+
+/// `X,Y`: two numbers.
+fn parse_point(text: &str) -> Result<[f64; 2], String> {
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    match parts[..] {
+        [x, y] => match (x.parse::<f64>(), y.parse::<f64>()) {
+            (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => Ok([x, y]),
+            _ => Err(format!("{text:?} is not two numbers X,Y")),
+        },
+        _ => Err(format!("{text:?} is not two numbers X,Y, such as 0.2,-0.1")),
+    }
 }

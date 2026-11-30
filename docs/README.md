@@ -18,9 +18,9 @@ it. If you are new, start with [Getting started](getting-started.md).
 |---|---|
 | [Project format](project-format.md) | The shape of a project and every field |
 | [Text and captions](text-and-captions.md) | Titles, styled words, captions that follow the voice word by word |
-| [Images and shapes](images-and-shapes.md) | Still images and SVG, animated GIF/PNG/WebP, image sequences, shapes, arrows, icons, gradients |
+| [Images and shapes](images-and-shapes.md) | Still images and SVG, animated GIF/PNG/WebP, image sequences, shapes, arrows, icons, gradients, sound visualizers (bars, waveform, level) |
 | [Color and effects](color-and-effects.md) | Color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin) |
-| [Compositing](compositing.md) | Masks, shadows, chroma key, blend modes, adjustment clips |
+| [Compositing](compositing.md) | Masks, shadows, chroma key, blend modes, adjustment clips, hiding part of the picture |
 | [Animation](animation.md) | Keyframes, eases, camera shake and motion blur |
 | [Transitions](transitions.md) | Dissolves, dips, wipes, slides and pushes; zooms, whip pans and spins |
 | [Speed](speed.md) | Slow motion, fast motion, freeze frames, reverse, speed ramps, loops, motion blur of footage |
@@ -47,7 +47,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | Page | What you'll find |
 |---|---|
 | [Rendering](rendering.md) | Output formats and codecs, fast re-renders, stream copy, benchmarking, source color |
-| [Variants and presets](variants.md) | The same project at another aspect (vertical, square), and encoder settings and limits for YouTube, Shorts, TikTok, Reels and X |
+| [Variants and presets](variants.md) | The same project at another aspect (vertical, square), reframed automatically to follow its subject, and encoder settings and limits for YouTube, Shorts, TikTok, Reels and X |
 | [Generating projects](templates-and-sdk.md) | Making projects from data: templates and the TypeScript SDK |
 | [Commands](commands.md) | Every command, `--json` answers and exit codes |
 

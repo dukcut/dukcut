@@ -2866,3 +2866,97 @@ fn a_style_change_is_listed_with_the_clips_it_changes() {
         ]
     );
 }
+
+#[test]
+fn censor_writes_an_adjustment_clip_with_a_mask_on_a_track_on_top() {
+    let mut p = project();
+    // Clip b enters with a dissolve and shows from 3.75 (half of it).
+    edit(&mut p, r#"{"op": "set", "clip": "b", "fields": {"transition": {"kind": "dissolve", "duration": 0.5}}}"#).unwrap();
+    let notes = noting(
+        &mut p,
+        r#"{"op": "censor", "clip": "b",
+            "region": {"kind": "ellipse", "size": [0.1, 0.2], "position": [{"t": 0, "v": [0, 0]}, {"t": 2, "v": [0.5, 0]}], "feather": 0.02}}"#,
+    )
+    .unwrap();
+    assert_eq!(p.tracks.last().unwrap().id, "censor");
+    let clip = serde_json::to_value(p.clip_mut("censor").unwrap().clone()).unwrap();
+    // The feather is added outside: 0.02 of the height, 0.01125 of the width.
+    assert_eq!(
+        clip,
+        json(
+            r#"{"id": "censor", "adjustment": {}, "start": 3.733333, "duration": 6.266667,
+                "mask": {"kind": "ellipse", "size": [0.11125, 0.22],
+                         "position": [{"t": 0.0, "v": [0.0, 0.0]}, {"t": 2.0, "v": [0.5, 0.0]}], "feather": 0.02},
+                "effects": {"pixelate": 0.023}}"#
+        ),
+        "rounded out to frames, blocks an eighth of the region's shorter side, 0.178"
+    );
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_valid(&p);
+
+    // A blur on a track named, a cover, and what is refused.
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "add_track", "id": "top", "kind": "video"},
+            {"op": "censor", "range": [1, 2], "region": {"size": [0.2, 0.2]}, "how": "blur", "track": "top"},
+            {"op": "censor", "range": [1, 2], "region": {"size": [0.2, 0.2]}, "how": "cover", "track": "top"}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        field(&mut p, "censor", "effects"),
+        json(r#"{"blur": 0.05}"#)
+    );
+    assert_eq!(
+        field(&mut p, "censor2", "grade"),
+        json(r#"{"contrast": 0.0}"#)
+    );
+    let refused = |op: &str| edit(&mut project(), op).unwrap_err().message;
+    assert!(refused(r#"{"op": "censor", "region": {}}"#).contains("either `clip` or `range`"));
+    assert!(
+        refused(r#"{"op": "censor", "clip": "b", "region": {}, "track": "m"}"#)
+            .contains("not a video track")
+    );
+    assert!(
+        refused(
+            r#"[{"op": "add_track", "id": "low", "kind": "video", "index": 0},
+                    {"op": "censor", "clip": "b", "region": {}, "track": "low"}]"#
+        )
+        .contains("not above")
+    );
+}
+
+#[test]
+fn a_matte_follows_splits_and_cuts_and_its_track_stays_while_used() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "add_track", "id": "words", "kind": "video"},
+            {"op": "add_clip", "track": "words", "clip": {"id": "w", "shape": {"size": [1, 1]}, "start": 3, "duration": 6}},
+            {"op": "set", "clip": "b", "fields": {"matte": {"track": "words", "from": "luma"}}},
+            {"op": "split", "clip": "b", "at": 7},
+            {"op": "split", "clip": "w", "at": 5},
+            {"op": "cut", "start": 1, "end": 2}]"#,
+    )
+    .unwrap();
+    // Both halves of the clip keep the track; both halves of what is on
+    // it stay there, the matte.
+    let matted: Vec<&str> = p
+        .clips()
+        .filter(|(_, clip)| clip.matte.as_ref().is_some_and(|m| m.track == "words"))
+        .map(|(_, clip)| clip.id.as_str())
+        .collect();
+    assert_eq!(matted, ["b", "b_2"]);
+    assert_eq!(layout(&p, "words"), ["w 2 0 2", "w_2 4 2 4"]);
+
+    let error = edit(&mut p, r#"{"op": "remove_track", "id": "words"}"#).unwrap_err();
+    assert_eq!(error.message, "track words is the matte of clip b");
+    assert!(error.hint.unwrap().contains("set matte of clip b to null"));
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"matte": null}},
+            {"op": "set", "clip": "b_2", "fields": {"matte": null}},
+            {"op": "remove_track", "id": "words"}]"#,
+    )
+    .unwrap();
+}

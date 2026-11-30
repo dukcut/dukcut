@@ -105,6 +105,19 @@ pub(super) fn remove_track(project: &mut Project, id: &str) -> Result<(), EditEr
         .into_iter()
         .find(|scope| lanes(project, scope).iter().any(|track| track.id == id))
         .ok_or_else(|| unknown_track(project, id))?;
+    // Its clips would show where they were only a matte.
+    if let Some(user) = lanes(project, &scope)
+        .iter()
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.matte.as_ref().is_some_and(|matte| matte.track == id))
+    {
+        return Err(
+            EditError::new(format!("track {id} is the matte of clip {}", user.id)).hint(format!(
+                "first set matte of clip {} to null, or remove that clip",
+                user.id
+            )),
+        );
+    }
     tracks_mut(project, scope.as_deref())?.retain(|track| track.id != id);
     // Other tracks stop ducking under it.
     for track in &mut project.tracks {

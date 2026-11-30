@@ -89,7 +89,7 @@ is one file is an error.
 A shape is one color or a gradient: a band behind a caption, a full-canvas
 card, a dot, a badge. Like text it is centered on `position` and takes `scale`, `opacity`,
 fades and animation. A clip has exactly one of `asset`, `text`, `shape`,
-`composition` and `adjustment`.
+`visualizer`, `composition` and `adjustment`.
 The border is drawn inside the shape's edge, so it does not change the
 shape's size, and follows rounded corners and ellipses.
 
@@ -132,18 +132,19 @@ canvas; `radius` rounds every corner, the inner ones of a star included, and
 "gradient": {"angle": 90, "stops": ["#ff512f", {"at": 0.3, "color": "#f09819"}, "#dd2476"]}
 "gradient": {"kind": "radial", "center": [0.5, 0.4], "stops": ["#ffffff", "#1e1e2e"]}
 "gradient": {"stops": [{"color": "#000000", "opacity": 0}, {"color": "#000000", "opacity": 0.8}]}
+"gradient": {"angle": [{"t": 0, "v": 120}, {"t": 30, "v": 240}], "stops": ["#1e1e2e", "#3a1c71", "#d76d77"]}
 ```
 
 | Field | Meaning |
 |---|---|
 | `gradient.kind` | `linear` (default) or `radial` |
 | `gradient.stops` | Two or more colors from the start of the gradient to its end: `"#rrggbb"`, or `{"at": 0.3, "color": "#rrggbb", "opacity": 0.5}`. Stops without `at` are spread evenly between their neighbours (the first at `0`, the last at `1`), as in CSS; two at one place make a hard edge |
-| `stop.at` | Where the stop lies, `0` to `1`, in order |
+| `stop.at` | Where the stop lies, `0` to `1`, in order. Can be animated |
 | `stop.color` | `"#rrggbb"`. Can be animated |
 | `stop.opacity` | `0` (clear) to `1` (default). Can be animated |
 | `gradient.angle` | Direction of a `linear` gradient in degrees, as CSS `linear-gradient` reads it: the way the gradient goes, clockwise from up. `180` (default) runs from the top (first stop) to the bottom (last), `90` from left to right, `0` from bottom to top, `135` from the top-left corner to the bottom-right one. Can be animated |
-| `gradient.center` | Center of a `radial` gradient as fractions of the box, `[0, 0]` its top-left corner, default `[0.5, 0.5]` |
-| `gradient.radius` | How far from `center` a `radial` gradient reaches its last stop, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner when omitted. The circle is stretched with the box: an ellipse in a box that is not square |
+| `gradient.center` | Center of a `radial` gradient as fractions of the box, `[0, 0]` its top-left corner, default `[0.5, 0.5]`. Can be animated |
+| `gradient.radius` | How far from `center` a `radial` gradient reaches its last stop, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner when omitted. The circle is stretched with the box: an ellipse in a box that is not square. Can be animated |
 
 A gradient is laid over the box of what it fills: the shape's (the box
 `size` gives, or the one a polygon, a star or a path fits in; the box
@@ -161,8 +162,118 @@ Gradients are dithered (an 8×8 ordered pattern, the same on every render)
 when drawn, so slow ones show no bands in 8-bit video. `color` and
 `gradient` together are `color_and_gradient`; fewer than two stops, stops
 out of order or outside `0`–`1` are `invalid_gradient`. A background
-gradient cannot be animated (use a full-canvas shape for that), and stops
-that are not opaque show black through them.
+gradient's stops that are not opaque show black through them.
+
+### Moving gradients
+
+Every number and color of a gradient takes [keyframes](animation.md), on
+a shape, a visualizer and `output.background` alike; only the number of
+stops is fixed. A background's keys are in seconds from the start of the
+output, a clip's from the start of the clip. A stop whose `at` moves behind
+the one ahead of it is held at that one's place, as in CSS; stops whose
+`at` is fixed must still be in order. A background that turns
+slowly behind a title or an audiogram:
+
+```json
+"output": {"width": 1080, "height": 1920, "fps": 30,
+           "background": {"angle": [{"t": 0, "v": 160}, {"t": 30, "v": 250}],
+                          "stops": [{"color": [{"t": 0, "v": "#1e1e2e"}, {"t": 30, "v": "#2b1640"}]}, "#3a1c71", "#d76d77"]}}
+```
+
+A shine that sweeps across a shape moves a narrow light band through its
+stops' `at`, from its left edge to its right one in a second:
+
+```json
+"gradient": {"angle": 110, "stops": [
+  "#1f6feb",
+  {"at": [{"t": 0, "v": 0}, {"t": 1, "v": 1}], "color": "#1f6feb"},
+  {"at": [{"t": 0, "v": 0.05}, {"t": 1, "v": 1}], "color": "#9cc8ff"},
+  {"at": [{"t": 0, "v": 0.1}, {"t": 1, "v": 1}], "color": "#1f6feb"},
+  "#1f6feb"]}
+```
+
+A gradient is drawn again only on the frames where it changes, and a
+stretch where it holds still renders and caches as a fixed one does.
+A background that moves is a full-frame gradient worked out again on every
+frame where it changes, pixel by pixel, so keep it to the stretches that
+need it on long or 4K renders. Its dither stays put on the screen while the
+colors move, so it shows no crawling bands.
+
+## Sound visualizers
+
+A `visualizer` clip draws the sound as it plays: spectrum bars, a waveform,
+or one level that grows and shrinks, for a podcast clip, a voice note or a
+song snippet. It sits on a video track and is drawn like a shape, centered
+on `position` in a box of `size`, so `scale`, `rotation`, `opacity`, fades,
+keyframes, `mask`, `shadow`, `grade`, `effects`, `blend` and track mattes
+all work on it. It never changes the sound.
+
+```json
+{"id": "bars", "start": 0, "duration": 30, "position": [0, 0.6],
+ "visualizer": {"kind": "bars", "source": {"track": "voice"}}}
+{"id": "wave", "start": 0, "duration": 30, "position": [0, 0.5],
+ "visualizer": {"kind": "waveform", "size": [0.9, 0.15], "played_color": "#ffd400"}}
+{"id": "ring", "start": 0, "duration": 30, "position": [0, -0.2],
+ "visualizer": {"kind": "level", "size": [0.4, 0.4], "inner": 0.7, "color": "#ff5a5f"}}
+```
+
+| Field | Meaning |
+|---|---|
+| `visualizer.kind` | `bars` (default): the spectrum, one bar per band of frequencies. `waveform`: how loud the sound is along a stretch of time. `level`: how loud it is now, one value |
+| `visualizer.source` | Whose sound: `{"track": "voice"}`, one track of the same timeline, or `{"clip": "interview"}`, one clip as it plays on its track. The whole mix when omitted |
+| `visualizer.size` | Width and height of its box as fractions of the canvas width and height, default `[0.8, 0.25]` |
+| `visualizer.layout` | `bottom`: bars up from the bottom edge (default for `bars`). `center`: up and down from the middle line (default for `waveform`). `radial`: bars outward around a circle; a `level` is a disc (its default) |
+| `visualizer.count` | How many bars, `1` to `512`: default `32` for `bars`, `64` for `waveform`. Not for `level` |
+| `visualizer.gap` | The part of each bar's room left empty, `0` to `0.9`, default `0.3` (`0` for `level`) |
+| `visualizer.round` | Round ends on the bars, default `true` |
+| `visualizer.color` | `"#rrggbb"`, default white. Can be animated |
+| `visualizer.gradient` | A [gradient](#gradients) over the whole box instead of `color` (not both) |
+| `visualizer.low`, `visualizer.high` | The frequencies `bars` show, in Hz, default `50` and `12000`. The bands between are spaced evenly in pitch |
+| `visualizer.floor_db` | The quietest sound that shows, in dB under a full-scale sine, `-120` to `-6`, default `-60`. `bars` and `level` are empty there and full at 0 dB |
+| `visualizer.gain_db` | Makes the sound look louder (or quieter) by this many dB, `-60` to `60`, default `0`. A `waveform` is multiplied by it |
+| `visualizer.attack`, `visualizer.release` | Seconds `bars` and `level` take to rise to a louder sound and to fall back from it, `0` to `2`, default `0.03` and `0.3`, so they move smoothly and do not flicker |
+| `visualizer.seconds` | A scrolling `waveform` of the last this many seconds, the newest at the right, above `0` and at most `60`. Without it the waveform is the whole clip's, fixed, and fills as it plays |
+| `visualizer.played_color` | The color of what a whole-clip `waveform` has played already; `color` when omitted |
+| `visualizer.unplayed_opacity` | How opaque the part of a whole-clip `waveform` still to play is, `0` to `1`, default `0.4` |
+| `visualizer.inner` | Where a `radial` layout starts, as a fraction of its radius, `0` to below `1`, default `0.5`: the bars stand on a circle this large, and a `level` disc is never smaller |
+
+The sound it shows is the sound as heard, with volume, fades, filters and
+ducking, but before the project's `loudness` gain and `limiter`: the picture
+stays the same when the loudness target changes, and a frame can be drawn
+without measuring the whole mix. Use `gain_db` and `floor_db` to make a
+quiet recording fill the bars. A `track` source hears only that track,
+ducked as it is (the tracks it ducks under are listened to, not shown); a
+`clip` source hears only that clip, with its own volume and fades.
+
+- **bars**: every 10 ms, the spectrum of about 43 ms of sound around that
+  moment (a Hann window) is summed into `count` bands from `low` to `high`.
+  Each bar's height goes from `floor_db` to 0 dB, a full-scale sine in one
+  band reaching the top.
+- **level**: the level (RMS over 50 ms) of the sound, every 10 ms, on the
+  same scale. With `layout: radial` it is a disc that grows from `inner` to
+  the whole box: put an avatar over it for a ring that pulses with the
+  voice. With `bottom` or `center` it is one bar as wide as the box.
+- **waveform**: the loudest sample of each bar's share of time, from 0 to
+  full scale (times `gain_db`), not in dB. Without `seconds` the bars split
+  the whole clip, bars not yet played drawn at `unplayed_opacity` and those
+  played in `played_color`: the classic audiogram. With `seconds` they split
+  the last `seconds` and the picture moves a whole bar at a time.
+
+What a frame shows depends only on the sound around it: `bars` and `level`
+on a fixed stretch before it (seven times the longer of `attack` and
+`release`, for the smoothing to settle), so a frame looks exactly the same
+in a whole render, a `--range` render, a piece of either, or `dukcut
+frame`. A render measures the sound its visualizers need once, before it
+draws them. Its pieces are cached by what the visualizer shows and by the
+sound of its source: changing the volume of that track draws them again,
+changing a title or another track does not.
+
+A visualizer on an audio track is `missing_stream`; a `count` outside `1`
+to `512`, `low` and `high` out of order and the like are `invalid_value`;
+a `source` that names no track or clip of the same timeline is
+`unknown_track` or `unknown_clip`. `dukcut check` reports
+`silent_visualizer` when nothing is heard from its source while it is on
+screen.
 
 <!-- nav -->
 

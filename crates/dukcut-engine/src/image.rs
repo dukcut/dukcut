@@ -66,6 +66,23 @@ impl Image {
         }
     }
 
+    /// Draws the outline of a box `thickness` pixels wide, clipped to the
+    /// picture; `[left, top, right, bottom]` in pixels.
+    pub fn outline(&mut self, area: [f64; 4], thickness: u32, color: [u8; 3]) {
+        let clip = |v: f64, most: u32| v.round().clamp(0.0, most as f64) as u32;
+        let (l, t) = (clip(area[0], self.width), clip(area[1], self.height));
+        let (r, b) = (clip(area[2], self.width), clip(area[3], self.height));
+        if r <= l || b <= t {
+            return;
+        }
+        let (w, h) = (r - l, b - t);
+        let k = thickness.min(w).min(h).max(1);
+        self.fill(l, t, w, k, color);
+        self.fill(l, b - k, w, k, color);
+        self.fill(l, t, k, h, color);
+        self.fill(r - k, t, k, h, color);
+    }
+
     /// Copies `other` with its top-left corner at `(x, y)`, clipped to this picture.
     pub fn paste(&mut self, other: &Image, x: u32, y: u32) {
         let width = other.width.min(self.width.saturating_sub(x)) as usize;

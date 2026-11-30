@@ -15,6 +15,8 @@ export interface Answers {
   describe: DescribeResult;
   beats: BeatsResult;
   markers: MarkersResult;
+  track: TrackResult;
+  reframe: ReframeResult;
   "markers --chapters": ChaptersResult;
   words: WordsResult;
   "words --find": FindResult;
@@ -533,6 +535,82 @@ export interface BeatsResult {
   onsets: PlacedBeat[];
   /** Why there is nothing of `what` in the file at all, such as no bars told apart. */
   missing: string | null;
+}
+
+/** Where a followed point is on one frame. */
+export interface TrackSample {
+  frame: number;
+  /** Timeline seconds. */
+  time: number;
+  /** On the canvas, in `position` units. */
+  position: [number, number];
+  /** In the footage's pixels from its top left. */
+  source: [number, number];
+  /** How alike the patch is to the one at `at`: 1 the same, 0 nothing alike. */
+  confidence: number;
+}
+
+/** Where a track stopped before the end of its stretch. */
+export interface TrackLost {
+  frame: number;
+  time: number;
+  /** `forward` (after `at`) or `backward` (before it). */
+  direction: string;
+  reason: string;
+}
+
+/** What `dukcut track` answers. */
+export interface TrackResult {
+  ok: true;
+  clip: string;
+  at: number;
+  point: [number, number];
+  /** How many frames it was followed on. */
+  frames: number;
+  /** The track as the `follow` edit writes it: few keys, in timeline seconds. */
+  keys: { time: number; position: [number, number] }[];
+  /** Every frame, with `all`. */
+  samples?: TrackSample[];
+  lost: TrackLost[];
+  /** Whether the analysis was kept in `.dukcut/analysis` from before. */
+  cached: boolean;
+}
+
+/** One shot of a reframe: what the frame does over it. */
+export interface ReframeShot {
+  clip: string;
+  /** Timeline seconds. */
+  start: number;
+  end: number;
+  behaviour: "locked" | "pan" | "cut" | "centred";
+  /** How sure the estimate of the subject is, 0 to 1. */
+  confidence: number;
+  /** Look at this shot: confidence under 0.35, or the subject outside the frame on more than a tenth of its frames. */
+  low: boolean;
+  /** The share of its frames whose subject is inside the frame kept. */
+  inside: number;
+  /** The middle of the frame kept, as fractions of the picture it is cut from. */
+  path: { time: number; at: [number, number] }[];
+  pans: number;
+  cuts: number;
+  /** Two subjects far apart were seen. */
+  two: boolean;
+}
+
+/** What `dukcut reframe` answers. */
+export interface ReframeResult {
+  ok: true;
+  variant?: string;
+  shots: ReframeShot[];
+  /** The notes the `reframe` edit gives for this plan. */
+  notes: string[];
+  /** Clips the edit makes `fit: cover`. */
+  covered?: string[];
+  /** The contact sheet written, with `sheet`. */
+  sheet?: string;
+  cached: boolean;
+  /** Seconds the plan took. */
+  seconds: number;
 }
 
 export interface HistoryResult {

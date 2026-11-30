@@ -97,6 +97,31 @@ impl edit::Context for Media {
             .map_err(|error| format!("{error:#}"))
     }
 
+    fn track(
+        &self,
+        project: &Project,
+        request: &dukcut_core::motion::TrackRequest,
+    ) -> Result<dukcut_core::motion::Track, String> {
+        crate::motion::track(project, &self.project, request).map_err(|error| format!("{error:#}"))
+    }
+
+    fn steady(
+        &self,
+        project: &Project,
+        request: &dukcut_core::motion::SteadyRequest,
+    ) -> Result<dukcut_core::motion::Steady, String> {
+        crate::motion::steady(project, &self.project, request).map_err(|error| format!("{error:#}"))
+    }
+
+    fn reframe(
+        &self,
+        project: &Project,
+        request: &dukcut_core::motion::ReframeRequest,
+    ) -> Result<dukcut_core::motion::Reframe, String> {
+        crate::motion::reframe(project, &self.project, request)
+            .map_err(|error| format!("{error:#}"))
+    }
+
     fn transcript(&self, path: &str) -> Result<Transcript, String> {
         let file = self.file(path);
         let text = std::fs::read_to_string(&file)

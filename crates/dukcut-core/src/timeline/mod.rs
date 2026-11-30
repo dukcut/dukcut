@@ -13,8 +13,8 @@ use crate::cube::Cube;
 use crate::transcript::Transcript;
 
 use crate::project::{
-    self, Animated, BlendMode, ChromaKey, ClipAudio, Effects, Frames, Grade, Mask, MotionBlur,
-    Pitch, Shadow, Shake, Shape, Text, TrackAudio, Transition,
+    self, Animated, BlendMode, ChromaKey, ClipAudio, Effects, Frames, Grade, LumaKey, Mask,
+    MatteFrom, MotionBlur, Pitch, Shadow, Shake, Shape, Text, TrackAudio, Transition,
 };
 use crate::{Fit, FrameRate, Time, TrackKind};
 
@@ -211,6 +211,20 @@ pub struct Track {
     pub audio: TrackAudio,
     /// No part in what is rendered.
     pub note: Option<String>,
+    /// Some clip's `matte`: its clips are drawn only as that matte, never
+    /// by themselves. Their sound plays as usual.
+    pub matte: bool,
+}
+
+/// A clip's track matte, with the track as an index into its timeline's
+/// tracks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Matte {
+    pub track: usize,
+    /// Id of that track.
+    pub track_id: String,
+    pub from: MatteFrom,
+    pub invert: bool,
 }
 
 /// A track's ducking, with the tracks that trigger it as indices.
@@ -339,6 +353,11 @@ pub struct Clip {
     pub effects: Effects,
     /// Makes a color of the picture transparent, before anything else.
     pub chroma_key: Option<ChromaKey>,
+    /// Makes the dark or bright parts of the picture transparent, after
+    /// the chroma key.
+    pub luma_key: Option<LumaKey>,
+    /// Shows the picture only where another track's picture says.
+    pub matte: Option<Matte>,
     /// How the picture combines with what is beneath it.
     pub blend: BlendMode,
     /// Frames over which the clip fades in and out.
@@ -392,10 +411,69 @@ pub enum Source {
         word_fonts: Vec<Option<Font>>,
     },
     Shape(Shape),
+    /// Pictures of a sound: a waveform, bars or a level.
+    Visualizer(Visualizer),
     Composition(Nested),
     /// Nothing of its own: the clip's grade and effects change what is
     /// drawn beneath it.
     Adjustment,
+}
+
+/// A visualizer clip's settings and the sound it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visualizer {
+    pub look: project::Visualizer,
+    pub hears: Hears,
+}
+
+/// Whose sound a visualizer shows, by index into its timeline's tracks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hears {
+    /// The whole mix.
+    Mix,
+    /// One track's sound.
+    Track(usize),
+    /// One clip's sound: its track and its index on it.
+    Clip(usize, usize),
+}
+
+/// Points each visualizer among `tracks` again at the track or clip its
+/// `source` names, after tracks or clips moved.
+pub(crate) fn relink_visualizers(tracks: &mut [Track]) {
+    let found: Vec<(usize, usize, Hears)> = tracks
+        .iter()
+        .enumerate()
+        .flat_map(|(t, track)| {
+            track
+                .clips
+                .iter()
+                .enumerate()
+                .map(move |(c, clip)| (t, c, clip))
+        })
+        .filter_map(|(t, c, clip)| {
+            let Source::Visualizer(visualizer) = &clip.source else {
+                return None;
+            };
+            let listen = visualizer.look.source.as_ref();
+            let hears = match (
+                listen.and_then(|l| l.track.as_ref()),
+                listen.and_then(|l| l.clip.as_ref()),
+            ) {
+                (Some(id), _) => Hears::Track(tracks.iter().position(|track| &track.id == id)?),
+                (None, Some(id)) => tracks.iter().enumerate().find_map(|(index, track)| {
+                    let at = track.clips.iter().position(|clip| &clip.id == id)?;
+                    Some(Hears::Clip(index, at))
+                })?,
+                (None, None) => Hears::Mix,
+            };
+            Some((t, c, hears))
+        })
+        .collect();
+    for (t, c, hears) in found {
+        if let Source::Visualizer(visualizer) = &mut tracks[t].clips[c].source {
+            visualizer.hears = hears;
+        }
+    }
 }
 
 /// The font of a text, as its `font` names it.
@@ -517,6 +595,7 @@ impl Clip {
             Source::Media(media) => Some(media),
             Source::Text { .. }
             | Source::Shape(_)
+            | Source::Visualizer(_)
             | Source::Composition(_)
             | Source::Adjustment => None,
         }
@@ -537,7 +616,7 @@ impl Clip {
         match &self.source {
             Source::Media(media) => media.picture.is_some(),
             Source::Composition(nested) => nested.picture,
-            Source::Text { .. } | Source::Shape(_) => true,
+            Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) => true,
             Source::Adjustment => false,
         }
     }
@@ -623,7 +702,9 @@ impl Clip {
         match &self.source {
             Source::Media(media) => media.audio,
             Source::Composition(nested) => nested.audio,
-            Source::Text { .. } | Source::Shape(_) | Source::Adjustment => false,
+            Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) | Source::Adjustment => {
+                false
+            }
         }
     }
 
@@ -888,16 +969,19 @@ impl Clip {
     }
 
     /// Whether crop, corners, mask, chroma key and color stay as they are
-    /// for the whole clip.
+    /// for the whole clip. Never for a visualizer, which follows the sound.
     pub fn looks_fixed(&self) -> bool {
         self.radius.fixed().is_some()
             && self.crop.as_ref().is_none_or(|crop| crop.fixed().is_some())
             && self.mask.as_ref().is_none_or(Mask::is_fixed)
             && self.chroma_key.as_ref().is_none_or(ChromaKey::is_fixed)
+            && self.luma_key.as_ref().is_none_or(LumaKey::is_fixed)
             && match &self.source {
                 Source::Media(_) | Source::Composition(_) | Source::Adjustment => true,
                 Source::Text { text, .. } => text.color.fixed().is_some(),
                 Source::Shape(shape) => shape.is_fixed(),
+                // It follows the sound.
+                Source::Visualizer(_) => false,
             }
     }
 }

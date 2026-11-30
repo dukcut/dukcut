@@ -6,11 +6,15 @@ use std::sync::Arc;
 
 use super::validate::{
     ClipAt, animation_issues, audio_issues, chroma_key_issue, crop_issue, curve_issues,
-    fade_issues, gradient_issues, inapplicable_issues, loop_issue, mask_issues, mixing_issues,
-    overlap_issues, overrun_issue, shadow_issues, shape_issues, shutter_issue, speed_issue,
-    style_issues, text_issues, time_issues, transition_issues,
+    fade_issues, gradient_issues, inapplicable_issues, link_mattes, link_visualizers, loop_issue,
+    mask_issues, mixing_issues, overlap_issues, overrun_issue, shadow_issues, shape_issues,
+    shutter_issue, speed_issue, style_issues, text_issues, time_issues, transition_issues,
+    visualizer_issues,
 };
-use super::{Clip, Duck, Entering, Font, Issue, Media, Nested, Source, Timeline, Track, pointer};
+use super::{
+    Clip, Duck, Entering, Font, Hears, Issue, Media, Nested, Source, Timeline, Track, Visualizer,
+    pointer,
+};
 use crate::cube::Cube;
 use crate::project::{self, Animated, Project, Text};
 use crate::transcript::Transcript;
@@ -67,7 +71,6 @@ pub fn resolve(
             gradient,
             "/output/background",
             "output background",
-            true,
         ));
     }
 
@@ -371,7 +374,13 @@ fn resolve_tracks<'p>(
             duck: None,
             audio: track.audio.clone(),
             note: track.note.clone(),
+            matte: false,
         });
+    }
+    let mut issues = link_mattes(tracks, &mut resolved_tracks, prefix);
+    issues.extend(link_visualizers(tracks, &mut resolved_tracks, prefix));
+    if !env.quiet {
+        env.issues.extend(issues);
     }
     resolved_tracks
 }
@@ -425,6 +434,17 @@ fn resolve_clip<'p>(
         nested_source(env, kind, clip, id, &values, at, end_frame - start_frame)?
     } else if clip.adjustment.is_some() {
         adjustment_source(env, kind, clip, at)?
+    } else if let Some(visualizer) = &clip.visualizer {
+        if clip.asset.is_some() || clip.text.is_some() || clip.shape.is_some() {
+            env.issues.push(invalid_clip(clip, at.path));
+            return None;
+        }
+        env.issues
+            .extend(visualizer_issues(visualizer, kind, at, output.sample_rate));
+        Source::Visualizer(Visualizer {
+            look: visualizer.clone(),
+            hears: Hears::Mix,
+        })
     } else {
         drawn_source(env, kind, clip, params, at, before)?
     };
@@ -488,6 +508,9 @@ fn resolved_clip(
         lut,
         effects: clip.effects.clone(),
         chroma_key: clip.chroma_key.clone(),
+        luma_key: clip.luma_key.clone(),
+        // Found once the whole timeline is resolved, by `link_mattes`.
+        matte: None,
         blend: clip.blend,
         fade_in: frames_of(clip.fade_in),
         fade_out: frames_of(clip.fade_out),
@@ -565,11 +588,11 @@ fn invalid_clip(clip: &project::Clip, path: &str) -> Issue {
         "invalid_clip",
         path,
         format!(
-            "clip {} needs exactly one of asset, text, shape, composition or adjustment",
+            "clip {} needs exactly one of asset, text, shape, visualizer, composition or adjustment",
             clip.id
         ),
     )
-    .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}; composition: "composition": "<composition id>"; adjustment: "adjustment": {}"#)
+    .hint(r#"media: "asset": "<asset id>"; text: "text": {"content": "..."}; shape: "shape": {"size": [1, 0.2]}; visualizer: "visualizer": {"kind": "bars"}; composition: "composition": "<composition id>"; adjustment: "adjustment": {}"#)
 }
 
 /// The params composition `id` plays with for `clip`: its own values, then
@@ -586,6 +609,7 @@ fn composition_params(
     if clip.asset.is_some()
         || clip.text.is_some()
         || clip.shape.is_some()
+        || clip.visualizer.is_some()
         || clip.adjustment.is_some()
     {
         env.issues.push(invalid_clip(clip, at.path));
@@ -735,7 +759,11 @@ fn adjustment_source(
     clip: &project::Clip,
     at: ClipAt,
 ) -> Option<Source> {
-    if clip.asset.is_some() || clip.text.is_some() || clip.shape.is_some() {
+    if clip.asset.is_some()
+        || clip.text.is_some()
+        || clip.shape.is_some()
+        || clip.visualizer.is_some()
+    {
         env.issues.push(invalid_clip(clip, at.path));
         return None;
     }

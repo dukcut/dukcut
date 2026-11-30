@@ -225,6 +225,10 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
                 (Some(asset), _, _) => format!("{asset} from {:.3}", clip.source_in),
                 (None, Some(text), _) => crate::describe::text_summary(text),
                 (None, None, Some(_)) => "a shape".into(),
+                (None, None, None) if clip.visualizer.is_some() => format!(
+                    "a visualizer, {}",
+                    crate::describe::visualizer_summary(clip.visualizer.as_ref().expect("checked"))
+                ),
                 (None, None, None) => "nothing".into(),
             };
             lines.push(format!(
@@ -601,21 +605,67 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
     edges.dedup();
 
     let mut ranges: Vec<Range<i64>> = Vec::new();
+    // Where what is heard changes, for the visualizers that show it.
+    let mut heard: Vec<Range<i64>> = Vec::new();
+    let shows_sound = |timeline: &Timeline| {
+        (timeline.tracks.iter().flat_map(|track| &track.clips))
+            .any(|clip| matches!(clip.source, Source::Visualizer(_)))
+    };
+    let visualized = shows_sound(old) || shows_sound(new);
     for pair in edges.windows(2) {
         let (start, end) = (pair[0], pair[1]);
-        if playing(old, start) != playing(new, start) {
+        if playing(old, start, false) != playing(new, start, false) {
             match ranges.last_mut() {
                 Some(last) if last.end == start => last.end = end,
                 _ => ranges.push(start..end),
             }
         }
+        if visualized && playing(old, start, true) != playing(new, start, true) {
+            heard.push(start..end);
+        }
     }
-    ranges
+    if heard.is_empty() {
+        return ranges;
+    }
+    // A visualizer draws the sound around each of its frames (a whole-clip
+    // waveform, all of its clip's): where that changed, all of it is
+    // counted as changed.
+    let fps = old.fps;
+    let frames = |seconds: f64| (seconds * fps.as_f64()).ceil() as i64;
+    for timeline in [old, new] {
+        for clip in timeline.tracks.iter().flat_map(|track| &track.clips) {
+            let Source::Visualizer(visualizer) = &clip.source else {
+                continue;
+            };
+            let hears = match visualizer.look.hears_around() {
+                Some((before, after)) => {
+                    clip.start_frame - frames(before)..clip.end_frame + frames(after)
+                }
+                None => clip.start_frame..clip.end_frame,
+            };
+            if heard
+                .iter()
+                .any(|range| range.start < hears.end && hears.start < range.end)
+            {
+                ranges.push(clip.shown());
+            }
+        }
+    }
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<i64>> = Vec::new();
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
 }
 
 /// What a timeline plays at a frame: each track's clip, its settings and
-/// the source time it has reached.
-fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
+/// the source time it has reached. With `heard`, only the clips that are
+/// heard.
+fn playing(timeline: &Timeline, frame: i64, heard: bool) -> Vec<String> {
     let tracks = timeline.tracks.iter().flat_map(|track| {
         let Some(now) = track.playing(frame) else {
             return Vec::new();
@@ -629,6 +679,7 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
         };
         now.clips()
             .into_iter()
+            .filter(|(_, clip)| !heard || clip.plays_audio())
             .map(|(_, clip)| {
                 let source_time = clip.source_time(frame, timeline.fps);
                 // A clip that fades or animates also depends on how far into it we are.
@@ -657,7 +708,15 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         clip.lut.as_ref().map(|cube| &cube.digest),
                         &clip.effects,
                         &clip.mask,
-                        &clip.chroma_key,
+                        (
+                            &clip.chroma_key,
+                            &clip.luma_key,
+                            // The track by id: one added beneath moves
+                            // its index, not what it shows.
+                            (clip.matte.as_ref()).map(|m| (&m.track_id, m.from, m.invert)),
+                            // Drawn only as a matte, or by itself.
+                            track.matte,
+                        ),
                         (&clip.shake, &clip.motion_blur),
                         clip.blend,
                         // The sound: the clip's own processing and its track's.
@@ -687,6 +746,8 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         None => format!("{:?} {font:?} {word_fonts:?}", text.without_times()),
                     },
                     Source::Shape(shape) => format!("{shape:?}"),
+                    // What it draws follows the sound; see `changed_frames`.
+                    Source::Visualizer(visualizer) => format!("{visualizer:?}"),
                     Source::Composition(nested) => format!(
                         "composition {} {}{} [{}]",
                         nested.picture,
@@ -698,8 +759,12 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                             ),
                             false => String::new(),
                         },
-                        playing(&nested.timeline, frame - clip.start_frame + nested.first)
-                            .join(" | ")
+                        playing(
+                            &nested.timeline,
+                            frame - clip.start_frame + nested.first,
+                            heard
+                        )
+                        .join(" | ")
                     ),
                     Source::Adjustment => "adjustment".into(),
                 };

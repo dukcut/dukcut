@@ -79,7 +79,21 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    that removes what was found (`dukcut edit project.json "$(dukcut
    words project.json --fillers --cut)"`) To underline a phrase, push the picture
    in on it: `{"op":"punch_in","track":"v1","range":[41.2,43]}` (see
-   "Punch in on the key phrases" in `references/recipes.md`).
+   "Punch in on the key phrases" in `references/recipes.md`). To glue a
+   label (or a blur's mask) to something that moves in the footage,
+   `dukcut track project.json --clip ID --at T --point X,Y` follows the
+   point and says where it is lost, and `{"op":"follow","clip":"label",
+   "target":"ID","at":T,"point":[x,y],"offset":[0,-0.2]}` writes it as
+   position keys; `{"op":"stabilize","clip":"ID","strength":0.7}` steadies
+   a handheld shot with position, rotation and scale keys and the zoom to
+   hide the edges (see "A label that follows a person", "Censor a moving
+   face" and "Steady a handheld shot" in `references/recipes.md`). For a
+   vertical cut of wide footage, `{"op":"reframe","variant":"vertical"}`
+   writes the variant's `focus` keys that keep the subject in frame, shot
+   by shot (no face detector: motion, skin colour, contrast);
+   `dukcut reframe project.json --variant vertical --sheet plan.png` shows
+   the plan first, and the notes list the shots to check by hand (see
+   "Vertical video from horizontal footage").
 2. **Start the project.** Write the JSON file (format below), then
    `dukcut validate project.json`.
 3. **Edit.** `dukcut edit project.json '<op or array of ops>'`. The answer
@@ -292,8 +306,8 @@ dukcut edit project.json '{"op":"snap","track":"v1","of":"song"}' --dry-run   # 
   source, `duration` how long it plays.
 - Tracks are listed bottom to top: later video tracks draw over earlier
   ones. Clips on one track cannot overlap.
-- A clip shows exactly one of `asset`, `text`, `shape` and `composition`,
-  or is an adjustment clip (`"adjustment": {}`) that changes what is
+- A clip shows exactly one of `asset`, `text`, `shape`, `visualizer` and
+  `composition`, or is an adjustment clip (`"adjustment": {}`) that changes what is
   beneath it.
 - Every clip needs an id that is unique in the project. Ids never change, so
   later edits can name the clip.
@@ -326,7 +340,7 @@ cut first and add music, titles and logos afterwards.
 ## Read these when you need them
 
 - [references/project-format.md](references/project-format.md): every field;
-  text (with styled and timed words for captions), images, shapes (boxes, polygons, stars, lines, arrows, SVG paths, gradients), masks, fades,
+  text (with styled and timed words for captions), images, shapes (boxes, polygons, stars, lines, arrows, SVG paths, gradients), sound visualizers, masks, fades,
   color correction and effects, chroma key, blend modes, adjustment clips,
   camera shake, motion blur, keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
@@ -341,7 +355,7 @@ cut first and add music, titles and logos afterwards.
   a looping sticker GIF over footage, an After Effects PNG sequence as an overlay,
   cleaning up a voice recording, a microphone on one channel, playing a
   clip backwards and rewinds,
-  color looks, a look over the whole video, glow, an RGB split hit on the beat, an impact shake on a beat, a zoom blur punch, motion blur on gameplay, green screen, light leaks and overlays, blurring part of a picture, many videos from a template, building projects in TypeScript.
+  color looks, a look over the whole video, glow, an RGB split hit on the beat, an impact shake on a beat, a zoom blur punch, motion blur on gameplay, green screen, light leaks and overlays, hiding a face, a plate or a screen, many videos from a template, building projects in TypeScript.
 
 `dukcut schema` and `dukcut schema --ops` print the exact JSON Schema of the
 project format and of the edit operations; `dukcut schema --answers`, of
@@ -370,9 +384,12 @@ every command's `--json` answer.
   jargon said in `--prompt "TheGrefg, Ibai"`, or they come out as they
   sound. It takes minutes (progress on stderr); run it in the background.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
-  saturation, hue, white balance, tone `curves`, a `.cube` `lut`) and
+  saturation, hue, white balance, tone `curves`, a `.cube` `lut`, all of
+  them animatable: a curve's keys are whole curves with as many points) and
   filtered with `effects` (lens bulge or pinch, RGB split, sharpen, glow,
-  vignette, and out-of-focus, directional, zoom and spin blurs), or over everything
+  vignette, out-of-focus, directional, zoom and spin blurs, a
+  `pixelate` mosaic, `glitch` hits, `scan_lines` and film `grain`, whose
+  noise changes every frame yet is the same in every render), or over everything
   beneath an adjustment clip, whose `scale`, `position` and `rotation`
   also zoom, move and turn everything beneath it as one picture (a
   punch-in; the `punch_in` edit writes those keys for you on any clip). `shake` jitters a clip's picture, or on an adjustment clip
@@ -385,8 +402,23 @@ every command's `--json` answer.
   over a pan stays sharp. `shutter` `0.5` default, up to `2`; it costs a
   draw per pixel of travel, and footage blur about a second per 1080p
   frame on one core. `chroma_key` removes one color (a green or
-  blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
+  blue screen) by its chroma; `luma_key` removes what is dark (smoke,
+  sparks, light leaks on black; `{"threshold": 0, "softness": 1}`, and it
+  unmultiplies so no dark ring is left) or with `keep: dark` what is
+  bright; `matte: {"track": "title"}` shows a clip only where another video
+  track draws (video inside text, a reveal through an ink-bleed video with
+  `"from": "luma"`, a picture inside a moving shape, a gradient wipe), and
+  that track is then never drawn itself; `blend` has `multiply`, `screen`, `overlay`,
   `soft_light`, `darken`, `lighten`, `add` and `difference`.
+- To hide a face, a plate or a screen, the `censor` edit adds an
+  adjustment clip with a mask over the region on a new track on top:
+  `{"op":"censor","clip":"street","region":{"kind":"ellipse","size":[0.12,0.3],"position":[0.2,-0.1]}}`
+  pixelates it (`"how": "blur"` or `"cover"`), for as long as the clip
+  shows, transitions included. Give `position` keyframes to follow
+  something that moves, draw the region larger than what it hides, and
+  keep the censor opaque, unfaded. A mosaic with few blocks or a cover is
+  safer than a blur; `check` reports `weak_censor` when it hides too
+  little.
 - `speed` plays a clip faster, slower, frozen (`0`) or backwards (`-1`;
   the same stretch, `in` to `in + duration × |speed|`, from its end down
   to `in`), fixed or as a ramp that keeps one direction. Slow motion
@@ -436,8 +468,15 @@ every command's `--json` answer.
 - Shapes are rectangles, ellipses, regular polygons, stars, lines, arrows
   and filled SVG path data (`shape.path`), in one color or a linear or
   radial `gradient` (stops can fade to clear: a scrim behind captions);
-  `output.background` takes a gradient too. A whole `.svg` file works as an
-  image asset. A clip's
+  `output.background` takes a gradient too, and every number and color of
+  a gradient (angle, center, radius, each stop's `at`, color and opacity)
+  takes keyframes: a drifting background, a shine across a shape. A whole `.svg` file works as an
+  image asset. A `visualizer` clip draws the sound like a shape: `bars`
+  (the spectrum), `waveform` (the whole clip's, filling with
+  `played_color` as it plays, or scrolling with `seconds`) or `level` (a
+  disc that pulses: an avatar ring); `source` `{"track": "voice"}` or
+  `{"clip": id}` shows one sound, else the mix (as heard, before
+  `loudness` and `limiter`). A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and
   change size over time, but not change kind or path.
 - Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`) and

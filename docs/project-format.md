@@ -54,7 +54,7 @@ Every clip plays exactly one thing:
 | `tracks` | Bottom to top: later video tracks draw over earlier ones. Clips on one track cannot overlap |
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](sound.md)) |
-| `track.audio` | Filters, EQ, noise gate and compressor on the track's summed sound (see [Sound effects](sound.md#sound-effects)) |
+| `track.audio` | Filters, EQ, noise gate, compressor, delay and reverb on the track's summed sound (see [Sound effects](sound.md#sound-effects)) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](transcripts.md)). A path with `%04d` in its file name is a numbered image sequence, played at the asset's `fps` (the project's when omitted; see [Image sequences](images-and-shapes.md#image-sequences)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](compositions.md)) |
 | `styles` | Looks for text clips by id, used with `text.style`; a clip's own fields win (see [Styles](text-and-captions.md#styles)) |
@@ -93,7 +93,7 @@ Every clip plays exactly one thing:
 | `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](transitions.md)) |
 | `clip.gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `clip.mute` | Silence the clip's own audio |
-| `clip.audio` | Which channels of the source play, filters, EQ, noise gate, compressor and pan of the clip's sound (see [Sound effects](sound.md#sound-effects)). `audio.pan` can be animated |
+| `clip.audio` | Noise reduction, which channels of the source play, filters, EQ, noise gate, compressor and pan of the clip's sound (see [Sound effects](sound.md#sound-effects)). `audio.pan` can be animated |
 
 Clip edges snap to the nearest output frame. The output's format is chosen
 when rendering, not in the project (see [Output formats](rendering.md#output-formats)).

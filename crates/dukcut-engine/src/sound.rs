@@ -1,5 +1,5 @@
 //! Sound processing of a clip or a track: channel selection, filters and
-//! EQ, a noise gate, a compressor, and pan.
+//! EQ, a noise gate, a compressor, a delay and a reverb, and pan.
 //!
 //! Everything works on interleaved stereo, one sample at a time, and keeps
 //! its state between calls, so its output does not depend on how the sound
@@ -10,6 +10,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use dukcut_core::project::{Chain, Channels, Compressor, EqKind, Gate};
 
 use crate::dynamics::amplitude;
+use crate::space::Space;
 
 /// Filter state this small is flushed to zero, so a filter left ringing
 /// out in silence does not crawl through subnormal numbers.
@@ -251,20 +252,27 @@ impl CompressorState {
     }
 }
 
-/// The filters, gate and compressor of one clip or track, with their state.
+/// The filters, gate, compressor, delay and reverb of one clip or track,
+/// with their state. A clip's denoiser runs before, where its sound is read
+/// (see [`crate::denoise`]).
 pub(crate) struct Processor {
     filters: Vec<Biquad>,
     /// Per filter, per channel.
     state: Vec<[[f64; 2]; 2]>,
     gate: Option<GateState>,
     compressor: Option<CompressorState>,
+    space: Option<Space>,
 }
 
 impl Processor {
-    /// The processing `chain` asks for at `rate` Hz; `None` when it asks
-    /// for nothing.
+    /// The processing `chain` asks for at `rate` Hz, its denoiser left
+    /// out; `None` when it asks for nothing else.
     pub fn new(chain: Chain, rate: u32) -> Option<Self> {
-        if chain.is_empty() {
+        let rest = Chain {
+            denoise: None,
+            ..chain
+        };
+        if rest.is_empty() {
             return None;
         }
         let mut filters = Vec::new();
@@ -291,6 +299,7 @@ impl Processor {
             compressor: chain
                 .compressor
                 .map(|compressor| CompressorState::new(rate, compressor)),
+            space: Space::new(rate, chain.delay, chain.reverb),
         })
     }
 
@@ -314,6 +323,9 @@ impl Processor {
             }
             pair[0] = (sample[0] * gain) as f32;
             pair[1] = (sample[1] * gain) as f32;
+            if let Some(space) = &mut self.space {
+                *pair = space.step(*pair);
+            }
         }
     }
 }
@@ -389,11 +401,14 @@ mod tests {
         compressor: Option<&'a Compressor>,
     ) -> Chain<'a> {
         Chain {
+            denoise: None,
             highpass,
             lowpass,
             eq,
             gate,
             compressor,
+            delay: None,
+            reverb: None,
         }
     }
 

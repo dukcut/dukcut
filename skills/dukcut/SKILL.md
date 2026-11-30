@@ -119,8 +119,8 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    not finish the review: look or listen at the time it names, and also
    where it is silent, then apply the fix or accept it. For finished sound set
    `output.loudness` (e.g. `-14`) and `duck` the music under the voice;
-   clean up a voice with `audio` (highpass, gate, compressor) on its clip
-   or track (see `references/recipes.md`).
+   clean up a voice with `audio` (denoise, highpass, gate, compressor) on
+   its clip or track (see `references/recipes.md`).
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed. When rendering is slow, `dukcut
    bench project.json` says where the time goes and which clips cost most.
@@ -345,7 +345,8 @@ cut first and add music, titles and logos afterwards.
   camera shake, motion blur, keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
   markers and notes, variants (the project at another aspect),
-  mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
+  mixing and sound effects (denoise, channels, pan, filters, EQ, gate,
+  compressor, delay, reverb).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
@@ -479,10 +480,12 @@ every command's `--json` answer.
   `loudness` and `limiter`). A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and
   change size over time, but not change kind or path.
-- Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`) and
-  `audio.pan`; per clip or track `highpass`, `lowpass`, `eq` bands, a
-  noise `gate` and a `compressor`. The gate only quiets pauses; there is no
-  spectral noise reduction, reverb or de-essing.
+- Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`),
+  `audio.pan` and `audio.denoise` (spectral, for steady noise: hiss, fan,
+  hum; not traffic, voices or music behind); per clip or track `highpass`,
+  `lowpass`, `eq` bands, a noise `gate` and a `compressor`; per track a
+  `delay` (echoes) and a `reverb`, whose tails stop where the timeline
+  ends. No de-essing, pitch correction or voice changing.
 - Transitions: dissolve, dip to a color, wipe, slide and push, and the
   montage camera moves zoom, whip pan and spin (motion blurred, mirrored
   edges so no background shows), between clips that meet on one track.

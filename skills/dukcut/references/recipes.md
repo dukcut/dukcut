@@ -855,14 +855,29 @@ The whole mix gets one gain to reach `-14` LUFS and peaks are held at
 
 ## Clean up a voice recording
 
-Cut rumble, quiet the room between sentences, even out the level, then
-bring the whole mix to a loudness target:
+Take out the steady noise (hiss, fan, hum), cut rumble, quiet the room
+between sentences, even out the level, then bring the whole mix to a
+loudness target:
 
 ```sh
-dukcut edit project.json '[{"op":"set","clip":"talk","fields":{"audio":{"highpass":80,"gate":{"threshold_db":-45,"range_db":-20},"compressor":{}}}},
+dukcut edit project.json '[{"op":"set","clip":"talk","fields":{"audio":{"denoise":{},"highpass":80,"gate":{"threshold_db":-50,"range_db":-15},"compressor":{}}}},
   {"op":"set_output","fields":{"loudness":-14}}]'
 dukcut check project.json --no-pictures
 ```
+
+`denoise` goes first in the chain, so the gate and compressor work on clean
+sound (a compressor raises noise in the pauses; denoise takes it down
+again). The default `amount` 0.5 takes up to 20 dB off the noise and leaves
+the voice's level alone; go up to 0.7 for a loud fan, and listen: above
+that, speech starts to sound thin and watery. It measures the noise on the
+quietest tenth of the source; for a recording without pauses, point it at a
+stretch of noise alone: `"denoise": {"profile": [0.2, 1.5]}` (source
+seconds; `dukcut analyze` lists the silences). Once denoised, the gate
+needs a lower threshold and less `range_db`, or none at all. A hum that is
+left: narrow cuts at its frequency and the next harmonics, e.g. for 50 Hz
+mains `"eq": [{"freq": 50, "gain_db": -18, "q": 8}, {"freq": 100,
+"gain_db": -12, "q": 8}, {"freq": 150, "gain_db": -9, "q": 8}]` (60, 120,
+180 in the Americas), or `"highpass": 120` when the voice is not deep.
 
 Set the gate's `threshold_db` between the noise floor and the quietest
 words: `dukcut analyze` on the source lists its silences, and the level in
@@ -872,6 +887,34 @@ than silence. The gate does nothing to noise under the words. For several
 clips of one speaker, put the same `audio` on their track instead
 (`set_track`), so one compressor works on all of them. A touch of presence:
 `"eq": [{"kind": "peak", "freq": 3000, "gain_db": 2}]`; hiss: `"lowpass": 12000`.
+
+## A voice in a room, a radio voice, a word that echoes
+
+A subtle room on a dry voice, on its track (every clip shares the space, and
+the tail of one runs under the next):
+
+```sh
+dukcut edit project.json '[{"op":"set_track","track":"voice","fields":{"audio":{"reverb":{}}}}]'
+```
+
+Bigger: `{"reverb": {"decay": 1.5, "mix": 0.25}}`; a dark hall `"damping": 0.8`.
+A telephone or radio voice is a band and some grit: `{"highpass": 400,
+"lowpass": 3400, "eq": [{"freq": 1500, "gain_db": 6, "q": 1}], "compressor":
+{"threshold_db": -30, "ratio": 8}}` on the clip.
+
+To echo one word out, split it off (`split`, twice) and move that clip to a track
+of its own with a delay; the echoes ring on after it while the voice goes
+on:
+
+```sh
+dukcut edit project.json '[{"op":"add_track","id":"echo","kind":"audio"},
+  {"op":"set_track","track":"echo","fields":{"audio":{"delay":{"time":0.3,"feedback":0.45,"mix":0.4},"reverb":{"mix":0.2}}}},
+  {"op":"move_clip","clip":"word","track":"echo"}]'
+```
+
+`"ping_pong": true` bounces the echoes between left and right. The sound
+stops where the timeline ends: when the echoing word is near the end, let
+the picture run on until the tail has died away (`check` says `tail_cut`).
 
 ## Microphone on one channel
 

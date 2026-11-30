@@ -112,6 +112,53 @@ pub(super) fn stretched_audio(
     }
 }
 
+/// A track's delay or reverb rings on after its last clip, but the sound
+/// stops where the timeline does: a tail cut off while still loud ends
+/// the video on an audible cut.
+pub(super) fn cut_tails(timeline: &Timeline, frames: &Range<i64>, findings: &mut Vec<Finding>) {
+    if frames.end < timeline.frames {
+        return;
+    }
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    let end = seconds(timeline.frames);
+    for track in &timeline.tracks {
+        let chain = track.audio.chain();
+        let tail = chain.tail();
+        let Some(last) = (track.clips.iter())
+            .filter(|clip| clip.plays_audio())
+            .max_by_key(|clip| clip.end_frame)
+        else {
+            continue;
+        };
+        let left = end - seconds(last.end_frame);
+        // Half its tail is 30 dB down.
+        if tail <= 0.0 || left >= tail / 2.0 {
+            continue;
+        }
+        let what = match (chain.delay.is_some(), chain.reverb.is_some()) {
+            (true, true) => "delay and reverb ring",
+            (true, false) => "delay rings",
+            _ => "reverb rings",
+        };
+        findings.push(
+            Finding::new(
+                CheckRule::TailCut,
+                seconds(last.end_frame),
+                end,
+                format!(
+                    "track {}'s {what} for {tail:.2} s after clip {} ends, but the timeline ends {left:.2} s later and cuts the tail off",
+                    track.id, last.id
+                ),
+                format!(
+                    "let the timeline run {:.2} s longer (a longer last picture, or a still at the end), or shorten the reverb's decay or the delay's feedback",
+                    tail - left
+                ),
+            )
+            .about(&last.id, &track.id),
+        );
+    }
+}
+
 /// Mixes the timeline's sound as a render does and looks at it.
 pub(super) fn listen(
     timeline: &Timeline,

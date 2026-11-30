@@ -2,9 +2,10 @@
 
 use anyhow::{Context, Result};
 use dukcut_core::project::{Animated, Transition};
-use dukcut_core::{Clip, FrameRate, Playing, Source, Timeline, Track};
+use dukcut_core::{Clip, FrameRate, Playing, Source, Time, Timeline, Track};
 use dukcut_media::{AudioReader, ReverseAudioReader};
 
+use crate::denoise::{self, Cleaned, Denoiser};
 use crate::sound::{self, Processor};
 use crate::speed::{Pace, Sped};
 
@@ -66,7 +67,40 @@ impl<'a> Sound<'a> {
     /// Opens the sound of `clip` from the start of `frame`, where it is
     /// first heard.
     fn open(clip: &'a Clip, frame: i64, fps: FrameRate, rate: u32) -> Result<Self> {
+        Ok(Sound::open_early(clip, frame, fps, rate, 0)?.0)
+    }
+
+    /// [`Sound::open`], and when it plays the source as it is, reading
+    /// from up to `early` samples before, which it hands back: fewer when
+    /// the source starts sooner.
+    fn open_early(
+        clip: &'a Clip,
+        frame: i64,
+        fps: FrameRate,
+        rate: u32,
+        early: usize,
+    ) -> Result<(Self, Vec<f32>)> {
         let time = fps.frame_time(frame);
+        if let (Source::Media(media), false) = (&clip.source, clip.is_sped()) {
+            let start = clip.source_time(frame, fps);
+            let early = early.min(start.sample_index(rate).max(0) as usize);
+            let flicks = early as i64 * dukcut_core::time::FLICKS_PER_SECOND / rate as i64;
+            let mut reader = AudioReader::open(&media.path, rate, Time(start.0 - flicks))?;
+            let mut before = vec![0.0; early * 2];
+            let read = reader.read(&mut before)?;
+            before.truncate(read * 2);
+            return Ok((Sound::Plain(reader), before));
+        }
+        Ok((Sound::open_late(clip, frame, fps, rate, time)?, Vec::new()))
+    }
+
+    fn open_late(
+        clip: &'a Clip,
+        frame: i64,
+        fps: FrameRate,
+        rate: u32,
+        time: Time,
+    ) -> Result<Self> {
         Ok(match (&clip.source, clip.is_sped()) {
             (Source::Composition(nested), _) => {
                 Sound::Nested(Box::new(Mixer::new(&nested.timeline)))
@@ -144,9 +178,10 @@ impl<'a> Sound<'a> {
 pub struct Mixer<'a> {
     timeline: &'a Timeline,
     /// The clips being read on each track, by index: two during a
-    /// transition. Each with its own filters, gate and compressor.
-    sounds: Vec<Vec<(usize, Sound<'a>, Option<Processor>)>>,
-    /// Each track's own filters, gate and compressor, on its summed sound.
+    /// transition. Each with its own denoiser, filters, gate and compressor.
+    sounds: Vec<Vec<Voice<'a>>>,
+    /// Each track's own filters, gate, compressor, delay and reverb, on its
+    /// summed sound.
     processors: Vec<Option<Processor>>,
     /// Each track's sound during the last frame mixed.
     buses: Vec<Vec<f32>>,
@@ -168,9 +203,10 @@ impl<'a> Mixer<'a> {
         }
     }
 
-    /// Whether the timeline's sound has filters, gates or compressors,
-    /// whose state carries from one frame to the next: then what a stretch
-    /// sounds like depends on what came before it, as with ducking.
+    /// Whether the timeline's sound has denoisers, filters, gates,
+    /// compressors, delays or reverbs, whose state carries from one frame
+    /// to the next: then what a stretch sounds like depends on what came
+    /// before it, as with ducking.
     pub fn remembers(timeline: &Timeline) -> bool {
         timeline.tracks.iter().any(|track| {
             !track.audio.chain().is_empty()
@@ -227,18 +263,23 @@ impl<'a> Mixer<'a> {
                 let voice = match voices.iter().position(|(open, ..)| *open == index) {
                     Some(at) => at,
                     None => {
-                        let sound = Sound::open(clip, frame, fps, rate)?;
+                        let (sound, cleaned) = open_voice(clip, frame, fps, rate)
+                            .with_context(|| format!("clip {}", clip.id))?;
                         // Each clip's chain starts from silence where it is first heard.
                         let processor = Processor::new(clip.audio.chain(), rate);
-                        voices.push((index, sound, processor));
+                        voices.push((index, sound, processor, cleaned));
                         voices.len() - 1
                     }
                 };
                 self.scratch.fill(0.0);
-                let (_, sound, own) = &mut voices[voice];
-                let read = sound
-                    .read(clip, frame, samples, &mut self.scratch)
-                    .with_context(|| format!("clip {}", clip.id))?;
+                let (_, sound, own, cleaned) = &mut voices[voice];
+                let read = match cleaned {
+                    None => sound.read(clip, frame, samples, &mut self.scratch),
+                    Some(cleaned) => cleaned.read(&mut self.scratch, |buffer| {
+                        sound.read(clip, frame, buffer.len() / 2, buffer)
+                    }),
+                }
+                .with_context(|| format!("clip {}", clip.id))?;
                 let heard = &mut self.scratch[..read * 2];
                 sound::select(clip.audio.channels, heard);
                 if let Some(own) = own {
@@ -252,6 +293,32 @@ impl<'a> Mixer<'a> {
         }
         Ok(())
     }
+}
+
+/// A clip being read: its index on its track, its sound, its own
+/// processing, and its sound through its denoiser when it has one.
+type Voice<'a> = (usize, Sound<'a>, Option<Processor>, Option<Cleaned>);
+
+/// Opens the sound of `clip` from the start of `frame`, and its denoiser,
+/// which starts on the source just before (on silence when the clip plays
+/// it at another speed or backwards).
+fn open_voice<'a>(
+    clip: &'a Clip,
+    frame: i64,
+    fps: FrameRate,
+    rate: u32,
+) -> Result<(Sound<'a>, Option<Cleaned>)> {
+    let denoise = clip.audio.denoise.as_ref().filter(|d| d.amount > 0.0);
+    let (Some(denoise), Source::Media(media)) = (denoise, &clip.source) else {
+        return Ok((Sound::open(clip, frame, fps, rate)?, None));
+    };
+    let noise = denoise::profile(&media.path, rate, denoise.profile)?;
+    let denoiser = Denoiser::new(rate, denoise.amount, &noise);
+    let early = Cleaned::preroll(rate);
+    let (sound, before) = Sound::open_early(clip, frame, fps, rate, early)?;
+    let mut preroll = vec![0.0; early * 2 - before.len()];
+    preroll.extend(before);
+    Ok((sound, Some(Cleaned::new(denoiser, &preroll))))
 }
 
 /// The clips of `track` heard during `frame`, by index, each with its

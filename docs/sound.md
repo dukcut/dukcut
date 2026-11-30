@@ -3,7 +3,8 @@
 dukcut adds up every track's sound, then can duck the music under a voice,
 bring the whole mix to a target loudness and keep its peaks from clipping.
 Each clip and each track can also have filters, EQ, a noise gate and a
-compressor.
+compressor; a clip can have its background noise taken out, and a track
+can have echoes and a reverb.
 
 The tracks' sound is added together, then shaped in three steps.
 
@@ -67,8 +68,9 @@ be rendered, and reports `clipping` only where the output would still clip.
 `dukcut analyze` reports the loudness of a media file, and its tempo and
 beats (see [Beats](beats.md)).
 
-With ducking, the limiter, or any filter, EQ, gate or compressor in `audio`
-(of a clip or a track, those inside compositions included), `render --range`
+With ducking, the limiter, or any denoise, filter, EQ, gate, compressor,
+delay or reverb in `audio` (of a clip or a track, those inside compositions
+included), `render --range`
 mixes the sound from the start of the timeline so that the range sounds
 exactly as it does in a full render;
 the loudness gain is always that of the whole timeline. Mixing sound is fast
@@ -85,9 +87,9 @@ as it did before.
 
 ```json
 {"id": "voice", "kind": "audio",
- "audio": {"compressor": {"threshold_db": -24, "ratio": 2}},
+ "audio": {"compressor": {"threshold_db": -24, "ratio": 2}, "reverb": {}},
  "clips": [{"id": "talk", "asset": "interview", "start": 0, "duration": 30,
-            "audio": {"channels": "left", "highpass": 80,
+            "audio": {"denoise": {}, "channels": "left", "highpass": 80,
                       "eq": [{"kind": "peak", "freq": 3000, "gain_db": 2, "q": 1}],
                       "gate": {"threshold_db": -45}, "compressor": {},
                       "pan": -0.2}}]}
@@ -96,19 +98,30 @@ as it did before.
 ### Processing order
 
 The order is fixed. For each clip: its source at its `speed` and `pitch` →
-`channels` → `highpass` → `lowpass` → `eq` bands in order → `gate` →
-`compressor` → `gain_db`, fades and the transition's crossfade → `pan`. Then,
-on each track, the clips' sum → the track's `highpass` → `lowpass` → `eq` →
-`gate` → `compressor` → ducking; then the tracks are added, brought to
-`output.loudness` and limited. In a transition each clip goes through its
-own chain before the two are crossfaded. A clip's chain starts from silence
-where it is first heard; a track's at the start of the timeline (inside a
-composition, where the clip that plays it starts).
+`denoise` → `channels` → `highpass` → `lowpass` → `eq` bands in order →
+`gate` → `compressor` → `gain_db`, fades and the transition's crossfade →
+`pan`. Then, on each track, the clips' sum → the track's `highpass` →
+`lowpass` → `eq` → `gate` → `compressor` → `delay` → `reverb` → ducking;
+then the tracks are added, brought to `output.loudness` and limited. In a
+transition each clip goes through its own chain before the two are
+crossfaded. A clip's chain starts from silence where it is first heard
+(its denoiser from the source just before, see [Denoise](#denoise)); a
+track's at the start of the timeline (inside a composition, where the clip
+that plays it starts).
+
+Denoise comes first so the gate, EQ and compressor work on clean sound
+(a compressor raises the noise in the pauses; a gate opens on it). Delay
+and reverb come last, after the dynamics, so echoes and the room are not
+squashed by the compressor, and before ducking, so music ducked under a
+voice takes its reverb down with it. They are on tracks only: one space
+for all the clips of a track, whose tails overlap as they would in a
+room. To echo a single word, put that clip on a track of its own.
 
 ### Settings
 
 | Field | Meaning |
 |---|---|
+| `audio.denoise` | Clips that play an asset only. Lowers a steady background noise, see below |
 | `audio.channels` | Clips only. `stereo` (default) as recorded; `left` or `right` plays that channel on both sides (a microphone recorded on one channel); `mono` the average of both; `swap` exchanges them |
 | `audio.pan` | Clips only. Balance from `-1` (left only) to `1` (right only), default `0`. The side panned toward stays as it is; the other is lowered along a quarter sine, 3 dB down at ±0.5 and silent at ±1. A stereo source loses the far channel at ±1; use `channels` first to keep both. Can be animated |
 | `audio.highpass` | Cuts below this frequency in Hz (rumble, handling noise): a 12 dB/octave Butterworth, −3 dB at the cutoff |
@@ -116,6 +129,8 @@ composition, where the clip that plays it starts).
 | `audio.eq` | A list of bands, each `{"kind", "freq", "gain_db", "q"}`: `kind` is `peak` (default), `low_shelf` or `high_shelf`; `gain_db` −24 to 24; `q` 0.05 to 20, default 0.707 |
 | `audio.gate` | A noise gate, see below |
 | `audio.compressor` | A compressor, see below |
+| `audio.delay` | Tracks only. Echoes, see below |
+| `audio.reverb` | Tracks only. A reverb, see below |
 
 Frequencies must be above 0 and below half of `output.sample_rate`; filters
 are standard biquads (RBJ Audio EQ Cookbook) computed at that rate.
@@ -139,6 +154,99 @@ It reacts over `attack` (default `0.01`) and recovers over `release`
 (default `0.15`) seconds, then adds `makeup_db` (default `0`; `output.loudness`
 usually does that job). Stereo-linked, so the image does not move. `{}` suits
 speech.
+
+### Denoise
+
+Takes a steady background noise out of a recording: room hiss, a fan, air
+conditioning, hum, the hiss of a cheap microphone. The gate only quiets the
+pauses; denoise also cleans what is under the words.
+
+| Field | Meaning |
+|---|---|
+| `denoise.amount` | From `0` (off) to `1`, default `0.5`. The noise comes down by up to `amount` × 40 dB: 20 dB at the default |
+| `denoise.profile` | `[start, end]`, a stretch of the source in its own seconds that holds only the noise (at least 0.05 s). When omitted the noise is measured on the quietest tenth of the source |
+
+It is a spectral denoiser: the sound is cut into 21 ms frames overlapping
+by 75% (Hann windows; 1024 samples at 48 kHz), each frame's frequencies get
+a gain, and the frames are added back. The gain of each frequency is a
+Wiener gain from a decision-directed estimate of its signal-to-noise ratio
+(Ephraim–Malah): what the previous frame kept counts for 98%, so a lone
+noise peak does not pop out as a chirp ("musical noise"). The noise is
+over-estimated by `1 + amount`, the gains are smoothed across neighbouring
+frequencies, and no gain goes below the floor `amount` sets, so what is
+left of the noise is a quieter, even hiss rather than a gurgle. Both
+channels get the same gains, so the stereo image stays put.
+
+The noise is measured once per source file, as heard at
+`output.sample_rate`, and kept in `.dukcut/analysis` next to the file
+(like [`cut_silences`](editing.md)). It belongs to the source, not to the
+clip: a clip sounds the same in a full render and a `--range` render, and
+after it is moved or trimmed. Without `profile` it is the mean spectrum of
+the quietest tenth of the source's frames (digital silence left out),
+which is the noise when the recording has pauses. In a recording with
+none (music, a voice over a constant bed), the quietest tenth holds sound
+too, and it would be taken for noise: name a stretch with `profile`.
+
+The denoiser's output is a frame late; the clip reads that far ahead in
+its source and the delay is taken back, so the sound stays where it was to
+the sample, with the picture and the other tracks. It starts on the 85 ms
+of source before the clip's first sample, so a cut between two clips of
+the same recording sounds as one piece (on silence when the clip plays its
+source at another speed or backwards). `amount` `0` leaves the sound
+exactly as it was.
+
+At the default, a voice with a steady hiss loses about 18–20 dB of it in
+the pauses and keeps its level within 0.1 dB. Above about `0.7`, speech
+starts to sound thin and watery, more so the louder the noise was next to
+it; the floor at `1` (40 dB) is for noise far below the voice. Hum is
+taken down like any steady noise; when only hum is left, narrow `eq` cuts
+at its frequency and harmonics finish the job (see the recipe in the
+skill). Denoise cannot take out what changes: traffic, voices in the
+background, music.
+
+### Delay
+
+Echoes: the sound comes back after `time` seconds, and again every `time`
+seconds, each echo `feedback` times as loud as the one before.
+
+| Field | Meaning |
+|---|---|
+| `delay.time` | Seconds between echoes, from `0.01` to `5`, default `0.25` |
+| `delay.feedback` | Each echo's level next to the one before, from `0` (a single echo) to `0.95`, default `0.35` |
+| `delay.mix` | From `0` (only the dry sound) to `1` (only the echoes), default `0.3`: the dry sound plays at `1 - mix`, the first echo at `mix` |
+| `delay.ping_pong` | `true`: both channels together echo left, then right, then left. Default `false`: each channel echoes on its own side |
+
+### Reverb
+
+Puts the track in a room: an algorithmic reverb, eight damped comb filters
+and four all-passes per side (after Freeverb), the right side's slightly
+longer than the left's, so it is stereo. Each comb's feedback is set from
+its length so the reverb dies away by 60 dB in `decay` seconds. Nothing in
+it is random or modulated: the same sound gives the same samples. `{}` is a
+small room, subtle on a voice.
+
+| Field | Meaning |
+|---|---|
+| `reverb.mix` | From `0` (only the dry sound) to `1` (only the reverb), default `0.15`: the dry sound plays at `1 - mix` |
+| `reverb.decay` | Seconds to die away by 60 dB (RT60), from `0.1` to `10`, default `0.6`: `0.3` a small room, `1` a hall, `3` a cathedral |
+| `reverb.damping` | From `0` (a bright, hard space) to `1` (a dark, soft one), default `0.5`: how much faster the highs die away |
+| `reverb.pre_delay` | Seconds between the dry sound and the start of the reverb, from `0` to `0.5`, default `0.01`; `0.02`–`0.03` keeps a voice in front of its room |
+
+### Tails
+
+A delay's echoes and a reverb ring on after the sound that made them, past
+the end of the clip, across gaps and under the next clip of the track,
+until they die away: they are part of the track's sound like any other, so
+ducking hears them, `output.loudness` and `check` measure them, and a
+visualizer of the track shows them. A `--range` render mixes from the
+start of the timeline (see above), so a range in a tail sounds exactly as
+it does in a full render.
+
+The sound stops where the timeline does, and the timeline ends with its
+last clip: a tail after the last sound is cut off. `dukcut check` says so
+with `tail_cut` when less than half the tail fits; let the picture run on
+(a longer last clip, or a still) for the rest. Inside a composition, a
+track's tail stops where the clip that plays the composition ends.
 
 `dukcut check` and `output.loudness` measure the processed mix.
 

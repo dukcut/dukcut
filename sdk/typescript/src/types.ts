@@ -745,7 +745,7 @@ export interface Clip extends Placement {
   mute?: boolean;
   /** Plays the asset over and over for the clip's whole `duration`, starting again from its beginning past its end (`in` is where the first pass starts). Moving pictures only; a looping clip plays no sound. */
   loop?: boolean;
-  /** Sound processing of the clip's own sound: channels, filters, EQ, gate, compressor, pan. */
+  /** Sound processing of the clip's own sound: denoise, channels, filters, EQ, gate, compressor, pan. */
   audio?: ClipAudio;
   /** Markers on moments of the clip's source, in seconds of its asset or composition (like `in`): they move with the clip, hide while trimmed away and go with the half that shows them when it is split. */
   markers?: Marker[];
@@ -818,8 +818,44 @@ export interface Compressor {
   knee_db?: number;
 }
 
-/** Sound processing of a track's summed sound, in this order. Each part is off when omitted. */
-export interface TrackAudio {
+/**
+ * Lowers a steady background noise (hiss, hum, a fan) under and between
+ * the words, from a profile measured once on the clip's source. `{}` suits
+ * a voice.
+ */
+export interface Denoise {
+  /** 0 (off) to 1: the noise comes down by up to `amount` x 40 dB. Above about 0.7 speech starts to sound thin. Default 0.5. */
+  amount?: number;
+  /** `[start, end]` seconds of the source that hold only the noise. Default: the quietest tenth of the source. */
+  profile?: [number, number];
+}
+
+/** Echoes every `time` seconds, each `feedback` times the last; they ring on past a clip's end. */
+export interface Delay {
+  /** Seconds between echoes, 0.01 to 5. Default 0.25. */
+  time?: number;
+  /** Each echo's level next to the one before, 0 to 0.95. Default 0.35. */
+  feedback?: number;
+  /** 0 (dry only) to 1 (echoes only): dry at `1 - mix`, the first echo at `mix`. Default 0.3. */
+  mix?: number;
+  /** Echoes alternate left and right. Default false. */
+  ping_pong?: boolean;
+}
+
+/** An algorithmic reverb, stereo and deterministic; its tail rings on past a clip's end. `{}` is a small room. */
+export interface Reverb {
+  /** 0 (dry only) to 1 (reverb only): dry at `1 - mix`. Default 0.15. */
+  mix?: number;
+  /** Seconds to die away by 60 dB (RT60), 0.1 to 10. Default 0.6. */
+  decay?: number;
+  /** 0 (bright) to 1 (dark): how much faster the highs die away. Default 0.5. */
+  damping?: number;
+  /** Seconds before the reverb starts, 0 to 0.5. Default 0.01. */
+  pre_delay?: number;
+}
+
+/** The filters, EQ, gate and compressor that clips and tracks both have. */
+interface AudioFilters {
   /** Cuts below this many Hz, 12 dB per octave. */
   highpass?: number;
   /** Cuts above this many Hz, 12 dB per octave. */
@@ -829,16 +865,24 @@ export interface TrackAudio {
   compressor?: Compressor;
 }
 
+/** Sound processing of a track's summed sound, in this order, then `delay` and `reverb`. Each part is off when omitted. */
+export interface TrackAudio extends AudioFilters {
+  delay?: Delay;
+  reverb?: Reverb;
+}
+
 /** Which channels of its source a clip plays: as recorded, one of them on both sides, their average, or swapped. */
 export type Channels = "stereo" | "left" | "right" | "mono" | "swap";
 
 /**
- * Sound processing of a clip: `channels`, then the filters, EQ, gate and
- * compressor, then the clip's gain, fades and transition, then `pan`.
+ * Sound processing of a clip: `denoise`, `channels`, then the filters, EQ,
+ * gate and compressor, then the clip's gain, fades and transition, then `pan`.
  */
-export interface ClipAudio extends TrackAudio {
+export interface ClipAudio extends AudioFilters {
   /** Default `stereo`. */
   channels?: Channels;
+  /** Clips that play an asset only. */
+  denoise?: Denoise;
   /** Balance from -1 (left only) to 1 (right only); the side panned away from is lowered. Default 0. */
   pan?: Animated<number>;
 }

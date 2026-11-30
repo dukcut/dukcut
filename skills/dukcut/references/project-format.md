@@ -99,14 +99,15 @@ before ducking. Tracks inside compositions can have one too. Every part is
 off when omitted.
 
 ```json
-"audio": {"channels": "left", "highpass": 80, "eq": [{"kind": "peak", "freq": 3000, "gain_db": 2}],
+"audio": {"denoise": {}, "channels": "left", "highpass": 80, "eq": [{"kind": "peak", "freq": 3000, "gain_db": 2}],
           "gate": {"threshold_db": -45}, "compressor": {}, "pan": -0.2}
 ```
 
-Order, per clip: source at its `speed` → `channels` → `highpass` → `lowpass`
-→ `eq` → `gate` → `compressor` → `gain_db`, fades, transition crossfade →
-`pan`. Per track: sum of its clips → `highpass` → `lowpass` → `eq` → `gate`
-→ `compressor` → `duck`. Then the mix → `output.loudness` → limiter.
+Order, per clip: source at its `speed` → `denoise` → `channels` →
+`highpass` → `lowpass` → `eq` → `gate` → `compressor` → `gain_db`, fades,
+transition crossfade → `pan`. Per track: sum of its clips → `highpass` →
+`lowpass` → `eq` → `gate` → `compressor` → `delay` → `reverb` → `duck`.
+Then the mix → `output.loudness` → limiter.
 
 | Field | Meaning |
 |---|---|
@@ -116,11 +117,20 @@ Order, per clip: source at its `speed` → `channels` → `highpass` → `lowpas
 | `eq` | Bands `{"kind": "peak" \| "low_shelf" \| "high_shelf", "freq", "gain_db" (−24..24), "q" (0.05..20, default 0.707)}` |
 | `gate` | `threshold_db` (−50), `range_db` (−40, how much it lowers when closed), `attack` (0.002), `hold` (0.1), `release` (0.15). Quiets pauses; does not remove noise under speech |
 | `compressor` | `threshold_db` (−20), `ratio` (3, 1..20), `attack` (0.01), `release` (0.15), `makeup_db` (0), `knee_db` (6). Stereo-linked. `{}` suits speech |
+| `denoise` | Clips that play an asset only. `amount` (0.5, 0..1: noise down by up to `amount` × 40 dB; above 0.7 speech turns thin), `profile` (`[start, end]` source seconds of noise alone; default: the quietest tenth of the source). Spectral (Wiener gains, decision-directed SNR) for steady noise: hiss, fan, hum. The noise is measured once per source and kept in `.dukcut/analysis`; the sound stays where it was to the sample. `{}` suits a voice |
+| `delay` | Tracks only. `time` (0.25 s, 0.01..5), `feedback` (0.35, 0..0.95: each echo next to the last), `mix` (0.3: dry at `1 - mix`, first echo at `mix`), `ping_pong` (false: echoes alternate left and right) |
+| `reverb` | Tracks only. `mix` (0.15: dry at `1 - mix`), `decay` (0.6 s to fall 60 dB, 0.1..10: 0.3 small room, 1 hall, 3 cathedral), `damping` (0.5, 0 bright..1 dark), `pre_delay` (0.01 s, 0..0.5). Stereo, deterministic. `{}` is a subtle room |
 
 Ignored on clips without sound (text, shapes, adjustment clips, freeze
-frames, muted clips), like `gain_db`. With any filter, gate or compressor,
-`render --range` mixes from the start of the timeline so the range sounds
-exactly like the full render.
+frames, muted clips), like `gain_db`. With any of these but `channels` and
+`pan`, `render --range` mixes from the start of the timeline so the range
+sounds exactly like the full render.
+
+A delay's echoes and a reverb's tail ring on past the end of a clip, over
+gaps and under the next clip, but stop where the timeline ends (after its
+last clip): `check` reports `tail_cut`; let the picture run on longer.
+Inside a composition they stop where the clip playing it ends. To echo one
+word, put its clip on a track of its own with the `delay`.
 
 ## Clip
 
@@ -157,7 +167,7 @@ exactly like the full render.
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
 | `loop` | `true` plays the asset over and over for the clip's whole `duration` (past its end it starts again from its beginning; `in` is where the first pass starts), so a short GIF or clip fills any length. Moving pictures only; a looping clip is silent, never reads past its source and is never stream-copied |
-| `audio` | Channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
+| `audio` | Denoise, channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
 | `note` | Free text about the clip. Changes nothing rendered |
 | `markers` | Markers on moments of its source, in seconds of its asset or composition (like `in`). See [Markers and notes](#markers-and-notes) |
 

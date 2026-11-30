@@ -359,6 +359,7 @@ redraws the frames it changed, with the same findings.
 | `audio_cut_mid_word` | warning | A hard cut inside a transcript word | > 0.03 s inside | The `trim` given (to the nearer word edge) |
 | `music_over_voice` | warning | While words are said, another track not ducked under the speech is nearly as loud | < 10 dB below the voice, over ≥ 1 s | `duck` (op given) or lower it |
 | `mono_side` | warning | A clip's source has sound on one channel only | other side ≥ 40 dB lower | `audio.channels` `left`/`right` (op given) |
+| `tail_cut` | warning | A track's `delay` or `reverb` still rings when the timeline ends after its last clip | under half the tail fits | Let the picture run on, or a shorter `decay` / lower `feedback` |
 | `offbeat_cut` | info | With `mark_beats` markers, a cut just missing a beat on a track otherwise cut on them | 0.04–0.25 s off | `snap` |
 | `unused_asset`, `unused_composition`, `unused_style` | info | Nothing plays or uses it (whole timeline only) | | `remove_asset`, `remove_composition`, `remove_style` |
 | `marker_past_end`, `hidden_marker` | info | A marker after the end, or trimmed out of view (whole timeline only) | | `set_marker`, or keep/remove it |

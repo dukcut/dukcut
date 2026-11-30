@@ -1,8 +1,9 @@
 //! The timeline's sound as it is heard: tracks mixed and ducked, brought to
 //! the loudness target, then limited.
 //!
-//! Ducking and the limiter have memory, and both look ahead; the filters,
-//! gates and compressors of clips and tracks have memory too. So that a
+//! Ducking and the limiter have memory, and both look ahead; the
+//! denoisers, filters, gates, compressors, delays and reverbs of clips and
+//! tracks have memory too. So that a
 //! stretch of the timeline sounds the same whether it is rendered on its own
 //! or as part of the whole, the mix always starts from the beginning of the
 //! timeline when any of them is used, and plays on past the end of what is
@@ -546,8 +547,28 @@ fn audible(
         track.id.clear();
         track.note = None;
         track.matte = false;
+        // Effects that do nothing at their settings.
+        if track
+            .audio
+            .delay
+            .as_ref()
+            .is_some_and(|delay| delay.mix == 0.0)
+        {
+            track.audio.delay = None;
+        }
+        if track
+            .audio
+            .reverb
+            .as_ref()
+            .is_some_and(|reverb| reverb.mix == 0.0)
+        {
+            track.audio.reverb = None;
+        }
         for clip in &mut track.clips {
             clip.id.clear();
+            if (clip.audio.denoise.as_ref()).is_some_and(|denoise| denoise.amount == 0.0) {
+                clip.audio.denoise = None;
+            }
             clip.note = None;
             clip.crop = None;
             clip.fit = Fit::default();
@@ -589,4 +610,64 @@ fn audible(
         }
     }
     heard
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timeline(track: &str, clip: &str) -> Timeline {
+        let dir = std::env::temp_dir().join("dukcut-sound-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Written once: its modification time is part of every key.
+        if !dir.join("a.wav").exists() {
+            std::fs::write(dir.join("a.wav"), "not decoded").unwrap();
+        }
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                "assets": {{"a": {{"path": "a.wav"}}}},
+                "tracks": [{{"id": "v", "kind": "audio"{track}, "clips": [
+                    {{"id": "c", "asset": "a", "start": 0, "duration": 2{clip}}}]}}]}}"#
+        );
+        let project = dukcut_core::Project::parse(&json).unwrap();
+        dukcut_core::resolve(&project, &dir, &mut |_| {
+            Ok(dukcut_core::MediaInfo {
+                duration: dukcut_core::Time::from_secs_f64(10.0),
+                still: false,
+                video: None,
+                sequence: None,
+                audio: Some(dukcut_core::AudioStreamInfo {
+                    codec: "pcm_s16le".into(),
+                    sample_rate: 48_000,
+                    channels: 2,
+                }),
+            })
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn effects_that_do_nothing_leave_the_sound_key_as_it_was() {
+        let key = |track: &str, clip: &str| sound_key(&timeline(track, clip), &(0..60)).unwrap();
+        let plain = key("", "");
+        let silent = key(
+            r#", "audio": {"delay": {"mix": 0}, "reverb": {"mix": 0}}"#,
+            r#", "audio": {"denoise": {"amount": 0}}"#,
+        );
+        assert_eq!(silent, plain);
+        // Each that does something changes it.
+        let mut keys = vec![plain];
+        for (track, clip) in [
+            ("", r#", "audio": {"denoise": {}}"#),
+            ("", r#", "audio": {"denoise": {"profile": [0, 1]}}"#),
+            (r#", "audio": {"delay": {}}"#, ""),
+            (r#", "audio": {"delay": {"ping_pong": true}}"#, ""),
+            (r#", "audio": {"reverb": {}}"#, ""),
+            (r#", "audio": {"reverb": {"damping": 0}}"#, ""),
+        ] {
+            let found = key(track, clip);
+            assert!(!keys.contains(&found), "{track}{clip}");
+            keys.push(found);
+        }
+    }
 }

@@ -73,6 +73,7 @@ rules! {
     AudioCutMidWord = "audio_cut_mid_word",
     MusicOverVoice = "music_over_voice",
     MonoSide = "mono_side",
+    TailCut = "tail_cut",
     OffbeatCut = "offbeat_cut",
     // Project.
     UnusedAsset = "unused_asset",

@@ -80,10 +80,11 @@ impl Channels {
 }
 
 /// Sound processing of one clip. Each part is off when omitted; it applies
-/// to the clip's sound after `speed` and `pitch`, in this order: `channels`,
-/// `highpass`, `lowpass`, `eq`, `gate`, `compressor`, then the clip's
-/// `gain_db`, fades and transition, then `pan`. Only `pan` can be animated.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// to the clip's sound after `speed` and `pitch`, in this order: `denoise`,
+/// `channels`, `highpass`, `lowpass`, `eq`, `gate`, `compressor`, then the
+/// clip's `gain_db`, fades and transition, then `pan`. Only `pan` can be
+/// animated.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClipAudio {
     /// Which channels of the source play: `stereo` (as recorded), `left`
@@ -91,6 +92,12 @@ pub struct ClipAudio {
     /// both) or `swap`.
     #[serde(default, skip_serializing_if = "is_default")]
     pub channels: Channels,
+    /// Lowers a steady background noise (hiss, hum, a fan, air
+    /// conditioning) under and between the words, from a profile of the
+    /// noise measured once on the clip's source. Clips that play an asset
+    /// only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise: Option<Denoise>,
     /// Cuts what lies below this frequency, in Hz: rumble, handling noise,
     /// wind. A 12 dB per octave Butterworth filter: −3 dB at the cutoff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +126,7 @@ impl Default for ClipAudio {
     fn default() -> Self {
         ClipAudio {
             channels: Channels::Stereo,
+            denoise: None,
             highpass: None,
             lowpass: None,
             eq: Vec::new(),
@@ -130,14 +138,17 @@ impl Default for ClipAudio {
 }
 
 impl ClipAudio {
-    /// The filters, gate and compressor: the part with memory.
+    /// The denoiser, filters, gate and compressor: the part with memory.
     pub fn chain(&self) -> Chain<'_> {
         Chain {
+            denoise: self.denoise.as_ref(),
             highpass: self.highpass,
             lowpass: self.lowpass,
             eq: &self.eq,
             gate: self.gate.as_ref(),
             compressor: self.compressor.as_ref(),
+            delay: None,
+            reverb: None,
         }
     }
 
@@ -149,9 +160,30 @@ impl ClipAudio {
     }
 }
 
+// Written out rather than derived so that the parts added later show only
+// when they are set: the sound key is made of this text, and a project
+// that does not use them keeps its key.
+impl std::fmt::Debug for ClipAudio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("ClipAudio");
+        out.field("channels", &self.channels)
+            .field("highpass", &self.highpass)
+            .field("lowpass", &self.lowpass)
+            .field("eq", &self.eq)
+            .field("gate", &self.gate)
+            .field("compressor", &self.compressor)
+            .field("pan", &self.pan);
+        if let Some(denoise) = &self.denoise {
+            out.field("denoise", denoise);
+        }
+        out.finish()
+    }
+}
+
 /// Sound processing of a track's summed sound, in this order: `highpass`,
-/// `lowpass`, `eq`, `gate`, `compressor`. Each part is off when omitted.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// `lowpass`, `eq`, `gate`, `compressor`, `delay`, `reverb`. Each part is
+/// off when omitted.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TrackAudio {
     /// Cuts what lies below this frequency, in Hz. 12 dB per octave.
@@ -169,40 +201,294 @@ pub struct TrackAudio {
     /// A compressor on the track's sound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compressor: Option<Compressor>,
+    /// Echoes of the track's sound, each `time` seconds after the last.
+    /// They ring on past the end of a clip, to the end of the timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<Delay>,
+    /// Puts the track's sound in a room: an algorithmic reverb whose tail
+    /// rings on past the end of a clip, to the end of the timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverb: Option<Reverb>,
 }
 
 impl TrackAudio {
     pub fn chain(&self) -> Chain<'_> {
         Chain {
+            denoise: None,
             highpass: self.highpass,
             lowpass: self.lowpass,
             eq: &self.eq,
             gate: self.gate.as_ref(),
             compressor: self.compressor.as_ref(),
+            delay: self.delay.as_ref(),
+            reverb: self.reverb.as_ref(),
         }
     }
 }
 
-/// The filters, EQ, gate and compressor of a clip or a track, in the order
-/// they apply.
+// Written out for the same reason as that of `ClipAudio`.
+impl std::fmt::Debug for TrackAudio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("TrackAudio");
+        out.field("highpass", &self.highpass)
+            .field("lowpass", &self.lowpass)
+            .field("eq", &self.eq)
+            .field("gate", &self.gate)
+            .field("compressor", &self.compressor);
+        if let Some(delay) = &self.delay {
+            out.field("delay", delay);
+        }
+        if let Some(reverb) = &self.reverb {
+            out.field("reverb", reverb);
+        }
+        out.finish()
+    }
+}
+
+/// The denoiser, filters, EQ, gate, compressor, delay and reverb of a clip
+/// or a track, in the order they apply. A clip has no delay or reverb, a
+/// track no denoiser.
 #[derive(Clone, Copy, Debug)]
 pub struct Chain<'a> {
+    pub denoise: Option<&'a Denoise>,
     pub highpass: Option<f64>,
     pub lowpass: Option<f64>,
     pub eq: &'a [EqBand],
     pub gate: Option<&'a Gate>,
     pub compressor: Option<&'a Compressor>,
+    pub delay: Option<&'a Delay>,
+    pub reverb: Option<&'a Reverb>,
 }
 
 impl Chain<'_> {
     /// Whether nothing is set.
     pub fn is_empty(&self) -> bool {
-        self.highpass.is_none()
+        self.denoise.is_none()
+            && self.highpass.is_none()
             && self.lowpass.is_none()
             && self.eq.is_empty()
             && self.gate.is_none()
             && self.compressor.is_none()
+            && self.delay.is_none()
+            && self.reverb.is_none()
     }
+
+    /// How long its sound rings on after what goes into it falls silent,
+    /// in seconds, until 60 dB down: that of the delay and the reverb.
+    pub fn tail(&self) -> f64 {
+        self.delay.map_or(0.0, Delay::tail) + self.reverb.map_or(0.0, Reverb::tail)
+    }
+}
+
+/// A broadband noise reduction (spectral, a Wiener gain from a
+/// decision-directed estimate of each frequency's signal-to-noise ratio).
+/// It lowers a steady noise and leaves what stands above it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Denoise {
+    /// How hard it works, from 0 (off) to 1: the noise comes down by up to
+    /// `amount` × 40 dB. Above about 0.7 speech starts to sound thin and
+    /// watery.
+    #[serde(
+        default = "default_denoise_amount",
+        skip_serializing_if = "is_default_denoise_amount"
+    )]
+    pub amount: f64,
+    /// A stretch of the source, `[start, end]` in its own seconds, that
+    /// holds only the noise. When omitted the noise is found in the
+    /// quietest tenth of the whole source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<[f64; 2]>,
+}
+
+impl Default for Denoise {
+    fn default() -> Self {
+        Denoise {
+            amount: default_denoise_amount(),
+            profile: None,
+        }
+    }
+}
+
+fn default_denoise_amount() -> f64 {
+    0.5
+}
+
+fn is_default_denoise_amount(value: &f64) -> bool {
+    *value == default_denoise_amount()
+}
+
+/// Echoes: the sound comes back after `time`, then again after each
+/// `time`, each `feedback` times as loud as the one before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Delay {
+    /// Seconds between echoes, from 0.01 to 5.
+    #[serde(
+        default = "default_delay_time",
+        skip_serializing_if = "is_default_delay_time"
+    )]
+    pub time: f64,
+    /// How loud each echo is next to the one before, from 0 (a single
+    /// echo) to 0.95.
+    #[serde(
+        default = "default_delay_feedback",
+        skip_serializing_if = "is_default_delay_feedback"
+    )]
+    pub feedback: f64,
+    /// Balance of echoes and dry sound, from 0 (only the dry sound) to 1
+    /// (only the echoes): the dry sound plays at `1 - mix`, the first echo
+    /// at `mix`.
+    #[serde(
+        default = "default_delay_mix",
+        skip_serializing_if = "is_default_delay_mix"
+    )]
+    pub mix: f64,
+    /// Echoes alternate between the left and the right, starting left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ping_pong: bool,
+}
+
+impl Default for Delay {
+    fn default() -> Self {
+        Delay {
+            time: default_delay_time(),
+            feedback: default_delay_feedback(),
+            mix: default_delay_mix(),
+            ping_pong: false,
+        }
+    }
+}
+
+impl Delay {
+    /// Seconds until its echoes are 60 dB below the sound that made them.
+    pub fn tail(&self) -> f64 {
+        if self.mix <= 0.0 {
+            return 0.0;
+        }
+        let echoes = match self.feedback > 0.0 && self.feedback < 1.0 {
+            true => {
+                1.0 + ((1e-3 / self.mix).ln() / self.feedback.ln())
+                    .max(0.0)
+                    .ceil()
+            }
+            false => 1.0,
+        };
+        echoes * self.time
+    }
+}
+
+fn default_delay_time() -> f64 {
+    0.25
+}
+
+fn is_default_delay_time(value: &f64) -> bool {
+    *value == default_delay_time()
+}
+
+fn default_delay_feedback() -> f64 {
+    0.35
+}
+
+fn is_default_delay_feedback(value: &f64) -> bool {
+    *value == default_delay_feedback()
+}
+
+fn default_delay_mix() -> f64 {
+    0.3
+}
+
+fn is_default_delay_mix(value: &f64) -> bool {
+    *value == default_delay_mix()
+}
+
+/// An algorithmic reverb (eight damped comb filters and four all-passes
+/// per side, after Freeverb), stereo and fully deterministic. `{}` is a
+/// small room, subtle on a voice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Reverb {
+    /// Balance of reverb and dry sound, from 0 (only the dry sound) to 1
+    /// (only the reverb): the dry sound plays at `1 - mix`.
+    #[serde(
+        default = "default_reverb_mix",
+        skip_serializing_if = "is_default_reverb_mix"
+    )]
+    pub mix: f64,
+    /// Seconds the reverb takes to die away by 60 dB (RT60), the size of
+    /// the space: 0.3 a small room, 1 a hall, 3 a cathedral. From 0.1 to 10.
+    #[serde(
+        default = "default_reverb_decay",
+        skip_serializing_if = "is_default_reverb_decay"
+    )]
+    pub decay: f64,
+    /// How much faster the highs die away than the lows, from 0 (a hard,
+    /// bright space) to 1 (a soft, dark one).
+    #[serde(
+        default = "default_reverb_damping",
+        skip_serializing_if = "is_default_reverb_damping"
+    )]
+    pub damping: f64,
+    /// Seconds between the dry sound and the start of the reverb, from 0
+    /// to 0.5: a little keeps a voice clear in front of its room.
+    #[serde(
+        default = "default_reverb_pre_delay",
+        skip_serializing_if = "is_default_reverb_pre_delay"
+    )]
+    pub pre_delay: f64,
+}
+
+impl Default for Reverb {
+    fn default() -> Self {
+        Reverb {
+            mix: default_reverb_mix(),
+            decay: default_reverb_decay(),
+            damping: default_reverb_damping(),
+            pre_delay: default_reverb_pre_delay(),
+        }
+    }
+}
+
+impl Reverb {
+    /// Seconds until it is 60 dB below the sound that made it.
+    pub fn tail(&self) -> f64 {
+        match self.mix > 0.0 {
+            true => self.pre_delay + self.decay,
+            false => 0.0,
+        }
+    }
+}
+
+fn default_reverb_mix() -> f64 {
+    0.15
+}
+
+fn is_default_reverb_mix(value: &f64) -> bool {
+    *value == default_reverb_mix()
+}
+
+fn default_reverb_decay() -> f64 {
+    0.6
+}
+
+fn is_default_reverb_decay(value: &f64) -> bool {
+    *value == default_reverb_decay()
+}
+
+fn default_reverb_damping() -> f64 {
+    0.5
+}
+
+fn is_default_reverb_damping(value: &f64) -> bool {
+    *value == default_reverb_damping()
+}
+
+fn default_reverb_pre_delay() -> f64 {
+    0.01
+}
+
+fn is_default_reverb_pre_delay(value: &f64) -> bool {
+    *value == default_reverb_pre_delay()
 }
 
 /// One band of a parametric equalizer: a standard biquad filter (RBJ
@@ -514,4 +800,39 @@ fn default_duck_release() -> f64 {
 
 fn is_default_duck_release(value: &f64) -> bool {
     *value == default_duck_release()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_without_the_later_effects_reads_as_it_did_before_them() {
+        // The sound key is made of this text: a project that sets none of
+        // them keeps its key, and so its mixed sound in the cache.
+        assert_eq!(
+            format!("{:?}", ClipAudio::default()),
+            "ClipAudio { channels: Stereo, highpass: None, lowpass: None, eq: [], gate: None, compressor: None, pan: Fixed(0.0) }"
+        );
+        assert_eq!(
+            format!("{:?}", TrackAudio::default()),
+            "TrackAudio { highpass: None, lowpass: None, eq: [], gate: None, compressor: None }"
+        );
+        let set = TrackAudio {
+            reverb: Some(Reverb::default()),
+            ..TrackAudio::default()
+        };
+        assert!(format!("{set:?}").contains("reverb: Reverb { mix: 0.15"));
+        let audio: ClipAudio = serde_json::from_str(r#"{"denoise": {}}"#).unwrap();
+        assert_eq!(audio.denoise, Some(Denoise::default()));
+        assert_eq!(audio.chain().tail(), 0.0);
+        let delay = Delay {
+            time: 0.5,
+            feedback: 0.5,
+            mix: 0.5,
+            ping_pong: false,
+        };
+        // 0.5, 0.25, ...: the tenth echo is the first under 1/1000.
+        assert_eq!(delay.tail(), 5.0);
+    }
 }

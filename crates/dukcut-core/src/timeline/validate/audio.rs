@@ -267,6 +267,82 @@ pub(in crate::timeline) fn audio_issues(
             "dB; 0 is a hard knee, 6 a gentle one",
         );
     }
+    if let Some(denoise) = chain.denoise {
+        range(
+            format!("{path}/denoise/amount"),
+            denoise.amount,
+            (0.0, 1.0),
+            "audio denoise amount".into(),
+            "0.5 suits a voice over a steady hiss or hum; above 0.7 speech starts to sound thin",
+        );
+    }
+    if let Some(delay) = chain.delay {
+        let at = |name: &str| format!("{path}/delay/{name}");
+        range(
+            at("time"),
+            delay.time,
+            (0.01, 5.0),
+            "audio delay time".into(),
+            "seconds between echoes; 0.25 is a quick echo, 0.5 a slow one",
+        );
+        range(
+            at("feedback"),
+            delay.feedback,
+            (0.0, 0.95),
+            "audio delay feedback".into(),
+            "each echo's level next to the one before: 0 is a single echo, 0.5 a few",
+        );
+        range(
+            at("mix"),
+            delay.mix,
+            (0.0, 1.0),
+            "audio delay mix".into(),
+            "0 is only the dry sound, 1 only the echoes; 0.3 is a start",
+        );
+    }
+    if let Some(reverb) = chain.reverb {
+        let at = |name: &str| format!("{path}/reverb/{name}");
+        range(
+            at("mix"),
+            reverb.mix,
+            (0.0, 1.0),
+            "audio reverb mix".into(),
+            "0 is only the dry sound, 1 only the reverb; 0.15 is subtle on a voice",
+        );
+        range(
+            at("decay"),
+            reverb.decay,
+            (0.1, 10.0),
+            "audio reverb decay".into(),
+            "seconds to die away by 60 dB: 0.3 a small room, 1 a hall, 3 a cathedral",
+        );
+        range(
+            at("damping"),
+            reverb.damping,
+            (0.0, 1.0),
+            "audio reverb damping".into(),
+            "0 is a bright space, 1 a dark one; 0.5 is a start",
+        );
+        range(
+            at("pre_delay"),
+            reverb.pre_delay,
+            (0.0, 0.5),
+            "audio reverb pre_delay".into(),
+            "seconds before the reverb starts; 0.01 to 0.03 keeps a voice clear",
+        );
+    }
+    if let Some([start, end]) = chain.denoise.and_then(|denoise| denoise.profile)
+        && !(start.is_finite() && end.is_finite() && 0.0 <= start && start + 0.05 <= end)
+    {
+        issues.push(
+            Issue::new(
+                "invalid_value",
+                format!("{path}/denoise/profile"),
+                format!("{who}: audio denoise profile [{start}, {end}] is not a stretch of at least 0.05 s"),
+            )
+            .hint("[start, end] in seconds of the source, around a pause that holds only the noise, e.g. [0.2, 1.0]"),
+        );
+    }
     if let (Some(high), Some(low)) = (chain.highpass, chain.lowpass)
         && high.is_finite()
         && low.is_finite()

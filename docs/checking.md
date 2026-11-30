@@ -83,6 +83,7 @@ comes with a hint.
 | `audio_cut_mid_word` | warning | A hard cut inside a word of the asset's transcript (words with estimated times are skipped) | more than 0.03 s inside the word | The `trim` it gives, to the nearer edge of the word |
 | `music_over_voice` | warning | While words of a transcript are said (stretches of 1 s or more), another track that does not duck under the speaking track is nearly as loud | under 10 dB below the speech; tracks under −50 dBFS are left out | `duck` it under the voice, or lower it |
 | `mono_side` | warning | A clip whose source has sound on one channel only, with `channels` as recorded and no `pan` | the other channel 40 dB lower | `audio.channels` `left` or `right` |
+| `tail_cut` | warning | A track's `delay` or `reverb` still rings when the timeline ends after its last clip, so the tail is cut off (whole timeline, or a range that reaches its end) | less than half the tail (30 dB down) after the clip | Let the picture run on that much longer, or a shorter `decay` / lower `feedback` |
 | `offbeat_cut` | info | With beat markers from `mark_beats`, a cut that just misses a beat on a track whose other cuts (at least 2) are on them | 0.04 s to a quarter of the beat spacing, at most 0.25 s | `snap` |
 | `unused_asset` | info | An asset no clip plays (whole timeline only) | | `remove_asset` |
 | `unused_composition` | info | A composition no clip plays (whole timeline only) | | `remove_composition` |

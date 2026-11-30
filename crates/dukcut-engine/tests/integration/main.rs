@@ -48,6 +48,7 @@ mod render;
 mod reverse;
 mod shake;
 mod sound;
+mod sound_effects;
 mod speed;
 mod styles;
 mod text_motion;

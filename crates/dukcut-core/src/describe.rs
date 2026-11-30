@@ -673,10 +673,13 @@ fn mix(timeline: &Timeline) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(","))
 }
 
-/// The sound processing of a clip or track, e.g. ` highpass 80Hz eq 2
-/// bands gate -50dB compressor -20dB 3:1`.
+/// The sound processing of a clip or track, e.g. ` denoise 0.5 highpass
+/// 80Hz eq 2 bands gate -50dB compressor -20dB 3:1 reverb 0.6s mix 0.15`.
 fn sound(chain: crate::project::Chain) -> String {
     let mut out = String::new();
+    if let Some(denoise) = chain.denoise {
+        write!(out, " denoise {}", denoise.amount).unwrap();
+    }
     if let Some(cutoff) = chain.highpass {
         write!(out, " highpass {cutoff}Hz").unwrap();
     }
@@ -698,6 +701,15 @@ fn sound(chain: crate::project::Chain) -> String {
             compressor.threshold_db, compressor.ratio
         )
         .unwrap();
+    }
+    if let Some(delay) = chain.delay {
+        write!(out, " delay {}s mix {}", delay.time, delay.mix).unwrap();
+        if delay.ping_pong {
+            out.push_str(" ping-pong");
+        }
+    }
+    if let Some(reverb) = chain.reverb {
+        write!(out, " reverb {}s mix {}", reverb.decay, reverb.mix).unwrap();
     }
     out
 }

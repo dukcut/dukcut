@@ -38,6 +38,10 @@ pub struct Spoken {
     pub estimated: bool,
     /// Part of the word is outside the clip: an edit cut into it.
     pub partial: bool,
+    /// Who says it, as the transcript's segment names them (an id), and
+    /// the name the transcript gives that id.
+    pub speaker: Option<String>,
+    pub speaker_name: Option<String>,
 }
 
 /// A clip whose asset has a transcript but which is not heard.
@@ -112,8 +116,8 @@ fn collect(
                         );
                     }
                     let inside: Vec<_> = transcript
-                        .words()
-                        .filter(|word| {
+                        .words_said()
+                        .filter(|(word, _)| {
                             let middle = (word.start + word.end) / 2.0;
                             from <= middle && middle < to
                         })
@@ -140,7 +144,7 @@ fn collect(
                     }
                     let start = seconds(clip.start_frame);
                     let in_seconds = media.source_in.as_secs_f64();
-                    for word in inside {
+                    for (word, speaker) in inside {
                         let (a, b) = (word.start.max(from), word.end.min(to));
                         words.push(Spoken {
                             text: word.text.clone(),
@@ -155,6 +159,8 @@ fn collect(
                             probability: word.probability,
                             estimated: word.estimated,
                             partial: word.start < from || word.end > to,
+                            speaker: speaker.map(String::from),
+                            speaker_name: speaker.map(|id| transcript.speaker_name(id).to_string()),
                         });
                     }
                 }
@@ -389,8 +395,8 @@ pub struct Line {
 }
 
 /// Groups words into lines for reading: a new line at a pause of more than
-/// `pause` seconds, after the end of a sentence, when the clip changes,
-/// or past about 80 characters.
+/// `pause` seconds, after the end of a sentence, when the clip or the
+/// speaker changes, or past about 80 characters.
 pub fn lines(words: &[Spoken], pause: f64) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     let mut length = 0;
@@ -400,6 +406,7 @@ pub fn lines(words: &[Spoken], pause: f64) -> Vec<Line> {
             word.start - before.end <= pause
                 && before.clip == word.clip
                 && before.via == word.via
+                && before.speaker == word.speaker
                 && !ends_sentence(&before.text)
                 && length + 1 + word.text.chars().count() <= 80
         };
@@ -473,15 +480,31 @@ pub fn cues_with_words<'a>(
     words: impl IntoIterator<Item = (&'a str, f64, f64)>,
     options: &CueOptions,
 ) -> Vec<(Cue, Vec<usize>)> {
+    cues_of_speakers(
+        words
+            .into_iter()
+            .map(|(text, start, end)| (text, start, end, None)),
+        options,
+    )
+}
+
+/// [`cues_with_words`] of words with who says them: a cue never holds the
+/// words of two speakers, so a new speaker starts a new cue, which has
+/// the speaker.
+pub fn cues_of_speakers<'a>(
+    words: impl IntoIterator<Item = (&'a str, f64, f64, Option<&'a str>)>,
+    options: &CueOptions,
+) -> Vec<(Cue, Vec<usize>)> {
     let mut cues: Vec<(Cue, Vec<usize>)> = Vec::new();
     let mut last_end = f64::NEG_INFINITY;
-    for (index, (text, start, end)) in words.into_iter().enumerate() {
+    for (index, (text, start, end, speaker)) in words.into_iter().enumerate() {
         let text = text.trim();
         if text.is_empty() {
             continue;
         }
         let joins = cues.last().is_some_and(|(cue, said)| {
-            start - last_end <= options.pause
+            cue.speaker.as_deref() == speaker
+                && start - last_end <= options.pause
                 && !ends_sentence(&cue.text)
                 && cue.text.chars().count() + 1 + text.chars().count() <= options.max_chars
                 && options.max_words.is_none_or(|most| said.len() < most)
@@ -499,6 +522,7 @@ pub fn cues_with_words<'a>(
                     start,
                     end,
                     text: text.to_string(),
+                    speaker: speaker.map(String::from),
                 },
                 vec![index],
             )),
@@ -510,7 +534,9 @@ pub fn cues_with_words<'a>(
     // frame: its words join the next cue.
     let mut index = 0;
     while index + 1 < cues.len() {
-        if cues[index + 1].0.start - cues[index].0.start < 0.1 {
+        if cues[index + 1].0.start - cues[index].0.start < 0.1
+            && cues[index + 1].0.speaker == cues[index].0.speaker
+        {
             let (short, said) = cues.remove(index);
             let (cue, next) = &mut cues[index];
             cue.text = format!("{} {}", short.text, cue.text);
@@ -781,6 +807,8 @@ mod tests {
                 probability: None,
                 estimated: false,
                 partial: false,
+                speaker: None,
+                speaker_name: None,
             })
             .collect()
     }

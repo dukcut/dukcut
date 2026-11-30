@@ -97,7 +97,7 @@ dukcut render project.json -o out.mp4
 - [Markers and notes](docs/markers-and-notes.md): named moments that survive edits
 
 **Speech and music**
-- [Transcripts](docs/transcripts.md): speech recognition, words on the timeline, cutting by words, subtitles
+- [Transcripts](docs/transcripts.md): speech recognition, words on the timeline, cutting by words, who speaks, subtitles and their translation
 - [Beats](docs/beats.md): tempo, beats and bars, cutting on the beat
 
 **Output and automation**

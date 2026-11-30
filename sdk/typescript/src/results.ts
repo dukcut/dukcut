@@ -12,6 +12,8 @@ export interface Answers {
   transcribe: TranscribeResult;
   correct: CorrectResult;
   "correct --unsure": UnsureResult;
+  "correct --speaker": SpeakersResult;
+  "transcripts merge": MergeResult;
   validate: ValidateResult;
   describe: DescribeResult;
   beats: BeatsResult;
@@ -24,6 +26,7 @@ export interface Answers {
   edit: EditResult;
   subtitles: EditResult;
   "subtitles --export": SubtitlesExportResult;
+  "subtitles --check": CueCheckResult;
   undo: HistoryResult;
   redo: HistoryResult;
   diff: DiffResult;
@@ -240,12 +243,14 @@ export interface EditResult {
 export interface SubtitlesExportResult {
   ok: true;
   output: string;
-  /** Picked by the file's extension. */
-  format: "srt" | "vtt";
+  /** Picked by the file's extension: `json` is a cue file to translate. */
+  format: "srt" | "vtt" | "json";
   /** Subtitles written. */
   cues: number;
   /** Where the last one ends, in seconds of the file. */
   end: number;
+  /** The language of the cues, when known: the track's `language`, or the transcripts'. */
+  language?: string;
   /** Things worth knowing about the result, such as captions cut short at the end of the timeline. */
   notes: string[];
 }
@@ -362,6 +367,69 @@ export interface UnsureWord {
   after: string;
 }
 
+/** `correct` with `speaker`, `rename`, `name` or `byChannel`. */
+export interface SpeakersResult {
+  ok: true;
+  file: string;
+  output: string;
+  /** Written: not a dry run, and something changed (or `output` given). */
+  saved: boolean;
+  /** Words given a speaker, and of those, words that had another before. */
+  labelled: number;
+  relabelled: number;
+  /** Segments renamed. */
+  renamed: number;
+  /** Segments afterwards: a segment never holds two speakers. */
+  segments: number;
+  /** Every speaker afterwards, by id: their name, words, and words whose speaker is a guess. */
+  speakers: Record<string, { name?: string; words: number; unsure: number }>;
+  /** Stretches whose speaker is a guess. */
+  unsure: { start: number; end: number; speaker: string; text: string }[];
+  notes: string[];
+}
+
+/** `transcripts merge`. */
+export interface MergeResult {
+  ok: true;
+  output: string;
+  saved: boolean;
+  segments: number;
+  /** Words of each speaker, by id. */
+  words: Record<string, number>;
+  /** Words dropped because the other microphone heard them too: `kept` says whose they are. */
+  bleed: { start: number; end: number; text: string; kept: string; dropped: string }[];
+  /** Words that would start before 0 with their offset, left out. */
+  before_start: number;
+  notes: string[];
+}
+
+/** Something wrong with a cue file, or with it as a translation of another. */
+export interface CueFinding {
+  /** Errors: `cue_missing`, `cue_unknown`, `cue_duplicate`, `cue_empty`, `cue_times`. Warnings: `cue_retimed`, `cue_speaker`, `cue_too_fast`, `cue_too_long`, `cue_digits`. */
+  code: string;
+  severity: "error" | "warning";
+  id?: number;
+  message: string;
+  hint: string;
+}
+
+/** `subtitles` with `check`: a cue file without errors, and its warnings. */
+export interface CueCheckResult {
+  ok: true;
+  file: string;
+  against?: string;
+  cues: number;
+  errors: number;
+  warnings: number;
+  findings: CueFinding[];
+}
+
+/** A cue file, as `exportSubtitles` writes one to `.json`, to translate: keep every `id`, `start`, `end` and `speaker`, rewrite `text`. */
+export interface CueFile {
+  language?: string;
+  cues: { id: number; start: number; end: number; speaker?: string; text: string }[];
+}
+
 export interface ValidateResult {
   ok: true;
   summary: Summary;
@@ -391,15 +459,19 @@ export interface SpokenWord {
   estimated?: true;
   /** An edit cut into the word. */
   partial?: true;
+  /** Who says it, by the id the transcript gives them. */
+  speaker?: string;
 }
 
 export interface WordsResult {
   ok: true;
   words: SpokenWord[];
   /** The words grouped for reading, each line led by its clip (`outer/inner` inside a composition). */
-  lines: { start: number; end: number; clip: string; text: string }[];
+  lines: { start: number; end: number; clip: string; text: string; speaker?: string }[];
   /** Clips with a transcript that are not heard: muted, frozen, played backwards, or of an asset without sound. */
   unheard: { clip: string; via: string[]; reason: "muted" | "frozen" | "reversed" | "no sound"; words: number }[];
+  /** With `dialogue`: the words by turn, each with its speaker's id and name when the transcript says who speaks. */
+  turns?: { speaker?: string; name?: string; start: number; end: number; text: string }[];
 }
 
 export interface WordMatch {

@@ -2,6 +2,7 @@
 
 pub mod bench;
 pub mod check;
+pub mod cues;
 pub mod edit;
 pub mod info;
 pub mod init;
@@ -9,6 +10,7 @@ pub mod motion;
 pub mod render;
 pub mod rhythm;
 pub mod skills;
+pub mod speakers;
 pub mod stills;
 pub mod sync;
 pub mod template;

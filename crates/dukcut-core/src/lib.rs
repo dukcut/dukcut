@@ -3,6 +3,7 @@
 pub mod beats;
 pub mod caption;
 pub mod cube;
+pub mod cues;
 pub mod describe;
 pub mod diff;
 pub mod edit;
@@ -12,6 +13,7 @@ pub mod motion;
 pub mod path;
 pub mod project;
 pub mod sequence;
+pub mod speakers;
 pub mod srt;
 pub mod sync;
 pub mod template;

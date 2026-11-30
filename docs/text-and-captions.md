@@ -529,6 +529,28 @@ them all at once, keeping each one's words (see
 other words at the same times; for other times, generate the clips (a
 template can fill a whole `words` list from `{{words}}`).
 
+## Captions per speaker
+
+When the transcripts say who speaks (see [Speakers](transcripts.md#speakers)),
+`dukcut subtitles` never puts two people in one caption: a new speaker
+starts a new one. Each speaker's captions can look their own way:
+
+```bash
+dukcut edit project.json '{"op":"add_style","id":"host","fields":{"color":"#ffd166","outline":0.1}}'
+dukcut edit project.json '{"op":"add_style","id":"guest","fields":{"color":"#8ecae6","outline":0.1}}'
+dukcut subtitles project.json --use-speaker ana=host --use-speaker ben=guest
+dukcut subtitles project.json --names            # "ANA: So, ready?", as captions for the deaf do
+```
+
+`--use-speaker ID=STYLE` (repeatable; ID is the speaker's id or name, in
+any case) gives that speaker's captions the project's style, as `--use`
+does for all of them. Without it, the transcript's own `speakers` entry
+decides: its `style`, or else its `color` on the letters. `--color` and the
+other look flags still apply to every caption. `--names` starts each
+caption with its speaker's name in capitals; it cannot be combined with
+`--words`. A style that does not exist is `unknown_style`, before anything
+is written.
+
 <!-- nav -->
 
 ---

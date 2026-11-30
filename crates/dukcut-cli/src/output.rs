@@ -39,6 +39,14 @@ pub fn schema() -> Schema {
             "correct --unsure",
             generator.subschema_for::<UnsureAnswer>(),
         ),
+        (
+            "correct --speaker",
+            generator.subschema_for::<SpeakersAnswer>(),
+        ),
+        (
+            "transcripts merge",
+            generator.subschema_for::<MergedAnswer>(),
+        ),
         ("validate", generator.subschema_for::<Validated>()),
         ("describe", generator.subschema_for::<Described>()),
         ("beats", generator.subschema_for::<BeatsAnswer>()),
@@ -54,6 +62,7 @@ pub fn schema() -> Schema {
         ("edit", generator.subschema_for::<Edited>()),
         ("subtitles", generator.subschema_for::<Edited>()),
         ("subtitles --export", generator.subschema_for::<Exported>()),
+        ("subtitles --check", generator.subschema_for::<CueReport>()),
         ("undo", generator.subschema_for::<Stepped>()),
         ("redo", generator.subschema_for::<Stepped>()),
         ("diff", generator.subschema_for::<Compared>()),
@@ -527,6 +536,9 @@ pub struct WordsAnswer {
     pub words: Vec<SpokenWord>,
     pub lines: Vec<Line>,
     pub unheard: Vec<Unheard>,
+    /// With `--dialogue`: the words by turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turns: Option<Vec<Turn>>,
 }
 
 /// A word said on the timeline.
@@ -550,6 +562,9 @@ pub struct SpokenWord {
     /// Only there, as `true`, when an edit cut into the word.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// Who says it, by the id the transcript gives them, when it says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
 }
 
 impl From<&dukcut_core::words::Spoken> for SpokenWord {
@@ -567,6 +582,7 @@ impl From<&dukcut_core::words::Spoken> for SpokenWord {
             probability: word.probability,
             estimated: word.estimated,
             partial: word.partial,
+            speaker: word.speaker.clone(),
         }
     }
 }
@@ -578,6 +594,23 @@ pub struct Line {
     pub end: f64,
     /// The clip of its first word, `outer/inner` inside a composition.
     pub clip: String,
+    pub text: String,
+    /// Who says it, when the transcript says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+}
+
+/// A turn of a dialogue: what one speaker says before another speaks.
+#[derive(Serialize, JsonSchema)]
+pub struct Turn {
+    /// The id of the speaker, and the name the transcript gives them; both
+    /// left out when the transcript does not say who speaks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub start: f64,
+    pub end: f64,
     pub text: String,
 }
 
@@ -664,16 +697,114 @@ pub struct Exported {
     pub cues: usize,
     /// Where the last one ends, in seconds of the file.
     pub end: f64,
+    /// The language of the cues, when known: the track's `language`, or
+    /// the transcripts'.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     /// Things worth knowing about the result.
     pub notes: Vec<String>,
 }
 
 /// The kind of subtitle file, picked by its extension.
-#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[derive(Clone, Copy, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SubtitleFormat {
     Srt,
     Vtt,
+    /// A cue file, `.json`, to translate.
+    Json,
+}
+
+/// `dukcut subtitles PROJECT CUES --check`: what is wrong with a cue file,
+/// as a translation of `against` when given.
+#[derive(Serialize, JsonSchema)]
+pub struct CueReport {
+    pub ok: Yes,
+    pub file: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub against: Option<PathBuf>,
+    pub cues: usize,
+    pub errors: usize,
+    pub warnings: usize,
+    /// Errors first, then warnings, each in the order of the cues.
+    pub findings: Vec<dukcut_core::cues::Finding>,
+}
+
+/// `dukcut correct` with `--speaker`, `--rename`, `--name` or
+/// `--by-channel`.
+#[derive(Serialize, JsonSchema)]
+pub struct SpeakersAnswer {
+    pub ok: Yes,
+    /// The transcript read.
+    pub file: PathBuf,
+    /// Where the transcript is written, or would be.
+    pub output: PathBuf,
+    /// Written: not a dry run, and something changed (or `-o` given).
+    pub saved: bool,
+    /// Words given a speaker by `--speaker` or `--by-channel`.
+    pub labelled: usize,
+    /// Of those, words that had another speaker before.
+    pub relabelled: usize,
+    /// Segments renamed by `--rename`.
+    pub renamed: usize,
+    /// Segments after the change: a segment never holds two speakers.
+    pub segments: usize,
+    /// Every speaker of the transcript afterwards, by id.
+    pub speakers: std::collections::BTreeMap<String, SpeakerWords>,
+    /// Stretches whose speaker is a guess (`speaker_unsure`), in order.
+    pub unsure: Vec<UnsureTurn>,
+    /// Things worth knowing about the result.
+    pub notes: Vec<String>,
+}
+
+/// A speaker and how much they say.
+#[derive(Serialize, JsonSchema)]
+pub struct SpeakerWords {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub words: usize,
+    /// Of those, words whose speaker is a guess.
+    pub unsure: usize,
+}
+
+/// A segment whose speaker is a guess.
+#[derive(Serialize, JsonSchema)]
+pub struct UnsureTurn {
+    pub start: f64,
+    pub end: f64,
+    pub speaker: String,
+    pub text: String,
+}
+
+/// `dukcut transcripts merge`.
+#[derive(Serialize, JsonSchema)]
+pub struct MergedAnswer {
+    pub ok: Yes,
+    pub output: PathBuf,
+    /// Written: not a dry run.
+    pub saved: bool,
+    pub segments: usize,
+    /// Words of each speaker in the merged transcript, by id.
+    pub words: std::collections::BTreeMap<String, usize>,
+    /// Words dropped because the other microphone heard them too, in order.
+    pub bleed: Vec<BleedWord>,
+    /// Words that would start before 0 with their offset, left out.
+    pub before_start: usize,
+    /// Things worth knowing about the result.
+    pub notes: Vec<String>,
+}
+
+/// A word one microphone picked up from the other person, dropped.
+#[derive(Serialize, JsonSchema)]
+pub struct BleedWord {
+    /// Seconds in the merged transcript.
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    /// The speaker whose word it is, and the one whose microphone also
+    /// picked it up.
+    pub kept: String,
+    pub dropped: String,
 }
 
 /// `dukcut undo` and `dukcut redo`.

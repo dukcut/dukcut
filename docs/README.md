@@ -39,7 +39,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 
 | Page | What you'll find |
 |---|---|
-| [Transcripts](transcripts.md) | Speech recognition, finding words on the timeline, cutting by words, subtitles |
+| [Transcripts](transcripts.md) | Speech recognition, finding words on the timeline, cutting by words, who speaks, subtitles and translating them |
 | [Beats](beats.md) | Tempo, beats and bars, beat markers, snapping cuts to the beat |
 
 ## Output and automation

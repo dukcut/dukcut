@@ -50,6 +50,7 @@ mod reverse;
 mod shake;
 mod sound;
 mod sound_effects;
+mod speakers;
 mod speed;
 mod styles;
 mod sync;

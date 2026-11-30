@@ -336,6 +336,11 @@ pub struct Track {
     /// Free text about the track. Changes nothing that is rendered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The language of the captions on this track, e.g. `es`: what
+    /// `dukcut subtitles --export` writes in a cue file and names in its
+    /// answer. Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(default)]
     pub clips: Vec<Clip>,
 }

@@ -927,6 +927,8 @@ export interface Track {
   audio?: TrackAudio;
   /** Free text about the track. Changes nothing rendered. */
   note?: string;
+  /** Language of the captions on the track, e.g. `es`. Changes nothing rendered. */
+  language?: string;
   clips: Clip[];
 }
 
@@ -1125,7 +1127,18 @@ export interface Transcript {
   language?: string;
   /** What made it, e.g. `whisper.cpp ggml-base.en.bin`. */
   origin?: string;
+  /** The people who speak, by the id segments name them with. */
+  speakers?: Record<string, TranscriptSpeaker>;
   segments: TranscriptSegment[];
+}
+
+export interface TranscriptSpeaker {
+  /** How subtitles and dialogues name them; the id otherwise. */
+  name?: string;
+  /** Color of their captions, `#rrggbb`, unless a style says it. */
+  color?: string;
+  /** The project's text style their captions use. */
+  style?: string;
 }
 
 export interface TranscriptSegment {
@@ -1133,6 +1146,10 @@ export interface TranscriptSegment {
   start: number;
   end: number;
   text: string;
+  /** Who says it: an id of `speakers`, or any id. */
+  speaker?: string;
+  /** The speaker is a guess (overlapping speech, channels too close). */
+  speaker_unsure?: boolean;
   words?: TranscriptWord[];
 }
 

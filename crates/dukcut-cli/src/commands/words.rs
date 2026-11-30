@@ -20,7 +20,7 @@ use crate::cli::{CaptionStyle, CorrectArgs, SubtitlesArgs, TranscribeArgs};
 use crate::common::{Invalid, load, optional_range, round};
 use crate::output::{
     self, CorrectedAnswer, Correction, CorrectionRule, CutRanges, CutRangesOp, Exported, Found,
-    Line, Match, SpokenWord, SubtitleFormat, Transcribed, Unheard, UnsureAnswer, UnsureWord,
+    Line, Match, SpokenWord, SubtitleFormat, Transcribed, Turn, Unheard, UnsureAnswer, UnsureWord,
     WordsAnswer, Yes,
 };
 
@@ -135,12 +135,20 @@ pub fn transcribe_command(args: &TranscribeArgs, as_json: bool) -> Result<()> {
 
 /// `dukcut correct`.
 pub fn correct_command(args: &CorrectArgs, as_json: bool) -> Result<()> {
+    if args.speaker.is_some()
+        || !args.rename.is_empty()
+        || !args.name.is_empty()
+        || args.by_channel.is_some()
+    {
+        return super::speakers::label_command(args, as_json);
+    }
     let CorrectArgs {
         transcript: given,
         replace,
         unsure,
         dry_run,
         output: out,
+        ..
     } = args;
     let invalid = |message: String, hint: &str| -> anyhow::Error {
         let issue = Issue {
@@ -168,27 +176,8 @@ pub fn correct_command(args: &CorrectArgs, as_json: bool) -> Result<()> {
             "e.g. --unsure 0.5",
         ));
     }
-    // The media file stands for the transcript `transcribe` writes beside it.
-    let file = {
-        let mut beside = given.as_os_str().to_owned();
-        beside.push(".transcript.json");
-        let beside = PathBuf::from(beside);
-        let json = given
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
-        match !json && beside.is_file() {
-            true => beside,
-            false => given.clone(),
-        }
-    };
-    let text = std::fs::read_to_string(&file)
-        .with_context(|| format!("cannot read {}", file.display()))?;
-    let mut made = Transcript::parse(&text).map_err(|error| {
-        anyhow::anyhow!(
-            "{}: {error} (`dukcut transcribe <media> --import FILE` converts other tools' transcripts)",
-            file.display()
-        )
-    })?;
+    let file = transcript_file(given);
+    let mut made = read_transcript(&file)?;
     if let Some(below) = *unsure {
         return print_unsure(&made, &file, below, as_json);
     }
@@ -256,9 +245,36 @@ pub fn correct_command(args: &CorrectArgs, as_json: bool) -> Result<()> {
     Ok(())
 }
 
+/// The transcript `given` names: the file itself, or for a media file the
+/// transcript `transcribe` writes beside it.
+pub(crate) fn transcript_file(given: &Path) -> PathBuf {
+    let mut beside = given.as_os_str().to_owned();
+    beside.push(".transcript.json");
+    let beside = PathBuf::from(beside);
+    let json = given
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+    match !json && beside.is_file() {
+        true => beside,
+        false => given.to_path_buf(),
+    }
+}
+
+/// Reads and checks the transcript at `file`.
+pub(crate) fn read_transcript(file: &Path) -> Result<Transcript> {
+    let text =
+        std::fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
+    Transcript::parse(&text).map_err(|error| {
+        anyhow::anyhow!(
+            "{}: {error} (`dukcut transcribe <media> --import FILE` converts other tools' transcripts)",
+            file.display()
+        )
+    })
+}
+
 /// Writes a transcript to `path` through a file beside it, read back and
 /// checked as a transcript before it takes the place of `path`.
-fn write_checked(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_checked(path: &Path, text: &str) -> Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let written = std::fs::write(&temporary, text)
@@ -457,6 +473,10 @@ pub struct Finding<'a> {
     pub fillers: bool,
     pub cut: bool,
     pub pad: f64,
+    /// Only the words of these speakers (ids or names); all when empty.
+    pub speakers: &'a [String],
+    /// Print the words as a dialogue, turn by turn.
+    pub dialogue: bool,
 }
 
 impl Finding<'_> {
@@ -522,8 +542,21 @@ pub fn words_command(
                 && clip
                     .as_ref()
                     .is_none_or(|id| word.clip == *id || word.via.contains(id))
+                && (finding.speakers.is_empty()
+                    || super::speakers::wanted(
+                        word.speaker.as_deref(),
+                        word.speaker_name.as_deref(),
+                        finding.speakers,
+                    ))
         })
         .collect();
+    if !finding.speakers.is_empty() && !all.iter().any(|word| word.speaker.is_some()) {
+        let issue = Issue {
+            hint: Some("say who speaks with `dukcut correct TRANSCRIPT --speaker ID`, or merge one transcript per person with `dukcut transcripts merge`".into()),
+            ..Issue::new("invalid_argument", "", "--speaker: no transcript on the timeline says who speaks")
+        };
+        return Err(Invalid::from(issue).into());
+    }
     if finding.any() {
         let languages = languages(&timeline);
         return print_found(&all, &picked, &languages, finding, as_json);
@@ -536,7 +569,7 @@ pub fn words_command(
                 .is_none_or(|id| entry.clip == *id || entry.via.contains(id))
         })
         .collect();
-    print_words(as_json, &picked, &unheard);
+    print_words(as_json, &picked, &unheard, finding.dialogue);
     Ok(())
 }
 
@@ -742,8 +775,45 @@ fn print_found(
     Ok(())
 }
 
+/// The words as turns of a dialogue: a new turn wherever the speaker
+/// changes (and where the clip changes, for words no transcript gives a
+/// speaker).
+fn turns(said: &[Spoken]) -> Vec<Turn> {
+    let mut turns: Vec<Turn> = Vec::new();
+    for (index, word) in said.iter().enumerate() {
+        let joins = index > 0 && {
+            let before = &said[index - 1];
+            before.speaker == word.speaker && (word.speaker.is_some() || before.clip == word.clip)
+        };
+        match turns.last_mut() {
+            Some(turn) if joins => {
+                turn.end = word.end;
+                turn.text.push(' ');
+                turn.text.push_str(&word.text);
+            }
+            _ => turns.push(Turn {
+                speaker: word.speaker.clone(),
+                name: word.speaker_name.clone(),
+                start: word.start,
+                end: word.end,
+                text: word.text.clone(),
+            }),
+        }
+    }
+    turns
+}
+
+/// `75.2` as `1:15`, `3725` as `1:02:05`.
+fn minutes(seconds: f64) -> String {
+    let whole = seconds.max(0.0).floor() as u64;
+    match whole >= 3600 {
+        true => format!("{}:{:02}:{:02}", whole / 3600, whole / 60 % 60, whole % 60),
+        false => format!("{}:{:02}", whole / 60, whole % 60),
+    }
+}
+
 /// Prints the words `dukcut words` lists, line by line.
-fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard]) {
+fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard], dialogue: bool) {
     let who = |word: &Spoken| match word.via.is_empty() {
         true => word.clip.clone(),
         false => format!("{}/{}", word.via.join("/"), word.clip),
@@ -762,6 +832,7 @@ fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard]) {
                     end: line.end,
                     clip: who(&said[line.words.start]),
                     text: text.join(" "),
+                    speaker: said[line.words.start].speaker.clone(),
                 }
             })
             .collect();
@@ -779,7 +850,21 @@ fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard]) {
             words: said.iter().map(SpokenWord::from).collect(),
             lines,
             unheard,
+            turns: dialogue.then(|| turns(said)),
         });
+        return;
+    }
+    if dialogue {
+        for (index, turn) in turns(said).iter().enumerate() {
+            if index > 0 {
+                println!();
+            }
+            let who = turn.name.as_deref().unwrap_or("(unknown)");
+            println!("{who} {}  {}", minutes(turn.start), turn.text);
+        }
+        if said.is_empty() {
+            println!("no words");
+        }
         return;
     }
     for line in &lines {
@@ -789,8 +874,12 @@ fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard]) {
             true => "  (times estimated)",
             false => "",
         };
+        let speaker = match &words[0].speaker_name {
+            Some(name) => format!("{name}: "),
+            None => String::new(),
+        };
         println!(
-            "{:>9.3}  {}  {}{note}",
+            "{:>9.3}  {}  {speaker}{}{note}",
             line.start,
             who(&words[0]),
             text.join(" ")
@@ -819,8 +908,12 @@ fn print_words(as_json: bool, said: &[Spoken], unheard: &[words::Unheard]) {
 }
 
 /// The timed words the cues are made of, when they come from a
-/// transcript: text, start, end and whether the time is a guess.
-type Timed = Vec<(String, f64, f64, bool)>;
+/// transcript: text, start, end, whether the time is a guess, and who
+/// says it.
+type Timed = Vec<(String, f64, f64, bool, Option<String>)>;
+
+/// The speakers of the transcripts the cues come from, by id.
+type Speakers = std::collections::BTreeMap<String, transcript::Speaker>;
 
 /// Subtitles, each with the indices of its words in the [`Timed`] words.
 type Cues = Vec<(srt::Cue, Vec<usize>)>;
@@ -829,6 +922,7 @@ type Cues = Vec<(srt::Cue, Vec<usize>)>;
 struct Placed {
     cues: Cues,
     timed: Timed,
+    speakers: Speakers,
     /// Where the timeline ends, and the length of a frame, in seconds.
     ends: Option<(f64, f64)>,
     /// Subtitles cut short to end with the timeline.
@@ -853,7 +947,7 @@ fn placed_cues(
         ..CueOptions::default()
     };
     let offset = args.offset;
-    let (mut cues, timed) = subtitle_cues(
+    let (mut cues, timed, speakers) = subtitle_cues(
         &args.project,
         timeline,
         args.file.as_deref(),
@@ -900,6 +994,7 @@ fn placed_cues(
     Ok(Placed {
         cues,
         timed,
+        speakers,
         ends,
         shortened,
         dropped,
@@ -927,6 +1022,9 @@ fn end_note(placed: &Placed) -> Option<String> {
 pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
     if let Some(out) = &args.export {
         return export_subtitles(args, out, as_json);
+    }
+    if args.check {
+        return super::cues::check_command(args, as_json);
     }
     let SubtitlesArgs {
         project,
@@ -963,12 +1061,108 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         };
         return Err(Invalid::from(issue).into());
     }
+    // Captions of a speaker with a style of their own.
+    let mut by_speaker: Vec<(String, String)> = Vec::new();
+    for given in &args.use_speaker {
+        match given.split_once('=') {
+            Some((id, style)) if !id.trim().is_empty() && !style.trim().is_empty() => {
+                by_speaker.push((id.trim().to_string(), style.trim().to_string()))
+            }
+            _ => {
+                let issue = Issue {
+                    hint: Some("e.g. --use-speaker ana=host".into()),
+                    ..Issue::new(
+                        "invalid_argument",
+                        "",
+                        format!("--use-speaker {given:?}: write ID=STYLE"),
+                    )
+                };
+                return Err(Invalid::from(issue).into());
+            }
+        }
+    }
+    // A translation is checked before it is used.
+    let mut notes = super::cues::checked_notes(args)?;
+    // A cue file says its language, which its track keeps.
+    let language = args.language.clone().or_else(|| {
+        let file = args.file.as_ref()?;
+        let text = std::fs::read_to_string(file).ok()?;
+        dukcut_core::cues::CueFile::detect(&text)
+            .then(|| super::cues::file_language(file))
+            .flatten()
+    });
     // Where the timeline ends before the captions are added: they must not
     // run past it (a caption's shortest length would otherwise lengthen the
     // video with frames of text over nothing).
     let timeline = load(project).ok();
     let placed = placed_cues(args, timeline.as_ref())?;
     let (cues, timed) = (&placed.cues, &placed.timed);
+    // The style each speaker's captions use, and their color.
+    let speaker_name = |id: &str| {
+        placed
+            .speakers
+            .get(id)
+            .and_then(|speaker| speaker.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let speaker_style = |id: &str| -> Option<String> {
+        let name = speaker_name(id);
+        by_speaker
+            .iter()
+            .find(|(want, _)| want.eq_ignore_ascii_case(id) || want.eq_ignore_ascii_case(&name))
+            .map(|(_, style)| style.clone())
+            .or_else(|| placed.speakers.get(id).and_then(|s| s.style.clone()))
+    };
+    if let Ok(read) = &read {
+        let mut wanted: Vec<(String, String)> = by_speaker
+            .iter()
+            .map(|(id, style)| (format!("--use-speaker {id}={style}"), style.clone()))
+            .collect();
+        for (id, speaker) in &placed.speakers {
+            if let Some(style) = &speaker.style {
+                wanted.push((format!("speaker {id} of the transcript"), style.clone()));
+            }
+        }
+        if let Some((what, style)) = wanted
+            .into_iter()
+            .find(|(_, style)| !read.styles.contains_key(style))
+        {
+            let known: Vec<&str> = read.styles.keys().map(String::as_str).collect();
+            let issue = Issue {
+                hint: Some(match known.is_empty() {
+                    true => format!(
+                        r##"the project has no styles; define it first: {{"op": "add_style", "id": "{style}", "fields": {{"color": "#ffd166"}}}}"##
+                    ),
+                    false => format!("styles: {}", known.join(", ")),
+                }),
+                ..Issue::new(
+                    "unknown_style",
+                    "",
+                    format!("{what}: no style named {style:?}"),
+                )
+            };
+            return Err(Invalid::from(issue).into());
+        }
+        for (id, _) in &by_speaker {
+            let said = cues.iter().any(|(cue, _)| {
+                cue.speaker.as_deref().is_some_and(|speaker| {
+                    speaker.eq_ignore_ascii_case(id)
+                        || speaker_name(speaker).eq_ignore_ascii_case(id)
+                })
+            });
+            if !said {
+                notes.push(format!("--use-speaker {id}: no caption is said by {id:?}"));
+            }
+        }
+    }
+    let mut speaker_colors = std::collections::BTreeMap::new();
+    for (id, speaker) in &placed.speakers {
+        if let Some(value) = &speaker.color {
+            let parsed = dukcut_core::project::Color::try_from(value.clone())
+                .map_err(|error| anyhow::anyhow!("speaker {id}'s color: {error}"))?;
+            speaker_colors.insert(id.clone(), String::from(parsed));
+        }
+    }
     let active = match active_color {
         Some(color) => Some(
             dukcut_core::project::Color::try_from(color.clone())
@@ -1004,8 +1198,26 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         false => text.to_string(),
     };
     let existing = read
+        .as_ref()
         .map(|project| project.tracks.iter().any(|existing| existing.id == *track))
         .unwrap_or(true);
+    if let (Some(language), Ok(project)) = (&language, &read) {
+        let others: Vec<String> = project
+            .tracks
+            .iter()
+            .filter(|other| other.id != *track && !other.clips.is_empty())
+            .filter_map(|other| {
+                let theirs = other.language.as_ref()?;
+                (theirs != language).then(|| format!("{} ({theirs})", other.id))
+            })
+            .collect();
+        if !others.is_empty() {
+            notes.push(format!(
+                "the captions of {} are drawn too: to render one language per video, give each a variant that removes the other tracks (see docs/variants.md), or export them as subtitle files with --export",
+                others.join(", ")
+            ));
+        }
+    }
     // With a style, the clips carry only what the flags given say; the
     // style is the rest of their look.
     let size = match use_style {
@@ -1020,17 +1232,37 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
     if !existing {
         ops.push(json!({"op": "add_track", "id": track, "kind": "video"}));
     }
+    if let Some(language) = &language {
+        ops.push(json!({"op": "set_track", "track": track, "fields": {"language": language}}));
+    }
     let mut estimated = 0;
     for (number, (cue, said)) in cues.iter().enumerate() {
-        let mut style = json!({"content": case(&cue.text)});
-        if let Some(name) = use_style {
+        let speaker = cue.speaker.as_deref();
+        let prefix = match (args.names, speaker) {
+            (true, Some(id)) => format!("{}: ", speaker_name(id).to_uppercase()),
+            _ => String::new(),
+        };
+        let mut style = json!({"content": format!("{prefix}{}", case(&cue.text))});
+        // A speaker's style takes the place of --use for their captions.
+        let own = speaker.and_then(speaker_style);
+        let chosen = own.as_ref().or(use_style.as_ref());
+        if let Some(name) = chosen {
             style["style"] = json!(name);
         }
+        let size = match (own.is_some(), size) {
+            (true, _) => args.size,
+            (false, size) => size,
+        };
         if let Some(size) = size {
             style["size"] = json!(size);
         }
-        if !no_background && use_style.is_none() {
+        if !no_background && chosen.is_none() {
             style["background"] = json!("#000000");
+        }
+        if let Some(color) = speaker.and_then(|id| speaker_colors.get(id))
+            && own.is_none()
+        {
+            style["color"] = json!(color);
         }
         for (field, value) in &look {
             style[field] = value.clone();
@@ -1045,6 +1277,10 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
             // The words are the text: written once.
             style.as_object_mut().unwrap().remove("content");
             style["words"] = json!(local);
+            let caption_style = match (own.is_some(), args.style, active_color) {
+                (true, None, None) => None,
+                _ => caption_style,
+            };
             if let Some(karaoke) = caption_style.and_then(|style| karaoke(style, active)) {
                 style["karaoke"] = karaoke;
             }
@@ -1059,18 +1295,18 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         ops.push(json!({"op": "add_clip", "track": track, "clip": clip}));
     }
     let ops: Vec<Op> = serde_json::from_value(Value::Array(ops))?;
-    let mut notes: Vec<String> = match estimated {
-        0 => Vec::new(),
-        count => vec![format!(
-            "{count} of the words have estimated times (from subtitles or segments, not measured): their highlighting is a guess"
-        )],
-    };
+    if estimated > 0 {
+        notes.push(format!(
+            "{estimated} of the words have estimated times (from subtitles or segments, not measured): their highlighting is a guess"
+        ));
+    }
     notes.extend(end_note(&placed));
     apply_ops(project, &ops, *dry_run, preview.as_deref(), &notes, as_json)
 }
 
-/// `dukcut subtitles --export`: the subtitles of the timeline written to
-/// an .srt or .vtt file; the project is left as it is.
+/// `dukcut subtitles --export`: the subtitles of the timeline (or of
+/// FILE) written to an .srt, .vtt or .json cue file; the project is left
+/// as it is.
 fn export_subtitles(args: &SubtitlesArgs, out: &Path, as_json: bool) -> Result<()> {
     let extension = out
         .extension()
@@ -1078,14 +1314,15 @@ fn export_subtitles(args: &SubtitlesArgs, out: &Path, as_json: bool) -> Result<(
     let format = match extension.as_deref() {
         Some("srt") => SubtitleFormat::Srt,
         Some("vtt") => SubtitleFormat::Vtt,
+        Some("json") => SubtitleFormat::Json,
         _ => {
             let issue = Issue {
-                hint: Some("name a file ending in .srt or .vtt".into()),
+                hint: Some("name a file ending in .srt, .vtt or .json".into()),
                 ..Issue::new(
                     "invalid_argument",
                     "",
                     format!(
-                        "--export {}: the format is picked by the extension, .srt or .vtt",
+                        "--export {}: the format is picked by the extension, .srt, .vtt or .json (cues to translate)",
                         out.display()
                     ),
                 )
@@ -1095,12 +1332,33 @@ fn export_subtitles(args: &SubtitlesArgs, out: &Path, as_json: bool) -> Result<(
     };
     let timeline = load(&args.project)?;
     let range = optional_range(&timeline, &args.range)?;
-    let (mut cues, notes) = match &args.from {
-        Some(track) => (track_cues(&timeline, track)?, Vec::new()),
+    let project = dukcut_engine::read(&args.project).ok();
+    let (mut cues, notes, speakers, language) = match &args.from {
+        Some(track) => {
+            let language = project
+                .as_ref()
+                .and_then(|project| project.tracks.iter().find(|t| t.id == *track))
+                .and_then(|track| track.language.clone());
+            (
+                track_cues(&timeline, track)?,
+                Vec::new(),
+                Speakers::new(),
+                language,
+            )
+        }
         None => {
             let placed = placed_cues(args, Some(&timeline))?;
             let notes = end_note(&placed).into_iter().collect();
-            (placed.cues.into_iter().map(|(cue, _)| cue).collect(), notes)
+            let language = match &args.file {
+                Some(file) => super::cues::file_language(file),
+                None => timeline_language(&timeline),
+            };
+            (
+                placed.cues.into_iter().map(|(cue, _)| cue).collect(),
+                notes,
+                placed.speakers,
+                language,
+            )
         }
     };
     if args.upper {
@@ -1116,19 +1374,32 @@ fn export_subtitles(args: &SubtitlesArgs, out: &Path, as_json: bool) -> Result<(
             .map(|cue| srt::Cue {
                 start: cue.start.max(from) - from,
                 end: cue.end.min(to) - from,
-                text: cue.text,
+                ..cue
             })
             .collect();
     }
-    let cues = srt::tidy(&cues);
+    let mut cues = srt::tidy(&cues);
     anyhow::ensure!(
         !cues.is_empty(),
         "no subtitles within --range {}",
         args.range.as_deref().unwrap_or_default()
     );
+    if format != SubtitleFormat::Json {
+        // Players show each line as it is: long ones are broken here, and
+        // speakers are named as the transcript names them.
+        let limits = dukcut_core::cues::Limits::default();
+        for cue in &mut cues {
+            cue.text = dukcut_core::cues::wrap(&cue.text, limits.line(&cue.text)).join("\n");
+            if let Some(id) = &cue.speaker {
+                let name = speakers.get(id).and_then(|speaker| speaker.name.clone());
+                cue.speaker = Some(name.unwrap_or_else(|| id.clone()));
+            }
+        }
+    }
     let text = match format {
         SubtitleFormat::Srt => srt::write(&cues),
         SubtitleFormat::Vtt => srt::write_vtt(&cues),
+        SubtitleFormat::Json => dukcut_core::cues::CueFile::of(&cues, language.clone()).to_json(),
     };
     std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
     let end = cues.last().map_or(0.0, |cue| cue.end);
@@ -1139,6 +1410,7 @@ fn export_subtitles(args: &SubtitlesArgs, out: &Path, as_json: bool) -> Result<(
             format,
             cues: cues.len(),
             end,
+            language,
             notes,
         });
     } else {
@@ -1192,6 +1464,7 @@ fn track_cues(timeline: &dukcut_core::timeline::Timeline, track: &str) -> Result
                     true => dukcut_core::project::joined(&text.words),
                     false => text.content.clone(),
                 },
+                speaker: None,
             }),
             _ => None,
         })
@@ -1212,10 +1485,14 @@ fn subtitle_cues(
     file: Option<&Path>,
     with_words: bool,
     options: &CueOptions,
-) -> Result<(Cues, Timed)> {
-    let from_words = |said: Timed| {
-        let cues = words::cues_with_words(said.iter().map(|w| (w.0.as_str(), w.1, w.2)), options);
-        (cues, said)
+) -> Result<(Cues, Timed, Speakers)> {
+    let from_words = |said: Timed, speakers: Speakers| {
+        let cues = words::cues_of_speakers(
+            said.iter()
+                .map(|w| (w.0.as_str(), w.1, w.2, w.4.as_deref())),
+            options,
+        );
+        (cues, said, speakers)
     };
     let Some(file) = file else {
         let timeline = match timeline {
@@ -1229,26 +1506,53 @@ fn subtitle_cues(
         );
         return Ok(from_words(
             said.into_iter()
-                .map(|w| (w.text, w.start, w.end, w.estimated))
+                .map(|w| (w.text, w.start, w.end, w.estimated, w.speaker))
                 .collect(),
+            timeline_speakers(timeline),
         ));
     };
     let text =
         std::fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let fail = |error: String| anyhow::anyhow!("{}: {error}", file.display());
-    let plain = |cues: Vec<srt::Cue>| -> (Cues, Timed) {
+    let plain = |cues: Vec<srt::Cue>| -> (Cues, Timed, Speakers) {
         let cues = cues.into_iter().map(|cue| (cue, Vec::new())).collect();
-        (cues, Vec::new())
+        (cues, Vec::new(), Speakers::new())
     };
+    if dukcut_core::cues::CueFile::detect(&text) {
+        anyhow::ensure!(
+            !with_words,
+            "{} is a cue file, without word times; --words needs a transcript or the words on the timeline",
+            file.display()
+        );
+        let cues = dukcut_core::cues::CueFile::parse(&text).map_err(fail)?;
+        // Its speakers are the ids of the transcripts it was exported from.
+        let (cues, timed, _) = plain(cues.subtitles());
+        let speakers = match timeline {
+            Some(timeline) => timeline_speakers(timeline),
+            None => load(project)
+                .map(|t| timeline_speakers(&t))
+                .unwrap_or_default(),
+        };
+        return Ok((cues, timed, speakers));
+    }
     Ok(match transcript::Format::detect(&name, &text) {
         Ok(transcript::Format::Vtt) => plain(srt::parse_vtt(&text).map_err(fail)?),
         Ok(transcript::Format::Dukcut) => {
             let made = Transcript::parse(&text).map_err(fail)?;
             from_words(
-                made.words()
-                    .map(|w| (w.text.clone(), w.start, w.end, w.estimated))
+                made.words_said()
+                    .map(|(w, speaker)| {
+                        (
+                            w.text.clone(),
+                            w.start,
+                            w.end,
+                            w.estimated,
+                            speaker.map(String::from),
+                        )
+                    })
                     .collect(),
+                made.speakers.clone(),
             )
         }
         Ok(transcript::Format::WhisperCpp | transcript::Format::OpenAi) => {
@@ -1271,13 +1575,49 @@ fn subtitle_cues(
     })
 }
 
+/// The language every transcript of the timeline's assets names, when
+/// they name one and the same.
+fn timeline_language(timeline: &dukcut_core::timeline::Timeline) -> Option<String> {
+    let mut found: Option<Option<String>> = None;
+    for (_, clip) in timeline.all_clips() {
+        if let dukcut_core::timeline::Source::Media(media) = &clip.source
+            && let Some(transcript) = &media.transcript
+        {
+            match &found {
+                None => found = Some(transcript.language.clone()),
+                Some(language) if *language != transcript.language => return None,
+                _ => {}
+            }
+        }
+    }
+    found.flatten()
+}
+
+/// The speakers the transcripts of the timeline's assets name, by id:
+/// the first entry for an id wins.
+fn timeline_speakers(timeline: &dukcut_core::timeline::Timeline) -> Speakers {
+    let mut speakers = Speakers::new();
+    for (_, clip) in timeline.all_clips() {
+        if let dukcut_core::timeline::Source::Media(media) = &clip.source
+            && let Some(transcript) = &media.transcript
+        {
+            for (id, speaker) in &transcript.speakers {
+                speakers
+                    .entry(id.clone())
+                    .or_insert_with(|| speaker.clone());
+            }
+        }
+    }
+    speakers
+}
+
 /// The words `said` of a subtitle that starts at `start` (timeline
 /// seconds) and lasts `duration`, as a text clip's `words`: in seconds
 /// from the clip's start, each ending by the time the next starts.
 fn caption_words(timed: &Timed, said: &[usize], start: f64, duration: f64) -> Vec<Value> {
     let mut words: Vec<(String, f64, f64)> = Vec::new();
     for &index in said {
-        let (text, from, to, _) = &timed[index];
+        let (text, from, to, _, _) = &timed[index];
         let from = round((from - start).max(0.0));
         let to = round(to - start).max(from).min(duration);
         if from >= duration {

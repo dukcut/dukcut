@@ -20,6 +20,7 @@ pub mod preset;
 mod render;
 mod sound;
 mod space;
+pub mod speakers;
 mod speed;
 pub mod stills;
 pub mod sync;

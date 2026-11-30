@@ -54,6 +54,10 @@ https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin`.
 |---|---|
 | `dukcut correct T --replace 'FROM=TO'` | Rewrites transcript `T` (or the `T.transcript.json` beside media file `T`): TO wherever the words FROM are said in a row, matched as `words --find` matches; repeatable, applied in order; `'um='` removes. One line `TIME  old -> new` per replacement, `not found  "FROM"` for a rule that matched nothing (still exit 0), then `corrected  PATH  N replacements` |
 | `dukcut correct T --unsure [P]` | Changes nothing: the words recognized with probability under P (0.5), `TIME  PROB  before [word] after` |
+| `dukcut correct T --speaker ID [--range S:E] [--find PHRASE]` | Gives ID to every word, or those whose middle is within S:E (media seconds) or found by PHRASE; segments split where the speaker changes. `speaker  ID (Name)  N words, N unsure` per speaker, then `speakers  PATH  N words labelled, N segments` |
+| `dukcut correct T --rename S1=ana --name 'ana=Ana Ruiz'` | Renames a speaker id everywhere (the new one must be free; unknown: exit 2) / sets the name captions and dialogues show |
+| `dukcut correct MEDIA --by-channel ana,ben [--margin 6]` | One person per channel: each word to the speaker of the louder channel (left first); closer than the margin in dB, or silent, it is `speaker_unsure` and listed as `unsure  START-END  ID  text`. A transcript path needs `--media FILE`. Levels kept in `.dukcut/analysis` |
+| `dukcut transcripts merge A B --speaker ana --speaker ben --offset ben=2.21 -o both.json` | One transcript of one per person: words interleaved by time, each segment one speaker. `--offset ID=S` adds S seconds (what `sync A B` says of B). The same word in both within 0.3 s is kept once, from the surer transcript (`bleed  TIME  "word" from X's mic is Y's, dropped`). `--dry-run`. `--json`: `output`, `saved`, `segments`, `words` by speaker, `bleed[]` (`start`, `end`, `text`, `kept`, `dropped`), `before_start`, `notes` |
 
 `--prompt` is the first remedy for misspelled names, `correct` the second.
 TO is written as given (spelling, capitals); the old words' punctuation
@@ -67,7 +71,12 @@ or without a word in FROM is `invalid_argument` (exit 2). `--json`:
 `from`, `to`), `notes`; with `--unsure`: `file`, `below`, `rated`,
 `words` (`text`, `start`, `end`, `probability`, `before`, `after`).
 Captions already added keep the old spelling: `remove_track` their track
-and run `dukcut subtitles` again.
+and run `dukcut subtitles` again. Speaker flags (`--speaker`, `--rename`,
+`--name`, `--by-channel`) cannot be combined with `--replace`; they take
+`--dry-run` and `-o` too, and answer `file`, `output`, `saved`,
+`labelled`, `relabelled`, `renamed`, `segments`, `speakers` (by id:
+`name`, `words`, `unsure`), `unsure[]` (`start`, `end`, `speaker`,
+`text`), `notes`.
 
 `analyze` options: `--silence-db -35` (level below which sound is silence),
 `--min-silence 0.5` (shortest silence reported), `--scene-threshold 0.3`
@@ -118,6 +127,8 @@ drop, a new section.
 | `dukcut words PROJECT` | What is said on the timeline: one line per phrase, `TIME  CLIP  words`, from the transcripts the assets name |
 | `dukcut words PROJECT --find "um" --find "the pricing"` | Each place a phrase is said, `START-END  CLIP  text`, then how many |
 | `dukcut words PROJECT --fillers` | The hesitation sounds of the transcript's language (um, uh, eh, mm, ...), listed as `--find` lists |
+| `dukcut words PROJECT --speaker ben --find "pricing"` | Only that speaker's words (id or name, repeatable), for `--find`, `--fillers` and `--cut` too. Lines show `Name: words` when transcripts have speakers |
+| `dukcut words PROJECT --dialogue` | Turn by turn: `Name M:SS  text` paragraphs; `--json` adds `turns[]` (`speaker`, `name`, `start`, `end`, `text`) |
 | `dukcut words PROJECT --fillers --find "you know" --cut` | Only the edit that removes them on stdout, one `cut_ranges` op, for `dukcut edit PROJECT "$(...)"`; `cut  N matches in N range(s), S out of every track` and notes on stderr. Nothing found: exit 1 |
 
 `words` options: `--range START:END`, `--clip ID` (also the clips inside a
@@ -515,7 +526,12 @@ source, and `encode` high calls for a faster `--preset`.
 | `dukcut subtitles PROJECT --words --style pop --max-words 3` | Captions that follow the voice word by word: each clip carries its words' times and a `karaoke` style |
 | `dukcut subtitles PROJECT --words --use caption` | The same captions using the project's style `caption`: `"text": {"style": "caption", ...}`, with no look of their own |
 | `dukcut subtitles PROJECT --export out.srt` | No clips: writes the subtitles of the words on the timeline to an `.srt` or `.vtt` file (by its extension), cues made as the clips would be; the project is not changed |
-| `dukcut subtitles PROJECT --export out.vtt --from subs` | The same from the text clips of track `subs`, as they are shown (`content`, or the `words` joined) |
+| `dukcut subtitles PROJECT --export out.vtt --from subs` | The same from the text clips of track `subs`, as they are shown (`content`, or the `words` joined; no speakers) |
+| `dukcut subtitles PROJECT --export cues.json` | A cue file to translate: `{"language", "cues": [{"id", "start", "end", "speaker", "text"}]}`; answer has `format: "json"`, `language` |
+| `dukcut subtitles PROJECT cues.es.json --check --against cues.json` | Adds nothing: checks a translation. Errors (exit 2, issues at `/cues/ID`): `cue_missing`, `cue_unknown`, `cue_duplicate`, `cue_empty`, `cue_times`. Warnings: `cue_retimed`, `cue_speaker`, `cue_too_fast` (>20 chars/s; 10 CJK), `cue_too_long` (>2 lines of 42; 16 CJK), `cue_digits` (a number of the source missing). `--json`: `file`, `against`, `cues`, `errors`, `warnings`, `findings[]` (`code`, `severity`, `id`, `message`, `hint`) |
+| `dukcut subtitles PROJECT cues.es.json --against cues.json --track subs_es` | The translation as captions on its own track at the source's times, checked first (errors refuse it, warnings are notes); the track gets `"language": "es"` from the file (or `--language`). Every caption track is drawn: one language per render through variants |
+| `dukcut subtitles PROJECT cues.es.json --export out.es.vtt` | A subtitle file of a cue file (or of any FILE), one per language |
+| `dukcut subtitles PROJECT --use-speaker ana=host --names` | Captions of speaker `ana` use style `host` (else a transcript speaker's `style` or `color`), each led by `ANA: `; a cue never holds two speakers. `--names` not with `--words` |
 | `dukcut template TEMPLATE --list` | The variables a template takes |
 | `dukcut template TEMPLATE --set name=Ana -o out.json` | One project |
 | `dukcut template TEMPLATE --vars rows.json -o '{{index}}.json'` | One project per row |
@@ -529,6 +545,9 @@ source, and `encode` high calls for a faster `--preset`.
 middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
 `--font NAME` (a family like `"Inter Bold"`, or a file relative to the project file), `--color`, `--outline 0.12`,
 `--outline-color`, `--upper` (capitals), `--dry-run`, `--preview out.png`.
+Exported `.srt` names speakers in capitals (`ANA: text`), `.vtt` with
+`<v Ana>`; both read back with their speakers. Lines over 42 characters
+(16 CJK) are broken in two in exported files.
 `--use STYLE` gives the clips `text.style` and only the look flags given
 (no default `--size`, no box; not with `--no-background`); with `--words`
 the style's `karaoke` applies unless `--style` or `--active-color` is

@@ -6,6 +6,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::{srt, words};
 
@@ -26,8 +27,28 @@ pub struct Transcript {
     /// `imported from SRT`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The people who speak, by the id segments name them with in
+    /// `speaker`: a display name, and how captions show them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub speakers: BTreeMap<String, Speaker>,
     /// Stretches of speech, in the order they are said.
     pub segments: Vec<Segment>,
+}
+
+/// Someone who speaks in a transcript.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Speaker {
+    /// How subtitles and `dukcut words --dialogue` name them; the id
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The color of their captions, `#rrggbb`, unless a style says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// The project's text style their captions use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 /// A stretch of speech: a sentence or a subtitle's worth.
@@ -39,6 +60,14 @@ pub struct Segment {
     pub end: f64,
     /// What is said, as one line.
     pub text: String,
+    /// Who says it: an id of `speakers`, or any id when it has no entry
+    /// there. Unknown when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    /// The speaker is a guess: two people may speak at once here, or the
+    /// channels they were told apart by were too close.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub speaker_unsure: bool,
     /// Its words, in order. Their text joined with spaces is `text`.
     #[serde(default)]
     pub words: Vec<Word>,
@@ -97,9 +126,28 @@ impl Transcript {
                 problems.push(format!("{at}: ends at {end} before it starts at {start}"));
             }
         };
+        for (id, speaker) in &self.speakers {
+            if id.trim().is_empty() {
+                problems.push("speakers: an id is empty".into());
+            }
+            if let Some(color) = &speaker.color
+                && crate::project::Color::try_from(color.clone()).is_err()
+            {
+                problems.push(format!(
+                    "speakers/{id}/color: {color:?} is not a color like #ff3366"
+                ));
+            }
+        }
         for (s, segment) in self.segments.iter().enumerate() {
             let at = format!("segments/{s}");
             times(&at, segment.start, segment.end, &mut problems);
+            if segment
+                .speaker
+                .as_ref()
+                .is_some_and(|id| id.trim().is_empty())
+            {
+                problems.push(format!("{at}/speaker: is empty"));
+            }
             for (w, word) in segment.words.iter().enumerate() {
                 let at = format!("{at}/words/{w}");
                 times(&at, word.start, word.end, &mut problems);
@@ -456,6 +504,8 @@ fn segment(start: f64, end: f64, text: &str, words: Vec<Word>) -> Segment {
         start: ms(start),
         end: ms(end),
         text,
+        speaker: None,
+        speaker_unsure: false,
         words,
     }
 }
@@ -622,6 +672,7 @@ fn whisper_cpp(json: &Value) -> Result<Transcript, String> {
         version: VERSION,
         language: language.map(String::from),
         origin: Some(format!("imported from {}", Format::WhisperCpp.name())),
+        speakers: BTreeMap::new(),
         segments,
     })
 }
@@ -714,6 +765,7 @@ fn openai(json: &Value) -> Result<Transcript, String> {
         version: VERSION,
         language: json["language"].as_str().map(String::from),
         origin: Some(format!("imported from {}", Format::OpenAi.name())),
+        speakers: BTreeMap::new(),
         segments,
     })
 }
@@ -755,11 +807,15 @@ fn subtitles(cues: Vec<srt::Cue>, format: Format) -> Transcript {
             "imported from {}; word times estimated",
             format.name()
         )),
+        speakers: BTreeMap::new(),
         segments: cues
             .into_iter()
             .map(|cue| {
                 let text = cue.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                segment(cue.start, cue.end, &text, spread(cue.start, cue.end, &text))
+                Segment {
+                    speaker: cue.speaker,
+                    ..segment(cue.start, cue.end, &text, spread(cue.start, cue.end, &text))
+                }
             })
             .collect(),
     }
@@ -1177,7 +1233,7 @@ mod tests {
                 .contains("version 2")
         );
         assert!(
-            Transcript::parse(r#"{"version": 1, "segments": [], "speakers": []}"#)
+            Transcript::parse(r#"{"version": 1, "segments": [], "voices": []}"#)
                 .unwrap_err()
                 .starts_with("not a dukcut transcript")
         );
@@ -1195,6 +1251,7 @@ mod tests {
             version: VERSION,
             language: None,
             origin: None,
+            speakers: BTreeMap::new(),
             segments: segments
                 .iter()
                 .map(|words| {

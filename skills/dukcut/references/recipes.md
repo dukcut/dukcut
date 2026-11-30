@@ -50,6 +50,62 @@ check both recorded the same take; music that loops can match at the
 wrong repeat. Over long recordings read the drift in the notes:
 `"drift": true` corrects it with a tiny `speed`.
 
+## Two-mic podcast: sync, transcribe each mic, merge, captions per speaker
+
+```sh
+dukcut sync media/ana.wav media/ben.wav
+# media/ben.wav  starts 0.8350 s before media/ana.wav (confidence 0.87, 640.3 s shared)
+dukcut transcribe media/ana.wav && dukcut transcribe media/ben.wav
+dukcut transcripts merge media/ana.wav media/ben.wav --speaker ana --speaker ben \
+  --offset ben=-0.835 -o media/both.transcript.json
+dukcut correct media/both.transcript.json --name 'ana=Ana Ruiz' --name 'ben=Ben Ortiz'
+dukcut edit project.json '{"op":"set_asset","id":"ana","fields":{"transcript":"media/both.transcript.json"}}'
+dukcut words project.json --dialogue                  # read it; fix a turn with correct --speaker ID --range S:E
+dukcut edit project.json '[{"op":"add_style","id":"host","fields":{"color":"#ffd166","outline":0.1}},
+                           {"op":"add_style","id":"guest","fields":{"color":"#8ecae6","outline":0.1}}]'
+dukcut subtitles project.json --use-speaker ana=host --use-speaker ben=guest
+dukcut subtitles project.json --export out/podcast.vtt  # <v Ana Ruiz> voice tags
+```
+
+Line the files up first (the `sync` edit, as in the recipe above, with
+both mics on audio tracks), so that the merged transcript, in the first
+file's seconds, matches the clip that plays it: link it to the asset of
+the first file (`ana`), whose clip starts where the timeline's time is that
+file's. The offset is what `sync` prints for the second file, with its
+sign. Read the `bleed` lines: each is a word the other mic picked up,
+kept once by recognition's confidence, which is a heuristic. Two people
+talking at once stay two cues: a cue never holds two speakers. With both
+people on one stereo file (a lav on each channel), skip the merge:
+`dukcut correct media/lavs.wav --by-channel ana,ben`, then look at the
+`unsure` stretches. With one mixed mic, label by hand: `--speaker S1` for
+all, then `--speaker S2 --range 12.5:40` or `--find "phrase"` for the other
+person, and `--rename`.
+
+## Subtitles in Spanish, translated by you
+
+```sh
+dukcut subtitles project.json --export out/cues.json          # English cues with ids
+# write out/cues.es.json: the same JSON, "language": "es", each "text" translated
+dukcut subtitles project.json out/cues.es.json --check --against out/cues.json
+dukcut subtitles project.json out/cues.es.json --export out/video.es.vtt
+dukcut subtitles project.json --export out/video.en.vtt
+```
+
+Translate every cue and only its `text`: keep each `id`, `start`, `end`
+and `speaker`, invent no cue and merge none. Keep numbers in digits. Say
+it in about as many characters as the original, since the cue lasts as
+long: `cue_too_fast` means a viewer cannot read it in its time, so say it
+shorter rather than re-timing it. `--check` exits 2 on errors (a cue
+missing, invented, doubled or empty) and lists warnings (`cue_digits`,
+`cue_too_fast`, `cue_too_long`, `cue_retimed`, `cue_speaker`): fix and
+check again until it is clean. To burn the Spanish captions in, add them
+as a track (`dukcut subtitles project.json out/cues.es.json --against
+out/cues.json --track subs_es`) and render one language per video with a
+variant per language whose `ops` remove the other caption track
+(`{"op":"remove_track","id":"subs"}`). In a script the caption font lacks
+(Japanese, Arabic), `dukcut check` says which font draws it
+(`font_fallback`).
+
 ## Know what is said
 
 ```sh

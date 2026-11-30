@@ -20,7 +20,7 @@ relative to the project file, and unknown fields are rejected.
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `styles` | Looks for text clips by id, used with `text.style` (see [Styles](#styles)) |
 | `fonts` | Font folders and files, relative to the project file, searched for fonts named by family after the `fonts` folder beside the project and before the installed ones: `["../../media/fonts"]` |
-| `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
+| `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` and a `language` (of its captions, e.g. `es`; changes nothing rendered) |
 | `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
 | `note` | Free text about the project, for whoever works on it next |
 | `check` | `{"ignore": ["jump_cut", "upscaled:logo"]}`: findings of `dukcut check` that were accepted, by code or `code:clip-or-track-id`. Changes nothing rendered |
@@ -1181,7 +1181,9 @@ file's own seconds. `dukcut transcribe` writes it; an asset names it with
 | `word.text` | The word with the punctuation after it (`Americans,`) |
 | `word.start`, `word.end` | Seconds in the media file |
 | `word.probability` | How sure the recognizer was, 0 to 1, when known |
-| `word.estimated` | `true` when the times were guessed from the segment's (subtitles have no word times) |
+| `word.estimated` | `true` when the times were guessed from the segment's (subtitles have no word times; `--translate` output) |
+| `speakers` | Optional, by id: `name` (shown in captions and dialogues), `color` (`#rrggbb`), `style` (a project text style for their captions) |
+| `segment.speaker`, `segment.speaker_unsure` | Who says it (an id), and `true` when that is a guess; a segment never holds two speakers |
 
 A transcript that cannot be read is `transcript_unreadable`, one that is
 not valid `invalid_transcript`, both at `/assets/<id>/transcript`.

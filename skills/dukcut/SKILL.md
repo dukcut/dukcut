@@ -75,7 +75,14 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    what is said, word by word (or `--import` a transcript you were given).
    Names come out wrong unless `--prompt` spells them; fix what is still
    wrong with `dukcut correct file.mp4 --replace 'de grefg=TheGrefg'`
-   (`--unsure` lists the doubtful words), before adding captions. Then
+   (`--unsure` lists the doubtful words), before adding captions. With
+   several people, say who speaks: one mic each, transcribe each file and
+   `dukcut transcripts merge a.wav b.wav --speaker ana --speaker ben
+   --offset ben=SECONDS -o both.json` (the offset from `dukcut sync`);
+   one person per channel, `dukcut correct file.wav --by-channel ana,ben`;
+   one mixed mic, label by hand from `dukcut words project.json
+   --dialogue` with `dukcut correct file --speaker ben --range 12.5:40`.
+   Then
    name it in the asset (`"transcript": "file.mp4.transcript.json"`) and
    `dukcut words project.json` shows what is said on the timeline, at
    timeline times, with `--find "phrase"` to locate it and `--fillers`
@@ -144,7 +151,13 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    For a subtitle file to upload beside the video, `dukcut subtitles
    project.json --export out/video.srt` (or `.vtt`; `--from subs` for the
    captions on track `subs` as they are shown); it does not change the
-   project. Then review that file, as under "Review it yourself".
+   project. Then review that file, as under "Review it yourself". To
+   translate, `--export cues.json`, write each cue's `text` in the other
+   language yourself (keep `id`, `start`, `end`, `speaker`; set
+   `"language"`), check it with `dukcut subtitles project.json cues.es.json
+   --check --against cues.json`, fix what it reports, then export
+   `dukcut subtitles project.json cues.es.json --export out/video.es.vtt`
+   (or add it as captions with `--track subs_es`).
 
 To find your place in a long project without reading the file, use
 `dukcut describe project.json` (compact, one line per clip), or narrow it
@@ -388,6 +401,8 @@ every command's `--json` answer.
   speech; leave a little air when cutting. Put the proper names, brands and
   jargon said in `--prompt "TheGrefg, Ibai"`, or they come out as they
   sound. It takes minutes (progress on stderr); run it in the background.
+  `--translate` writes English only, with estimated word times; any
+  other language you translate yourself through a cue file.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance, tone `curves`, a `.cube` `lut`, all of
   them animatable: a curve's keys are whole curves with as many points) and

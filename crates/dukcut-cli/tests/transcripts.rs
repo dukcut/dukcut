@@ -860,7 +860,10 @@ fn subtitles_export_the_cues_of_the_edited_timeline() {
     assert_eq!(code, 2);
     let (code, answer) = run(&dir, &["subtitles", "project.json", "--export", "x.txt"]);
     assert_eq!(code, 2);
-    assert!(answer.to_string().contains(".srt or .vtt"), "{answer}");
+    assert!(
+        answer.to_string().contains(".srt, .vtt or .json"),
+        "{answer}"
+    );
     assert!(!dir.join("x.srt").exists() && !dir.join("x.txt").exists());
 }
 

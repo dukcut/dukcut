@@ -93,6 +93,7 @@ pub(super) fn add_track(
             duck: None,
             audio: Default::default(),
             note: None,
+            language: None,
             clips: Vec::new(),
         },
     );

@@ -55,6 +55,7 @@ Every clip plays exactly one thing:
 | `track.kind` | `video` clips show their picture and play their own audio; `audio` clips only contribute sound |
 | `track.duck` | Lowers the track while other tracks have sound (see [Sound](sound.md)) |
 | `track.audio` | Filters, EQ, noise gate, compressor, delay and reverb on the track's summed sound (see [Sound effects](sound.md#sound-effects)), and `crossfade`, seconds the sound crosses over at every hard cut between its clips (see [Fades and crossfades](sound.md#fades-and-crossfades)) |
+| `track.language` | The language of the captions on it, e.g. `es`, which cue files exported from it say. Changes nothing rendered (see [Translating subtitles](transcripts.md#translating-subtitles)) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `transcript` names a transcript of what is said in it (see [Transcripts](transcripts.md)). A path with `%04d` in its file name is a numbered image sequence, played at the asset's `fps` (the project's when omitted; see [Image sequences](images-and-shapes.md#image-sequences)) |
 | `compositions` | Reusable blocks of clips by id, played with `clip.composition` (see [Compositions](compositions.md)) |
 | `styles` | Looks for text clips by id, used with `text.style`; a clip's own fields win (see [Styles](text-and-captions.md#styles)) |

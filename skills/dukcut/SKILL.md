@@ -58,7 +58,9 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    timeline times, with `--find "phrase"` to locate it and `--fillers`
    for um, uh and the like; add `--cut` to print the `cut_ranges` edit
    that removes what was found (`dukcut edit project.json "$(dukcut
-   words project.json --fillers --cut)"`).
+   words project.json --fillers --cut)"`) To underline a phrase, push the picture
+   in on it: `{"op":"punch_in","track":"v1","range":[41.2,43]}` (see
+   "Punch in on the key phrases" in `references/recipes.md`).
 2. **Start the project.** Write the JSON file (format below), then
    `dukcut validate project.json`.
 3. **Edit.** `dukcut edit project.json '<op or array of ops>'`. The answer
@@ -120,7 +122,7 @@ dukcut render project.json -o part.mp4 --range @hook_end:@outro
   `@id` for a marker with a `duration`. `--at` and `--range` of every
   command take them, and so do the times of edit operations (`cut`,
   `cut_ranges`, `split`, `move_clip`, `add_marker`, `set_marker`, the
-  `range` of `mark_beats` and `cut_silences`).
+  `range` of `mark_beats`, `cut_silences` and `punch_in`).
 - A clip's marker (`"clip": ...`) is given in timeline seconds and kept in
   seconds of the clip's source. Use it for "the moment she says X": find it
   with `dukcut words --find`, then mark it on the clip.
@@ -232,7 +234,7 @@ cut first and add music, titles and logos afterwards.
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
-  between them, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
+  between them, punching in on the key phrases, a montage cut to the beat, whip, zoom and spin transitions on its cuts, a big cut on the drop, leaving notes for the next session, removing silences,
   cutting by what is said, removing filler words, subtitles (also after
   editing), word-by-word captions (karaoke, pop-in, pill), lower thirds (one, or one design reused with different names), popping in with a bounce, sliding in and settling, picture in picture, dissolves, vertical video,
   cleaning up a voice recording, a microphone on one channel, playing a
@@ -263,7 +265,7 @@ every command's `--json` answer.
   vignette, and out-of-focus, directional, zoom and spin blurs), or over everything
   beneath an adjustment clip, whose `scale`, `position` and `rotation`
   also zoom, move and turn everything beneath it as one picture (a
-  punch-in). `shake` jitters a clip's picture, or on an adjustment clip
+  punch-in; the `punch_in` edit writes those keys for you on any clip). `shake` jitters a clip's picture, or on an adjustment clip
   everything beneath it, with smooth noise (`amount` a fraction of the
   canvas height, animatable for a hit that dies away; pair it with a
   `scale` a little above 1 so no bare edge shows). `motion_blur` (`{}`, or

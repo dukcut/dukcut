@@ -190,6 +190,63 @@ Each moment is a whole draw of the picture, so a full-frame clip panning
 `describe --clip` shows `motion_blur` with its shutter, and `footage` where
 it blurs a video's footage.
 
+## Punch-ins
+
+A punch-in pushes the picture in on a phrase, holds it there and comes
+back. The `punch_in` edit writes it as `scale` keyframes:
+
+```bash
+dukcut edit project.json '{"op":"punch_in","track":"v1","range":[5,7],"scale":1.2,"ramp":0.2,"out":0.4}'
+```
+
+| Field | Meaning |
+|---|---|
+| `track` or `clip` | The clips of the track that play in `range`, or one clip |
+| `range` | The stretch held pushed in: `[start, end]` in timeline seconds or marker references (`["@w3", "@w5.end"]`), or `"@id"` for a marker that spans it |
+| `scale` | How far in, times the clip's scale outside the punch: 1.15 by default. On a clip at scale 1.3, 1.2 holds 1.56. Below 1 pulls out |
+| `ramp` | Seconds the push in takes, ending at the start of `range`: 0.2 by default. 0 is a hard punch, a jump on the first frame of `range` |
+| `out` | Seconds the way back takes, from the end of `range`: `ramp` by default. 0 jumps back on that frame |
+| `ease`, `ease_out` | The ease of both ramps (`in_out_cubic` by default), and of the way back only |
+| `to` | The point of the canvas to push in on, as `position` writes it (`[0, 0]` the centre, `[1, 1]` the bottom-right corner). That point stays where it is on screen and the picture grows about it, so `position` gets keys too. By default the clip's own centre, and only `scale` changes |
+
+The picture is fully in from the start of `range` to its end: take the
+`range` of a phrase from `dukcut words` and it is already in when the
+phrase begins. On a clip that starts at 4 s, the edit above writes:
+
+```json
+"scale": [{"t": 0.8, "v": 1.0, "ease": "in_out_cubic"}, {"t": 1.0, "v": 1.2},
+          {"t": 3.0, "v": 1.2, "ease": "in_out_cubic"}, {"t": 3.4, "v": 1.0}]
+```
+
+Keys fall on frames, in seconds from the clip's start: `in` and `speed`
+do not change them. A hard punch is a key with the `hold` ease on the
+frame before the jump.
+
+With `track`, the range may run over cuts, such as a talk cut into pieces
+by `cut_silences`. Each clip gets its part: across a cut both clips stay
+pushed in, the ramp in is on the first clip and the way back on the last.
+A ramp that does not fit in its clip is shortened to what fits, down to a
+hard punch on the clip's first or last frame, and the edit's notes say so.
+Any clip on a video track takes a punch-in. On an adjustment clip it
+pushes in on everything beneath it, like a camera.
+
+The punch multiplies what the clip's `scale` (and with `to`, `position`)
+is around it, which must hold still there: a fixed value, or keys that
+keep one value over the punch and its ramps. Outside the ramps nothing
+changes. Several punches on one clip add up, one after another in one
+edit too:
+
+```bash
+dukcut edit project.json '[{"op":"punch_in","track":"v1","range":[5.7,8]},
+                           {"op":"punch_in","track":"v1","range":[14.2,15.1],"ramp":0}]'
+```
+
+A punch that would overlap another (ramps included) is refused, naming
+where the value already moves. To change one, set `scale` (and
+`position`) back with `set` and apply the punches again;
+`{"op":"set","clip":"b","fields":{"scale":null,"position":null}}` removes
+every punch of clip `b`, or edit its keys with `set` as for any animation.
+
 ## Animation and edits
 
 Edits keep animations in place on the timeline: trimming or splitting a

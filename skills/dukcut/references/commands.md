@@ -220,10 +220,12 @@ with the state before the edit on the top row and after it below.
 | `mark_beats` | `clip`, `what`?, `every`?, `prefix`?, `range`? | Marks the music clip's `bars` (default, when told apart; else every 4th of the `beats`), `beats`, `accents` or `onsets` as markers on it, in its source seconds: `bar_N`, `beat_N`, `accent_N`, `onset_N` (numbered in the file; `prefix` changes the name). Replaces that clip's markers with the same prefix |
 | `snap` | `track` or `clips`, `of`, `to`?, `every`?, `within`? | Moves each cut of `track` (or at the edges of the `clips`) to the frame nearest the closest of clip `of`'s `beats` (or `bars`, `accents`, `onsets`) within `within` seconds (0.25): a rolling edit, the clip before the cut changes at its tail and the one after at its head. Cuts that cannot move stay; the notes say why |
 | `cut_silences` | `track`? or `clips`?, `min`?, `keep`?, `threshold_db`?, `range`? | Cuts the silences inside what `track` (or the `clips`; by default every track that does not duck) plays, as one `cut_ranges`: each silence of `min` seconds (0.5) or more below `threshold_db` (-35) keeps `keep` seconds (0.15) at either side, one at the start or end of the timeline is cut to its edge. Never cuts into a transcript's word, a gap with no clip listened to, a speed ramp or a composition with sound (the notes name those). Note `cut N silences, S`; nothing to cut fails (exit 2) |
+| `punch_in` | `track` or `clip`, `range`, `scale`?, `ramp`?, `out`?, `to`?, `ease`?, `ease_out`? | Holds the clips of `track` that play in `range` (or the one `clip`) `scale` times larger (1.15, times their own scale) from its start to its end, as `scale` keys on frames: in over `ramp` seconds (0.2; 0 is a hard punch, a jump) ending at the start of `range`, back over `out` (= `ramp`) from its end, eased `in_out_cubic`. Across a cut both clips stay in. `to` `[x, y]` (as `position`) is the point of the canvas pushed in on, kept where it is by keys on `position`; default the clip's centre. A ramp that does not fit its clip is shortened (noted). Refused where the clip's scale (or position) already moves, as in an overlapping punch; `set` `scale` to `null` removes them |
 
 Times of operations (`cut`'s `start`/`end`, `split`'s `at`, `move_clip`'s
 `start`, `add_marker`/`set_marker`'s `at`) take a marker reference as a
-string, `"@hook_end"`, `"@b_roll.end-0.5"`; a `cut_ranges` range is
+string, `"@hook_end"`, `"@b_roll.end-0.5"`; a `cut_ranges` range (and the
+`range` of `mark_beats`, `cut_silences` and `punch_in`) is
 `[start, end]` (either side a reference) or `"@id"` for a marker that spans
 a stretch. References are read on the timeline the time is for, as it is
 before that operation. Notes go on clips with `set` (`{"note": "…"}`), on

@@ -45,6 +45,11 @@ EOF
 "$dukcut" render reuse.json -o reuse.mp4
 "$dukcut" frame reuse.json --at 1 -o frame.png
 [ -s frame.png ]
+# A punch-in: scale keys on the clip, and a frame pushed in.
+"$dukcut" edit reuse.json '{"op": "punch_in", "track": "v", "range": [0.5, 1], "scale": 1.2, "to": [0.5, 0]}'
+grep -q '"v": 1.2' reuse.json
+"$dukcut" frame reuse.json --at 0.75 -o punched.png
+[ -s punched.png ]
 
 # A transcript converted from subtitles, linked to an asset and read back.
 printf '1\n00:00:00,500 --> 00:00:01,000\nHello there\n' >cards.srt

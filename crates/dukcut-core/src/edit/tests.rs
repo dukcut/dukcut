@@ -2327,3 +2327,403 @@ fn cut_silences_says_what_is_wrong() {
         "{error:?}"
     );
 }
+
+/// The clip's `scale` (or another field) as JSON.
+fn field(project: &mut Project, clip: &str, name: &str) -> Value {
+    let clip = project.clip_mut(clip).unwrap().clone();
+    serde_json::to_value(&clip).unwrap()[name].clone()
+}
+
+/// The clip's scale and position on timeline frame `frame`, read as the
+/// timeline reads keys: from the start of the frame the clip starts on.
+fn framed(project: &mut Project, clip: &str, frame: i64) -> (f64, [f64; 2]) {
+    let fps = project.output.fps;
+    let clip = project.clip_mut(clip).unwrap().clone();
+    let start = crate::Time::from_secs_f64(clip.start).round_to_frame(fps);
+    let local = (fps.frame_time(frame) - fps.frame_time(start)).as_secs_f64();
+    (
+        clip.scale.at(local).unwrap(),
+        clip.position.at(local).unwrap(),
+    )
+}
+
+/// That `project` is valid against its media, as before the edit: the
+/// fixture's clip c already reads past the end of its asset.
+fn assert_valid(project: &Project) {
+    let problems = Music.problems(project);
+    assert!(
+        problems
+            .iter()
+            .all(|issue| issue.code == "source_overrun"
+                && issue.path == "/tracks/0/clips/2/duration"),
+        "{problems:?}"
+    );
+}
+
+fn json(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn punch_in_writes_scale_keys_on_the_frames_around_the_range() {
+    let mut p = project();
+    let notes = noting(
+        &mut p,
+        r#"{"op": "punch_in", "clip": "b", "range": [5, 7], "ramp": 0.2, "out": 0.4}"#,
+    )
+    .unwrap();
+    // Clip b starts at 4: the ramp in ends at 5 (1 s in), the way back
+    // starts at 7 (3 s in).
+    assert_eq!(
+        field(&mut p, "b", "scale"),
+        json(
+            r#"[{"t": 0.8, "v": 1.0, "ease": "in_out_cubic"}, {"t": 1.0, "v": 1.15},
+                {"t": 3.0, "v": 1.15, "ease": "in_out_cubic"}, {"t": 3.4, "v": 1.0}]"#
+        )
+    );
+    assert_eq!(
+        field(&mut p, "b", "position"),
+        Value::Null,
+        "centred: scale only"
+    );
+    assert_eq!(notes, ["punch_in: clip b holds ×1.15 from 5.000 to 7.000"]);
+    assert_valid(&p);
+    // The other clips are untouched.
+    assert_eq!(field(&mut p, "a", "scale"), Value::Null);
+
+    // A scale set on the clip is multiplied; keyframe times are the
+    // clip's own on the timeline whatever its `in` and `speed`.
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"scale": 1.3, "speed": 2, "in": 3}},
+            {"op": "punch_in", "clip": "b", "range": [5, 7], "scale": 1.2, "ease": "out_cubic", "ease_out": "in_cubic"}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        field(&mut p, "b", "scale"),
+        json(
+            r#"[{"t": 0.8, "v": 1.3, "ease": "out_cubic"}, {"t": 1.0, "v": 1.56},
+                {"t": 3.0, "v": 1.56, "ease": "in_cubic"}, {"t": 3.2, "v": 1.3}]"#
+        )
+    );
+    assert_valid(&p);
+}
+
+#[test]
+fn punch_in_with_no_ramp_jumps_on_the_first_and_last_frame() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"{"op": "punch_in", "track": "v1", "range": [5.5, 6.5], "ramp": 0, "scale": 1.25}"#,
+    )
+    .unwrap();
+    // 5.5 s is frame 165, 6.5 s frame 195, at 30 fps.
+    for (frame, scale) in [(163, 1.0), (164, 1.0), (165, 1.25), (194, 1.25), (195, 1.0)] {
+        assert_eq!(framed(&mut p, "b", frame).0, scale, "frame {frame}");
+    }
+    assert_valid(&p);
+    // On a frame time that the microseconds of a key cannot write
+    // exactly, the jump still falls on that frame.
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"{"op": "punch_in", "clip": "b", "range": [5.0333, 5.3667], "ramp": 0}"#,
+    )
+    .unwrap();
+    for (frame, scale) in [(150, 1.0), (151, 1.15), (160, 1.15), (161, 1.0)] {
+        assert_eq!(framed(&mut p, "b", frame).0, scale, "frame {frame}");
+    }
+}
+
+#[test]
+fn punch_in_on_a_track_stays_in_across_its_cuts() {
+    // Across a then b: the ramp in on a, the way back on b.
+    let mut p = project();
+    let notes = noting(
+        &mut p,
+        r#"{"op": "punch_in", "track": "v1", "range": [3, 5]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        field(&mut p, "a", "scale"),
+        json(r#"[{"t": 2.8, "v": 1.0, "ease": "in_out_cubic"}, {"t": 3.0, "v": 1.15}]"#)
+    );
+    assert_eq!(
+        field(&mut p, "b", "scale"),
+        json(
+            r#"[{"t": 0.0, "v": 1.15}, {"t": 1.0, "v": 1.15, "ease": "in_out_cubic"}, {"t": 1.2, "v": 1.0}]"#
+        )
+    );
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    // Across all three: b, inside, is pushed in throughout.
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"{"op": "punch_in", "track": "v1", "range": [3, 11]}"#,
+    )
+    .unwrap();
+    assert_eq!(field(&mut p, "b", "scale"), json("1.15"));
+    assert_eq!(
+        field(&mut p, "c", "scale"),
+        json(
+            r#"[{"t": 0.0, "v": 1.15}, {"t": 1.0, "v": 1.15, "ease": "in_out_cubic"}, {"t": 1.2, "v": 1.0}]"#
+        )
+    );
+    for frame in 89..=336 {
+        let clip = match frame {
+            ..120 => "a",
+            120..300 => "b",
+            _ => "c",
+        };
+        let scale = framed(&mut p, clip, frame).0;
+        match frame {
+            90..330 => assert_eq!(scale, 1.15, "frame {frame}"),
+            336 => assert_eq!(scale, 1.0),
+            _ => assert!((1.0..=1.15).contains(&scale)),
+        }
+    }
+    assert_valid(&p);
+}
+
+#[test]
+fn punch_in_shortens_ramps_that_do_not_fit_and_says_so() {
+    let mut p = project();
+    let notes = noting(
+        &mut p,
+        r#"{"op": "punch_in", "clip": "b", "range": [4.1, 9.9], "ramp": 0.5}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        field(&mut p, "b", "scale"),
+        json(
+            r#"[{"t": 0.0, "v": 1.0, "ease": "in_out_cubic"}, {"t": 0.1, "v": 1.15},
+                {"t": 5.9, "v": 1.15, "ease": "in_out_cubic"}, {"t": 6.0, "v": 1.0}]"#
+        )
+    );
+    assert_eq!(
+        notes[..2],
+        [
+            "punch_in: the ramp in on clip b is shortened to 0.100s, all there is between its start and 4.100",
+            "punch_in: the ramp out on clip b is shortened to 0.100s, all there is between 9.900 and its end",
+        ]
+    );
+    // Held from the clip's first frame, it starts pushed in: a hard punch
+    // on the cut.
+    let mut p = project();
+    let notes = noting(
+        &mut p,
+        r#"{"op": "punch_in", "track": "v1", "range": [4, 5]}"#,
+    )
+    .unwrap();
+    assert_eq!(field(&mut p, "a", "scale"), Value::Null);
+    assert_eq!(
+        field(&mut p, "b", "scale"),
+        json(
+            r#"[{"t": 0.0, "v": 1.15}, {"t": 1.0, "v": 1.15, "ease": "in_out_cubic"}, {"t": 1.2, "v": 1.0}]"#
+        )
+    );
+    assert!(
+        notes[0].contains("ramp in on clip b is a hard punch"),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn punch_in_on_a_point_keeps_it_where_it_is() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"{"op": "punch_in", "clip": "b", "range": [5, 7], "to": [0.5, -0.5], "scale": 1.2}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        field(&mut p, "b", "position"),
+        json(
+            r#"[{"t": 0.8, "v": [0.0, 0.0], "ease": "in_out_cubic"}, {"t": 1.0, "v": [-0.1, 0.1]},
+                {"t": 3.0, "v": [-0.1, 0.1], "ease": "in_out_cubic"}, {"t": 3.2, "v": [0.0, 0.0]}]"#
+        )
+    );
+    // At every frame the point [0.5, -0.5] of the canvas shows the same
+    // point of the picture: its offset from the centre grows with scale.
+    for frame in 140..=200 {
+        let (scale, position) = framed(&mut p, "b", frame);
+        for (axis, target) in [0.5, -0.5].into_iter().enumerate() {
+            let picture = (target - position[axis]) / scale;
+            assert!((picture - target).abs() < 1e-9, "frame {frame}: {picture}");
+        }
+    }
+    // An off-centre clip without `to` grows about its own centre.
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"position": [0.5, 0.5], "scale": 0.5}},
+            {"op": "punch_in", "clip": "b", "range": [5, 7]}]"#,
+    )
+    .unwrap();
+    assert_eq!(field(&mut p, "b", "position"), json("[0.5, 0.5]"));
+    assert_valid(&p);
+}
+
+#[test]
+fn punch_ins_add_up_on_one_clip_unless_they_overlap() {
+    let mut p = project();
+    // Two in one edit, the second ending where the first came back.
+    edit(
+        &mut p,
+        r#"[{"op": "punch_in", "clip": "b", "range": [5, 6]},
+            {"op": "punch_in", "clip": "b", "range": [8, 9], "scale": 1.1, "ramp": 0},
+            {"op": "punch_in", "clip": "b", "range": [6.4, 7]}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        field(&mut p, "b", "scale"),
+        json(
+            r#"[{"t": 0.8, "v": 1.0, "ease": "in_out_cubic"}, {"t": 1.0, "v": 1.15},
+                {"t": 2.0, "v": 1.15, "ease": "in_out_cubic"}, {"t": 2.2, "v": 1.0, "ease": "in_out_cubic"},
+                {"t": 2.4, "v": 1.15}, {"t": 3.0, "v": 1.15, "ease": "in_out_cubic"}, {"t": 3.2, "v": 1.0},
+                {"t": 3.966666, "v": 1.0, "ease": "hold"}, {"t": 4.0, "v": 1.1, "ease": "hold"}, {"t": 5.0, "v": 1.0}]"#
+        )
+    );
+    assert_valid(&p);
+
+    let error = edit(
+        &mut p,
+        r#"{"op": "punch_in", "track": "v1", "range": [6.9, 7.5]}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.message,
+        "clip b: scale already moves between 7.000 and 7.200, where this punch_in would be"
+    );
+    // A pull-out is fine; a scale of 0 is not.
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"{"op": "punch_in", "clip": "c", "range": [10.5, 11], "scale": 0.8}"#,
+    )
+    .unwrap();
+    assert_valid(&p);
+}
+
+#[test]
+fn punch_in_takes_a_marker_that_spans_the_stretch() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "add_marker", "id": "hook", "at": 5, "duration": 2},
+            {"op": "punch_in", "track": "v1", "range": "@hook", "out": 0.4}]"#,
+    )
+    .unwrap();
+    let mut q = project();
+    edit(
+        &mut q,
+        r#"{"op": "punch_in", "track": "v1", "range": [5, 7], "out": 0.4}"#,
+    )
+    .unwrap();
+    assert_eq!(field(&mut p, "b", "scale"), field(&mut q, "b", "scale"));
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "add_marker", "id": "word", "at": 5},
+            {"op": "punch_in", "track": "v1", "range": ["@word", "@word+2"], "out": 0.4}]"#,
+    )
+    .unwrap();
+    assert_eq!(field(&mut p, "b", "scale"), field(&mut q, "b", "scale"));
+}
+
+#[test]
+fn splitting_a_punched_clip_keeps_the_picture_on_both_sides() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "punch_in", "clip": "b", "range": [5.1, 6.0333], "to": [0.3, 0.2]},
+            {"op": "punch_in", "clip": "b", "range": [7.0333, 8], "ramp": 0}]"#,
+    )
+    .unwrap();
+    let whole = p.clone();
+    // At frames: 5.5 in the first ramp, 6 in its hold, 7 the frame before
+    // the second one jumps.
+    for at in ["5.5", "6", "7"] {
+        let mut p = whole.clone();
+        edit(
+            &mut p,
+            &format!(r#"{{"op": "split", "clip": "b", "at": {at}}}"#),
+        )
+        .unwrap();
+        let mut whole = whole.clone();
+        let cut = crate::Time::from_secs_f64(at.parse().unwrap()).round_to_frame(p.output.fps);
+        for frame in 120..300 {
+            let half = match frame < cut {
+                true => "b",
+                false => "b_2",
+            };
+            let (now, was) = (framed(&mut p, half, frame), framed(&mut whole, "b", frame));
+            let near = (now.0 - was.0).abs() < 1e-9
+                && (0..2).all(|axis| (now.1[axis] - was.1[axis]).abs() < 1e-9);
+            assert!(near, "split at {at}, frame {frame}: {now:?} {was:?}");
+        }
+    }
+}
+
+#[test]
+fn punch_in_says_what_is_wrong() {
+    for (op, says) in [
+        (
+            r#"{"op": "punch_in", "range": [5, 7]}"#,
+            "either `track` or `clip`",
+        ),
+        (
+            r#"{"op": "punch_in", "track": "v1", "clip": "b", "range": [5, 7]}"#,
+            "either `track` or `clip`",
+        ),
+        (
+            r#"{"op": "punch_in", "track": "nope", "range": [5, 7]}"#,
+            "no track named",
+        ),
+        (
+            r#"{"op": "punch_in", "clip": "nope", "range": [5, 7]}"#,
+            "no clip named",
+        ),
+        (
+            r#"{"op": "punch_in", "track": "m", "range": [5, 7]}"#,
+            "audio track",
+        ),
+        (
+            r#"{"op": "punch_in", "track": "v1", "range": [13, 14]}"#,
+            "no clip of track v1 plays between 13.000 and 14.000",
+        ),
+        (
+            r#"{"op": "punch_in", "clip": "a", "range": [5, 7]}"#,
+            "clip a (0.000-4.000) does not play",
+        ),
+        (
+            r#"{"op": "punch_in", "clip": "b", "range": [7, 5]}"#,
+            "not at least a frame",
+        ),
+        (
+            r#"{"op": "punch_in", "clip": "b", "range": [5, 7], "scale": 0}"#,
+            "scale is 0",
+        ),
+        (
+            r#"{"op": "punch_in", "clip": "b", "range": [5, 7], "ramp": -1}"#,
+            "ramp is -1",
+        ),
+        (
+            r#"{"op": "punch_in", "clip": "b", "range": [5, 7], "to": [2, 0]}"#,
+            "point on the canvas",
+        ),
+        (
+            r#"{"op": "punch_in", "clip": "b", "range": [5, 7], "ease": {"kind": "steps", "count": 0}}"#,
+            "ease has a steps ease",
+        ),
+        (
+            r#"{"op": "punch_in", "clip": "b", "range": "@nope"}"#,
+            "nope",
+        ),
+    ] {
+        let mut p = project();
+        let error = edit(&mut p, op).unwrap_err();
+        assert!(error.message.contains(says), "{op}: {}", error.message);
+    }
+}

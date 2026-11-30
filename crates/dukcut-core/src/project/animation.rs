@@ -567,7 +567,7 @@ impl Ease {
     }
 
     /// Why the ease is unusable, if it is.
-    fn problem(self) -> Option<&'static str> {
+    pub(crate) fn problem(self) -> Option<&'static str> {
         match self {
             Ease::Curve(_) => None,
             Ease::Bezier(points) if points.iter().any(|v| !v.is_finite()) => {

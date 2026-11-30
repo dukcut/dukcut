@@ -6,6 +6,7 @@ mod compositions;
 mod cuts;
 mod lookup;
 mod markers;
+mod punch;
 mod rhythm;
 mod silences;
 mod structure;
@@ -19,7 +20,7 @@ use std::collections::BTreeMap;
 use crate::Issue;
 use crate::beats::{Pick, Rhythm};
 use crate::marker::{self, At, Span};
-use crate::project::{Clip, Project, TrackKind};
+use crate::project::{Clip, Curve, Ease, Project, TrackKind};
 use crate::transcript::Transcript;
 
 /// One edit. Times are timeline seconds, or a marker reference such as
@@ -235,6 +236,49 @@ pub enum Op {
         /// Furthest a cut moves, in seconds; 0.25 by default.
         #[serde(default)]
         within: Option<f64>,
+    },
+    /// Pushes the picture in on a stretch and brings it back: the clips
+    /// of `track` that play in `range` (or the one `clip`) are held
+    /// `scale` times larger from the start of `range` to its end, as
+    /// `scale` keyframes. The push in takes `ramp` seconds and ends at the
+    /// start of `range`; the way back takes `out` seconds and starts at
+    /// its end; 0 is a hard punch, a jump on that frame. Across a cut
+    /// between clips that both play in `range`, both stay pushed in. A
+    /// ramp that does not fit in its clip is shortened, and the notes say
+    /// so. It multiplies the clip's scale where that holds still; where
+    /// the clip's scale (or position) already moves, as in another
+    /// punch_in, it is an error.
+    PunchIn {
+        #[serde(default)]
+        track: Option<String>,
+        #[serde(default)]
+        clip: Option<String>,
+        /// The stretch held pushed in, `[start, end]` in timeline seconds
+        /// or marker references, or `"@id"` for a marker that spans it.
+        range: Span,
+        /// How far in, times the clip's scale outside the punch; 1.15 by
+        /// default. Below 1 pulls out.
+        #[serde(default)]
+        scale: Option<f64>,
+        /// Seconds the push in takes, ending at the start of `range`; 0.2
+        /// by default, 0 for a hard punch.
+        #[serde(default)]
+        ramp: Option<f64>,
+        /// Seconds the way back takes, from the end of `range`; `ramp` by default.
+        #[serde(default)]
+        out: Option<f64>,
+        /// The point of the canvas to push in on, in the coordinates of
+        /// `position` (`[0, 0]` the centre, `[1, 1]` the bottom-right
+        /// corner): it stays where it is on screen, `position` moving with
+        /// `scale`. The clip's own centre by default: only `scale` changes.
+        #[serde(default)]
+        to: Option<[f64; 2]>,
+        /// The ease of both ramps; `in_out_cubic` by default.
+        #[serde(default)]
+        ease: Option<Ease>,
+        /// The ease of the way back, when it differs from `ease`.
+        #[serde(default)]
+        ease_out: Option<Ease>,
     },
     /// Cuts the silences inside what the clips of `track` (or the `clips`
     /// listed) play, as `cut_ranges` would, leaving `keep` seconds of each
@@ -578,6 +622,35 @@ fn apply_op(
             },
             notes,
         )?,
+        Op::PunchIn {
+            track,
+            clip,
+            range,
+            scale,
+            ramp,
+            out,
+            to,
+            ease,
+            ease_out,
+        } => {
+            let ease = ease.unwrap_or(Ease::Curve(Curve::InOutCubic));
+            let ramp = ramp.unwrap_or(0.2);
+            punch::punch_in(
+                project,
+                &punch::Punch {
+                    track: track.as_deref(),
+                    clip: clip.as_deref(),
+                    range,
+                    scale: scale.unwrap_or(1.15),
+                    ramp,
+                    out: out.unwrap_or(ramp),
+                    to: *to,
+                    ease,
+                    ease_out: ease_out.unwrap_or(ease),
+                },
+                notes,
+            )?
+        }
         Op::SetProject { fields } => structure::set_project(project, fields)?,
     }
     Ok(())

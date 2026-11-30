@@ -67,6 +67,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `add_marker`, `remove_marker`, `set_marker` | Mark a moment or a stretch under an id, with a `note`, on the project, a `composition` or a `clip`; move, lengthen, rename or re-note one (see [Markers and notes](markers-and-notes.md)) |
 | `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](beats.md)) |
 | `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
+| `punch_in` | Push the picture of the clips of a `track` (or one `clip`) in on a `range`, hold it and bring it back, as `scale` keyframes (see [Animation](animation.md#punch-ins)) |
 | `set_project` | Set the project's `note` or `check` |
 
 ### Setting fields
@@ -96,7 +97,7 @@ restyles all its captions.
 ### Times can be markers
 
 Every time an operation takes (`cut`'s `start` and `end`, `cut_ranges`,
-`mark_beats`' and `cut_silences`' `range`,
+`mark_beats`', `cut_silences`' and `punch_in`'s `range`,
 `split`'s `at`, `move_clip`'s `start`, `add_marker`/`set_marker`'s `at`) can
 be a marker reference instead of a number, such as `"@hook_end"` (see
 [Markers and notes](markers-and-notes.md)). Times inside clips (`start`,

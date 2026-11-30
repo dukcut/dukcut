@@ -723,7 +723,9 @@ export type Op =
   /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */
   | { op: "snap"; track?: string; clips?: string[]; of: string; to?: BeatPick; every?: number; within?: number }
   /** Cuts the silences inside what `track` (or `clips`; by default every track that does not duck) plays, as `cut_ranges` would, leaving `keep` seconds (default 0.15) at each side. Silences shorter than `min` (default 0.5) stay; below `threshold_db` (default -35) is silence. */
-  | { op: "cut_silences"; track?: string; clips?: string[]; min?: number; keep?: number; threshold_db?: number; range?: Span };
+  | { op: "cut_silences"; track?: string; clips?: string[]; min?: number; keep?: number; threshold_db?: number; range?: Span }
+  /** Holds the clips of `track` (or the one `clip`) that play in `range` `scale` times larger (default 1.15) as `scale` keyframes: in over `ramp` seconds (default 0.2, 0 a hard punch) ending at the start of `range`, back over `out` (default `ramp`) from its end. `to` is the point of the canvas to push in on, which stays put (default the clip's centre). */
+  | { op: "punch_in"; track?: string; clip?: string; range: Span; scale?: number; ramp?: number; out?: number; to?: [number, number]; ease?: Ease; ease_out?: Ease };
 
 /** Which moments of a clip's rhythm an edit or `beats` uses. */
 export type BeatPick = "beats" | "bars" | "accents" | "onsets";

@@ -83,6 +83,38 @@ goes too and the next sentence starts cleanly. To find the best quote,
 read `dukcut words` (lines are phrases with their start time) and keep
 the clip with `trim` or `split`.
 
+## Punch in on the key phrases
+
+A push in on the words that matter is the camera work of a talking head.
+Find the phrases, then one `punch_in` per phrase, all in one edit:
+
+```sh
+dukcut words project.json --find "never again" --find "half the price" --json
+# say 41.20-42.10 and 77.85-79.00
+dukcut edit project.json '[{"op":"punch_in","track":"v1","range":[41.2,42.1]},
+  {"op":"punch_in","track":"v1","range":[77.85,79],"scale":1.25,"ramp":0}]'
+dukcut sheet project.json -o punches.png --range 40:44 --count 12
+dukcut frame project.json --at 41.5 -o in.png
+```
+
+`range` is the stretch held pushed in: from the first word's start to the
+last one's end, so the picture is already in when the phrase begins. It
+moves in over `ramp` seconds (0.2) before it and back over `out` after.
+On a talk cut into pieces by `cut_silences`, give the track: across a cut
+the picture stays in. Mark the phrases first (`add_marker` with a
+`duration`) and `"range": "@phrase"` keeps working after later cuts.
+`"to": [0.3, -0.2]` pushes in on a point of the frame, such as a face off
+the centre, which stays where it is.
+
+Taste: 1.1 to 1.25 (`scale`, 1.15 by default); more enlarges the pixels of
+footage the size of the output. A few per minute: a punch on every
+sentence stops meaning anything. Alternate a smooth push with a hard punch
+(`"ramp": 0`). A hard punch on a cut (`range` starting on the cut) hides a
+jump cut: the change of size reads as a new camera angle. Look at the
+result with `sheet` and `frame` before rendering. To redo them, `set`
+`scale` (and `position`, if you used `to`) back to `null` on those clips
+and apply the punches again.
+
 ## Mark the moments, then cut between them
 
 Name a moment as soon as you find it, then work with the name: later cuts

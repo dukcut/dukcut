@@ -521,6 +521,7 @@ fn audible(
     for track in &mut heard.tracks {
         track.id.clear();
         track.note = None;
+        track.matte = false;
         for clip in &mut track.clips {
             clip.id.clear();
             clip.note = None;
@@ -539,6 +540,8 @@ fn audible(
             clip.lut = None;
             clip.effects = Effects::default();
             clip.chroma_key = None;
+            clip.luma_key = None;
+            clip.matte = None;
             clip.blend = BlendMode::default();
             clip.frames = Frames::default();
             match &mut clip.source {

@@ -1,9 +1,9 @@
 # Compositing
 
 How a clip's picture sits over what is beneath it: show only part of it with
-a mask, give it a shadow, remove a green screen, blend it like a light leak,
-change everything below it at once with an adjustment clip, or hide a face
-or a licence plate.
+a mask or through another track, give it a shadow, remove a green screen or
+a black one, blend it like a light leak, change everything below it at once
+with an adjustment clip, or hide a face or a licence plate.
 
 ## Masks
 
@@ -84,6 +84,104 @@ composition (a composition keyed as one picture); on text, shapes and
 adjustment clips it is an `invalid_value`, and a gray `color`, which no
 chroma tells apart, is one too. `{}` gives the defaults. A keyed clip is
 never copied from its source.
+
+## Luma key
+
+```json
+{"id": "smoke", "asset": "smoke_on_black", "start": 0, "duration": 6,
+ "luma_key": {"threshold": 0.05, "softness": 0.6}}
+```
+
+| Field | Meaning |
+|---|---|
+| `luma_key.keep` | `bright` (default) removes what is dark; `dark` removes what is bright |
+| `luma_key.threshold` | How close to black (with `keep: dark`, to white) a pixel may be and still be removed entirely, `0` to `1`, default `0.1`. Can be animated |
+| `luma_key.softness` | How much farther pixels fade from transparent back to opaque, `0` (hard) to `1`, default `0.2`. Can be animated |
+| `luma_key.unmultiply` | Takes the black (with `keep: dark`, the white) out of the colors of what is left partly transparent. Default `true` |
+
+A luma key makes the dark parts of a clip's picture transparent, or with
+`keep: dark` the bright ones. Brightness is the picture's luma from black
+(`0`) to white (`1`); a pixel within `threshold` of the end that goes is
+removed entirely, and over the next `softness` it fades back to opaque.
+`{"threshold": 0, "softness": 1}` turns brightness straight into opacity:
+the usual key for smoke, sparks, fire, dust and light leaks shot on black.
+It does what the `screen` blend mode does for such elements, and more:
+the result is a picture with transparency, so it can be masked, matted,
+given a shadow, blended in any mode and drawn over a transparent output.
+With `keep: dark` it knocks the white background out of a scanned logo or
+a drawing.
+
+A pixel left partly transparent was a mix of the element's own color and
+the black around it. `unmultiply` gives it its own color back (its color
+divided by its opacity, the "unmultiply" of other editors), so a spark's
+glow stays bright and warm over a light picture instead of leaving a dark
+ring. With `keep: dark` it takes out white the same way. Set it to `false`
+to keep the colors as they are.
+
+It applies where the chroma key does, right after it when a clip has both:
+`mask`, rounded corners, `grade`, `effects`, the shadow and the `blend` mode
+follow the outline it leaves. It works on clips that play an asset or a
+composition; on text, shapes and adjustment clips it is an `invalid_value`.
+A keyed clip is never copied from its source.
+
+## Track mattes
+
+```json
+{"tracks": [
+  {"id": "footage", "kind": "video", "clips": [
+    {"id": "beach", "asset": "beach", "start": 0, "duration": 5,
+     "matte": {"track": "title"}}]},
+  {"id": "title", "kind": "video", "clips": [
+    {"id": "word", "text": {"content": "SUMMER", "size": 0.35, "font": "DejaVu Sans Bold"},
+     "start": 0, "duration": 5, "scale": [{"t": 0, "v": 0.8}, {"t": 5, "v": 1.1}]}]}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `matte.track` | Id of a video track of the same timeline (the project's, or the composition the clip is in) whose picture says where the clip shows |
+| `matte.from` | `alpha` (default): the clip shows where the track's picture covers. `luma`: where it is bright, from black (hidden) to white (shown), times where it covers |
+| `matte.invert` | `true` shows the clip where the matte does not let it through instead: the matte cuts a hole |
+
+A track matte shows a clip's picture only where another track draws
+something at the same moment. That track is the matte: its clips are
+drawn only as the matte of the clips that name it, never by themselves.
+Anything can be on it, placed, animated and timed in its own right: text
+(with its `animate`, shadow and emoji), shapes and SVG paths, pictures and
+video with transparency, compositions. The four classic uses:
+
+- Video inside text: the footage shows through the letters of a title, as
+  above. Animate the text and the window moves and grows with it.
+- A reveal through a brush stroke or an ink bleed: a stock video of white
+  strokes on black, with `"from": "luma"`, paints the picture in.
+- A picture inside a moving shape or a logo: a `shape` (an ellipse, a
+  star, an SVG `path`) on the matte track, keyframed like any clip.
+- A gradient wipe: a gray-scale clip (a gradient shape whose stops move,
+  or a video) with `"from": "luma"` reveals the picture from dark to
+  light; with `invert`, it hides it the same way.
+
+Several clips can name the same track. Where the matte's track draws
+nothing (between its clips, before the first, after the last) the clip is
+hidden, or with `invert` shown whole; `check` reports the stretches where
+a clip is hidden that way as `empty_matte`. A matte's clips are still
+heard: give them `mute` when their sound is not wanted.
+
+In order, a matted clip's picture is keyed, cropped, given its corners,
+`mask`, `grade` and `effects`, then placed on the canvas with its `scale`,
+`position`, `rotation`, `opacity`, fades and motion blur, and only then
+cut by the matte, which lies where its own clips put it on the canvas. Its
+shadow is cast by what the matte leaves, and its `blend` mode applies last.
+In a transition the matte stays where it is while the clip slides or
+pushes under it. The matte's clips go through all of that in their own
+right before they become the matte; their `blend` mode plays no part.
+
+A matted clip is never copied from its source, nor is anything beneath
+it; a matte's track alone covers nothing. Changing a matte's clips renders
+again the frames of the clips it mattes. Removing the matte's track is
+refused while a clip names it (set that clip's `matte` to `null` first).
+A clip cannot be matted by its own track or by an audio track, a matte's
+clips cannot have mattes of their own, and an adjustment clip can neither
+have a matte (use its `mask`) nor be on a matte's track: each is an
+`invalid_value`; a track that is not there is `unknown_track`.
 
 ## Blend modes
 
@@ -170,7 +268,7 @@ say what it does:
   the frame's borders.
 
 It has no picture of its own, so `crop`, `radius`, `shadow`, `speed`,
-`chroma_key` and `blend` are `invalid_value`,
+`chroma_key`, `luma_key`, `matte` and `blend` are `invalid_value`,
 as are `asset`, `text`, `shape` or `composition` beside it
 (`invalid_clip`); on an `audio` track it is a `missing_stream`. It can come
 in or go out with a `dissolve`, `dip` or `wipe`, which work on the picture
@@ -272,7 +370,7 @@ beneath an adjustment clip is ever copied from its source. To be safe:
 Anything clear lets what is beneath show through: images and video with an
 alpha channel (ProRes 4444, PNG, QuickTime Animation, GIF, VP8 or VP9 with
 alpha; see [Sources with transparency](rendering.md#sources-with-transparency)),
-text and shapes around their outlines, keyed and masked pictures, and
+text and shapes around their outlines, keyed, masked and matted pictures, and
 compositions where their clips draw nothing. Opacity, blend modes, masks,
 color correction, effects and transitions all work on what is visible.
 

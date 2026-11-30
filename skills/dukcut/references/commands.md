@@ -201,7 +201,7 @@ with the state before the edit on the top row and after it below.
 | `set_asset` | `id`, `fields` | Sets `path` or `transcript`, e.g. `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
 | `remove_asset` | `id` | Drops one no clip uses |
 | `add_track` | `id`, `kind`, `index`?, `composition`? | Adds a track on top, or at `index` (0 is the bottom); to that composition when named |
-| `remove_track` | `id` | Removes a track and its clips |
+| `remove_track` | `id` | Removes a track and its clips; refused while a clip's `matte` names it |
 | `add_clip` | `track`, `clip` | Adds a clip object; an id is made up when it has none |
 | `remove_clip` | `clip`, `ripple`? | Removes a clip; `ripple` closes the gap on its track |
 | `move_clip` | `clip`, `start`?, `track`? | Moves a clip in time and/or to another track |
@@ -338,6 +338,7 @@ redraws the frames it changed, with the same findings.
 | `repeated_frames` | warning | The next clip replays what the previous one of the same recording just played | 1.5 frames–0.5 s, under half the clip | `trim` `head` with `ripple` (given) |
 | `nothing_beneath` | warning | A `blend` mode or adjustment clip over nothing but the background | | Move it above the clips it should work on |
 | `weak_censor` | warning | An adjustment clip pixelating or blurring inside a mask (not inverted) too lightly to hide what is there, or fading while it does | `pixelate` < region's shorter side / 10; `blur` < side / 6 over a region ≤ half the canvas each way; opacity < 1, fades, transition | Bigger blocks, more blur or a cover; opacity 1, no fades |
+| `empty_matte` | warning | A clip with a track matte while the matte's track draws nothing, so it is hidden | | Move or lengthen the matte's clips, or trim the clip |
 | `text_clipped` | warning | Text extends past the edge of the picture | | Move it in or make it smaller |
 | `text_near_edge` | warning | Text closer to an edge than screens reliably show | under 2.5% | Move it in |
 | `unsafe_area` | warning | Text in the title-safe margin, or on a vertical video under the top/bottom app controls | 5% each side; vertical (h ≥ 1.7 w): 7% top, 15% bottom | The `position` given |

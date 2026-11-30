@@ -2503,3 +2503,90 @@ fn text_animation_is_checked_and_styles_carry_it() {
         )]
     );
 }
+
+#[test]
+fn mattes_and_luma_keys_resolve_and_are_validated() {
+    let timeline = check_with(
+        r#"{"inner": {"tracks": [
+            {"id": "in_shown", "kind": "video", "clips": [
+                {"id": "in_a", "shape": {"size": [1, 1]}, "start": 0, "duration": 1,
+                 "matte": {"track": "in_words"}}]},
+            {"id": "in_words", "kind": "video", "clips": [
+                {"id": "in_t", "shape": {"size": [0.5, 0.5]}, "start": 0, "duration": 1}]}]}}"#,
+        r#"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "shot", "asset": "a", "start": 0, "duration": 2,
+                 "matte": {"track": "words", "from": "luma", "invert": true},
+                 "luma_key": {"keep": "dark", "softness": [{"t": 0, "v": 0}, {"t": 2, "v": 0.5}]}},
+                {"id": "nest", "composition": "inner", "start": 2, "duration": 1}]},
+            {"id": "words", "kind": "video", "clips": [
+                {"id": "t", "shape": {"size": [0.5, 0.5]}, "start": 0, "duration": 1}]}]"#,
+    )
+    .unwrap();
+    let shot = &timeline.tracks[0].clips[0];
+    let matte = shot.matte.as_ref().unwrap();
+    assert_eq!((matte.track, matte.track_id.as_str()), (1, "words"));
+    assert!(matte.invert && matte.from == project::MatteFrom::Luma);
+    assert!(timeline.tracks[1].matte && !timeline.tracks[0].matte);
+    let key = shot.luma_key.as_ref().unwrap();
+    assert_eq!((key.threshold.fixed(), key.unmultiply), (Some(0.1), true));
+    assert!(!shot.is_steady(), "an animated key changes the picture");
+    let Source::Composition(nested) = &timeline.tracks[0].clips[1].source else {
+        unreachable!()
+    };
+    assert!(nested.timeline.tracks[1].matte, "inside a composition too");
+    assert_eq!(
+        nested.timeline.tracks[0].clips[0]
+            .matte
+            .as_ref()
+            .unwrap()
+            .track,
+        1
+    );
+
+    let issues = check(
+        r##"[{"id": "v1", "kind": "video", "clips": [
+                {"id": "a", "asset": "a", "start": 0, "duration": 1, "matte": {"track": "nowhere"}},
+                {"id": "b", "asset": "a", "start": 1, "duration": 1, "matte": {"track": "v1"}},
+                {"id": "c", "asset": "a", "start": 2, "duration": 1, "matte": {"track": "m"}},
+                {"id": "d", "adjustment": {}, "start": 3, "duration": 1, "matte": {"track": "v2"},
+                 "luma_key": {}},
+                {"id": "e", "text": {"content": "Hi"}, "start": 4, "duration": 1,
+                 "luma_key": {"threshold": 2}},
+                {"id": "f", "asset": "a", "start": 5, "duration": 1, "matte": {"track": "v2"}}]},
+            {"id": "v2", "kind": "video", "clips": [
+                {"id": "g", "shape": {"size": [1, 1]}, "start": 0, "duration": 1, "matte": {"track": "v3"}},
+                {"id": "h", "adjustment": {}, "start": 1, "duration": 1}]},
+            {"id": "v3", "kind": "video", "clips": []},
+            {"id": "m", "kind": "audio", "clips": [
+                {"id": "i", "asset": "music", "start": 0, "duration": 1, "matte": {"track": "nowhere"}}]}]"##,
+    )
+    .unwrap_err();
+    let found: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.code, issue.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("invalid_value", "/tracks/0/clips/3/luma_key"),
+            ("invalid_value", "/tracks/0/clips/3/matte"),
+            ("invalid_value", "/tracks/0/clips/4/luma_key/threshold"),
+            ("invalid_value", "/tracks/0/clips/4/luma_key"),
+            ("unknown_track", "/tracks/0/clips/0/matte/track"),
+            ("invalid_value", "/tracks/0/clips/1/matte/track"),
+            ("invalid_value", "/tracks/0/clips/2/matte/track"),
+            ("invalid_value", "/tracks/1/clips/0/matte"),
+            ("invalid_value", "/tracks/1/clips/1/adjustment"),
+        ],
+        "a matte on an audio track is ignored like other picture settings"
+    );
+    // The range of a number says what to use already.
+    assert!(
+        (issues.iter().enumerate()).all(|(n, issue)| n == 2 || issue.hint.is_some()),
+        "{issues:?}"
+    );
+    assert_eq!(
+        issues[7].message,
+        "clip g: its track v2 is the matte of clip f, so it cannot have a matte of its own"
+    );
+}

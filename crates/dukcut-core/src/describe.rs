@@ -447,6 +447,19 @@ fn settings(clip: &Clip) -> String {
         if let Some(key) = &clip.chroma_key {
             write!(out, " chroma_key {}", String::from(key.color)).unwrap();
         }
+        if let Some(key) = &clip.luma_key {
+            let keep = match key.keep {
+                crate::project::LumaKeep::Bright => "bright",
+                crate::project::LumaKeep::Dark => "dark",
+            };
+            write!(out, " luma_key keep {keep}").unwrap();
+        }
+        if let Some(matte) = &clip.matte {
+            write!(out, " matte {} {}", matte.track_id, matte.from.name()).unwrap();
+            if matte.invert {
+                out.push_str(" inverted");
+            }
+        }
         if let Some(crop) = &clip.crop {
             write!(out, " crop {}", shown(crop)).unwrap();
         }
@@ -794,6 +807,8 @@ pub fn gaps(timeline: &Timeline, frames: Range<i64>) -> Vec<Range<i64>> {
     let mut covered: Vec<Range<i64>> = timeline
         .tracks
         .iter()
+        // A matte's clips show only through the clips they are the matte of.
+        .filter(|track| !track.matte)
         .flat_map(|track| &track.clips)
         .filter(|clip| clip.shows_picture())
         .map(|clip| clip.start_frame..clip.end_frame)
@@ -890,9 +905,13 @@ fn tracks(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &s
     for track in &timeline.tracks {
         writeln!(
             out,
-            "{indent}{} {}{}{}{}",
+            "{indent}{} {}{}{}{}{}",
             track.id,
             kind(track),
+            match track.matte {
+                true => " matte",
+                false => "",
+            },
             sound(track.audio.chain()),
             ducking(timeline, track),
             note(&track.note)

@@ -12,7 +12,8 @@ motion between them.
 included, the points of `grade.curves` not; in `effects`, `lens`, `sharpen`,
 `vignette`, `blur`, `pixelate` and every number of `rgb_split`, `glow`, `directional_blur`,
 `zoom_blur` and `spin_blur`, their `center` included), the `tolerance`, `softness`
-and `spill` of a `chroma_key`, the `amount`, `rotation` and `scale` of a
+and `spill` of a `chroma_key`, the `threshold` and `softness` of a
+`luma_key`, the `amount`, `rotation` and `scale` of a
 [`shake`](#shake) and the `shutter` of a [`motion_blur`](#motion-blur) accept
 keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
@@ -56,7 +57,7 @@ over the segment so it lands exactly.
 An ease that overshoots takes the value past its keys. Where a setting has
 a range, the value is held inside it (opacity, radius, crop, `pan`, the
 values of `grade` but `hue`, of `effects` but the `angle` of a
-`rgb_split` or `directional_blur`, and of `chroma_key`,
+`rgb_split` or `directional_blur`, and of `chroma_key` and `luma_key`,
 `lut.intensity`, a mask's values, a gradient stop's opacity, each channel
 of a color; a `scale` at 0 or below shows nothing, or on an adjustment clip
 only the background); `position`, `rotation`,

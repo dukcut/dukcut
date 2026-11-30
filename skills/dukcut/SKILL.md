@@ -401,7 +401,13 @@ every command's `--json` answer.
   over a pan stays sharp. `shutter` `0.5` default, up to `2`; it costs a
   draw per pixel of travel, and footage blur about a second per 1080p
   frame on one core. `chroma_key` removes one color (a green or
-  blue screen) by its chroma; `blend` has `multiply`, `screen`, `overlay`,
+  blue screen) by its chroma; `luma_key` removes what is dark (smoke,
+  sparks, light leaks on black; `{"threshold": 0, "softness": 1}`, and it
+  unmultiplies so no dark ring is left) or with `keep: dark` what is
+  bright; `matte: {"track": "title"}` shows a clip only where another video
+  track draws (video inside text, a reveal through an ink-bleed video with
+  `"from": "luma"`, a picture inside a moving shape, a gradient wipe), and
+  that track is then never drawn itself; `blend` has `multiply`, `screen`, `overlay`,
   `soft_light`, `darken`, `lighten`, `add` and `difference`.
 - To hide a face, a plate or a screen, the `censor` edit adds an
   adjustment clip with a mask over the region on a new track on top:

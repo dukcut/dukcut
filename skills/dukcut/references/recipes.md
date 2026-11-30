@@ -1194,6 +1194,45 @@ and only darkens; `overlay` and `soft_light` add contrast from a gray
 texture. Lower `opacity` to tone it down. A blended clip over nothing but
 the background is reported by `check` as `nothing_beneath`.
 
+## Smoke and sparks shot on black
+
+`screen` lightens only; a `luma_key` gives the element real transparency,
+so it can also sit over a light picture, be masked, matted or rendered
+over a transparent background. `{"threshold": 0, "softness": 1}` turns
+brightness into opacity, and `unmultiply` (on by default) keeps the glow's
+color with no dark ring:
+
+```json
+{"id": "fx", "kind": "video", "clips": [
+  {"id": "smoke", "asset": "smoke_on_black", "start": 2, "duration": 6, "mute": true,
+   "luma_key": {"threshold": 0.03, "softness": 0.7}, "opacity": 0.9, "fade_in": 0.5}]}
+```
+
+Raise `threshold` if the black of the stock is noisy or lifted; lower
+`softness` for a harder, denser element. `"keep": "dark"` knocks out a white
+background instead (a scanned logo, a drawing).
+
+## Video inside text
+
+Put the footage on one track with a `matte` naming a track above it that
+holds the text. The text is never drawn itself; the footage shows only
+through its letters, soft edges included, and follows it as it animates:
+
+```json
+{"id": "footage", "kind": "video", "clips": [
+  {"id": "city", "asset": "city", "start": 0, "duration": 4, "matte": {"track": "title"}}]},
+{"id": "title", "kind": "video", "clips": [
+  {"id": "word", "text": {"content": "TOKYO", "size": 0.4, "font": "Inter Black",
+   "animate": {"in": {"preset": "rise", "by": "letter"}}},
+   "start": 0, "duration": 4, "scale": [{"t": 0, "v": 1}, {"t": 4, "v": 1.15}]}]}
+```
+
+A background on a track below shows around the letters. `"invert": true`
+cuts the letters out of the footage instead. For a reveal through a brush
+stroke or an ink bleed, put the stroke video (white on black) on the matte
+track and use `"from": "luma"`; for a picture in a moving shape, a `shape`
+with keyframed `position` or `scale`. Where the matte's track draws
+nothing the footage is hidden: `check` reports `empty_matte`.
 ## Hide a face, a plate or a screen
 
 Find where it is with `dukcut frame`, then `censor` it. The region is a

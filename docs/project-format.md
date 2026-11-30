@@ -85,6 +85,8 @@ Every clip plays exactly one thing:
 | `clip.grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves and a `.cube` LUT (see [Color and effects](color-and-effects.md)) |
 | `clip.effects` | Lens distortion, RGB split, sharpen, glow, vignette, blurs (out of focus, directional, zoom and spin), a mosaic, glitches, scan lines and film grain (see [Color and effects](color-and-effects.md#effects)) |
 | `clip.chroma_key` | Makes a color of the picture transparent: a green or blue screen (see [Chroma key](compositing.md#chroma-key)) |
+| `clip.luma_key` | Makes the dark (or bright) parts of the picture transparent: smoke or sparks shot on black, a white background (see [Luma key](compositing.md#luma-key)) |
+| `clip.matte` | Shows the picture only where another video track draws, which is then not drawn itself: `{"track": "title", "from": "alpha", "invert": false}` (see [Track mattes](compositing.md#track-mattes)) |
 | `clip.blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference` (see [Blend modes](compositing.md#blend-modes)) |
 | `clip.fade_in`, `clip.fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `clip.transition` | How the clip comes in from the one that ends where it starts (see [Transitions](transitions.md)) |

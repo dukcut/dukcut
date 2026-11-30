@@ -520,6 +520,28 @@ export interface ChromaKey {
   spill?: Animated<number>;
 }
 
+/** Makes the dark (or, with `keep: "dark"`, the bright) parts of a picture transparent. */
+export interface LumaKey {
+  /** `bright` (default) removes what is dark, `dark` removes what is bright. */
+  keep?: "bright" | "dark";
+  /** How close to black (or white) a pixel may be and still be removed entirely, 0 to 1. Default 0.1. */
+  threshold?: Animated<number>;
+  /** How much farther it fades back in: the soft edge, 0 to 1. Default 0.2. */
+  softness?: Animated<number>;
+  /** Takes the black (or white) out of the colors of what is left partly transparent. Default true. */
+  unmultiply?: boolean;
+}
+
+/** A track matte: the clip shows only where another video track draws. */
+export interface Matte {
+  /** Id of a video track of the same timeline; its clips are drawn only as this matte. */
+  track: string;
+  /** `alpha` (default): where the track covers; `luma`: its brightness times where it covers. */
+  from?: "alpha" | "luma";
+  /** Shows the clip where the matte does not let it through instead. */
+  invert?: boolean;
+}
+
 /**
  * Jitters a clip's picture like a shaken camera (on an adjustment clip,
  * everything beneath it) about where `position`, `rotation` and `scale` put
@@ -638,6 +660,10 @@ export interface Clip extends Placement {
   adjustment?: Adjustment;
   /** Keys out a color of the picture of an asset or a composition. */
   chroma_key?: ChromaKey;
+  /** Keys out the dark (or bright) parts of the picture of an asset or a composition, after `chroma_key`. */
+  luma_key?: LumaKey;
+  /** Shows the picture only where another video track of the same timeline draws, at the same moment. That track is then never drawn itself. */
+  matte?: Matte;
   /** Where the clip begins on the timeline, in seconds. */
   start: number;
   /** Offset into the asset or composition where playback begins, in seconds. */

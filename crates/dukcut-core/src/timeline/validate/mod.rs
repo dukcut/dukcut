@@ -8,6 +8,7 @@ use super::Issue;
 mod audio;
 mod clip;
 mod drawn;
+mod matte;
 mod transition;
 
 pub(super) use audio::{audio_issues, mixing_issues};
@@ -17,6 +18,7 @@ pub(super) use clip::{
     speed_issue, time_issues,
 };
 pub(super) use drawn::{FONT_HINT, gradient_issues, shape_issues, style_issues, text_issues};
+pub(super) use matte::link_mattes;
 pub(super) use transition::transition_issues;
 
 /// A clip's JSON pointer and id, to word the issues found in it.

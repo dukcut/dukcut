@@ -2,7 +2,7 @@
 //! with its crop, corners, mask, key, color correction and blend mode.
 
 use anyhow::{Context, Result};
-use dukcut_core::project::{Animated, BlendMode, ChromaKey, Frames};
+use dukcut_core::project::{Animated, BlendMode, ChromaKey, Frames, LumaKeep, LumaKey};
 use dukcut_core::timeline::{Nested, look_range};
 use dukcut_core::{Clip, Fit, FrameRate, Media, Source};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
@@ -16,11 +16,12 @@ use super::{Background, Compositor, Group, Scratch, Slot, Surface, UNDER, own_co
 use crate::interpolate;
 
 /// The buffers a clip's picture is painted with: a plane of white for
-/// what it covers, canvases for a blend mode, and for motion blur its
-/// moments and their average.
+/// what it covers, canvases for a blend mode and for a track matte, and
+/// for motion blur its moments and their average.
 pub(super) struct Easel<'s> {
     white: &'s mut Vec<u8>,
     blending: &'s mut Blending,
+    matted: &'s mut Blending,
     exposure: &'s mut cpu::Exposure,
     exposed: &'s mut Picture,
 }
@@ -30,6 +31,7 @@ macro_rules! easel {
         Easel {
             white: &mut $scratch.white,
             blending: &mut $scratch.blending,
+            matted: &mut $scratch.matted,
             exposure: &mut $scratch.exposure,
             exposed: &mut $scratch.exposed,
         }
@@ -58,10 +60,17 @@ impl<'a> Compositor<'a> {
         cleared: &mut bool,
     ) -> Result<()> {
         let size = (surface.picture.width, surface.picture.height);
-        let Some(placing) = self.pose(at, size) else {
+        let Some(mut placing) = self.pose(at, size) else {
             return Ok(());
         };
-        match &at.clip.source {
+        // Where its matte lets nothing through, nothing of it shows.
+        if let Some(matte) = &at.clip.matte {
+            if !self.matte_at(matte, at.frame, size, at.shift)? {
+                return Ok(());
+            }
+            placing.matte = Some(std::mem::take(&mut self.scratch.matte_plane));
+        }
+        let drawn = match &at.clip.source {
             Source::Media(media) => self.draw_media(at, media, &placing, surface, cleared),
             Source::Composition(nested) => {
                 self.draw_composition(at, nested, &placing, surface, cleared)
@@ -73,7 +82,11 @@ impl<'a> Compositor<'a> {
                 self.draw_adjustment(&placing, surface, cleared);
                 Ok(())
             }
+        };
+        if let Some(plane) = placing.matte.take() {
+            self.scratch.matte_plane = plane;
         }
+        drawn
     }
 
     /// Where and how a clip goes onto a canvas of `size` at its frame, or
@@ -113,6 +126,7 @@ impl<'a> Compositor<'a> {
                 blend: blend_of(clip.blend),
             },
             sweep,
+            matte: None,
         })
     }
 
@@ -313,6 +327,10 @@ pub(super) struct Brush {
 }
 
 impl Brush {
+    /// Paints `layer` over `rect` (before the brush's shift) of what
+    /// `surface` holds; with a `matte`, a plane of how much it lets
+    /// through for each pixel of the canvas, only through it, drawn by
+    /// itself first on the canvas that comes with it.
     fn paint(
         &self,
         surface: &mut Surface<'_, '_>,
@@ -320,12 +338,44 @@ impl Brush {
         rect: Rect,
         white: &mut Vec<u8>,
         blending: &mut Blending,
+        matte: Option<(&[u8], &mut Blending)>,
     ) {
         let rect = Rect {
             x: rect.x + self.shift[0],
             y: rect.y + self.shift[1],
             ..rect
         };
+        if let Some((plane, matted)) = matte {
+            // Placed, turned and faded by itself over nothing, the layer
+            // as it lands on the canvas; the matte then takes away from
+            // what it covers, and that goes on with the shadow it now
+            // casts and the blend mode.
+            let size = (surface.picture.width, surface.picture.height);
+            {
+                let solid = solid(white, layer);
+                let (mut picture, mut covered) = matted.canvases(size);
+                self.draw(&mut picture, layer, rect, None);
+                self.draw(&mut covered, &solid, rect, None);
+            }
+            own_colors(&mut matted.picture, &matted.cover);
+            for (cover, &through) in matted.cover[0].iter_mut().zip(plane) {
+                *cover = ((*cover as u32 * through as u32 + 127) / 255) as u8;
+            }
+            let whole = Brush {
+                shift: [0.0; 2],
+                angle: 0.0,
+                opacity: 1.0,
+                ..*self
+            };
+            let canvas = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: size.0 as f32,
+                height: size.1 as f32,
+            };
+            whole.paint(surface, &matted.layer(), canvas, white, blending, None);
+            return;
+        }
         if self.blend == cpu::Blend::Normal {
             self.draw(surface.picture, layer, rect, self.shadow.as_ref());
             if let Some(cover) = surface.cover.as_deref_mut() {
@@ -445,13 +495,16 @@ fn white_shadow(shadow: cpu::Shadow) -> cpu::Shadow {
 pub(super) struct Blending {
     width: u32,
     height: u32,
-    picture: [Vec<u8>; 3],
-    cover: [Vec<u8>; 3],
+    pub(super) picture: [Vec<u8>; 3],
+    pub(super) cover: [Vec<u8>; 3],
 }
 
 impl Blending {
     /// Both canvases, cleared: black, and nothing covered.
-    fn canvases(&mut self, (width, height): (u32, u32)) -> (Yuv420Mut<'_>, Yuv420Mut<'_>) {
+    pub(super) fn canvases(
+        &mut self,
+        (width, height): (u32, u32),
+    ) -> (Yuv420Mut<'_>, Yuv420Mut<'_>) {
         (self.width, self.height) = (width, height);
         let chroma = width.div_ceil(2) as usize * height.div_ceil(2) as usize;
         let sizes = [width as usize * height as usize, chroma, chroma];
@@ -548,6 +601,19 @@ fn key_at(key: &ChromaKey, local: f64) -> look::ChromaKey {
     }
 }
 
+/// A clip's luma key `local` seconds into it.
+fn luma_key_at(key: &LumaKey, local: f64) -> look::LumaKey {
+    let at = |value: &Animated<f64>, default: f64| {
+        value.at(local).unwrap_or(default).clamp(0.0, 1.0) as f32
+    };
+    look::LumaKey {
+        keep_dark: key.keep == LumaKeep::Dark,
+        threshold: at(&key.threshold, 0.1),
+        softness: at(&key.softness, 0.2),
+        unmultiply: key.unmultiply,
+    }
+}
+
 /// Where and how one clip's picture goes onto the canvas.
 pub(super) struct Placing<'c> {
     pub(super) slot: Slot,
@@ -562,6 +628,9 @@ pub(super) struct Placing<'c> {
     pub(super) brush: Brush,
     /// How it moves while the shutter of its motion blur is open, if it does.
     pub(super) sweep: Option<Sweep>,
+    /// How much its track matte lets through, for each pixel of the
+    /// canvas, if it has one.
+    pub(super) matte: Option<Vec<u8>>,
 }
 
 impl Placing<'_> {
@@ -589,12 +658,14 @@ impl Placing<'_> {
         let Easel {
             white,
             blending,
+            matted,
             exposure,
             exposed,
         } = easel;
+        let matte = self.matte.as_deref().map(|plane| (plane, matted));
         let Some(samples) = samples else {
             let rect = rect_at(self.scale, self.position);
-            brush.paint(surface, layer, rect, white, blending);
+            brush.paint(surface, layer, rect, white, blending, matte);
             return;
         };
         let size = (self.slot.2, self.slot.3);
@@ -615,7 +686,7 @@ impl Placing<'_> {
                 cover: Some(&mut cover),
             };
             let rect = rect_at(sample.scale, sample.position);
-            moment.paint(&mut alone, layer, rect, white, blending);
+            moment.paint(&mut alone, layer, rect, white, blending, None);
         }
         exposure.finish(exposed);
         let whole = Brush {
@@ -631,7 +702,7 @@ impl Placing<'_> {
             width: size.0 as f32,
             height: size.1 as f32,
         };
-        whole.paint(surface, &exposed.layer(), canvas, white, blending);
+        whole.paint(surface, &exposed.layer(), canvas, white, blending, matte);
     }
 
     /// Whether the clip shows the composition `nested` exactly as it is,
@@ -654,6 +725,8 @@ impl Placing<'_> {
             && clip.mask.is_none()
             && look_at(clip, self.local, self.fps, 1.0).is_neutral()
             && clip.chroma_key.is_none()
+            && clip.luma_key.is_none()
+            && clip.matte.is_none()
             && clip.blend == BlendMode::Normal
             // Inside, they would see what is under the composition.
             && !nested
@@ -702,9 +775,14 @@ impl Placing<'_> {
         };
         // The key decides the outline, so it comes before everything
         // that follows the outline.
-        if let Some(key) = &clip.chroma_key {
+        if clip.chroma_key.is_some() || clip.luma_key.is_some() {
             scratch.keyed.copy_from(&layer);
-            look::chroma_key(&mut scratch.keyed, &key_at(key, local));
+            if let Some(key) = &clip.chroma_key {
+                look::chroma_key(&mut scratch.keyed, &key_at(key, local));
+            }
+            if let Some(key) = &clip.luma_key {
+                look::luma_key(&mut scratch.keyed, &luma_key_at(key, local));
+            }
             layer = scratch.keyed.layer();
         }
         let fit = clip.fit;
@@ -760,7 +838,8 @@ impl Placing<'_> {
             && layer.alpha.is_none()
             && brush.angle == 0.0
             && brush.shadow.is_none()
-            && brush.blend == cpu::Blend::Normal;
+            && brush.blend == cpu::Blend::Normal
+            && self.matte.is_none();
         if !*cleared && !covers {
             self.background.fill(surface.picture);
         }

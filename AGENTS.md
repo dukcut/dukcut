@@ -57,6 +57,8 @@ Two paths, chosen by output format:
 
 A project's `compositions` are timelines of their own that clips play with `composition`. `resolve()` validates each one once where it is defined, then resolves it again for every clip that plays it (with that clip's `params` filled into its text) into a `Source::Composition` holding a nested `Timeline`. Anything that walks clips to decide what a frame shows or sounds like has to follow them down: `Timeline::edges()` and `all_clips()` do, as do the piece keys (`pieces.rs`), `diff::changed_frames`, and the nested `Compositor`/`Mixer` in `compose/`. A clip that shows its composition untouched draws its clips straight onto the canvas; otherwise they are drawn apart on a canvas that also records coverage (`Surface.cover`), which becomes the alpha of one layer.
 
+A clip's `matte` names a track of the same timeline (`Track.matte` marks it, `Clip.matte` holds its index). That track is drawn only through `compose/matte.rs`, apart on a canvas with coverage, into a plane that cuts the matted clip's picture once it is placed on the canvas (`Brush::paint`). Whatever decides what a frame shows skips matte tracks on their own and counts them with the clips they matte: `on_screen` in `pieces.rs` describes the matte inside the matted clip's key, `plan.rs` lets them cover nothing, and `check` leaves them out of its gap, `nothing_beneath` and text rules.
+
 With ducking or the limiter on, audio is always mixed from the start of the timeline so a `--range` render sounds identical to the same stretch of a full render.
 
 ## Things that must stay in sync

@@ -266,6 +266,8 @@ pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
         lut: None,
         effects: Effects::default(),
         chroma_key: None,
+        luma_key: None,
+        matte: None,
         blend: project::BlendMode::Normal,
         fade_in: 0,
         fade_out: 0,
@@ -286,6 +288,7 @@ pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
         duck: None,
         audio: Default::default(),
         note: None,
+        matte: false,
     }];
     for mut track in timeline.tracks {
         if !overlaid(&track) {
@@ -296,6 +299,13 @@ pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
             under: duck.under.iter().map(|index| index + 1).collect(),
             ..duck
         });
+        for matte in track
+            .clips
+            .iter_mut()
+            .filter_map(|clip| clip.matte.as_mut())
+        {
+            matte.track += 1;
+        }
         tracks.push(track);
     }
     Timeline {

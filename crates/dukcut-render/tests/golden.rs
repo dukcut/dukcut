@@ -443,7 +443,7 @@ fn fixed_cases() -> Vec<(String, Canvas)> {
 }
 
 /// Number of seeded cases for each `look` function.
-const LOOK_CASES: [(u64, &str, u64); 16] = [
+const LOOK_CASES: [(u64, &str, u64); 17] = [
     (0, "look::grade", 120),
     (1, "look::sharpen", 60),
     (2, "look::vignette", 60),
@@ -460,6 +460,7 @@ const LOOK_CASES: [(u64, &str, u64); 16] = [
     (13, "look::apply effects", 40),
     (14, "look::pixelate", 60),
     (15, "look::apply pixelate", 30),
+    (16, "look::luma_key", 40),
 ];
 
 /// A random mosaic: blocks from none to larger than the picture, laid
@@ -667,6 +668,22 @@ fn look_case(seed: u64, kind: u64) -> u64 {
                 },
             };
             look::chroma_key(&mut picture, &key);
+            0
+        }
+        16 => {
+            let key = look::LumaKey {
+                keep_dark: rng.chance(0.5),
+                threshold: {
+                    let any = rng.unit();
+                    rng.pick(&[0.0, 0.1, 0.5, any])
+                },
+                softness: {
+                    let any = rng.unit();
+                    rng.pick(&[0.0, 0.2, 1.0, any])
+                },
+                unmultiply: rng.chance(0.7),
+            };
+            look::luma_key(&mut picture, &key);
             0
         }
         _ => {

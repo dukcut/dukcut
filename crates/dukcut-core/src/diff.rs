@@ -657,7 +657,15 @@ fn playing(timeline: &Timeline, frame: i64) -> Vec<String> {
                         clip.lut.as_ref().map(|cube| &cube.digest),
                         &clip.effects,
                         &clip.mask,
-                        &clip.chroma_key,
+                        (
+                            &clip.chroma_key,
+                            &clip.luma_key,
+                            // The track by id: one added beneath moves
+                            // its index, not what it shows.
+                            (clip.matte.as_ref()).map(|m| (&m.track_id, m.from, m.invert)),
+                            // Drawn only as a matte, or by itself.
+                            track.matte,
+                        ),
                         (&clip.shake, &clip.motion_blur),
                         clip.blend,
                         // The sound: the clip's own processing and its track's.

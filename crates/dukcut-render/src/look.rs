@@ -716,6 +716,97 @@ pub fn chroma_key(picture: &mut Picture, key: &ChromaKey) {
     }
 }
 
+/// A luma key: which end of the brightness of a picture to make transparent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LumaKey {
+    /// Removes what is bright instead of what is dark.
+    pub keep_dark: bool,
+    /// How close to black (with `keep_dark`, white) a pixel may be and
+    /// still be removed entirely, as a fraction of the range from black to
+    /// white.
+    pub threshold: f32,
+    /// How much farther its opacity rises from 0 to 1. A hard edge when 0.
+    pub softness: f32,
+    /// Takes the black (with `keep_dark`, white) out of the colors of what
+    /// is left partly transparent.
+    pub unmultiply: bool,
+}
+
+/// Keys out the dark (or, with `keep_dark`, the bright) end of the
+/// picture: each pixel's opacity is multiplied by how far its luma (black
+/// 0, white 1) is from that end, 0 within `threshold` and rising to 1 over
+/// `softness` beyond it. With `unmultiply`, the colors of what is left
+/// partly transparent are taken as mixes of their own with black (or
+/// white) by that opacity, and given their own back: luma per pixel, the
+/// chroma of each 2×2 block by its pixels' mean opacity.
+pub fn luma_key(picture: &mut Picture, key: &LumaKey) {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let (threshold, softness) = (key.threshold.clamp(0.0, 1.0), key.softness.clamp(0.0, 1.0));
+    let shown = |luma: u8| {
+        let level = (luma as f32 - 16.0) / 219.0;
+        let away = match key.keep_dark {
+            true => 1.0 - level,
+            false => level,
+        };
+        let shown = match softness > 0.0 {
+            true => ((away - threshold) / softness).clamp(0.0, 1.0),
+            false => (away > threshold) as u8 as f32,
+        };
+        code(shown * 255.0, 0.0, 255.0)
+    };
+    let table: Vec<u8> = (0..=255u8).map(shown).collect();
+    let matte: Vec<u8> = picture.planes[0][..w * h]
+        .iter()
+        .map(|&luma| table[luma as usize])
+        .collect();
+    if key.unmultiply {
+        // What the partly clear pixels were mixed with.
+        let under = match key.keep_dark {
+            true => 235.0,
+            false => 16.0,
+        };
+        let own = |value: u8, under: f32, opacity: f32, (low, high): (f32, f32)| {
+            code(under + (value as f32 - under) / opacity, low, high)
+        };
+        for (luma, &opacity) in picture.planes[0][..w * h].iter_mut().zip(&matte) {
+            if opacity != 0 && opacity != 255 {
+                *luma = own(*luma, under, opacity as f32 / 255.0, (16.0, 235.0));
+            }
+        }
+        let (cw, ch) = picture.chroma_size();
+        let [_, u, v] = &mut picture.planes;
+        for cy in 0..ch {
+            for cx in 0..cw {
+                let (mut sum, mut count) = (0u32, 0u32);
+                for y in 2 * cy..(2 * cy + 2).min(h) {
+                    for x in 2 * cx..(2 * cx + 2).min(w) {
+                        sum += matte[y * w + x] as u32;
+                        count += 1;
+                    }
+                }
+                if sum == 0 || sum == 255 * count {
+                    continue;
+                }
+                let opacity = sum as f32 / (255 * count) as f32;
+                let at = cy * cw + cx;
+                u[at] = own(u[at], 128.0, opacity, (16.0, 240.0));
+                v[at] = own(v[at], 128.0, opacity, (16.0, 240.0));
+            }
+        }
+    }
+    match &mut picture.alpha {
+        None => picture.alpha = Some(matte),
+        Some(alpha) => {
+            for (alpha, shown) in alpha.iter_mut().zip(&matte) {
+                *alpha = ((*alpha as u32 * *shown as u32 + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
 /// Unsharp masking of luma: each pixel moves away from the mean of its
 /// 3×3 neighbourhood (weights 1-2-1 both ways, edges repeated) by
 /// `amount` times the difference.

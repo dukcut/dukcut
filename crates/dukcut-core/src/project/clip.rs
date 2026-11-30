@@ -6,9 +6,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, Marker, Mask, MotionBlur,
-    Shake, Shape, Text, Transition, black, fixed_one, fixed_origin, fixed_zero, is_black,
-    is_default, is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
+    Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, LumaKey, Marker, Mask, Matte,
+    MotionBlur, Shake, Shape, Text, Transition, black, fixed_one, fixed_origin, fixed_zero,
+    is_black, is_default, is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
 };
 
 /// Something placed on the timeline: a stretch of an asset, a piece of
@@ -134,6 +134,18 @@ pub struct Clip {
     /// that follows the clip's outline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chroma_key: Option<ChromaKey>,
+    /// Makes the dark (or bright) parts of the picture transparent, such
+    /// as the black around smoke or sparks. Applies after `chroma_key` and
+    /// before everything else that follows the clip's outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luma_key: Option<LumaKey>,
+    /// Shows the picture only where another video track's picture says, at
+    /// the same moment: through animated text, a moving shape, a logo, a
+    /// brush stroke. That track is not drawn itself. Applies to the
+    /// picture as it lands on the canvas: placed, faded and motion
+    /// blurred, before its shadow and blend mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte: Option<Matte>,
     /// How the picture combines with what is beneath it, defined on
     /// R'G'B': `normal` (the default) covers it, `multiply` darkens,
     /// `screen` lightens and so on. Mixed in by the picture's own
@@ -293,6 +305,9 @@ impl Clip {
             key.tolerance.shift(seconds);
             key.softness.shift(seconds);
             key.spill.shift(seconds);
+        }
+        if let Some(key) = &mut self.luma_key {
+            key.shift(seconds);
         }
     }
 

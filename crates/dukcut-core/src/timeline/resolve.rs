@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use super::validate::{
     ClipAt, animation_issues, audio_issues, chroma_key_issue, crop_issue, curve_issues,
-    fade_issues, gradient_issues, inapplicable_issues, loop_issue, mask_issues, mixing_issues,
-    overlap_issues, overrun_issue, shadow_issues, shape_issues, shutter_issue, speed_issue,
-    style_issues, text_issues, time_issues, transition_issues,
+    fade_issues, gradient_issues, inapplicable_issues, link_mattes, loop_issue, mask_issues,
+    mixing_issues, overlap_issues, overrun_issue, shadow_issues, shape_issues, shutter_issue,
+    speed_issue, style_issues, text_issues, time_issues, transition_issues,
 };
 use super::{Clip, Duck, Entering, Font, Issue, Media, Nested, Source, Timeline, Track, pointer};
 use crate::cube::Cube;
@@ -371,7 +371,12 @@ fn resolve_tracks<'p>(
             duck: None,
             audio: track.audio.clone(),
             note: track.note.clone(),
+            matte: false,
         });
+    }
+    let issues = link_mattes(tracks, &mut resolved_tracks, prefix);
+    if !env.quiet {
+        env.issues.extend(issues);
     }
     resolved_tracks
 }
@@ -488,6 +493,9 @@ fn resolved_clip(
         lut,
         effects: clip.effects.clone(),
         chroma_key: clip.chroma_key.clone(),
+        luma_key: clip.luma_key.clone(),
+        // Found once the whole timeline is resolved, by `link_mattes`.
+        matte: None,
         blend: clip.blend,
         fade_in: frames_of(clip.fade_in),
         fade_out: frames_of(clip.fade_out),

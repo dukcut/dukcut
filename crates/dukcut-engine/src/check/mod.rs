@@ -223,6 +223,7 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     let no_picture = structure::no_picture(timeline, &frames);
     structure::gaps(timeline, &no_picture, &mut findings);
     structure::nothing_beneath(timeline, &frames, &mut findings);
+    structure::empty_mattes(timeline, &frames, &mut findings);
     sound::stretched_audio(timeline, &frames, &mut findings);
 
     // Text is laid out for the real canvas to see where its edges fall.

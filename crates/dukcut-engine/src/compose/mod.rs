@@ -9,6 +9,7 @@ mod adjust;
 mod blur;
 mod clip;
 mod mask;
+mod matte;
 mod mixer;
 mod montage;
 pub(crate) mod region;
@@ -150,6 +151,11 @@ struct Scratch {
     keyed: Picture,
     /// A picture with a blend mode, drawn by itself first.
     blending: Blending,
+    /// A track matte's track drawn by itself, how much it lets through,
+    /// and the picture it lets through, drawn by itself first.
+    matte: Blending,
+    matte_plane: Vec<u8>,
+    matted: Blending,
     /// What the canvas holds, for an adjustment clip to change.
     canvas: Picture,
     /// What is beneath an adjustment clip, moved by its scale, position
@@ -347,60 +353,78 @@ impl<'a> Compositor<'a> {
         self.groups.retain(|&(track, clip), _| {
             timeline.tracks[track].clips[clip].shown().contains(&frame)
         });
-        for (track_index, track) in timeline.tracks.iter().enumerate() {
-            match track.playing(frame) {
-                None => {}
-                Some(Playing::Clip(index, clip)) => {
-                    let at = ClipAt {
-                        track: track_index,
-                        index,
-                        clip,
-                        frame,
-                        shift,
-                        busy: None,
-                    };
-                    let started = Instant::now();
-                    self.draw_clip(at, surface, cleared)?;
-                    self.spent.drew(track_index, index, started.elapsed());
+        for (index, track) in timeline.tracks.iter().enumerate() {
+            // A matte's track is drawn only as the matte of its clips.
+            if !track.matte {
+                self.draw_track(index, frame, surface, cleared, shift)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws what track `track_index` shows at `frame` over what `surface`
+    /// holds, moved by `shift` pixels, as [`Self::draw_on`] does.
+    fn draw_track(
+        &mut self,
+        track_index: usize,
+        frame: i64,
+        surface: &mut Surface<'_, '_>,
+        cleared: &mut bool,
+        shift: [f32; 2],
+    ) -> Result<()> {
+        let timeline = self.timeline;
+        match timeline.tracks[track_index].playing(frame) {
+            None => {}
+            Some(Playing::Clip(index, clip)) => {
+                let at = ClipAt {
+                    track: track_index,
+                    index,
+                    clip,
+                    frame,
+                    shift,
+                    busy: None,
+                };
+                let started = Instant::now();
+                self.draw_clip(at, surface, cleared)?;
+                self.spent.drew(track_index, index, started.elapsed());
+            }
+            Some(Playing::Transition {
+                from,
+                to,
+                entering,
+                step,
+            }) => {
+                if !from.1.changes_picture() && !to.1.changes_picture() {
+                    return Ok(());
                 }
-                Some(Playing::Transition {
-                    from,
-                    to,
-                    entering,
-                    step,
-                }) => {
-                    if !from.1.changes_picture() && !to.1.changes_picture() {
-                        continue;
-                    }
-                    // Each clip keeps the other's decoder for itself.
-                    let outgoing = ClipAt {
-                        track: track_index,
-                        index: from.0,
-                        clip: from.1,
-                        frame,
-                        shift,
-                        busy: Some(to.0),
-                    };
-                    let incoming = ClipAt {
-                        index: to.0,
-                        clip: to.1,
-                        busy: Some(from.0),
-                        ..outgoing
-                    };
-                    let started = Instant::now();
-                    self.draw_transition(
-                        &entering.style,
-                        entering.frames(),
-                        entering.progress(step),
-                        outgoing,
-                        incoming,
-                        surface,
-                        cleared,
-                    )?;
-                    let half = started.elapsed() / 2;
-                    self.spent.drew(track_index, from.0, half);
-                    self.spent.drew(track_index, to.0, half);
-                }
+                // Each clip keeps the other's decoder for itself.
+                let outgoing = ClipAt {
+                    track: track_index,
+                    index: from.0,
+                    clip: from.1,
+                    frame,
+                    shift,
+                    busy: Some(to.0),
+                };
+                let incoming = ClipAt {
+                    index: to.0,
+                    clip: to.1,
+                    busy: Some(from.0),
+                    ..outgoing
+                };
+                let started = Instant::now();
+                self.draw_transition(
+                    &entering.style,
+                    entering.frames(),
+                    entering.progress(step),
+                    outgoing,
+                    incoming,
+                    surface,
+                    cleared,
+                )?;
+                let half = started.elapsed() / 2;
+                self.spent.drew(track_index, from.0, half);
+                self.spent.drew(track_index, to.0, half);
             }
         }
         Ok(())

@@ -127,6 +127,8 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
     for (blend, clip) in timeline
         .tracks
         .iter()
+        // A matte's track shows only in the clips it is the matte of.
+        .filter(|track| !track.matte)
         .flat_map(|track| playing(track, frame))
     {
         // An adjustment clip changes what is beneath it, which is in the
@@ -136,6 +138,25 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
         }
         out.push_str(&blend);
         out.push_str(&describe(timeline.fps, clip, frame, end)?);
+        // Only written for a clip with one, so other keys stay valid.
+        if let Some(matte) = &clip.matte {
+            write!(
+                out,
+                " matte {} {} {{",
+                matte.from.name(),
+                match matte.invert {
+                    true => "inverted",
+                    false => "as it is",
+                }
+            )?;
+            for (blend, clip) in playing(&timeline.tracks[matte.track], frame) {
+                if clip.changes_picture() {
+                    out.push_str(&blend);
+                    out.push_str(&describe(timeline.fps, clip, frame, end)?);
+                }
+            }
+            out.push('}');
+        }
     }
     Ok(out)
 }
@@ -321,6 +342,9 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
         filters.push_str(" blurred within its mask");
     }
     if let Some(key) = &clip.chroma_key {
+        filters.push_str(&format!(" {key:?}"));
+    }
+    if let Some(key) = &clip.luma_key {
         filters.push_str(&format!(" {key:?}"));
     }
     // Where in its noise each frame is follows from the shake's phase
@@ -1258,6 +1282,44 @@ mod tests {
             turning[0], turning[1],
             "a turning clip differs from piece to piece"
         );
+    }
+
+    #[test]
+    fn a_matte_is_part_of_the_key_of_what_it_mattes() {
+        let keys = |matte: &str, window: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "card", "shape": {{"size": [1, 1]}}, "start": 0, "duration": 2{matte}}}]}},
+                        {{"id": "w", "kind": "video", "clips": [
+                        {{"id": "window", "shape": {{"size": [{window}, 1]}}, "start": 0, "duration": 1}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            split(&timeline, &(0..timeline.frames), &[], "")
+                .unwrap()
+                .into_iter()
+                .map(|piece| match piece {
+                    Piece::Encode { key, .. } => key,
+                    Piece::Copy(_) => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let matte = r#", "matte": {"track": "w"}"#;
+        let (plain, matted) = (keys("", "0.5"), keys(matte, "0.5"));
+        assert_ne!(plain[0], matted[0]);
+        assert_ne!(matted[0], keys(matte, "0.6")[0], "the matte's own picture");
+        // Where the matte draws nothing, neither its track nor what it
+        // mattes shows, whatever the matte would be.
+        assert_eq!(matted[1], keys(matte, "0.6")[1]);
+        let inverted = keys(r#", "matte": {"track": "w", "invert": true}"#, "0.5");
+        let luma = keys(r#", "matte": {"track": "w", "from": "luma"}"#, "0.5");
+        assert!(inverted[0] != matted[0] && luma[0] != matted[0] && luma[0] != inverted[0]);
+        let keyed = |key: &str| media_keys(&format!(r#", "luma_key": {key}"#))[0].clone();
+        let plain = media_keys("")[0].clone();
+        assert!(keyed("{}") != plain && keyed("{}") != keyed(r#"{"keep": "dark"}"#));
+        assert_ne!(keyed("{}"), keyed(r#"{"unmultiply": false}"#));
     }
 
     #[test]

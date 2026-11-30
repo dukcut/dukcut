@@ -1,7 +1,9 @@
 //! Checks of one clip's own settings, whatever it plays.
 
 use super::{ClipAt, look_hint, look_range};
-use crate::project::{self, Animated, Blend, BlendMode, ChromaKey, Frames, MaskKind, shake_range};
+use crate::project::{
+    self, Animated, Blend, BlendMode, ChromaKey, Frames, LumaKey, MaskKind, shake_range,
+};
 use crate::timeline::{Clip, Issue};
 use crate::{FrameRate, MediaInfo};
 
@@ -172,6 +174,14 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
     for (name, value) in clip.chroma_key.iter().flat_map(ChromaKey::values) {
         animated(
             &format!("chroma_key/{name}"),
+            value.problem(),
+            all(value.values(), |v| (0.0..=1.0).contains(&v)),
+            "between 0 and 1",
+        );
+    }
+    for (name, value) in clip.luma_key.iter().flat_map(LumaKey::values) {
+        animated(
+            &format!("luma_key/{name}"),
             value.problem(),
             all(value.values(), |v| (0.0..=1.0).contains(&v)),
             "between 0 and 1",
@@ -634,6 +644,8 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
             ("frames", clip.frames != Frames::Nearest),
             ("shadow", clip.shadow.is_some()),
             ("chroma_key", clip.chroma_key.is_some()),
+            ("luma_key", clip.luma_key.is_some()),
+            ("matte", clip.matte.is_some()),
             ("blend", clip.blend != BlendMode::Normal),
         ] {
             if set {
@@ -655,6 +667,16 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
                 "chroma_key applies only to clips that play an asset or a composition",
             )
             .hint("text and shapes have no screen to key out; use mask to cut them"),
+        );
+    }
+    if !adjusting && clip.luma_key.is_some() && (clip.text.is_some() || clip.shape.is_some()) {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "luma_key",
+                "luma_key applies only to clips that play an asset or a composition",
+            )
+            .hint("text and shapes have no background to key out; use mask to cut them"),
         );
     }
     issues

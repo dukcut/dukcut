@@ -50,7 +50,7 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 |---|---|
 | `add_asset`, `remove_asset` | Register (with its `transcript`, and the `fps` of an image sequence, optionally) or drop a media file |
 | `set_asset` | Set asset fields, such as `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
-| `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips |
+| `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips; a track some clip's `matte` names is not removed until that `matte` is set to `null` |
 | `add_clip` | Add a clip to a track; an id is assigned when omitted |
 | `remove_clip` | Remove a clip; `ripple` closes the gap |
 | `move_clip` | Change a clip's `start` and/or `track` |

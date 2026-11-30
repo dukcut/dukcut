@@ -149,6 +149,8 @@ exactly like the full render.
 | `grade` | Color correction: brightness, contrast, gamma, saturation, hue, white balance, curves, `.cube` LUT. See [Color and effects](#color-and-effects) |
 | `effects` | Lens, RGB split, sharpen, glow, vignette, and blurs (out of focus, directional, zoom, spin). See [Color and effects](#color-and-effects) |
 | `chroma_key` | Removes a color, such as a green screen. Assets and compositions only. See [Chroma key](#chroma-key) |
+| `luma_key` | Removes what is dark (or bright): smoke or sparks shot on black, a white background. Assets and compositions only. See [Luma key](#luma-key) |
+| `matte` | Shows the picture only where another video track draws, which is then not drawn itself: `{"track": "title"}`. See [Track mattes](#track-mattes) |
 | `blend` | How the picture combines with what is beneath it: `normal` (default), `multiply`, `screen`, `overlay`, `soft_light`, `darken`, `lighten`, `add`, `difference`. See [Blend modes](#blend-modes) |
 | `fade_in`, `fade_out` | Seconds over which picture and sound fade at the clip's edges |
 | `transition` | How it takes over from the clip that ends where it starts on the same track. See [Transitions](#transitions) |
@@ -696,6 +698,61 @@ canvas height at scale `1` (like `shadow.blur`), angles degrees clockwise
 - Assets and compositions only (`invalid_value` on text, shapes and
   adjustment clips; a gray `color` is one too). Never stream-copied.
 
+## Luma key
+
+```json
+{"id": "smoke", "asset": "smoke_on_black", "start": 0, "duration": 6,
+ "luma_key": {"keep": "bright", "threshold": 0.05, "softness": 0.6, "unmultiply": true}}
+```
+
+| Field | Meaning |
+|---|---|
+| `luma_key.keep` | `bright` (default) removes what is dark; `dark` removes what is bright (a white background) |
+| `luma_key.threshold` | How close to black (`keep: dark`: white) a pixel may be and still be removed entirely, `0` to `1`, default `0.1` |
+| `luma_key.softness` | How much farther it fades back to opaque, `0` (hard) to `1`, default `0.2` |
+| `luma_key.unmultiply` | Takes the black (`keep: dark`: white) out of the colors of what is left partly clear, so a glow keeps its color with no dark ring. Default `true` |
+
+- `{"threshold": 0, "softness": 1}` turns brightness into opacity: the key
+  for smoke, sparks, fire, dust and light leaks on black. Unlike
+  `blend: screen` the result has transparency, so it can be masked,
+  matted, shadowed, blended in any mode or rendered transparent.
+- Applies right after `chroma_key`, before `mask`, `grade`, `effects`,
+  `shadow` and `blend`. Every number can be animated.
+- Assets and compositions only (`invalid_value` on text, shapes and
+  adjustment clips). Never stream-copied.
+
+## Track mattes
+
+```json
+{"id": "footage", "kind": "video", "clips": [
+  {"id": "beach", "asset": "beach", "start": 0, "duration": 5, "matte": {"track": "title"}}]},
+{"id": "title", "kind": "video", "clips": [
+  {"id": "word", "text": {"content": "SUMMER", "size": 0.35}, "start": 0, "duration": 5}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `matte.track` | Id of a video track of the same timeline (project or composition) |
+| `matte.from` | `alpha` (default): where the track covers. `luma`: its brightness (black hidden, white shown) times where it covers |
+| `matte.invert` | `true` shows the clip where the matte does not let it through: a hole |
+
+- The matte's track is never drawn by itself; its clips (text with
+  `animate`, shapes, SVG paths, pictures, video with alpha, compositions)
+  are placed and animated in their own right. Several clips may name it.
+  Its clips are still heard (`mute` them if needed).
+- Where the track draws nothing the clip is hidden (with `invert`, shown):
+  `check` reports `empty_matte`.
+- Order: key, crop, corners, `mask`, `grade`, `effects`, then placed with
+  `scale`/`position`/`rotation`/`opacity`/fades/motion blur, then cut by
+  the matte (where its clips are on the canvas), then the shadow (cast by
+  what is left) and `blend`. In a transition the matte stays put.
+- Not allowed (`invalid_value`): the clip's own track or an audio track as
+  matte, a `matte` on a matte track's clip, an adjustment clip with a
+  matte or on a matte track. Unknown id: `unknown_track`.
+- `remove_track` of a matte's track is refused while a clip names it; set
+  that clip's `matte` to `null` first. Split, cut and ripple need nothing:
+  every piece stays on its track. Never stream-copied.
+
 ## Blend modes
 
 ```json
@@ -753,7 +810,7 @@ alone.
   blocks across the region's shorter side, a blur under a sixth of it, or
   a censor that fades.
 - Not allowed (`invalid_value`): `crop`, `radius`, `shadow`, `speed`,
-  `chroma_key`, `blend`; nor an `asset`,
+  `chroma_key`, `luma_key`, `matte`, `blend`; nor an `asset`,
   `text`, `shape` or `composition` beside it (`invalid_clip`), nor an
   `audio` track (`missing_stream`).
 - Transitions: `dissolve`, `dip`, `wipe`, `zoom`, `whip` and `spin` work
@@ -871,7 +928,8 @@ intro, an end card) or to move, fade or filter several clips together.
 `position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and `effects` (every number of
 `rgb_split`, `glow` and the blurs, their `center` included), the
-`tolerance`, `softness` and `spill` of a `chroma_key`, and the `amount`,
+`tolerance`, `softness` and `spill` of a `chroma_key`, the `threshold` and
+`softness` of a `luma_key`, and the `amount`,
 `rotation` and `scale` of a `shake` take either one value or a list of keyframes:
 
 ```json

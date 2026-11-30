@@ -38,6 +38,10 @@ pub(super) fn placed<'t>(
     found: &mut Vec<Shown<'t>>,
 ) {
     for (t, track) in timeline.tracks.iter().enumerate() {
+        // A matte's text is never seen as it is.
+        if track.matte {
+            continue;
+        }
         let moved: Vec<Range<i64>> = timeline.tracks[t + 1..]
             .iter()
             .flat_map(|track| &track.clips)

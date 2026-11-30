@@ -96,6 +96,9 @@ pub struct Cell {
 fn caption(timeline: &Timeline, frame: i64) -> String {
     let seconds = timeline.fps.frame_time(frame).as_secs_f64();
     let on_top = timeline.tracks.iter().rev().find_map(|track| {
+        if track.matte {
+            return None;
+        }
         let names: Vec<&str> = track
             .playing(frame)?
             .clips()

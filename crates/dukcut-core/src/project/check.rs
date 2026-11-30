@@ -51,6 +51,7 @@ rules! {
     RepeatedFrames = "repeated_frames",
     NothingBeneath = "nothing_beneath",
     WeakCensor = "weak_censor",
+    EmptyMatte = "empty_matte",
     // Text.
     TextClipped = "text_clipped",
     TextNearEdge = "text_near_edge",

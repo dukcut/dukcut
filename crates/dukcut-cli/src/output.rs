@@ -30,7 +30,7 @@ pub fn schema() -> Schema {
     let mut generator = SchemaGenerator::new(SchemaSettings::default().for_serialize());
     let answers = [
         ("init", generator.subschema_for::<Initialized>()),
-        ("probe", generator.subschema_for::<MediaInfo>()),
+        ("probe", generator.subschema_for::<Probed>()),
         ("analyze", generator.subschema_for::<Analyzed>()),
         ("transcribe", generator.subschema_for::<Transcribed>()),
         ("correct", generator.subschema_for::<CorrectedAnswer>()),
@@ -42,6 +42,10 @@ pub fn schema() -> Schema {
         ("describe", generator.subschema_for::<Described>()),
         ("beats", generator.subschema_for::<BeatsAnswer>()),
         ("markers", generator.subschema_for::<Markers>()),
+        (
+            "markers --chapters",
+            generator.subschema_for::<ChaptersAnswer>(),
+        ),
         ("words", generator.subschema_for::<WordsAnswer>()),
         ("words --find", generator.subschema_for::<Found>()),
         ("edit", generator.subschema_for::<Edited>()),
@@ -350,6 +354,50 @@ pub struct BeatsAnswer {
     pub onsets: Vec<beats::Placed>,
     /// Why the file has nothing of `what` at all.
     pub missing: Option<String>,
+}
+
+/// `dukcut probe`: the file's streams, chapters and tags.
+#[derive(Serialize, JsonSchema)]
+pub struct Probed {
+    #[serde(flatten)]
+    pub info: MediaInfo,
+    /// In the file's order; empty when it has none.
+    pub chapters: Vec<FileChapter>,
+    /// The container's tags by name, those FFmpeg writes of its own
+    /// (`encoder`, an MP4's brands) included.
+    pub tags: std::collections::BTreeMap<String, String>,
+}
+
+/// A chapter of a media file.
+#[derive(Serialize, JsonSchema)]
+pub struct FileChapter {
+    /// Seconds from the start of the file.
+    pub start: f64,
+    pub end: f64,
+    pub title: String,
+}
+
+/// `dukcut markers --chapters`: the chapters a render (of `--range`, when
+/// given) writes into the file.
+#[derive(Serialize, JsonSchema)]
+pub struct ChaptersAnswer {
+    pub ok: Yes,
+    pub chapters: Vec<ChapterEntry>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ChapterEntry {
+    /// Seconds from the start of the render.
+    pub start: f64,
+    pub end: f64,
+    /// Its frames in the render, end excluded.
+    pub frames: [i64; 2],
+    pub title: String,
+    /// The marker it starts at; `null` for the opening chapter added at 0.
+    pub marker: Option<String>,
+    /// `start` as a video description writes it: `M:SS`, or `H:MM:SS`
+    /// from an hour on.
+    pub timestamp: String,
 }
 
 /// `dukcut markers`.

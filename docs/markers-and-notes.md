@@ -8,7 +8,8 @@ Seconds change with every ripple edit, and a project has nowhere else to
 say why something is the way it is. Markers give moments and stretches
 names that stay right as the timeline changes; notes keep intent where it
 applies. Neither changes a pixel, a sample, a cached piece or what is
-stream-copied.
+stream-copied. A marker with a `chapter` title also becomes a chapter of
+the rendered file ([Chapters](#chapters) below).
 
 ```json
 {
@@ -35,6 +36,7 @@ stream-copied.
 | `at` | Seconds on the timeline it belongs to; on a clip, seconds of the clip's source (see below). Kept as written, not snapped: wherever it is used, it counts as that many seconds would, so `--at @m` shows the frame on screen at `at` |
 | `duration` | Seconds it spans; `0` (the default) marks a moment |
 | `note` | Free text |
+| `chapter` | The title of a chapter of the rendered file that starts here. Only markers with one become chapters |
 
 Markers live on the project's timeline (`markers`), on a composition's
 (`compositions.<id>.markers`, in its own seconds) or on a clip
@@ -118,6 +120,61 @@ for a stretch), `note`, the `clip` and `source` seconds of a clip's marker,
 clips `playing` there. Edits and `diff` report marker changes like clip
 changes: `+ marker hook_end 4.200`, `~ markers a..c (3 markers) moved
 -2.000s`, `~ marker laugh trimmed away from clip c1`.
+
+## Chapters
+
+**Markers with a `chapter` title are the chapters of the rendered file**;
+the others stay edit notes. A chapter starts at its marker's `at` (snapped
+to the frame there) and runs to the next chapter or the end; a marker's
+`duration` plays no part. Players and sites want chapters to start at 0,
+so when none does, one more comes first, titled `Intro`: give a marker at 0
+a `chapter` title to name it yourself.
+
+```json
+"markers": [
+  {"id": "setup", "at": 0, "chapter": "The setup"},
+  {"id": "demo", "at": 42.5, "chapter": "Demo"},
+  {"id": "fix_audio", "at": 50, "note": "hum here"}
+]
+```
+
+Markers of the project, of its clips and of the compositions it plays all
+count, wherever they are on the rendered timeline (a clip's marker only
+where the clip shows it). Two on the same frame make one chapter, the first
+in time order; one at or past the end makes none. A variant has the
+project's chapters, moved by its own `ops` like any marker.
+
+The chapters are written into MP4, MOV, M4V, M4A and Matroska/WebM files,
+and wherever else FFmpeg's muxer keeps them; a GIF and formats such as WAV
+leave them out without a word. MP4 keeps chapter times to the millisecond.
+With `--range`, the render holds the chapters of that stretch, counted from
+its start: one that began earlier starts at 0. They are written when the
+file is put together, after the pieces and the sound are encoded, so a
+chapter added, moved or renamed re-encodes nothing; only the cheap final
+assembly runs again.
+
+`dukcut markers --chapters` prints them as lines to paste into a video
+description, `M:SS` (or `H:MM:SS` from an hour on), rounded down to the
+second:
+
+```bash
+dukcut markers project.json --chapters
+# 0:00 The setup
+# 0:42 Demo
+dukcut markers project.json --chapters --range 30:90 --json   # those of a --range render
+dukcut probe out/video.mp4                                     # the chapters and tags in the file
+```
+
+`--json` gives each chapter's `start`/`end` in seconds of the render,
+`frames`, `title`, the `marker` it starts at (`null` for the added `Intro`)
+and the `timestamp`. YouTube shows chapters only when there are at least
+three and each lasts 10 s or more; `dukcut check --for youtube` says when
+they do not (`preset_chapters`). Add or rename one with `{"op":
+"add_marker", "id": "demo", "at": 42.5, "chapter": "Demo"}` or `{"op":
+"set_marker", "id": "demo", "chapter": "Live demo"}` (`""` removes it).
+
+The project's [`metadata`](rendering.md#metadata) (title, artist and so
+on) is written alongside them.
 
 <!-- nav -->
 

@@ -87,7 +87,7 @@ identified by everything that is heard: the media files played (their size
 and modification time), every clip's timing, speed, gain, fades and `audio`
 settings, the tracks' `audio` and `duck`, the loudness target, the limiter,
 the sample rate, the range rendered and the audio bitrate. Ids, notes,
-markers, captions, text, shapes and how clips look are not heard, so an edit
+markers, chapters, metadata, captions, text, shapes and how clips look are not heard, so an edit
 of those copies the sound kept from the render before (a 2-minute video
 re-renders in under 2 s instead of 15 s); anything heard encodes it again. A
 kept sound that cannot be read, or is not as long as the render, is encoded
@@ -96,6 +96,34 @@ again.
 The cache is trimmed to 2 GB after each render, least recently used first.
 `--no-cache` renders without reading or keeping it, and `--workers N` limits
 how many pieces are encoded at once.
+
+## Metadata
+
+The project's `metadata` is written into the file as its tags, the way
+players, file browsers and upload pages show them:
+
+```json
+"metadata": {"title": "Spring launch", "artist": "Studio North", "comment": "Cut 3", "date": "2026", "copyright": "© 2026 Studio North"}
+```
+
+| Field | Tag |
+|---|---|
+| `title` | `title` |
+| `artist` | `artist` |
+| `comment` | `comment`, which most players show as the description |
+| `date` | `date`, written as given (`"2026"`, `"2026-11-29"`) |
+| `copyright` | `copyright` |
+
+Every field is optional, and only what is set is written: dukcut adds no
+date, path or name of its own, so renders stay the same bytes from one run
+to the next. The only tags a file has besides these are those FFmpeg always
+writes (`encoder`, and an MP4's brands). A project without `metadata` and
+without [chapters](markers-and-notes.md#chapters) renders exactly the file
+it did before they existed. Like chapters, the tags are written into any
+container FFmpeg keeps them in (not a GIF), when the file is put together,
+so changing them re-encodes no piece and no sound. `dukcut probe` lists a
+file's tags and chapters; set them with `{"op": "set_project", "fields":
+{"metadata": {"title": "Spring launch"}}}` (`null` removes them).
 
 ## Stream copy
 

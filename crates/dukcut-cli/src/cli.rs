@@ -72,7 +72,7 @@ pub enum Command {
         #[arg(long, value_name = "NAME")]
         video: Option<String>,
     },
-    /// Show a media file's duration and stream properties. A numbered
+    /// Show a media file's duration, stream properties, chapters and tags. A numbered
     /// image sequence is named with a pattern: `frames/shot_%04d.png`.
     Probe {
         file: PathBuf,
@@ -146,13 +146,22 @@ pub enum Command {
         every: u32,
     },
     /// List the markers: where each is on the timeline (seconds and
-    /// frames), its note, what plays there, and for a clip's marker the
-    /// clip and whether it is trimmed away.
+    /// frames), its note and chapter title, what plays there, and for a
+    /// clip's marker the clip and whether it is trimmed away. With
+    /// --chapters, the chapters a render writes.
     Markers {
         project: PathBuf,
         /// Show the project's variant NAME (see docs/variants.md).
         #[arg(long, value_name = "NAME")]
         variant: Option<String>,
+        /// List the chapters a render writes instead, as lines to paste
+        /// into a video description (`0:00 Intro`).
+        #[arg(long)]
+        chapters: bool,
+        /// With --chapters: those of a render of START:END, in seconds or
+        /// markers, counted from its start.
+        #[arg(long, requires = "chapters")]
+        range: Option<String>,
     },
     /// What is said on the timeline: the words of the assets' transcripts
     /// where the clips play them, in timeline seconds.

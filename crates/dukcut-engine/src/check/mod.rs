@@ -255,6 +255,9 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     }
     if let Some(preset) = options.preset {
         delivery::limits(timeline, preset, &mut findings);
+        if whole {
+            delivery::chapters(timeline, preset, &mut findings);
+        }
     }
     if options.wants(CheckRule::OffbeatCut) {
         rhythm::offbeat(timeline, &frames, &mut findings);

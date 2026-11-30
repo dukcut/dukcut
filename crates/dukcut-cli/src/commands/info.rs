@@ -9,15 +9,36 @@ use dukcut_core::transcript::Transcript;
 use dukcut_core::{FrameRate, Project, Time, Timeline, describe};
 
 use crate::common::{frame_at, frames, load_variant, optional_range, summary, time_arg};
-use crate::output::{self, Described, MarkerEntry, Markers, Playing, Summary, Validated, Yes};
+use crate::output::{
+    self, ChapterEntry, ChaptersAnswer, Described, FileChapter, MarkerEntry, Markers, Playing,
+    Probed, Summary, Validated, Yes,
+};
 
 /// `dukcut probe`.
 pub fn probe_command(file: &Path, fps: FrameRate, as_json: bool) -> Result<()> {
     let info = dukcut_media::probe(file)
         .with_context(|| format!("cannot read {}", file.display()))?
         .at_rate(fps);
+    // A sequence is many files, none of which holds chapters or tags.
+    let labels = match info.sequence {
+        Some(_) => Default::default(),
+        None => {
+            dukcut_media::labels(file).with_context(|| format!("cannot read {}", file.display()))?
+        }
+    };
     if as_json {
-        println!("{}", serde_json::to_string(&info)?);
+        let probed = Probed {
+            info,
+            chapters: (labels.chapters.iter())
+                .map(|chapter| FileChapter {
+                    start: micro(chapter.start.as_secs_f64()),
+                    end: micro(chapter.end.as_secs_f64()),
+                    title: chapter.title.clone(),
+                })
+                .collect(),
+            tags: labels.tags.into_iter().collect(),
+        };
+        println!("{}", serde_json::to_string(&probed)?);
     } else {
         println!("duration  {}", info.duration);
         if let Some(sequence) = &info.sequence {
@@ -81,8 +102,75 @@ pub fn probe_command(file: &Path, fps: FrameRate, as_json: bool) -> Result<()> {
                 audio.codec, audio.sample_rate, audio.channels
             );
         }
+        for chapter in &labels.chapters {
+            println!(
+                "chapter   {:.3}-{:.3} {:?}",
+                chapter.start.as_secs_f64(),
+                chapter.end.as_secs_f64(),
+                chapter.title
+            );
+        }
+        for (name, value) in &labels.tags {
+            println!("tag       {name} {value:?}");
+        }
     }
     Ok(())
+}
+
+/// Seconds to the microsecond.
+fn micro(seconds: f64) -> f64 {
+    (seconds * 1e6).round() / 1e6
+}
+
+/// `dukcut markers --chapters`: the chapters a render writes, as lines for
+/// a video description.
+pub fn chapters_command(
+    project: &Path,
+    variant: Option<&str>,
+    range: &Option<String>,
+    as_json: bool,
+) -> Result<()> {
+    let timeline = load_variant(project, variant)?;
+    let range = optional_range(&timeline, range)?
+        .map_or(0..timeline.frames, |range| frames(&timeline, range));
+    let chapters = dukcut_core::marker::chapters(&timeline, &range);
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    let entries: Vec<ChapterEntry> = chapters
+        .into_iter()
+        .map(|chapter| ChapterEntry {
+            start: micro(seconds(chapter.start)),
+            end: micro(seconds(chapter.end)),
+            frames: [chapter.start, chapter.end],
+            timestamp: timestamp(seconds(chapter.start)),
+            title: chapter.title,
+            marker: chapter.marker,
+        })
+        .collect();
+    if as_json {
+        output::print(&ChaptersAnswer {
+            ok: Yes,
+            chapters: entries,
+        });
+    } else if entries.is_empty() {
+        println!("no chapters: give a marker a \"chapter\" title");
+    } else {
+        for entry in &entries {
+            println!("{} {}", entry.timestamp, entry.title);
+        }
+    }
+    Ok(())
+}
+
+/// Whole seconds as a video description writes a chapter's start: `M:SS`,
+/// `H:MM:SS` from an hour on. Rounded down, so it never points past the
+/// chapter's first frame.
+fn timestamp(seconds: f64) -> String {
+    let whole = (seconds + 1e-6).floor() as u64;
+    let (hours, minutes, seconds) = (whole / 3600, whole / 60 % 60, whole % 60);
+    match hours {
+        0 => format!("{minutes}:{seconds:02}"),
+        _ => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
 }
 
 /// `dukcut validate`.
@@ -268,4 +356,22 @@ pub fn schema_command(ops: bool, transcript: bool, answers: bool) -> Result<()> 
     };
     println!("{}", serde_json::to_string_pretty(&schema)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn timestamps_read_as_a_video_description_writes_them() {
+        let cases = [
+            (0.0, "0:00"),
+            (9.99, "0:09"),
+            (61.0, "1:01"),
+            (3599.5, "59:59"),
+            (3600.0, "1:00:00"),
+            (3725.0, "1:02:05"),
+        ];
+        for (seconds, expected) in cases {
+            assert_eq!(super::timestamp(seconds), expected);
+        }
+    }
 }

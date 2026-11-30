@@ -15,6 +15,7 @@ export interface Answers {
   describe: DescribeResult;
   beats: BeatsResult;
   markers: MarkersResult;
+  "markers --chapters": ChaptersResult;
   words: WordsResult;
   "words --find": FindResult;
   edit: EditResult;
@@ -223,6 +224,10 @@ export interface ProbeResult {
   audio: { codec: string; sample_rate: number; channels: number } | null;
   /** A numbered image sequence (a path with `%04d`): its first file's number and how many files. `duration` is `frames` at `video.fps`. */
   sequence?: { first: number; frames: number };
+  /** In the file's order; empty when it has none. */
+  chapters: { start: number; end: number; title: string }[];
+  /** The container's tags by name, those FFmpeg writes of its own (`encoder`, an MP4's brands) included. */
+  tags: Record<string, string>;
 }
 
 export interface TranscribeResult {
@@ -374,6 +379,8 @@ export interface MarkerInfo {
   /** For a stretch, the frames `--range @id` covers, end excluded. */
   frames: [number, number] | null;
   note: string | null;
+  /** The title of the chapter it starts in the rendered file. */
+  chapter: string | null;
   /** The clip it is attached to, and its `at` in seconds of that clip's source. */
   clip: string | null;
   source: number | null;
@@ -392,6 +399,25 @@ export interface MarkerInfo {
 export interface MarkersResult {
   ok: true;
   markers: MarkerInfo[];
+}
+
+/** A chapter a render writes into the file. */
+export interface ChapterInfo {
+  /** Seconds from the start of the render. */
+  start: number;
+  end: number;
+  /** Its frames in the render, end excluded. */
+  frames: [number, number];
+  title: string;
+  /** The marker it starts at; null for the opening chapter added at 0. */
+  marker: string | null;
+  /** `start` as a video description writes it: `M:SS`, or `H:MM:SS` from an hour on. */
+  timestamp: string;
+}
+
+export interface ChaptersResult {
+  ok: true;
+  chapters: ChapterInfo[];
 }
 
 export interface AnalyzeResult {

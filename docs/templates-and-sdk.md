@@ -86,6 +86,7 @@ await dukcut.edit(path, { op: "trim", clip: "c1", tail: 0.5, ripple: true });
 await dukcut.render(path, "out.mp4");
 await dukcut.render(path, "hook.mp4", { range: [0, "@hook_end"] });   // seconds or markers
 const marks = await dukcut.markers(path);                   // where each marker is now
+const chapters = await dukcut.chapters(path);               // timestamp and title, for a description
 await dukcut.sheet(path, "marks.png", { markers: true });   // one frame per marker
 
 // Transcripts: what is said on the timeline, cutting by it, subtitles.

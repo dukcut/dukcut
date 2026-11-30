@@ -11,6 +11,7 @@ use crate::copy::{self, ParameterSets};
 use crate::format::{
     AudioCodec, OutputFormat, ProresProfile, VideoCodec, output_format, preset_rank,
 };
+use crate::labels::Labels;
 
 /// How to encode. Options a codec has no use for are refused by
 /// [`output_format`] rather than ignored.
@@ -266,6 +267,27 @@ impl Writer {
         audio_rate: Option<u32>,
         options: &EncodeOptions,
     ) -> Result<Self> {
+        Self::create_labelled(
+            path,
+            width,
+            height,
+            fps,
+            audio_rate,
+            options,
+            &Labels::default(),
+        )
+    }
+
+    /// Like [`create`](Self::create), with `labels` written into the file.
+    pub fn create_labelled(
+        path: impl AsRef<Path>,
+        width: u32,
+        height: u32,
+        fps: FrameRate,
+        audio_rate: Option<u32>,
+        options: &EncodeOptions,
+        labels: &Labels,
+    ) -> Result<Self> {
         let audio = audio_rate.map_or(AudioOut::None, AudioOut::Encode);
         Self::open(
             path.as_ref(),
@@ -277,6 +299,7 @@ impl Writer {
             &ParameterSets::default(),
             None,
             0,
+            labels,
         )
     }
 
@@ -284,6 +307,7 @@ impl Writer {
     /// copied packets. `sources` holds the parameter sets of every stream
     /// packets will be copied from, and `reorder_delay` the largest number of
     /// frames any of their packets is decoded ahead of its display position.
+    /// `labels` are written into the file.
     #[allow(clippy::too_many_arguments)]
     pub fn create_for_copy(
         path: impl AsRef<Path>,
@@ -294,6 +318,7 @@ impl Writer {
         options: &EncodeOptions,
         sources: &ParameterSets,
         reorder_delay: i64,
+        labels: &Labels,
     ) -> Result<Self> {
         let id = Self::parameter_set_id(sources)?;
         let audio = audio_rate.map_or(AudioOut::None, AudioOut::Encode);
@@ -307,6 +332,7 @@ impl Writer {
             sources,
             id,
             reorder_delay,
+            labels,
         )
     }
 
@@ -323,6 +349,7 @@ impl Writer {
         options: &EncodeOptions,
         sources: &ParameterSets,
         reorder_delay: i64,
+        labels: &Labels,
     ) -> Result<Self> {
         let id = Self::parameter_set_id(sources)?;
         Self::open(
@@ -335,6 +362,7 @@ impl Writer {
             sources,
             id,
             reorder_delay,
+            labels,
         )
     }
 
@@ -358,6 +386,7 @@ impl Writer {
             &ParameterSets::default(),
             parameter_set_id,
             0,
+            &Labels::default(),
         )
     }
 
@@ -384,6 +413,7 @@ impl Writer {
         sources: &ParameterSets,
         parameter_set_id: Option<u32>,
         reorder_delay: i64,
+        labels: &Labels,
     ) -> Result<Self> {
         crate::init();
         let (codec, audio_codec) = match output_format(path, options)? {
@@ -484,6 +514,7 @@ impl Writer {
             _ => None,
         };
 
+        labels.apply(&mut output)?;
         output.write_header()?;
         let route = |stream: usize, encoder_time_base| Route {
             stream,
@@ -648,6 +679,17 @@ pub struct AudioWriter {
 impl AudioWriter {
     /// The codec follows from the file name (see [`output_format`]).
     pub fn create(path: impl AsRef<Path>, rate: u32, options: &EncodeOptions) -> Result<Self> {
+        Self::create_labelled(path, rate, options, &Labels::default())
+    }
+
+    /// Like [`create`](Self::create), with `labels` written into the file
+    /// as far as its container holds them.
+    pub fn create_labelled(
+        path: impl AsRef<Path>,
+        rate: u32,
+        options: &EncodeOptions,
+        labels: &Labels,
+    ) -> Result<Self> {
         crate::init();
         let path = path.as_ref();
         let OutputFormat::Audio(codec) = output_format(path, options)? else {
@@ -657,6 +699,7 @@ impl AudioWriter {
             .with_context(|| format!("cannot create {}", path.display()))?;
         let (encoder, stream, time_base) =
             AudioLane::add(&mut output, codec, rate, options.audio_bitrate)?;
+        labels.apply(&mut output)?;
         output.write_header()?;
         let route = Route {
             stream,

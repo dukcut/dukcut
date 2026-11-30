@@ -131,6 +131,7 @@ switching presets encodes again only what differs.
 | `preset_duration` | warning | The video is longer than the platform takes |
 | `preset_fps` | warning | A frame rate above what it plays |
 | `preset_size` | info | A picture larger than it keeps: it scales it down on upload |
+| `preset_chapters` | warning | For `youtube`: fewer than 3 [chapters](markers-and-notes.md#chapters), or one shorter than 10 s, so YouTube shows none |
 
 <!-- nav -->
 

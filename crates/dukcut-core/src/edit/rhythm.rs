@@ -113,6 +113,7 @@ pub(super) fn mark_beats(
             at: tidy(placed.source),
             duration: 0.0,
             note: None,
+            chapter: None,
         });
     }
     let target = clip_mut(project, id)?;

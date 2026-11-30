@@ -596,6 +596,9 @@ pub fn marker_line_with(placed: &Placed, extra: &str) -> String {
         (None, Some(composition)) => write!(out, " in composition {composition}").unwrap(),
         (None, None) => {}
     }
+    if let Some(title) = &placed.chapter {
+        write!(out, " chapter {title:?}").unwrap();
+    }
     if let Some(why) = &placed.hidden {
         write!(out, ", not on the timeline: {why}").unwrap();
     }
@@ -740,6 +743,13 @@ pub fn overview(timeline: &Timeline, frames: Option<Range<i64>>) -> String {
     );
     if let Some(text) = &timeline.note {
         writeln!(out, "note {text:?}").unwrap();
+    }
+    let tags = (timeline.metadata.as_ref()).map_or_else(Vec::new, |metadata| metadata.tags());
+    if !tags.is_empty() {
+        let tags: Vec<String> = (tags.iter())
+            .map(|(name, value)| format!("{name} {value:?}"))
+            .collect();
+        writeln!(out, "metadata {}", tags.join(", ")).unwrap();
     }
     if let Some(mix) = mix(timeline) {
         writeln!(out, "mix{mix}").unwrap();

@@ -65,12 +65,14 @@ fn anchor(clip: &Clip, marker: &mut Marker, at: f64, duration: f64) -> Result<()
 }
 
 /// `add_marker`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn add_marker(
     project: &mut Project,
     id: &str,
     at: &At,
     duration: f64,
     note: Option<&str>,
+    chapter: Option<&str>,
     clip: Option<&str>,
     composition: Option<&str>,
 ) -> Result<(), EditError> {
@@ -98,6 +100,9 @@ pub(super) fn add_marker(
         at: tidy(at),
         duration: tidy(duration),
         note: note.map(str::to_string).filter(|note| !note.is_empty()),
+        chapter: chapter
+            .map(str::to_string)
+            .filter(|title| !title.trim().is_empty()),
     };
     check_marker_times(&marker)?;
     match clip {
@@ -125,6 +130,7 @@ pub(super) fn set_marker(
     at: Option<&At>,
     duration: Option<f64>,
     note: Option<&str>,
+    chapter: Option<&str>,
     rename: Option<&str>,
 ) -> Result<(), EditError> {
     if let Some(new) = rename.filter(|new| *new != id) {
@@ -185,6 +191,9 @@ pub(super) fn set_marker(
     }
     if let Some(note) = note {
         target.note = (!note.is_empty()).then(|| note.to_string());
+    }
+    if let Some(title) = chapter {
+        target.chapter = (!title.trim().is_empty()).then(|| title.to_string());
     }
     if let Some(new) = rename {
         target.id = new.to_string();

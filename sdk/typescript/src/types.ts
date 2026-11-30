@@ -534,6 +534,8 @@ export interface Marker {
   /** Seconds it spans from `at`. Default 0: a moment. */
   duration?: number;
   note?: string;
+  /** The title of a chapter of the rendered file that starts here, running to the next chapter or the end. */
+  chapter?: string;
 }
 
 /**
@@ -708,6 +710,18 @@ export interface Project {
   check?: CheckSettings;
   /** The project at other sizes, by name, for `--variant NAME`. */
   variants?: Record<string, Variant>;
+  /** Tags written into the rendered file. Nothing is written that is not set here. */
+  metadata?: Metadata;
+}
+
+/** What the rendered file says about itself, written as container tags of the same names. */
+export interface Metadata {
+  title?: string;
+  artist?: string;
+  comment?: string;
+  /** Written as given, e.g. `"2026"` or `"2026-11-29"`. */
+  date?: string;
+  copyright?: string;
 }
 
 /** The project at another size: its whole picture fitted into `width` × `height`, after its `ops` change a copy of it. */
@@ -773,12 +787,12 @@ export type Op =
   /** Moves clips into a new composition and leaves one clip (`clip`, default the composition's id) playing it. */
   | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string }
   /** On the project's timeline, a composition's, or a clip (kept in seconds of its source). `at` and `duration` are timeline seconds either way. */
-  | { op: "add_marker"; id: string; at: At; duration?: number; note?: string; clip?: string; composition?: string }
+  | { op: "add_marker"; id: string; at: At; duration?: number; note?: string; chapter?: string; clip?: string; composition?: string }
   | { op: "remove_marker"; id: string }
   /** Moves, lengthens, renames or re-notes a marker; `note: ""` removes the note. */
-  | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; rename?: string }
+  | { op: "set_marker"; id: string; at?: At; duration?: number; note?: string; chapter?: string; rename?: string }
   /** `{"note": null}` removes the project's note. */
-  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null } }
+  | { op: "set_project"; fields: { note?: string | null; check?: CheckSettings | null; metadata?: Metadata | null } }
   /** Marks a clip's beats (bars by default when told apart, else every 4th beat) as markers on that clip: `bar_3`, `beat_12`. Replaces the clip's markers with the same prefix. */
   | { op: "mark_beats"; clip: string; what?: BeatPick; every?: number; prefix?: string; range?: Span }
   /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */

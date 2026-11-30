@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use super::lookup::{lanes, scopes, track_mut, tracks_mut, unknown_asset, unknown_track};
 use super::{EditError, merged};
 use crate::FrameRate;
-use crate::project::{Asset, CheckSettings, Project, Track, TrackKind};
+use crate::project::{Asset, CheckSettings, Metadata, Project, Track, TrackKind};
 
 /// `add_asset`.
 pub(super) fn add_asset(
@@ -147,19 +147,32 @@ pub(super) fn set_project(
 ) -> Result<(), EditError> {
     for (name, value) in fields {
         let hint = match name.as_str() {
-            "note" | "check" => None,
+            "note" | "check" | "metadata" => None,
             "output" => Some("use set_output"),
             "assets" => Some("use add_asset, set_asset and remove_asset"),
             "tracks" => Some("use the track and clip operations"),
             "compositions" => Some("use add_composition and set_composition"),
             "styles" => Some("use add_style, set_style and remove_style"),
             "markers" => Some("use add_marker, set_marker and remove_marker"),
-            _ => Some("the project's own fields are note and check"),
+            _ => Some("the project's own fields are note, check and metadata"),
         };
         if let Some(hint) = hint {
             return Err(
                 EditError::new(format!("a project's {name} cannot be set this way")).hint(hint),
             );
+        }
+        if name == "metadata" {
+            project.metadata = match value {
+                Value::Null => None,
+                value => Some(
+                    serde_json::from_value::<Metadata>(value.clone()).map_err(|error| {
+                        EditError::new(format!("metadata: {error}")).hint(
+                            r#"{"metadata": {"title": "...", "artist": "...", "comment": "...", "date": "2026", "copyright": "..."}}"#,
+                        )
+                    })?,
+                ),
+            };
+            continue;
         }
         if name == "check" {
             project.check = match value {

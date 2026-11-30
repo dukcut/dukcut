@@ -748,11 +748,12 @@ mod tests {
     #[test]
     fn markers_and_notes_change_no_key() {
         // A clip with markers and a note, on a noted track, in a project
-        // with markers and a note, playing a composition that has them too.
+        // with markers (a chapter among them), a note and metadata, playing
+        // a composition that has them too.
         let keys_with = |marked: bool| {
             let (project_extra, clip_extra, track_extra, composition_extra) = match marked {
                 true => (
-                    r#""note": "rough cut", "markers": [{"id": "hook", "at": 1, "note": "hook ends"}, {"id": "span", "at": 2, "duration": 1}],"#,
+                    r#""note": "rough cut", "metadata": {"title": "Cut"}, "markers": [{"id": "hook", "at": 1, "note": "hook ends", "chapter": "Hook"}, {"id": "span", "at": 2, "duration": 1}],"#,
                     r#", "note": "shorter?", "markers": [{"id": "laugh", "at": 2.5}]"#,
                     r#""note": "main","#,
                     r#""note": "lower third", "markers": [{"id": "pop", "at": 0.5}],"#,

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use dukcut_core::{FrameRate, Timeline};
 use dukcut_media::{
-    AudioWriter, CopySource, EncodeOptions, GifWriter, OutputFormat, SoundPackets, VideoCodec,
-    Writer,
+    AudioWriter, CopySource, EncodeOptions, GifWriter, Labels, OutputFormat, SoundPackets,
+    VideoCodec, Writer,
 };
 use dukcut_render::cpu::Yuv420Mut;
 
@@ -200,6 +200,32 @@ fn write_transparent_frame(
 /// bytes the same from one machine and one render to the next.
 const PIECE_THREADS: u32 = 2;
 
+/// The chapters (from the markers with a `chapter` title) and the tags
+/// (from the project's `metadata`) of a render of `frames`, in seconds
+/// from its start. Only the file put together at the end holds them, so
+/// they are in no piece or sound key: changing them re-encodes nothing.
+pub fn labels(timeline: &Timeline, frames: &Range<i64>) -> Labels {
+    let fps = timeline.fps;
+    Labels {
+        chapters: dukcut_core::marker::chapters(timeline, frames)
+            .into_iter()
+            .map(|chapter| dukcut_media::Chapter {
+                start: fps.frame_time(chapter.start),
+                end: fps.frame_time(chapter.end),
+                title: chapter.title,
+            })
+            .collect(),
+        tags: timeline
+            .metadata
+            .as_ref()
+            .map(|metadata| metadata.tags())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect(),
+    }
+}
+
 /// Renders `timeline` to the media file at `output`.
 pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Result<RenderStats> {
     let started = Instant::now();
@@ -241,12 +267,20 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| ["mp4", "mov", "m4v"].contains(&e.to_lowercase().as_str()));
+    // GIF holds neither chapters nor tags.
+    let labels = labels(timeline, &frames);
     match codec {
-        None => return Ok(done(encode_audio(timeline, &frames, output, &encode)?)),
+        None => {
+            let timings = encode_audio(timeline, &frames, output, &encode, &labels)?;
+            return Ok(done(timings));
+        }
         Some(VideoCodec::Gif) => return Ok(done(encode_gif(timeline, &frames, output, &encode)?)),
         // Pieces are H.264, which holds no transparency.
         Some(VideoCodec::H264) if mp4 && !encode.alpha => {}
-        Some(_) => return Ok(done(encode_directly(timeline, &frames, output, &encode)?)),
+        Some(_) => {
+            let timings = encode_directly(timeline, &frames, output, &encode, &labels)?;
+            return Ok(done(timings));
+        }
     }
 
     let mut timings = Timings::of(timeline);
@@ -367,7 +401,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                     audio_bitrate: encode.audio_bitrate,
                     ..Default::default()
                 };
-                let timings = encode_audio(timeline, &frames, &draft, &alone)?;
+                let timings = encode_audio(timeline, &frames, &draft, &alone, &Labels::default())?;
                 cache.publish_sound(key)?;
                 Ok::<_, anyhow::Error>(timings.audio)
             })
@@ -416,6 +450,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             &encode,
             &plan.sets,
             plan.reorder_delay,
+            &labels,
         )?,
         None => Writer::create_for_copy(
             output,
@@ -426,6 +461,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             &encode,
             &plan.sets,
             plan.reorder_delay,
+            &labels,
         )?,
     };
     let mut frame = frames.start;
@@ -510,17 +546,19 @@ fn encode_directly(
     frames: &Range<i64>,
     output: &Path,
     encode: &EncodeOptions,
+    labels: &Labels,
 ) -> Result<Timings> {
     let mut timings = Timings::of(timeline);
     let has_audio = Mixer::has_audio(timeline);
     let opening = Instant::now();
-    let mut writer = Writer::create(
+    let mut writer = Writer::create_labelled(
         output,
         timeline.width,
         timeline.height,
         timeline.fps,
         has_audio.then_some(timeline.sample_rate),
         encode,
+        labels,
     )?;
     timings.encode += opening.elapsed();
     let mut compositor = Compositor::new(timeline);
@@ -557,6 +595,7 @@ fn encode_audio(
     frames: &Range<i64>,
     output: &Path,
     encode: &EncodeOptions,
+    labels: &Labels,
 ) -> Result<Timings> {
     anyhow::ensure!(
         Mixer::has_audio(timeline),
@@ -564,7 +603,7 @@ fn encode_audio(
     );
     let started = Instant::now();
     let mut mixer = Master::new(timeline)?;
-    let mut writer = AudioWriter::create(output, timeline.sample_rate, encode)?;
+    let mut writer = AudioWriter::create_labelled(output, timeline.sample_rate, encode, labels)?;
     for frame in frames.clone() {
         writer.write(mixer.mix(frame)?)?;
     }

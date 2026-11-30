@@ -6,6 +6,7 @@ mod color;
 mod copy;
 mod format;
 mod gif;
+mod labels;
 mod orient;
 mod probe;
 mod rate;
@@ -25,6 +26,7 @@ pub use format::{
     AudioCodec, OutputFormat, ProresProfile, VideoCodec, available_codecs, output_format,
 };
 pub use gif::GifWriter;
+pub use labels::{Chapter, Labels, labels};
 pub use orient::Orientation;
 pub use probe::probe;
 pub use sequence::{ReadError, identity as sequence_identity};

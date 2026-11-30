@@ -95,6 +95,61 @@ pub(super) fn limits(timeline: &Timeline, preset: &Preset, findings: &mut Vec<Fi
     }
 }
 
+/// What YouTube asks of chapters before it shows them: at least this
+/// many, each at least this many seconds long.
+const YOUTUBE_CHAPTERS: usize = 3;
+const YOUTUBE_CHAPTER_SECONDS: f64 = 10.0;
+
+/// For YouTube, chapters it would not show: it takes a file's (or a
+/// description's) chapters only when there are at least three and each
+/// lasts ten seconds or more.
+pub(super) fn chapters(timeline: &Timeline, preset: &Preset, findings: &mut Vec<Finding>) {
+    if preset.name != "youtube" {
+        return;
+    }
+    let chapters = dukcut_core::marker::chapters(timeline, &(0..timeline.frames));
+    if chapters.is_empty() {
+        return;
+    }
+    let seconds = |frame: i64| timeline.fps.frame_time(frame).as_secs_f64();
+    if chapters.len() < YOUTUBE_CHAPTERS {
+        findings.push(Finding::new(
+            CheckRule::PresetChapters,
+            0.0,
+            timeline.duration().as_secs_f64(),
+            format!(
+                "{} chapters; YouTube shows chapters only when there are at least {YOUTUBE_CHAPTERS}",
+                chapters.len()
+            ),
+            "give more markers a \"chapter\" title (the first chapter, \"Intro\", is added at 0 when no marked one starts there)",
+        ));
+    }
+    for chapter in &chapters {
+        let (start, end) = (seconds(chapter.start), seconds(chapter.end));
+        if end - start < YOUTUBE_CHAPTER_SECONDS - 1e-6 {
+            let which = match &chapter.marker {
+                Some(id) => format!("marker {id}"),
+                None => "the opening chapter".into(),
+            };
+            findings.push(Finding::new(
+                CheckRule::PresetChapters,
+                start,
+                end,
+                format!(
+                    "chapter {:?} ({which}) lasts {}s; YouTube wants each chapter to last at least {}s",
+                    chapter.title,
+                    number(end - start),
+                    number(YOUTUBE_CHAPTER_SECONDS)
+                ),
+                match &chapter.marker {
+                    Some(id) => format!("move marker {id} or the next chapter's marker so it lasts 10s, or remove its chapter title with set_marker"),
+                    None => "put the first chapter's marker at 0, or 10s or more into the video".into(),
+                },
+            ));
+        }
+    }
+}
+
 /// The problems of the project's variants, as findings.
 pub(super) fn variants(issues: &[Issue], findings: &mut Vec<Finding>) {
     for issue in issues {

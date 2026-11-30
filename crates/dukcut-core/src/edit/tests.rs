@@ -2285,6 +2285,7 @@ fn cut_silences_keeps_to_its_range_and_to_the_words_said() {
         at: 1.5,
         duration: 3.0,
         note: None,
+        chapter: None,
     });
     let notes = quietly(&mut p, r#"{"op": "cut_silences", "range": "@middle"}"#).unwrap();
     assert_eq!(notes.last().unwrap(), "cut 1 silence, 0.700s");

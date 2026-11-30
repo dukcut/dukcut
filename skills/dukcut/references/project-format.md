@@ -24,6 +24,7 @@ relative to the project file, and unknown fields are rejected.
 | `note` | Free text about the project, for whoever works on it next |
 | `check` | `{"ignore": ["jump_cut", "upscaled:logo"]}`: findings of `dukcut check` that were accepted, by code or `code:clip-or-track-id`. Changes nothing rendered |
 | `variants` | The project at other sizes, by name, rendered with `--variant NAME` (see [Variants](#variants)) |
+| `metadata` | Tags of the rendered file: `{"title": "…", "artist": "…", "comment": "…", "date": "2026", "copyright": "…"}`, each optional. Only what is set is written; it changes no picture, sound or cached piece |
 
 ### Variants
 
@@ -914,7 +915,15 @@ changes anything rendered: no pixel, no sample, no cached piece.
 | `at` | Seconds of the timeline it is on; on a clip, seconds of the clip's source. Not snapped: used as that many seconds would be |
 | `duration` | Seconds it spans; `0` (default) is a moment |
 | `note` | Free text |
+| `chapter` | Title of a chapter of the rendered file starting here; markers without one are not chapters |
 
+- Chapters: each runs from its marker (snapped to its frame) to the next
+  chapter or the end. When none starts at 0, one titled `Intro` is added
+  there (a marker at 0 with a `chapter` names it). Written into
+  MP4/MOV/M4V/M4A and MKV/WebM (MP4 to the millisecond), left out of GIF
+  and WAV; `--range` keeps those of the stretch, from its start; a variant
+  keeps them. Changing one re-encodes nothing. `dukcut markers --chapters`
+  prints them for a video description; `dukcut probe` reads them back.
 - Where: `markers` of the project, of a composition (its own seconds), or
   of a clip. `note` also goes on the project, a track, a clip and a
   composition.

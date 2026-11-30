@@ -149,6 +149,12 @@ dukcut render project.json -o part.mp4 --range @hook_end:@outro
   rendered. At the start of a session, `dukcut describe` and `dukcut markers`
   show what was left for you; when you stop with work undone, leave a note
   saying what and where.
+- A marker with `"chapter": "Title"` is a chapter of the rendered file
+  (`Intro` is added at 0 when none starts there); `"metadata": {"title":
+  …}` on the project writes the file's tags. Neither re-encodes anything.
+  `dukcut markers project.json --chapters` prints the `0:00 Intro` lines
+  for a YouTube description; `dukcut probe out.mp4` shows what the file
+  holds; `check --for youtube` warns when YouTube would not show them.
 
 ## Cutting to music
 

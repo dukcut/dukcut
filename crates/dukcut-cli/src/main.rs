@@ -113,9 +113,18 @@ fn run(cli: &Cli) -> Result<()> {
             *every,
             as_json,
         ),
-        Command::Markers { project, variant } => {
-            info::markers_command(project, variant.as_deref(), as_json)
-        }
+        Command::Markers {
+            project,
+            variant,
+            chapters: false,
+            ..
+        } => info::markers_command(project, variant.as_deref(), as_json),
+        Command::Markers {
+            project,
+            variant,
+            chapters: true,
+            range,
+        } => info::chapters_command(project, variant.as_deref(), range, as_json),
         Command::Words {
             project,
             range,

@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, SheetResult, SubtitlesExportResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -86,7 +86,7 @@ export class TrackBuilder {
    * seconds of its `in`): the marker follows that moment when the clip is
    * moved, trimmed or split.
    */
-  mark(id: string, at: number, options: { duration?: number; note?: string } = {}): this {
+  mark(id: string, at: number, options: { duration?: number; note?: string; chapter?: string } = {}): this {
     const clip = this.track.clips[this.track.clips.length - 1];
     if (!clip) throw new Error(`mark ${id}: the track has no clip yet`);
     (clip.markers ??= []).push(marker(id, at, options));
@@ -94,8 +94,8 @@ export class TrackBuilder {
   }
 }
 
-function marker(id: string, at: number, options: { duration?: number; note?: string }): Marker {
-  return defined({ id, at, duration: options.duration || undefined, note: options.note });
+function marker(id: string, at: number, options: { duration?: number; note?: string; chapter?: string }): Marker {
+  return defined({ id, at, duration: options.duration || undefined, note: options.note, chapter: options.chapter });
 }
 
 /** Drops keys whose value is `undefined`, which JSON would otherwise carry as noise. */
@@ -115,7 +115,7 @@ export class CompositionBuilder {
   }
 
   /** Marks a moment (or with `duration`, a stretch) of the composition's own timeline. */
-  marker(id: string, at: number, options: { duration?: number; note?: string } = {}): this {
+  marker(id: string, at: number, options: { duration?: number; note?: string; chapter?: string } = {}): this {
     (this.composition.markers ??= []).push(marker(id, at, options));
     return this;
   }
@@ -169,7 +169,7 @@ export class ProjectBuilder {
    * `id`, with a note: commands then take `@id` for its time, and it follows
    * cuts and ripple edits.
    */
-  marker(id: string, at: number, options: { duration?: number; note?: string } = {}): this {
+  marker(id: string, at: number, options: { duration?: number; note?: string; chapter?: string } = {}): this {
     (this.project.markers ??= []).push(marker(id, at, options));
     return this;
   }
@@ -550,6 +550,11 @@ export class Dukcut {
   /** Every marker: where it is on the timeline, its note, what plays there. */
   async markers(project: string, options: { variant?: string } = {}): Promise<MarkerInfo[]> {
     return (await this.ask<MarkersResult>(["markers", project, ...variantFlag(options.variant)])).markers;
+  }
+
+  /** The chapters a render (of `range`, when given) writes into the file, from the markers with a `chapter` title. Each `timestamp` and `title` is a line of a video description. */
+  async chapters(project: string, options: { range?: TimeRange; variant?: string } = {}): Promise<ChapterInfo[]> {
+    return (await this.ask<ChaptersResult>(["markers", project, "--chapters", ...rangeFlag(options.range), ...variantFlag(options.variant)])).chapters;
   }
 
   /** The export presets `render` and `check` take with `for`: what each sets and the limits of its platform. */

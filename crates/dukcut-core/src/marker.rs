@@ -61,6 +61,8 @@ pub struct Placed {
     /// Whether it marks a stretch rather than a moment.
     pub span: bool,
     pub note: Option<String>,
+    /// The title of the chapter it starts in the rendered file.
+    pub chapter: Option<String>,
     /// The clip it is attached to, if it is a clip's.
     pub clip: Option<String>,
     /// For a clip's marker: its `at`, in seconds of the clip's source.
@@ -137,6 +139,7 @@ fn collect(project: &Project, scope: Option<&str>, depth: usize) -> Vec<Placed> 
             end: Some(marker.end()),
             span: marker.duration > 0.0,
             note: marker.note.clone(),
+            chapter: marker.chapter.clone(),
             clip: None,
             source: None,
             composition: None,
@@ -206,6 +209,7 @@ pub(crate) fn on_clip(clip: &Clip, marker: &Marker) -> Placed {
         end: shown.map(|(_, end)| end),
         span: marker.duration > 0.0,
         note: marker.note.clone(),
+        chapter: marker.chapter.clone(),
         clip: Some(clip.id.clone()),
         source: Some(marker.at),
         composition: None,
@@ -321,6 +325,72 @@ pub fn issues(project: &Project) -> Vec<Issue> {
         }
     }
     issues
+}
+
+/// A chapter of the rendered file, in frames of the rendered stretch.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Chapter {
+    /// First frame, and the frame after its last.
+    pub start: i64,
+    pub end: i64,
+    pub title: String,
+    /// The marker it starts at; `None` for the opening chapter added
+    /// before the first marked one.
+    pub marker: Option<String>,
+}
+
+/// The title of the chapter added before the first one when no marked
+/// chapter starts at the beginning: players and sites such as YouTube
+/// want the chapters to start at 0. A marker at 0 with a `chapter` title
+/// takes its place.
+pub const OPENING_CHAPTER: &str = "Intro";
+
+/// The chapters of `frames` of `timeline`, counted from `frames.start`:
+/// one at each marker with a `chapter` title that is on the timeline,
+/// each running to the next or to the end. When none starts at the
+/// beginning, one more comes first, titled [`OPENING_CHAPTER`]. Empty when no marker has a chapter title. A
+/// chapter that starts before `frames` begins with it; two that start on
+/// the same frame keep the first of them in time order.
+pub fn chapters(timeline: &crate::Timeline, frames: &std::ops::Range<i64>) -> Vec<Chapter> {
+    let fps = timeline.fps;
+    let mut starts: Vec<(i64, String, Option<String>)> = Vec::new();
+    for placed in &timeline.markers {
+        let (Some(title), Some((start, _))) = (&placed.chapter, placed.times()) else {
+            continue;
+        };
+        let title = title.trim();
+        let frame = crate::Time::from_secs_f64(start).round_to_frame(fps);
+        if title.is_empty() || frame >= timeline.frames {
+            continue;
+        }
+        if starts.iter().any(|(known, ..)| *known == frame) {
+            continue;
+        }
+        starts.push((frame, title.to_string(), Some(placed.id.clone())));
+    }
+    if starts.is_empty() {
+        return Vec::new();
+    }
+    starts.sort_by_key(|(frame, ..)| *frame);
+    if starts[0].0 > 0 {
+        starts.insert(0, (0, OPENING_CHAPTER.to_string(), None));
+    }
+    let ends: Vec<i64> = (starts.iter().skip(1).map(|(frame, ..)| *frame))
+        .chain([timeline.frames])
+        .collect();
+    starts
+        .into_iter()
+        .zip(ends)
+        .filter_map(|((start, title, marker), end)| {
+            let (start, end) = (start.max(frames.start), end.min(frames.end));
+            (start < end).then(|| Chapter {
+                start: start - frames.start,
+                end: end - frames.start,
+                title,
+                marker,
+            })
+        })
+        .collect()
 }
 
 /// Whether `id` can name a marker: letters, digits and `_`.
@@ -609,6 +679,60 @@ mod tests {
                 "tracks": [{json_tracks}]}}"#
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn chapters_start_at_their_markers_and_cover_the_whole_timeline() {
+        let chapters = |markers: &str, frames: std::ops::Range<i64>| {
+            let project = Project::parse(&format!(
+                r#"{{"version": 1, "output": {{"width": 64, "height": 36, "fps": 30}},
+                    "markers": [{markers}],
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [{{"id": "s", "start": 0,
+                        "duration": 10, "shape": {{"size": [1, 1]}},
+                        "markers": [{{"id": "inside", "at": 6, "chapter": "From the clip"}}]}}]}}]}}"#
+            ))
+            .unwrap();
+            let timeline = crate::resolve(&project, std::path::Path::new("."), &mut |_| {
+                Err("no media".into())
+            })
+            .unwrap();
+            chapters(&timeline, &frames)
+                .into_iter()
+                .map(|chapter| (chapter.start, chapter.end, chapter.title, chapter.marker))
+                .collect::<Vec<_>>()
+        };
+        let some = |id: &str| Some(id.to_string());
+        // The same frame twice keeps the first; past the end and empty
+        // titles are not chapters; a clip's marker is one where it shows.
+        let marked = r#"{"id": "four", "at": 4, "chapter": "Four"},
+            {"id": "again", "at": 4.01, "chapter": "Same frame"},
+            {"id": "blank", "at": 5, "chapter": " "},
+            {"id": "late", "at": 12, "chapter": "Too late"},
+            {"id": "plain", "at": 8}"#;
+        assert_eq!(
+            chapters(marked, 0..300),
+            [
+                (0, 120, "Intro".into(), None),
+                (120, 180, "Four".into(), some("four")),
+                (180, 300, "From the clip".into(), some("inside")),
+            ]
+        );
+        // A marked chapter at 0 takes the opening's place; a range is
+        // counted from its start.
+        let at_zero = format!(r#"{{"id": "start", "at": 0, "chapter": "Start"}}, {marked}"#);
+        assert_eq!(
+            chapters(&at_zero, 0..300)[0],
+            (0, 120, "Start".into(), some("start"))
+        );
+        assert_eq!(
+            chapters(&at_zero, 150..210),
+            [
+                (0, 30, "Four".into(), some("four")),
+                (30, 60, "From the clip".into(), some("inside"))
+            ]
+        );
+        // The clip's own marker alone makes chapters: the opening and its.
+        assert_eq!(chapters(r#"{"id": "plain", "at": 8}"#, 0..300).len(), 2);
     }
 
     #[test]

@@ -269,6 +269,7 @@ pub fn resolve(
         compositions,
         markers: crate::marker::place(project, None),
         note: project.note.clone(),
+        metadata: project.metadata.clone(),
         check_ignore: project
             .check
             .as_ref()
@@ -1062,6 +1063,7 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         compositions: BTreeMap::new(),
         markers: Vec::new(),
         note: None,
+        metadata: None,
         check_ignore: Vec::new(),
         unused_assets: Vec::new(),
         unused_styles: Vec::new(),

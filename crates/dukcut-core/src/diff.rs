@@ -19,6 +19,24 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
             shown_note(&new.note)
         ));
     }
+    if old.metadata != new.metadata {
+        let tags = |project: &Project| {
+            let tags = project
+                .metadata
+                .as_ref()
+                .map(|m| m.tags())
+                .unwrap_or_default();
+            match tags.is_empty() {
+                true => "none".to_string(),
+                false => tags
+                    .iter()
+                    .map(|(name, value)| format!("{name} {value:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }
+        };
+        lines.push(format!("~ project metadata {} -> {}", tags(old), tags(new)));
+    }
     if old.check != new.check {
         let ignored = |project: &Project| match &project.check {
             Some(check) if !check.ignore.is_empty() => check.ignore.join(", "),
@@ -396,7 +414,12 @@ fn marker_changes(old: &Project, new: &Project) -> Vec<String> {
                         .note
                         .as_ref()
                         .map_or(String::new(), |note| format!(" note {note:?}"));
-                    lines.push(format!("+ marker {id} {}{note}", mark.place()));
+                    let chapter = mark
+                        .marker
+                        .chapter
+                        .as_ref()
+                        .map_or(String::new(), |title| format!(" chapter {title:?}"));
+                    lines.push(format!("+ marker {id} {}{chapter}{note}", mark.place()));
                 }
             }
         }
@@ -408,12 +431,13 @@ fn marker_changes(old: &Project, new: &Project) -> Vec<String> {
             let joins = added
                 .last()
                 .is_none_or(|(_, last)| last.owner == mark.owner)
-                && mark.marker.note.is_none();
+                && mark.marker.note.is_none()
+                && mark.marker.chapter.is_none();
             if !joins {
                 flush_added(&mut added, &mut lines);
             }
             added.push((id, mark));
-            if mark.marker.note.is_some() {
+            if mark.marker.note.is_some() || mark.marker.chapter.is_some() {
                 flush_added(&mut added, &mut lines);
             }
             continue;
@@ -427,6 +451,18 @@ fn marker_changes(old: &Project, new: &Project) -> Vec<String> {
                 "note {} -> {}",
                 shown_note(&was.marker.note),
                 shown_note(&mark.marker.note)
+            ));
+        }
+        if was.marker.chapter != mark.marker.chapter {
+            let shown = |title: &Option<String>| {
+                title
+                    .as_ref()
+                    .map_or("none".into(), |title| format!("{title:?}"))
+            };
+            changes.push(format!(
+                "chapter {} -> {}",
+                shown(&was.marker.chapter),
+                shown(&mark.marker.chapter)
             ));
         }
         let length = |mark: &Mark| mark.at.map(|(start, end)| end - start);

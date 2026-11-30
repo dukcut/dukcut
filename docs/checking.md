@@ -80,6 +80,7 @@ comes with a hint.
 | `preset_duration` | warning | With `--for`: longer than the platform takes | the preset's longest | `cut`, or `render --range` |
 | `preset_fps` | warning | With `--for`: a frame rate above what the platform plays | 60 fps | Lower `output.fps`, or a variant's `fps` |
 | `preset_size` | info | With `--for`: a picture larger than the platform keeps; it scales it down on upload | the preset's largest | A variant at that size |
+| `preset_chapters` | warning | With `--for youtube`: [chapters](markers-and-notes.md#chapters) YouTube would not show, being fewer than 3 or one shorter than 10 s (whole timeline only) | 3 chapters, 10 s each | `set_marker` to move a chapter's marker or remove its `chapter` title |
 
 ## What it looks at
 

@@ -90,6 +90,10 @@ pub struct Timeline {
     pub markers: Vec<crate::marker::Placed>,
     /// The project's (or composition's) note. No part in what is rendered.
     pub note: Option<String>,
+    /// The project's `metadata`, written as tags of the rendered file; no
+    /// part in its pictures or sound. `None` on the timeline of a
+    /// composition.
+    pub metadata: Option<project::Metadata>,
     /// The project's `check.ignore`. No part in what is rendered.
     pub check_ignore: Vec<String>,
     /// Ids of the project's assets that no clip plays, in id order. Empty

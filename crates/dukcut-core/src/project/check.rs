@@ -79,6 +79,7 @@ rules! {
     PresetDuration = "preset_duration",
     PresetFps = "preset_fps",
     PresetSize = "preset_size",
+    PresetChapters = "preset_chapters",
 }
 
 impl CheckRule {

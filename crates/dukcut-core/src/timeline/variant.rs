@@ -167,6 +167,7 @@ pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
     let mut picture = timeline.clone();
     picture.compositions.clear();
     picture.markers.clear();
+    picture.metadata = None;
     for track in &mut picture.tracks {
         if overlaid(track) {
             track.clips.clear();

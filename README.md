@@ -8,8 +8,9 @@ mistakes without rendering it.
 
 - **Made for agents.** Every command answers in `--json`, edits are
   validated, applied all or nothing and undoable, and `dukcut check`
-  catches what a model can't see or hear: black frames, unreadable text,
-  clicks, cuts in the middle of a word.
+  measures what is easy to miss: black frames, unreadable text, clicks,
+  cuts in the middle of a word. An agent that can see or hear reviews the
+  render itself.
 - **Fast re-renders.** MP4 and MOV render in parallel, cached pieces, and
   untouched footage is copied rather than re-encoded, so after an edit only
   what changed is encoded again.

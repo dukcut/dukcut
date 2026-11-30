@@ -25,7 +25,7 @@ use dukcut_core::{FrameRate, Media, Playing, Timeline};
 use dukcut_media::VideoReader;
 use dukcut_render::cpu::{self, Yuv420Mut};
 use dukcut_render::look::Picture;
-use dukcut_render::{Yuv420, caption, gradient, text};
+use dukcut_render::{Yuv420, caption, gradient, reveal, text};
 
 use clip::{Blending, ClipAt};
 use mask::MaskAt;
@@ -41,13 +41,14 @@ type Slot = (usize, usize, u32, u32);
 type Reading = (PathBuf, Option<FrameRate>);
 
 /// What a text or shape sprite was drawn for: its color, how far the
-/// words of a caption had got, a shape's gradient and the text with its
-/// number as it was.
+/// words of a caption had got, a shape's gradient, the text with its
+/// number as it was, and its units where they were while they moved.
 type Drawn = (
     [u8; 3],
     Option<WordsAt>,
     Option<gradient::Gradient>,
     Option<String>,
+    Option<Vec<reveal::Pose>>,
 );
 
 /// A rounded-corner mask, with the picture width and height and the radius
@@ -78,6 +79,9 @@ pub struct Compositor<'a> {
     sprites: HashMap<Slot, (Drawn, text::Sprite)>,
     /// Text clips with words, laid out, by track, clip and canvas size.
     captions: HashMap<Slot, caption::Caption>,
+    /// Text clips with `animate` split into the units that move, by track,
+    /// clip and canvas size, with how they were split and their color.
+    units: HashMap<Slot, ((reveal::Split, [u8; 3]), reveal::Units)>,
     /// How wide a text with a number gets at its widest, by track, clip and
     /// canvas size, and how far its sprite is moved sideways now so that
     /// it grows from the edge it is aligned to.
@@ -241,6 +245,7 @@ impl<'a> Compositor<'a> {
             moved: Default::default(),
             sprites: HashMap::new(),
             captions: HashMap::new(),
+            units: HashMap::new(),
             widest: HashMap::new(),
             anchors: HashMap::new(),
             scratch: Scratch::default(),

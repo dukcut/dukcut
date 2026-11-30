@@ -249,9 +249,13 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         if *old_track != track.id {
             changes.insert(0, ("track".into(), old_track.clone(), track.id.clone()));
         }
-        // A text with a number by its fields, its number by what it shows.
+        // A text with a number or an animation by its fields, its number
+        // by what it shows.
         if let (Some(before), Some(after)) = (&old_clip.text, &clip.text)
-            && (before.number.is_some() || after.number.is_some())
+            && (before.number.is_some()
+                || after.number.is_some()
+                || before.animate.is_some()
+                || after.animate.is_some())
             && let Some(at) = changes.iter().position(|(name, _, _)| name == "text")
         {
             let fields =

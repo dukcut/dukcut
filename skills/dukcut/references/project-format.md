@@ -284,6 +284,7 @@ Replacing a file renders again. `fps` on a single file is `invalid_value`.
 | `text.karaoke` | How timed `words` look as they are said (below) |
 | `text.style` | Id of one of the project's `styles`: its fields apply where the text leaves them out (below) |
 | `text.number` | A number, fixed or animated, written where `content` says `{#}` (below) |
+| `text.animate` | Letters, words or lines that come in (`in`) and go out (`out`) one after another (below) |
 
 The whole block of text is centered on `position`, whatever `align` is. Text
 clips go on a `video` track. `dukcut check` reports text that is cut off or
@@ -373,6 +374,38 @@ Define a look once and use it on any text clip, those in compositions too:
   them: a count to 100 ends on exactly `100`.
 - `align` `left`/`right` grows the text from that edge (no jitter); centered
   it grows both ways. `check` measures the widest value.
+
+### Text that comes in by letter, word or line (`animate`)
+
+```json
+"text": {"content": "Stop scrolling", "animate": {"in": "pop", "out": "fade"}}
+"text": {"content": "Jane Doe\nDirector", "animate": {"in": {"preset": "rise", "by": "line", "duration": 0.6}}}
+```
+
+- `in` (from the clip's start) and `out` (ending on its last frame): a
+  preset or an object. Presets: `typewriter` = `{"by": "letter",
+  "duration": 1, "stagger": 1, "ease": "linear", "opacity": 0}`; `fade` =
+  `{"by": "word", "duration": 0.8, "stagger": 0.5, "ease": "out_cubic",
+  "opacity": 0}`; `rise` = `fade` + `"offset": [0, 0.5]`; `pop` = `fade` +
+  `"duration": 0.6, "ease": "out_back", "scale": 0`. An object's fields
+  left out are its `preset`'s (`fade` without one).
+- `by`: `letter` (a letter with its accents, an emoji, a ligature; a
+  joined Arabic word stays whole), `word`, `line`. `duration`: seconds for
+  the whole entrance, not per unit. `stagger` 0-1: share of it spent
+  starting units in turn (0 together, 1 each at once = typewriter).
+  `order`: `forward` (reading order; RTL starts right), `backward`,
+  `center`, `random` (+ `seed`); default `forward` in, `backward` out, so
+  `out` written like `in` is the entrance reversed. `ease`: any ease.
+  From-values: `opacity` (0-1), `offset` `[x, y]` in multiples of `size`
+  (-4 to 4), `scale` (0-4), `rotation` (degrees).
+- Laid out once: units move from their final places with their outline
+  and shadow; the box is there from the start. Once all are in place the
+  frame (and its cache) is the same text without `animate`. The clip's
+  own keyframes apply on top. No cursor.
+- Refused: with `words` (`animate_with_words`), with `number`
+  (`animate_with_number`), in + out longer than the clip
+  (`animate_too_long`). `{}` turns off a style's. `check`'s
+  `text_too_brief` counts reading time while all of it is in place.
 
 ### Captions word by word (`karaoke`)
 

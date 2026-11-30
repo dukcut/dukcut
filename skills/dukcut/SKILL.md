@@ -414,6 +414,13 @@ every command's `--json` answer.
   shadow under the letters; offset `[0, 0]` is a glow) and `digits`
   (`tabular`) are text fields a style can carry. Readable caption over
   busy footage: `outline` plus a soft `shadow`.
+  Titles that come in by letter, word or line are one clip:
+  `"animate": {"in": "typewriter"}` (presets `typewriter`, `pop`, `rise`,
+  `fade`, or an object: `by`, total `duration`, `stagger` 0-1, `order`,
+  `ease`, and the `opacity`/`offset`/`scale`/`rotation` each unit comes
+  from); `out` the same at the end, written like `in` it plays it
+  backward. Not with `words` (captions use `karaoke.entrance`) or
+  `number`; a style can carry it.
   Text is shaped (kerning, joined Arabic, Indic clusters) and ordered
   right to left where the script is; characters the font lacks and
   emoji (in color) come from installed fonts, which `check` reports as

@@ -9,6 +9,7 @@ mod font;
 pub mod gradient;
 mod layout;
 pub mod look;
+pub mod reveal;
 pub mod shape;
 pub mod text;
 

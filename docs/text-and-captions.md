@@ -30,6 +30,7 @@ ones on short-form video.
 | `text.karaoke` | How timed `words` look as they are said; see [Captions word by word](#captions-word-by-word) |
 | `text.style` | Id of one of the project's `styles`, whose fields apply where the text leaves them out; see [Styles](#styles) |
 | `text.number` | A number, fixed or animated, written where `content` says `{#}`: a counter, a percentage, a countdown, a timer; see [Numbers that count](#numbers-that-count) |
+| `text.animate` | How its letters, words or lines come in and go out, one after another: `{"in": "typewriter"}`; see [Animating text](#animating-text) |
 
 Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
 and animation like any other clip. `dukcut subtitles project.json subs.srt`
@@ -62,7 +63,7 @@ it, and changing the style changes every clip that uses it.
 A style holds any of the fields of `text` that say how it looks: `size`,
 `color`, `font`, `align`, `max_width`, `background`, `background_opacity`,
 `outline`, `outline_color`, `highlight_color`, `line_height`,
-`letter_spacing`, `shadow`, `digits` and `karaoke`. What a clip says stays on the clip: `content`, `words` and
+`letter_spacing`, `shadow`, `digits`, `karaoke` and `animate`. What a clip says stays on the clip: `content`, `words` and
 `highlight`. Any other field is refused, as everywhere in the format.
 
 A field the clip's `text` sets itself wins over the style's, even when it
@@ -70,7 +71,9 @@ is set to its default value: `"outline": 0` on a clip turns off the
 style's outline, and `"shadow": false` its shadow. A field left out, or set to `null`, takes the style's.
 `karaoke` is one field: a clip's own `karaoke` replaces the style's whole,
 nothing of it is merged, and a style's `karaoke` only applies to clips
-whose words have times, so a caption style also serves plain titles. An
+whose words have times, so a caption style also serves plain titles.
+`animate` is one field too, taken by clips without `words` or `number`;
+`"animate": {}` on a clip turns off the style's. An
 animated `color` in a style is allowed; its keyframe times are seconds of
 each clip that uses it. A font path in a style is relative to the project
 file, like `text.font`. Styles are project-wide: clips inside
@@ -391,6 +394,75 @@ pieces are reused like those of any still text. `describe` shows
 `text "{#} users" number "0 users".."12,500 users" 0.000-1.500`, `diff` the
 same for a changed number, and `dukcut check` measures the text at its
 widest, so a count that only runs off the edge at its end is reported.
+
+## Animating text
+
+`text.animate` brings a text in letter by letter, word by word or line by
+line at the start of its clip (`in`), and takes it away the same way at the
+end (`out`): a typewriter, words popping in for a hook, a lower third
+rising line by line. Each is a preset, or an object with its fields:
+
+```json
+"text": {"content": "Hello world", "animate": {"in": "typewriter"}}
+"text": {"content": "Stop scrolling", "animate": {"in": "pop", "out": "fade"}}
+"text": {"content": "Jane Doe\nDirector", "background": "#000000",
+         "animate": {"in": {"preset": "rise", "by": "line", "duration": 0.6}, "out": "fade"}}
+"text": {"content": "Spin", "animate": {"in": {"by": "letter", "duration": 1.2, "stagger": 0.7,
+         "order": "center", "ease": "out_back", "opacity": 0, "scale": 0.3, "rotation": -90}}}
+```
+
+| Preset | Stands for |
+|---|---|
+| `typewriter` | `{"by": "letter", "duration": 1, "stagger": 1, "ease": "linear", "opacity": 0}`: each letter appears at once, in turn |
+| `fade` | `{"by": "word", "duration": 0.8, "stagger": 0.5, "ease": "out_cubic", "opacity": 0}` |
+| `rise` | `fade` with `"offset": [0, 0.5]`: each word rises half its size into place |
+| `pop` | `fade` with `"duration": 0.6, "ease": "out_back", "scale": 0`: each word grows past its size and back |
+
+| Field | Meaning |
+|---|---|
+| `preset` | The preset whose fields apply where the object leaves them out; `fade` when there is none |
+| `by` | `letter`, `word` (what lies between spaces, punctuation included) or `line` |
+| `duration` | Seconds the whole entrance (or exit) takes, from the first unit starting to move to the last in place |
+| `stagger` | How much of `duration` goes to starting the units one after another, `0` to `1`. At `0` they all move together for the whole `duration`; at `1` each appears at once, in turn. Each unit moves for `duration × (1 − stagger)`, and the starts are spread evenly over the rest |
+| `order` | Which unit moves first: `forward` (reading order), `backward`, `center` (from the middle out) or `random`. `forward` for `in`, `backward` for `out` |
+| `seed` | Which `random` order, default `0`: the same seed gives the same order on every render |
+| `ease` | How each unit moves over its time, any [ease](animation.md#eases); overshooting ones (`out_back`, `out_elastic`, a spring) go past the place and come back |
+| `opacity` | The opacity a unit comes from, `0` to `1`; `1` keeps it opaque |
+| `offset` | `[right, down]` a unit comes from, in multiples of `size`, each `-4` to `4` |
+| `scale` | The size a unit grows from, as a multiple of its own, `0` to `4`, about its middle |
+| `rotation` | Degrees clockwise a unit turns from, `-360` to `360`, about its middle |
+
+The rule for timing is the whole entrance's `duration`, not a time per
+unit, so a text takes as long whatever its length, and the clip's time is
+known without counting letters. The exit ends on the clip's last frame and
+runs the other way: `out` written like `in` (with its default `backward`
+order) shows the entrance's frames in reverse. An entrance and an exit
+longer together than the clip are refused (`animate_too_long`).
+
+The text is laid out once, as it is without `animate`: its line breaks,
+alignment, outline, shadow, spacing and box do not change, and each unit
+moves from its own final place, its outline and shadow with it. The box is
+there from the start, so a lower third's letters rise into a box already
+in place (a box that grows with the text is not offered; animate the clip's
+own `scale` or `crop` for that). Once every unit is in place, the frame is
+exactly the same text without `animate`, and the render cache reuses its
+pieces.
+
+A `letter` is what the shaper draws as one: a letter with its accents, an
+emoji with its skin tone or a flag, a ligature (`fi` in fonts that join
+it, unless `letter_spacing` turns ligatures off). In Arabic and other
+joined scripts a joined word stays whole, as its letters cannot be pulled
+apart without breaking the joins. Reading order is the order of the text,
+so right-to-left text starts from the right.
+
+The clip's own `position`, `scale`, `opacity` keyframes and fades still
+apply over the whole text. `animate` cannot be used with `words` (captions
+come in word by word with [`karaoke.entrance`](#captions-word-by-word)) or
+with `number` (bring a number in with the clip's own keyframes). A style
+can carry `animate`. A typewriter cursor is not drawn. `describe` shows
+`animate in typewriter, out rise by line 0.6s`; `dukcut check` counts the
+time to read a text from when it is all in place to when it starts to go
+out (`text_too_brief`).
 
 ## Captions word by word
 

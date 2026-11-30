@@ -252,6 +252,22 @@ impl Sprite {
         }
     }
 
+    /// A sprite of the given planes, chroma at half size, and opacity.
+    pub(crate) fn from_planes(
+        width: u32,
+        height: u32,
+        planes: [Vec<u8>; 3],
+        alpha: Vec<u8>,
+    ) -> Sprite {
+        debug_assert_eq!(alpha.len(), (width * height) as usize);
+        Sprite {
+            width,
+            height,
+            planes,
+            alpha,
+        }
+    }
+
     pub fn layer(&self) -> Yuv420<'_> {
         let [y, u, v] = &self.planes;
         Yuv420 {
@@ -376,186 +392,276 @@ pub fn coverage(content: &str, font: Option<(&Path, u32)>) -> Result<Coverage> {
 
 /// Draws `style` into a sprite just large enough to hold it.
 pub fn rasterize(style: &Style<'_>) -> Result<Sprite> {
-    let face = crate::font::load(style.font)?;
-    // The highlighted part is laid out with the rest, marked so its glyphs
-    // can be colored apart.
-    let content = style.content;
-    let marked = style
-        .highlight
-        .and_then(|(part, _)| content.find(part).map(|at| at..at + part.len()))
-        .filter(|range| !range.is_empty());
-    let pieces: Vec<Piece<bool>> = marked
-        .iter()
-        .map(|range| Piece {
-            start: range.start,
-            end: range.end,
-            scale: 1.0,
-            user: true,
-        })
-        .collect();
-    let layout = crate::layout::lay_out(
-        &face,
-        content,
-        &pieces,
-        false,
-        &settings(style, &face, Some(style.max_width.max(style.size))),
-    );
+    let drawing = Drawing::new(style)?;
+    Ok(drawing.paint(drawing.whole(), &|_| true, true))
+}
 
-    // Lines are laid out inside the full wrapping width; keep only the part
-    // that has ink, plus room for the background box.
-    let inked = || layout.glyphs.iter().filter(|glyph| glyph.width > 0);
-    let mut left = inked().map(|glyph| glyph.x).fold(f32::INFINITY, f32::min);
-    let mut right = inked()
-        .map(|glyph| glyph.x + glyph.width as f32)
-        .fold(f32::NEG_INFINITY, f32::max);
-    anyhow::ensure!(left <= right, "text has nothing to draw");
-    if style.tabular {
-        // As wide as the advances too, which do not change with the digits.
-        for line in layout.lines.iter().filter(|line| !line.glyphs.is_empty()) {
-            (left, right) = (left.min(line.left), right.max(line.right));
+/// A part of a text's picture: its top-left corner and its size, in
+/// pixels of the whole picture, all even so its chroma lines up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub(crate) x: usize,
+    pub(crate) y: usize,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+}
+
+/// A text laid out, with the size of its picture and where its letters
+/// go in it: what [`rasterize`] draws, whole or a part at a time.
+pub(crate) struct Drawing<'s, 'a> {
+    style: &'s Style<'a>,
+    pub(crate) layout: crate::layout::Laid<bool>,
+    marked: bool,
+    left: f32,
+    padding: f32,
+    /// Room for the shadow on each side, across and down.
+    margin: [usize; 2],
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    outline: Option<([u8; 3], f32)>,
+    shadow: Option<Shadow>,
+}
+
+impl<'s, 'a> Drawing<'s, 'a> {
+    pub(crate) fn new(style: &'s Style<'a>) -> Result<Self> {
+        let face = crate::font::load(style.font)?;
+        // The highlighted part is laid out with the rest, marked so its glyphs
+        // can be colored apart.
+        let content = style.content;
+        let marked = style
+            .highlight
+            .and_then(|(part, _)| content.find(part).map(|at| at..at + part.len()))
+            .filter(|range| !range.is_empty());
+        let pieces: Vec<Piece<bool>> = marked
+            .iter()
+            .map(|range| Piece {
+                start: range.start,
+                end: range.end,
+                scale: 1.0,
+                user: true,
+            })
+            .collect();
+        let layout = crate::layout::lay_out(
+            &face,
+            content,
+            &pieces,
+            false,
+            &settings(style, &face, Some(style.max_width.max(style.size))),
+        );
+
+        // Lines are laid out inside the full wrapping width; keep only the part
+        // that has ink, plus room for the background box.
+        let inked = || layout.glyphs.iter().filter(|glyph| glyph.width > 0);
+        let mut left = inked().map(|glyph| glyph.x).fold(f32::INFINITY, f32::min);
+        let mut right = inked()
+            .map(|glyph| glyph.x + glyph.width as f32)
+            .fold(f32::NEG_INFINITY, f32::max);
+        anyhow::ensure!(left <= right, "text has nothing to draw");
+        if style.tabular {
+            // As wide as the advances too, which do not change with the digits.
+            for line in layout.lines.iter().filter(|line| !line.glyphs.is_empty()) {
+                (left, right) = (left.min(line.left), right.max(line.right));
+            }
+        }
+        let outline = style.outline.filter(|(_, width)| *width > 0.0);
+        let reach = outline.map_or(0.0, |(_, width)| width.ceil());
+        let padding = if style.background.is_some() {
+            (style.size * 0.3).ceil().max(reach + 2.0)
+        } else {
+            reach + 2.0
+        };
+        // Room for the shadow on every side, so the letters stay in the middle.
+        let shadow = style.shadow.filter(|shadow| shadow.opacity > 0.0);
+        let margin = shadow.map_or([0, 0], |shadow| shadow.reach());
+        let even = |pixels: f32| (pixels.ceil() as u32).div_ceil(2) * 2;
+        let (width, height) = (
+            even(right - left + 2.0 * padding) + 2 * margin[0] as u32,
+            even(layout.height + 2.0 * padding) + 2 * margin[1] as u32,
+        );
+        Ok(Drawing {
+            style,
+            layout,
+            marked: marked.is_some(),
+            left,
+            padding,
+            margin,
+            width,
+            height,
+            outline,
+            shadow,
+        })
+    }
+
+    /// The whole picture.
+    pub(crate) fn whole(&self) -> Window {
+        Window {
+            x: 0,
+            y: 0,
+            w: self.width as usize,
+            h: self.height as usize,
         }
     }
-    let outline = style.outline.filter(|(_, width)| *width > 0.0);
-    let reach = outline.map_or(0.0, |(_, width)| width.ceil());
-    let padding = if style.background.is_some() {
-        (style.size * 0.3).ceil().max(reach + 2.0)
-    } else {
-        reach + 2.0
-    };
-    // Room for the shadow on every side, so the letters stay in the middle.
-    let shadow = style.shadow.filter(|shadow| shadow.opacity > 0.0);
-    let margin = shadow.map_or([0, 0], |shadow| shadow.reach());
-    let even = |pixels: f32| (pixels.ceil() as u32).div_ceil(2) * 2;
-    let (width, height) = (
-        even(right - left + 2.0 * padding) + 2 * margin[0] as u32,
-        even(layout.height + 2.0 * padding) + 2 * margin[1] as u32,
-    );
-    let (w, h) = (width as usize, height as usize);
 
-    let mut coverage = vec![0u8; w * h];
-    let mut lit = vec![0u8; if marked.is_some() { w * h } else { 0 }];
-    // Glyphs in color (emoji): how much of each pixel they cover, and their
-    // Y'CbCr there.
-    let mut own: Vec<(u8, [f32; 3])> = Vec::new();
-    for glyph in inked() {
-        let raster = &glyph.raster;
-        let (x0, y0) = (
-            (glyph.x - left + padding).round() as isize + margin[0] as isize,
-            (glyph.y + padding).round() as isize + margin[1] as isize,
-        );
-        if raster.color.is_some() && own.is_empty() {
-            own = vec![(0, [0.0; 3]); w * h];
-        }
-        for row in 0..raster.height {
-            for column in 0..raster.width {
-                let (x, y) = (x0 + column as isize, y0 + row as isize);
-                if (0..w as isize).contains(&x) && (0..h as isize).contains(&y) {
-                    let at = y as usize * w + x as usize;
-                    let from = row * raster.width + column;
-                    let value = raster.alpha[from];
-                    coverage[at] = coverage[at].max(value);
-                    if let Some(colors) = &raster.color {
-                        if value >= own[at].0 {
-                            own[at] = (value, rgb_to_yuv709(colors[from]).map(f32::from));
+    /// The top-left corner of glyph `index` in the whole picture.
+    pub(crate) fn corner(&self, index: usize) -> [isize; 2] {
+        let glyph = &self.layout.glyphs[index];
+        [
+            (glyph.x - self.left + self.padding).round() as isize + self.margin[0] as isize,
+            (glyph.y + self.padding).round() as isize + self.margin[1] as isize,
+        ]
+    }
+
+    /// How far past its glyphs' pictures a letter's outline and shadow
+    /// reach, in whole pixels.
+    pub(crate) fn reach(&self) -> usize {
+        let outline = self.outline.map_or(0, |(_, width)| width.ceil() as usize);
+        let shadow = self.shadow.map_or([0, 0], |shadow| shadow.reach());
+        outline + shadow[0].max(shadow[1]) + 2
+    }
+
+    /// Draws `window` of the picture with the glyphs `drawn` says (by
+    /// index), and the background box when `paper`. The whole picture
+    /// with every glyph and the box is the text as [`rasterize`] draws it.
+    pub(crate) fn paint(
+        &self,
+        window: Window,
+        drawn: &dyn Fn(usize) -> bool,
+        paper: bool,
+    ) -> Sprite {
+        let style = self.style;
+        let margin = self.margin;
+        let (w, h) = (window.w, window.h);
+        let (full_w, full_h) = (self.width as usize, self.height as usize);
+
+        let mut coverage = vec![0u8; w * h];
+        let mut lit = vec![0u8; if self.marked { w * h } else { 0 }];
+        // Glyphs in color (emoji): how much of each pixel they cover, and their
+        // Y'CbCr there.
+        let mut own: Vec<(u8, [f32; 3])> = Vec::new();
+        for (index, glyph) in self.layout.glyphs.iter().enumerate() {
+            if glyph.width == 0 || !drawn(index) {
+                continue;
+            }
+            let raster = &glyph.raster;
+            let [x0, y0] = self.corner(index);
+            let (x0, y0) = (x0 - window.x as isize, y0 - window.y as isize);
+            if raster.color.is_some() && own.is_empty() {
+                own = vec![(0, [0.0; 3]); w * h];
+            }
+            for row in 0..raster.height {
+                for column in 0..raster.width {
+                    let (x, y) = (x0 + column as isize, y0 + row as isize);
+                    if (0..w as isize).contains(&x) && (0..h as isize).contains(&y) {
+                        let at = y as usize * w + x as usize;
+                        let from = row * raster.width + column;
+                        let value = raster.alpha[from];
+                        coverage[at] = coverage[at].max(value);
+                        if let Some(colors) = &raster.color {
+                            if value >= own[at].0 {
+                                own[at] = (value, rgb_to_yuv709(colors[from]).map(f32::from));
+                            }
+                        } else if glyph.user {
+                            lit[at] = lit[at].max(value);
                         }
-                    } else if glyph.user {
-                        lit[at] = lit[at].max(value);
                     }
                 }
             }
         }
-    }
-    let ink = rgb_to_yuv709(style.color).map(f32::from);
-    let accent = style
-        .highlight
-        .map_or(ink, |(_, color)| rgb_to_yuv709(color).map(f32::from));
-    let (paper, paper_opacity) = match style.background {
-        Some((color, opacity)) => (rgb_to_yuv709(color).map(f32::from), opacity.clamp(0.0, 1.0)),
-        None => (ink, 0.0),
-    };
-    let (line, contour) = match outline {
-        Some((color, width)) => (
-            rgb_to_yuv709(color).map(f32::from),
-            dilate(&coverage, w, h, width),
-        ),
-        None => (ink, Vec::new()),
-    };
-    // The shadow of the letters and their contour.
-    let shade = shadow.map(|shadow| {
-        let cover: Vec<f32> = match contour.is_empty() {
-            true => coverage.iter().map(|&v| v as f32 / 255.0).collect(),
-            false => coverage
-                .iter()
-                .zip(&contour)
-                .map(|(&a, &b)| a.max(b) as f32 / 255.0)
-                .collect(),
-        };
-        let opacity = shadow.opacity.clamp(0.0, 1.0);
-        let cast = shadow
-            .cast(&cover, w, h)
-            .into_iter()
-            .map(|v| v * opacity)
-            .collect::<Vec<f32>>();
-        (rgb_to_yuv709(shadow.color).map(f32::from), cast)
-    });
-    // The box stays where it is without the shadow's room around it.
-    let inside = |at: usize| {
-        let (x, y) = (at % w, at / w);
-        (margin[0]..w - margin[0]).contains(&x) && (margin[1]..h - margin[1]).contains(&y)
-    };
-    // Each pixel is ink over the contour over the shadow over paper; its
-    // color is their mix and its alpha what they let through together.
-    let mut alpha = vec![0u8; w * h];
-    let mut color = vec![[0f32; 3]; w * h];
-    for (at, &covered) in coverage.iter().enumerate() {
-        let ink_share = covered as f32 / 255.0;
-        // Where highlighted letters cover the pixel, the ink takes their color.
-        let lit_share = match (lit.get(at), covered) {
-            (Some(&value), 1..) => value as f32 / covered as f32,
-            _ => 0.0,
-        };
-        let ink: [f32; 3] = [0, 1, 2].map(|c| ink[c] + (accent[c] - ink[c]) * lit_share);
-        // Glyphs in color keep their own: the text's color and the
-        // highlight's do not tint them.
-        let ink: [f32; 3] = match own.get(at) {
-            Some(&(value, color)) if value > 0 && covered > 0 => {
-                let share = (value as f32 / covered as f32).min(1.0);
-                [0, 1, 2].map(|c| ink[c] + (color[c] - ink[c]) * share)
+        let ink = rgb_to_yuv709(style.color).map(f32::from);
+        let accent = style
+            .highlight
+            .map_or(ink, |(_, color)| rgb_to_yuv709(color).map(f32::from));
+        let (paper, paper_opacity) = match style.background.filter(|_| paper) {
+            Some((color, opacity)) => {
+                (rgb_to_yuv709(color).map(f32::from), opacity.clamp(0.0, 1.0))
             }
-            _ => ink,
+            None => (ink, 0.0),
         };
-        let line_share = contour.get(at).map_or(0.0, |&c| c as f32 / 255.0) * (1.0 - ink_share);
-        let Some((shade_color, cast)) = &shade else {
-            let paper_share = paper_opacity * (1.0 - ink_share - line_share);
-            let total = ink_share + line_share + paper_share;
+        let (line, contour) = match self.outline {
+            Some((color, width)) => (
+                rgb_to_yuv709(color).map(f32::from),
+                dilate(&coverage, w, h, width),
+            ),
+            None => (ink, Vec::new()),
+        };
+        // The shadow of the letters and their contour.
+        let shade = self.shadow.map(|shadow| {
+            let cover: Vec<f32> = match contour.is_empty() {
+                true => coverage.iter().map(|&v| v as f32 / 255.0).collect(),
+                false => coverage
+                    .iter()
+                    .zip(&contour)
+                    .map(|(&a, &b)| a.max(b) as f32 / 255.0)
+                    .collect(),
+            };
+            let opacity = shadow.opacity.clamp(0.0, 1.0);
+            let cast = shadow
+                .cast(&cover, w, h)
+                .into_iter()
+                .map(|v| v * opacity)
+                .collect::<Vec<f32>>();
+            (rgb_to_yuv709(shadow.color).map(f32::from), cast)
+        });
+        // The box stays where it is without the shadow's room around it.
+        let inside = |at: usize| {
+            let (x, y) = (at % w + window.x, at / w + window.y);
+            (margin[0]..full_w - margin[0]).contains(&x)
+                && (margin[1]..full_h - margin[1]).contains(&y)
+        };
+        // Each pixel is ink over the contour over the shadow over paper; its
+        // color is their mix and its alpha what they let through together.
+        let mut alpha = vec![0u8; w * h];
+        let mut color = vec![[0f32; 3]; w * h];
+        for (at, &covered) in coverage.iter().enumerate() {
+            let ink_share = covered as f32 / 255.0;
+            // Where highlighted letters cover the pixel, the ink takes their color.
+            let lit_share = match (lit.get(at), covered) {
+                (Some(&value), 1..) => value as f32 / covered as f32,
+                _ => 0.0,
+            };
+            let ink: [f32; 3] = [0, 1, 2].map(|c| ink[c] + (accent[c] - ink[c]) * lit_share);
+            // Glyphs in color keep their own: the text's color and the
+            // highlight's do not tint them.
+            let ink: [f32; 3] = match own.get(at) {
+                Some(&(value, color)) if value > 0 && covered > 0 => {
+                    let share = (value as f32 / covered as f32).min(1.0);
+                    [0, 1, 2].map(|c| ink[c] + (color[c] - ink[c]) * share)
+                }
+                _ => ink,
+            };
+            let line_share = contour.get(at).map_or(0.0, |&c| c as f32 / 255.0) * (1.0 - ink_share);
+            let Some((shade_color, cast)) = &shade else {
+                let paper_share = paper_opacity * (1.0 - ink_share - line_share);
+                let total = ink_share + line_share + paper_share;
+                alpha[at] = (total * 255.0).round() as u8;
+                color[at] = match total > 0.0 {
+                    true => [0, 1, 2].map(|c| {
+                        (ink[c] * ink_share + line[c] * line_share + paper[c] * paper_share) / total
+                    }),
+                    false => ink,
+                };
+                continue;
+            };
+            let shade_share = cast[at] * (1.0 - ink_share - line_share);
+            let paper_share = match inside(at) {
+                true => paper_opacity * (1.0 - ink_share - line_share - shade_share),
+                false => 0.0,
+            };
+            let total = ink_share + line_share + shade_share + paper_share;
             alpha[at] = (total * 255.0).round() as u8;
             color[at] = match total > 0.0 {
                 true => [0, 1, 2].map(|c| {
-                    (ink[c] * ink_share + line[c] * line_share + paper[c] * paper_share) / total
+                    (ink[c] * ink_share
+                        + line[c] * line_share
+                        + shade_color[c] * shade_share
+                        + paper[c] * paper_share)
+                        / total
                 }),
                 false => ink,
             };
-            continue;
-        };
-        let shade_share = cast[at] * (1.0 - ink_share - line_share);
-        let paper_share = match inside(at) {
-            true => paper_opacity * (1.0 - ink_share - line_share - shade_share),
-            false => 0.0,
-        };
-        let total = ink_share + line_share + shade_share + paper_share;
-        alpha[at] = (total * 255.0).round() as u8;
-        color[at] = match total > 0.0 {
-            true => [0, 1, 2].map(|c| {
-                (ink[c] * ink_share
-                    + line[c] * line_share
-                    + shade_color[c] * shade_share
-                    + paper[c] * paper_share)
-                    / total
-            }),
-            false => ink,
-        };
+        }
+        Sprite::from_colors(w as u32, h as u32, &color, alpha, ink)
     }
-    Ok(Sprite::from_colors(width, height, &color, alpha, ink))
 }
 
 /// Grows the inked area by `radius` pixels in every direction: each pixel

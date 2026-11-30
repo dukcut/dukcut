@@ -7,7 +7,7 @@ use super::{EditError, merged};
 use crate::project::{Project, TextStyle};
 
 /// The fields a style holds, for hints.
-const FIELDS: &str = "size, color, font, align, max_width, background, background_opacity, outline, outline_color, highlight_color, line_height, letter_spacing, shadow, digits, karaoke";
+const FIELDS: &str = "size, color, font, align, max_width, background, background_opacity, outline, outline_color, highlight_color, line_height, letter_spacing, shadow, digits, karaoke, animate";
 
 fn unknown_style(project: &Project, id: &str) -> EditError {
     let known: Vec<&str> = project.styles.keys().map(String::as_str).collect();

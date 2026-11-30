@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::number::{Number, PLACEHOLDER};
+use super::reveal::TextAnimate;
 use super::{Animated, Color, black, is_black, is_default, is_white, is_zero, white};
 
 /// Text drawn on the canvas, centered on the clip's `position`. The
@@ -40,6 +41,8 @@ pub struct Text {
     pub shadow: Option<TextShadow>,
     /// How digits are spaced; see [`Text::tabular`] when `None`.
     pub digits: Option<Digits>,
+    /// How its letters, words or lines come in and go out.
+    pub animate: Option<Box<TextAnimate>>,
     /// Which of the fields with a default value ([`own`]) the text was
     /// written with, so that a style does not take their place. Those that
     /// are an `Option` are the text's own when they are `Some`.
@@ -137,6 +140,13 @@ pub struct TextRepr {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digits: Option<Digits>,
+    /// How its letters, words or lines come in at the start of the clip
+    /// and go out at its end, one after another: `{"in": "typewriter"}`,
+    /// `{"in": "rise", "out": "fade"}`, or objects with their fields. The
+    /// text is laid out once and each unit moves from its own place. `{}`
+    /// turns off a style's. Cannot be used with `words` or `number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    animate: Option<TextAnimate>,
     /// Parts of the text with a style of their own (font, color, size,
     /// box) and, for captions, the time each is said. Each word is found
     /// in `content` after the one before it, so they come in the order of
@@ -201,6 +211,7 @@ impl From<TextRepr> for Text {
             letter_spacing: repr.letter_spacing.unwrap_or(0.0),
             shadow: repr.shadow.and_then(ShadowSetting::shadow),
             digits: repr.digits,
+            animate: repr.animate.map(Box::new),
             own: mine,
         }
     }
@@ -233,6 +244,7 @@ impl From<Text> for TextRepr {
             shadow: kept(own::SHADOW, text.shadow.is_none())
                 .then(|| ShadowSetting::from(text.shadow)),
             digits: text.digits,
+            animate: text.animate.map(|animate| *animate),
             style: text.style,
             content: text.content,
             font: text.font,
@@ -314,6 +326,11 @@ pub struct TextStyle {
     /// `tabular` or `proportional` digits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digits: Option<Digits>,
+    /// How the letters, words or lines of its clips come in and go out.
+    /// Taken whole by the clips with no `animate` of their own (`{}` on a
+    /// clip turns it off) and without `words` or `number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animate: Option<TextAnimate>,
     /// How a caption's words look as they are said. Taken whole by the
     /// clips whose words have times and that have no `karaoke` of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,6 +394,9 @@ impl Text {
         if self.is_timed() {
             fill(&mut self.karaoke, &style.karaoke);
         }
+        if self.words.is_empty() && self.number.is_none() && self.animate.is_none() {
+            self.animate = style.animate.clone().map(Box::new);
+        }
     }
 }
 
@@ -417,6 +437,9 @@ impl std::fmt::Debug for Text {
         }
         if self.tabular() {
             out.field("digits", &Digits::Tabular);
+        }
+        if let Some(animate) = &self.animate {
+            out.field("animate", animate);
         }
         out.finish()
     }
@@ -464,6 +487,22 @@ impl Text {
                 .map(|written| self.with_number(written))
                 .collect(),
             None => vec![self.shown().into_owned()],
+        }
+    }
+
+    /// Its animation, when it moves anything.
+    pub fn animation(&self) -> Option<&TextAnimate> {
+        self.animate
+            .as_deref()
+            .filter(|animate| animate.moves_anything())
+    }
+
+    /// The same text without `animate`: how it looks when every unit is
+    /// in its place.
+    pub fn at_rest(&self) -> Text {
+        Text {
+            animate: None,
+            ..self.clone()
         }
     }
 

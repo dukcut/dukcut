@@ -130,6 +130,8 @@ pub(crate) struct Placed<U> {
     pub(crate) height: usize,
     pub(crate) raster: Arc<Raster>,
     pub(crate) user: U,
+    /// First byte of the characters it draws, in the whole content.
+    pub(crate) cluster: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -531,6 +533,7 @@ pub(crate) fn lay_out_in<U: Copy>(
                     height: raster.height,
                     raster,
                     user: user_of(g.piece),
+                    cluster: offset + g.cluster,
                 });
                 pen += g.advance * scale + gap;
             }

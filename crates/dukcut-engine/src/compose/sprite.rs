@@ -7,11 +7,12 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use dukcut_core::caption::{Timing, WordsAt};
 use dukcut_core::project::{
-    Align, Entrance, FillRule, Gradient, GradientKind, Shape, ShapeKind, Text,
+    Align, Entrance, FillRule, Gradient, GradientKind, Phase, Shape, ShapeKind, Text, Unit,
+    UnitPose,
 };
 use dukcut_core::{Clip, Font, FrameRate, Source};
 use dukcut_render::cpu::Rect;
-use dukcut_render::{caption, gradient, shape, text};
+use dukcut_render::{caption, gradient, reveal, shape, text};
 
 use super::Compositor;
 use super::clip::{ClipAt, centered};
@@ -51,13 +52,37 @@ impl Compositor<'_> {
             }
             _ => None,
         };
-        let drawn = (color, words, fill, shown);
+        // Where its units are while they come in or go out.
+        let moving = match &clip.source {
+            Source::Text { text, font, .. } if text.words.is_empty() => self
+                .unit_poses(
+                    key,
+                    at,
+                    text,
+                    font.as_ref().and_then(dukcut_core::Font::face),
+                    color,
+                    size,
+                )
+                .with_context(|| format!("clip {}", clip.id))?,
+            _ => None,
+        };
+        let drawn = (
+            color,
+            words,
+            fill,
+            shown,
+            moving.as_ref().map(|(poses, _)| poses.clone()),
+        );
         if let Entry::Occupied(slot) = self.sprites.entry(key)
             && slot.get().0 == drawn
         {
             return Ok(());
         }
         let sprite = match &clip.source {
+            // Put together from its units, each where it is now.
+            Source::Text { .. } if let Some((poses, room)) = &moving => {
+                self.units[&key].1.draw(poses, *room)
+            }
             // Laid out once; then only put together again. With a
             // number, laid out again for each value it shows.
             Source::Text {
@@ -142,6 +167,79 @@ impl Compositor<'_> {
         };
         self.sprites.insert(key, (drawn, sprite));
         Ok(())
+    }
+}
+
+impl Compositor<'_> {
+    /// How each unit of the text of the clip `at`, whose letters are in
+    /// `color`, looks at its frame while its `animate` moves them, and
+    /// the room its picture needs around it for that: `None` when every
+    /// unit is in its place, where the text is drawn as it is without
+    /// `animate`.
+    fn unit_poses(
+        &mut self,
+        key: super::Slot,
+        at: ClipAt<'_>,
+        text: &Text,
+        font: Option<(&Path, u32)>,
+        color: [u8; 3],
+        size: (u32, u32),
+    ) -> Result<Option<(Vec<reveal::Pose>, [u32; 2])>> {
+        let Some(animate) = text.animation() else {
+            return Ok(None);
+        };
+        let phase = at.clip.text_phase(at.frame, self.timeline.fps);
+        let reveal = match phase {
+            Phase::Rest => return Ok(None),
+            Phase::In(_) => animate.enter.as_ref(),
+            Phase::Out(_) => animate.out.as_ref(),
+        };
+        let Some(moves) = reveal.map(|reveal| reveal.moves()) else {
+            return Ok(None);
+        };
+        let split = match moves.by {
+            Unit::Letter => reveal::Split::Letter,
+            Unit::Word => reveal::Split::Word,
+            Unit::Line => reveal::Split::Line,
+        };
+        if self
+            .units
+            .get(&key)
+            .is_none_or(|(made, _)| *made != (split, color))
+        {
+            let units = reveal::split(&text_style(text, &text.content, color, font, size), split)?;
+            self.units.insert(key, ((split, color), units));
+        }
+        let units = &self.units[&key].1;
+        let Some((_, poses)) = animate.poses(phase, |_| units.len()) else {
+            return Ok(None);
+        };
+        if poses.iter().all(|pose| *pose == UnitPose::REST) {
+            return Ok(None);
+        }
+        let em = text.size * size.1 as f64;
+        let poses = poses
+            .iter()
+            .map(|pose| reveal::Pose {
+                opacity: pose.opacity as f32,
+                offset: pose.offset.map(|v| (v * em) as f32),
+                scale: pose.scale as f32,
+                angle: pose.rotation.to_radians() as f32,
+            })
+            .collect();
+        // As far as the ease takes them, past their place included.
+        let (mut farthest, mut largest) = (0f64, moves.scale.max(1.0));
+        for step in 0..=64 {
+            let eased = moves.ease.apply(step as f64 / 64.0);
+            farthest = farthest.max((1.0 - eased).abs());
+            largest = largest.max(moves.scale + (1.0 - moves.scale) * eased);
+        }
+        let room = units.room(
+            moves.offset.map(|v| (v * em * farthest) as f32),
+            largest as f32,
+            moves.rotation != 0.0,
+        );
+        Ok(Some((poses, room)))
     }
 }
 

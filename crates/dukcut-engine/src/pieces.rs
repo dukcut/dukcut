@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use dukcut_core::caption::{self, Timing};
-use dukcut_core::project::{Align, BlendMode, Entrance, Frames, Text};
+use dukcut_core::project::{Align, BlendMode, Entrance, Frames, Phase, Text};
 use dukcut_core::{Clip, Font, FrameRate, Playing, Source, Time, Timeline, Track};
 use dukcut_media::SoundPackets;
 use dukcut_render::flow;
@@ -246,7 +246,16 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
                         _ => format!(" widest {:?}", text.widest()),
                     }
                 ),
-                None => format!("{text:?} {font}"),
+                // Where its units are on each frame of the piece: as the
+                // same text without `animate` where they are all in place.
+                None => match moving_runs(fps, clip, frame, end) {
+                    Some(runs) => format!(
+                        "{:?} {font} animate {} {runs}",
+                        text.at_rest(),
+                        text.animation().map_or(String::new(), |a| a.key())
+                    ),
+                    None => format!("{:?} {font}", text.at_rest()),
+                },
             };
             format!("{described} text {drawn}")
         }
@@ -370,6 +379,32 @@ fn shown_runs(fps: FrameRate, clip: &Clip, text: &Text, frame: i64, end: i64) ->
         .map(|(count, shown)| format!("{count}x{shown:?}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Where the `animate` of a text clip is from `frame` to `end` of the
+/// timeline: `in 3` frames into its entrance, `out 2` frames before its
+/// last, `9xrest` for frames in place; `None` when every frame is.
+fn moving_runs(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Option<String> {
+    let mut runs: Vec<(i64, String)> = Vec::new();
+    let mut moves = false;
+    for at in frame..end {
+        let phase = match clip.text_phase(at, fps) {
+            Phase::Rest => "rest".to_string(),
+            Phase::In(_) => format!("in {}", at - clip.start_frame),
+            Phase::Out(_) => format!("out {}", clip.end_frame - 1 - at),
+        };
+        moves |= phase != "rest";
+        match runs.last_mut() {
+            Some((count, last)) if *last == phase => *count += 1,
+            _ => runs.push((1, phase)),
+        }
+    }
+    moves.then(|| {
+        runs.iter()
+            .map(|(count, phase)| format!("{count}x{phase}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
 }
 
 fn looks_steady(clip: &Clip) -> bool {
@@ -1303,5 +1338,45 @@ mod tests {
             "number": {"value": [{"t": 0, "v": 0}, {"t": 0.5, "v": 50}]}}"#;
         assert_ne!(key(counter, 0), key(counter, 2));
         assert_eq!(key(counter, 6), key(counter, 8));
+    }
+
+    #[test]
+    fn animated_text_keys_frames_in_place_as_the_same_text_without_it() {
+        // 3 s at 10 fps: in over the first second, out over the last.
+        let timeline = |animate: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "t", "start": 0, "duration": 3, "text": {{"content": "Hi there"{animate}}}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap()
+        };
+        let keys = |timeline: &Timeline| -> Vec<String> {
+            (0..30)
+                .map(|frame| frame_key(timeline, frame, "").unwrap())
+                .collect()
+        };
+        let plain = keys(&timeline(""));
+        let rise = keys(&timeline(r#", "animate": {"in": "rise", "out": "rise"}"#));
+        // In place from 0.8 s (the preset's duration) to the exit.
+        assert_eq!(rise[8..22], plain[8..22]);
+        for frame in (0..8).chain(22..30) {
+            assert_ne!(rise[frame], plain[frame], "frame {frame}");
+        }
+        // Each moving frame its own key; a preset and its fields written
+        // out share theirs; another setting does not.
+        assert!((1..8).all(|frame| rise[frame] != rise[frame - 1]));
+        let written = keys(&timeline(
+            r#", "animate": {"in": {"by": "word", "duration": 0.8, "stagger": 0.5, "ease": "out_cubic", "opacity": 0, "offset": [0, 0.5]}, "out": "rise"}"#,
+        ));
+        assert_eq!(written, rise);
+        let other = keys(&timeline(
+            r#", "animate": {"in": {"preset": "rise", "by": "letter"}}"#,
+        ));
+        assert_ne!(other[0], rise[0]);
+        assert_eq!(other[8..], plain[8..]);
+        // `{}` (turning a style's off) is the text without animation.
+        assert_eq!(keys(&timeline(r#", "animate": {}"#)), plain);
     }
 }

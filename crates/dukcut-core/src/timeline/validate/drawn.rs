@@ -141,6 +141,9 @@ pub(in crate::timeline) fn text_issues(
     }
     let (path, who) = (format!("{}/text", at.path), format!("clip {}", at.id));
     issues.extend(look_issues(text, &path, &who));
+    if let Some(animate) = text.animation() {
+        animate_issues(text, animate, clip, at, &mut issues);
+    }
     if let Some(part) = text
         .highlight
         .as_ref()
@@ -154,6 +157,69 @@ pub(in crate::timeline) fn text_issues(
             )
             .hint("it must match the content exactly, including case and accents"),
         );
+    }
+    issues
+}
+
+/// What is wrong with the `animate` of a text clip.
+fn animate_issues(
+    text: &Text,
+    animate: &project::TextAnimate,
+    clip: &project::Clip,
+    at: ClipAt,
+    issues: &mut Vec<Issue>,
+) {
+    if !text.words.is_empty() {
+        issues.push(
+            at.issue(
+                "animate_with_words",
+                "text/animate",
+                "animate and words cannot be used together",
+            )
+            .hint(r#"a caption's words come in with karaoke, as in "karaoke": {"entrance": "pop"}; or remove words"#),
+        );
+    }
+    if text.number.is_some() {
+        issues.push(
+            at.issue(
+                "animate_with_number",
+                "text/animate",
+                "animate and number cannot be used together",
+            )
+            .hint("bring the number in with the clip's own keyframes (opacity, position, scale), or show the text around it in a clip of its own"),
+        );
+    }
+    let (enter, out) = animate.durations();
+    if enter + out > clip.duration + 1e-9 {
+        issues.push(
+            at.issue(
+                "animate_too_long",
+                "text/animate",
+                format!(
+                    "its entrance ({enter}s) and exit ({out}s) take longer than the clip ({}s)",
+                    clip.duration
+                ),
+            )
+            .hint("shorten animate.in.duration or animate.out.duration, or lengthen the clip"),
+        );
+    }
+}
+
+/// What is wrong with the numbers of an `animate`, of the text or style at
+/// JSON pointer `path`, said of `who`.
+fn animate_value_issues(animate: &project::TextAnimate, path: &str, who: &str) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    for (name, reveal) in [("in", &animate.enter), ("out", &animate.out)] {
+        if let Some((field, message)) = reveal.as_ref().and_then(|r| r.problem()) {
+            issues.push(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/animate/{name}/{field}"),
+                    format!("{who}: {name} {message}"),
+                )
+                .hint(r#"see "Animating text" in docs/text-and-captions.md"#),
+            );
+        }
     }
     issues
 }
@@ -364,6 +430,7 @@ pub(in crate::timeline) fn style_issues(
     if let Some(karaoke) = &style.karaoke {
         issues.extend(karaoke_issues(karaoke, &path, &who));
     }
+
     if let Some(problem) = style.color.as_ref().and_then(|color| color.problem()) {
         issues.push(
             Issue::new(
@@ -465,6 +532,9 @@ pub(in crate::timeline) fn look_issues(text: &Text, path: &str, who: &str) -> Ve
                 ),
             );
         }
+    }
+    if let Some(animate) = &text.animate {
+        issues.extend(animate_value_issues(animate, path, who));
     }
     issues
 }

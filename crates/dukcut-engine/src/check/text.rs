@@ -311,21 +311,28 @@ fn too_brief(timeline: &Timeline, shown: &Shown, text: &Text) -> Option<Finding>
         .count();
     let needed = READ_BASE + characters as f64 / READ_CHARS_PER_SECOND;
     let lasts = seconds(clip.end_frame) - seconds(clip.start_frame);
-    if characters == 0 || lasts + 1e-6 >= needed {
+    // Read once it has all come in, and before it starts to go out.
+    let (enter, out) = text.animation().map_or((0.0, 0.0), |a| a.durations());
+    let whole = (lasts - enter - out).max(0.0);
+    if characters == 0 || whole + 1e-6 >= needed {
         return None;
     }
+    let moving = match enter + out > 0.0 {
+        true => format!(" ({whole:.2}s all in place, between its animate in and out)"),
+        false => String::new(),
+    };
     Some(Finding::new(
         CheckRule::TextTooBrief,
         seconds(shown.frames.start),
         seconds(shown.frames.end),
         format!(
-            "text {} shows {characters} characters for {lasts:.2}s; reading them takes about {needed:.2}s",
+            "text {} shows {characters} characters for {lasts:.2}s{moving}; reading them takes about {needed:.2}s",
             clip.id
         ),
         format!(
             "lengthen it: {{\"op\":\"trim\",\"clip\":\"{}\",\"tail\":{}}} (if nothing follows it on its track), or shorten the text",
             clip.id,
-            number(-(needed - lasts))
+            number(-(needed - whole))
         ),
     ))
 }

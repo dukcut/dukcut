@@ -18,6 +18,11 @@ keyframes instead of a single value. `t` is in seconds from
 the start of the clip; a key's `ease` shapes the move from it to the next
 key (the default is `linear`).
 
+A text can also come in and go out by letter, word or line, one after
+another, with [`text.animate`](text-and-captions.md#animating-text)
+(`{"in": "typewriter"}`, `{"in": "rise", "out": "fade"}`); those units take
+the same eases, and the clip's keyframes apply over them.
+
 ```json
 "position": [{"t": 0, "v": [-1.3, 0], "ease": "out_back"}, {"t": 0.8, "v": [0, 0]}],
 "opacity": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}],

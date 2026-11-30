@@ -127,10 +127,23 @@ pub(crate) fn text_summary(text: &crate::project::Text) -> String {
         None => String::new(),
     };
     format!(
-        "{shown}{style}{}{}",
+        "{shown}{style}{}{}{}",
         words_summary(text),
-        number_summary(text)
+        number_summary(text),
+        animate_summary(text)
     )
+}
+
+/// ` animate in rise, out fade` after a text that animates; empty otherwise.
+fn animate_summary(text: &crate::project::Text) -> String {
+    let Some(animate) = text.animation() else {
+        return String::new();
+    };
+    let parts: Vec<String> = [("in", &animate.enter), ("out", &animate.out)]
+        .into_iter()
+        .filter_map(|(name, reveal)| reveal.as_ref().map(|r| format!("{name} {}", r.summary())))
+        .collect();
+    format!(" animate {}", parts.join(", "))
 }
 
 /// `letter_spacing 0.05, shadow #000000 0.6 offset 0.05,0.05 blur 0.1,

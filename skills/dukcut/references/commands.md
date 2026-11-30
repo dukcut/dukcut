@@ -335,7 +335,7 @@ redraws the frames it changed, with the same findings.
 | `text_near_edge` | warning | Text closer to an edge than screens reliably show | under 2.5% | Move it in |
 | `unsafe_area` | warning | Text in the title-safe margin, or on a vertical video under the top/bottom app controls | 5% each side; vertical (h ≥ 1.7 w): 7% top, 15% bottom | The `position` given |
 | `text_too_small` | warning | Letters too small for a phone, at the scale held most of the clip | `size` × `scale` < 0.022 | Raise `text.size` |
-| `text_too_brief` | warning | Not on screen long enough to read (captions with word times exempt) | < 0.3 s + 1 s per 25 characters | Lengthen it (`trim` given) or say less |
+| `text_too_brief` | warning | Not on screen long enough to read, counted while all of it is in place between `animate` in and out (captions with word times exempt) | < 0.3 s + 1 s per 25 characters | Lengthen it (`trim` given) or say less |
 | `low_contrast_text` | warning | Letters too close in brightness to the picture around them, on most frames looked at; a contrasting `outline` ≥ 0.05 counts as readable | WCAG < 3:1 | `outline`, `background` box or another color |
 | `font_not_found` | warning | A `font` name no font has (project's or installed): the default font is drawn; lists close family names | any | Fix the name (`dukcut fonts`), or put the font files in the project's `fonts` folder |
 | `font_substituted` | warning | A `font` name asks for a weight, style or width its family lacks (or a weight of a variable font): the nearest face is drawn, named with its file | any | Name a face the family has (`dukcut fonts "FAMILY"`), or add that face's file to the project's fonts |

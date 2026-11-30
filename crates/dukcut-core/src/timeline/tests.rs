@@ -2422,3 +2422,84 @@ fn words_with_fonts_resolve_and_a_number_can_sit_in_a_word() {
         [("invalid_value", at("content"))]
     );
 }
+
+#[test]
+fn text_animation_is_checked_and_styles_carry_it() {
+    let tracks = |text: &str, duration: f64| {
+        format!(
+            r#"[{{"id": "v", "kind": "video", "clips": [
+                {{"id": "t", "start": 0, "duration": {duration}, "text": {{{text}}}}}]}}]"#
+        )
+    };
+    let path = |field: &str| format!("/tracks/0/clips/0/text/{field}");
+    let found = |styles: &str, text: &str, duration: f64| {
+        let mut found = codes(check_styles(styles, "{}", &tracks(text, duration)));
+        found.sort();
+        found
+    };
+    // Wrong values, with where they are.
+    assert_eq!(
+        found(
+            "{}",
+            r#""content": "a", "animate": {"in": {"duration": 0}, "out": {"preset": "rise", "stagger": 2}}"#,
+            2.0
+        ),
+        [
+            ("invalid_value", path("animate/in/duration")),
+            ("invalid_value", path("animate/out/stagger")),
+        ]
+    );
+    // Not with words or a number; not longer than the clip.
+    let fixed = [
+        (r#""words": [{"text": "a"}]"#, "animate_with_words"),
+        (r#""number": {"value": 3}"#, "animate_with_number"),
+    ];
+    for (with, code) in fixed {
+        let text = format!(r#""content": "{{#}} a", {with}, "animate": {{"in": "fade"}}"#);
+        assert!(
+            found("{}", &text, 2.0).contains(&(code, path("animate"))),
+            "{code}"
+        );
+    }
+    assert_eq!(
+        found(
+            "{}",
+            r#""content": "a", "animate": {"in": "rise", "out": "rise"}"#,
+            1.5
+        ),
+        [("animate_too_long", path("animate"))]
+    );
+
+    // A style carries it, wrong values reported there; `{}` on a clip
+    // turns it off.
+    let styles = r#"{"title": {"animate": {"in": "typewriter"}}}"#;
+    let timeline = check_styles(
+        styles,
+        "{}",
+        &tracks(r#""style": "title", "content": "a""#, 2.0),
+    )
+    .unwrap();
+    assert!(text_of(&timeline, "t").animation().is_some());
+    assert_eq!(
+        crate::describe::text_summary(text_of(&timeline, "t")),
+        r#"text "a" style title animate in typewriter"#
+    );
+    let timeline = check_styles(
+        styles,
+        "{}",
+        &tracks(r#""style": "title", "content": "a", "animate": {}"#, 2.0),
+    )
+    .unwrap();
+    assert!(text_of(&timeline, "t").animation().is_none());
+    assert_eq!(
+        found(
+            r#"{"title": {"animate": {"out": {"scale": 9}}}}"#,
+            r#""style": "title", "content": "a""#,
+            2.0
+        ),
+        [(
+            "invalid_value",
+            "/styles/title/animate/out/scale".to_string()
+        )]
+    );
+}

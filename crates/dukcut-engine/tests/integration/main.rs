@@ -45,6 +45,7 @@ mod shake;
 mod sound;
 mod speed;
 mod styles;
+mod text_motion;
 mod transitions;
 mod typography;
 mod variants;

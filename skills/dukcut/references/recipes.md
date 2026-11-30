@@ -278,6 +278,23 @@ serif italic word in a sans title is the same with `"font": "DejaVu Serif
 Italic"`. Change it later with `{"op": "set", "clip": "promo", "fields":
 {"text.words.0.color": "#ff3b30"}}`.
 
+## Typewriter title, words popping in, a lower third rising
+
+One text clip each; units come in from where they end up:
+
+```json
+{"id": "title", "start": 0, "duration": 3, "text": {"content": "Day one", "size": 0.12,
+ "animate": {"in": {"preset": "typewriter", "duration": 0.8}, "out": "fade"}}}
+{"id": "hook", "start": 0, "duration": 2.5, "text": {"content": "Nobody tells you this", "size": 0.09,
+ "outline": 0.12, "animate": {"in": {"preset": "pop", "duration": 0.9}}}}
+{"id": "who", "start": 1, "duration": 4, "position": [-0.45, 0.7], "text": {"content": "Jane Doe\nDirector",
+ "align": "left", "background": "#101418", "animate": {"in": {"preset": "rise", "by": "line", "duration": 0.6}, "out": "fade"}}}
+```
+
+`duration` is the whole entrance, however many letters; `"stagger": 1`
+makes each unit appear at once (typewriter), `0` moves them all together.
+Put `animate` in a style to give every title the same entrance.
+
 ## The same lower third for several people
 
 Define it once as a composition with the words as params, then play it

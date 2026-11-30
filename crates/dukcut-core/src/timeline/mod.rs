@@ -845,6 +845,23 @@ impl Clip {
         }
     }
 
+    /// Where the `animate` of its text is at `frame`: its entrance timed
+    /// from the clip's first frame, its exit up to its last, so that an
+    /// exit written like the entrance shows the same frames backward.
+    /// [`Phase::Rest`] for any other clip.
+    pub fn text_phase(&self, frame: i64, fps: FrameRate) -> crate::project::Phase {
+        match &self.source {
+            Source::Text { text, .. } => match text.animation() {
+                Some(animate) => animate.phase(
+                    self.local_seconds(frame, fps),
+                    self.local_seconds(self.start_frame + self.end_frame - 1 - frame, fps),
+                ),
+                None => crate::project::Phase::Rest,
+            },
+            _ => crate::project::Phase::Rest,
+        }
+    }
+
     /// Whether the clip looks the same on every frame it covers, apart from
     /// its source moving forward. The words of a caption are not counted:
     /// see [`Clip::words_at`].

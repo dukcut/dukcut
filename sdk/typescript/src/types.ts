@@ -107,6 +107,50 @@ export interface Text {
    * times) may hold the `{#}` to style the number; not with timed `words` (captions).
    */
   number?: TextNumber;
+  /**
+   * How its letters, words or lines come in at the start of the clip and go out at its end, one
+   * after another. Laid out once; each unit moves from its own place. `{}` turns off a style's.
+   * Not with `words` or `number`.
+   */
+  animate?: TextAnimate;
+}
+
+/** How a text comes in (`in`) and goes out (`out`) unit by unit. */
+export interface TextAnimate {
+  /** From the start of the clip. */
+  in?: TextReveal;
+  /** Ending on the clip's last frame; written like `in`, it plays the entrance backward. */
+  out?: TextReveal;
+}
+
+/** Shorthands for the fields of a {@link TextMotion}. */
+export type TextRevealPreset = "typewriter" | "pop" | "rise" | "fade";
+
+/** An entrance or an exit: a preset, or its fields (those left out are the `preset`'s, or `fade`'s). */
+export type TextReveal = TextRevealPreset | TextMotion;
+
+export interface TextMotion {
+  /** The preset whose fields apply where this leaves them out. */
+  preset?: TextRevealPreset;
+  /** `letter` (a cursive script's joined word stays whole), `word` or `line`. */
+  by?: "letter" | "word" | "line";
+  /** Seconds the whole entrance or exit takes, first unit starting to last arriving. */
+  duration?: number;
+  /** Share of `duration` spent starting units one after another, 0 (together) to 1 (each at once, in turn). */
+  stagger?: number;
+  /** Which unit moves first. `forward` for `in`, `backward` for `out` by default. */
+  order?: "forward" | "backward" | "center" | "random";
+  /** Which `random` order; the same seed gives the same order. Default 0. */
+  seed?: number;
+  ease?: Ease;
+  /** Opacity a unit comes from (and goes to), 0 to 1. */
+  opacity?: number;
+  /** `[right, down]` a unit comes from, in multiples of `size`, each -4 to 4. */
+  offset?: [number, number];
+  /** Size a unit grows from, as a multiple of its own, 0 to 4. */
+  scale?: number;
+  /** Degrees clockwise a unit turns from, -360 to 360. */
+  rotation?: number;
 }
 
 /** A number in a text clip, fixed or animated, and how it is written. */
@@ -152,6 +196,8 @@ export interface TextStyle {
   shadow?: boolean | TextShadow;
   digits?: "proportional" | "tabular";
   karaoke?: Karaoke;
+  /** Taken whole by clips with no `animate` of their own and without `words` or `number`. */
+  animate?: TextAnimate;
 }
 
 /** A shadow under a text's letters, measured in fractions of its `size`. With `offset` `[0, 0]`, a glow. */

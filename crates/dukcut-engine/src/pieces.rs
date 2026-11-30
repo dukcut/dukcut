@@ -162,6 +162,12 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
             if media.turned != (0, false) {
                 write!(speed, " turned {:?}", media.turned)?;
             }
+            // Likewise for a source with transparency: earlier versions
+            // drew some opaque (VP8 and VP9 alpha) and let the colour of
+            // clear pixels into their edges.
+            if media.alpha {
+                speed.push_str(" alpha");
+            }
             format!(
                 "{} {:?} {} {:?}{speed}",
                 identity(&media.path)?,
@@ -517,6 +523,17 @@ mod tests {
         fields: &str,
         (rotation, mirrored): (u32, bool),
     ) -> Vec<String> {
+        source_clip_keys(asset, fields, (rotation, mirrored), false)
+    }
+
+    /// Like [`turned_clip_keys`], for a source with transparency when
+    /// `alpha`.
+    fn source_clip_keys(
+        asset: &str,
+        fields: &str,
+        (rotation, mirrored): (u32, bool),
+        alpha: bool,
+    ) -> Vec<String> {
         let dir = std::env::temp_dir().join("dukcut-piece-keys");
         std::fs::create_dir_all(&dir).unwrap();
         // Written once: its modification time is part of every key.
@@ -545,6 +562,8 @@ mod tests {
                     mirrored,
                     rotation_ignored: false,
                     variable_frame_rate: false,
+                    alpha,
+                    alpha_undecodable: false,
                 }),
                 audio: None,
             })
@@ -558,6 +577,18 @@ mod tests {
                 Piece::Copy(_) => unreachable!(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_source_with_alpha_has_keys_of_its_own() {
+        // Earlier versions drew some opaque and let the colour of clear
+        // pixels into their edges.
+        let asset = r#"{"path": "a.mp4"}"#;
+        let fields = r#""in": 1, "duration": 4"#;
+        let opaque = source_clip_keys(asset, fields, (0, false), false);
+        assert_eq!(opaque, clip_keys(asset, fields));
+        let alpha = source_clip_keys(asset, fields, (0, false), true);
+        assert!(alpha.iter().all(|key| !opaque.contains(key)));
     }
 
     #[test]
@@ -736,6 +767,8 @@ mod tests {
                         mirrored: false,
                         rotation_ignored: false,
                         variable_frame_rate: false,
+                        alpha: false,
+                        alpha_undecodable: false,
                     }),
                     audio: None,
                 })

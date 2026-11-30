@@ -38,6 +38,10 @@ pub struct EncodeOptions {
     /// GIF only: frames per second; 15 or the project's rate, if lower,
     /// when `None`.
     pub fps: Option<FrameRate>,
+    /// Keep the pictures' transparency, which only ProRes 4444 and VP9
+    /// hold: frames are written with
+    /// [`write_video_with_alpha`](Writer::write_video_with_alpha).
+    pub alpha: bool,
 }
 
 impl Default for EncodeOptions {
@@ -52,6 +56,7 @@ impl Default for EncodeOptions {
             profile: None,
             width: None,
             fps: None,
+            alpha: false,
         }
     }
 }
@@ -68,7 +73,8 @@ impl Default for EncodeOptions {
 pub struct Writer {
     output: ffmpeg::format::context::Output,
     video: VideoLane,
-    /// What the compositor paints: 8-bit YUV 4:2:0.
+    /// What the compositor paints: 8-bit YUV 4:2:0, with alpha when the
+    /// output keeps transparency.
     picture: frame::Video,
     /// The picture converted for an encoder that wants another format.
     converted: Option<frame::Video>,
@@ -137,7 +143,12 @@ impl VideoSettings {
     /// The pixel format the encoder takes.
     fn pixel(&self) -> Pixel {
         match self.codec {
+            VideoCodec::ProRes if self.options.alpha => Pixel::YUVA444P10LE,
+            VideoCodec::ProRes if self.options.profile == Some(ProresProfile::P4444) => {
+                Pixel::YUV444P10LE
+            }
             VideoCodec::ProRes => Pixel::YUV422P10LE,
+            _ if self.options.alpha => Pixel::YUVA420P,
             _ => Pixel::YUV420P,
         }
     }
@@ -199,7 +210,10 @@ impl VideoSettings {
                 settings.set("x265-params", "log-level=error:open-gop=0");
             }
             (VideoCodec::ProRes, _) => {
-                let profile = self.options.profile.unwrap_or_default();
+                let profile = match self.options.alpha {
+                    true => ProresProfile::P4444,
+                    false => self.options.profile.unwrap_or_default(),
+                };
                 settings.set("profile", profile.name());
                 // What Apple's own encoder writes; some players look for it.
                 settings.set("vendor", "apl0");
@@ -487,13 +501,17 @@ impl Writer {
         let audio = audio
             .map(|(encoder, stream, time_base)| AudioLane::new(encoder, route(stream, time_base)));
         let copied_audio = copied.map(|(stream, time_base)| route(stream, time_base));
-        let converted = (video.settings.pixel() != Pixel::YUV420P)
+        let painted = match options.alpha {
+            true => Pixel::YUVA420P,
+            false => Pixel::YUV420P,
+        };
+        let converted = (video.settings.pixel() != painted)
             .then(|| frame::Video::new(video.settings.pixel(), width, height));
 
         Ok(Writer {
             output,
             video,
-            picture: frame::Video::new(Pixel::YUV420P, width, height),
+            picture: frame::Video::new(painted, width, height),
             converted,
             audio,
             copied_audio,
@@ -507,13 +525,40 @@ impl Writer {
         &mut self,
         draw: impl FnOnce([&mut [u8]; 3], [usize; 3]) -> Result<()>,
     ) -> Result<()> {
+        anyhow::ensure!(
+            !self.video.settings.options.alpha,
+            "this output keeps transparency: write its frames with write_video_with_alpha"
+        );
+        self.write_planes(|[y, u, v, _], [sy, su, sv, _]| draw([y, u, v], [sy, su, sv]))
+    }
+
+    /// Like [`write_video`](Self::write_video), for an output made with
+    /// [`EncodeOptions::alpha`]: `draw` also paints the alpha plane (full
+    /// size, straight alpha) given after the colour planes.
+    pub fn write_video_with_alpha(
+        &mut self,
+        draw: impl FnOnce([&mut [u8]; 3], [usize; 3], &mut [u8], usize) -> Result<()>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.video.settings.options.alpha,
+            "this output is opaque: write its frames with write_video"
+        );
+        self.write_planes(|[y, u, v, a], [sy, su, sv, sa]| draw([y, u, v], [sy, su, sv], a, sa))
+    }
+
+    /// Lets `draw` paint the planes of the next picture (the fourth is
+    /// empty without alpha), then encodes it.
+    fn write_planes(
+        &mut self,
+        draw: impl FnOnce([&mut [u8]; 4], [usize; 4]) -> Result<()>,
+    ) -> Result<()> {
         let height = self.picture.height() as usize;
-        let strides = [
-            self.picture.stride(0),
-            self.picture.stride(1),
-            self.picture.stride(2),
-        ];
-        // SAFETY: the frame is made exclusively writable first, and the three
+        let alpha = self.picture.planes() > 3;
+        let strides = [0, 1, 2, 3].map(|i| match i < 3 || alpha {
+            true => self.picture.stride(i),
+            false => 0,
+        });
+        // SAFETY: the frame is made exclusively writable first, and the
         // planes are distinct allocations of at least `stride * rows` bytes.
         let planes = unsafe {
             let frame = self.picture.as_mut_ptr();
@@ -523,9 +568,11 @@ impl Writer {
                 "could not get a writable frame: {}",
                 ffmpeg::Error::from(status)
             );
-            let rows = [height, height.div_ceil(2), height.div_ceil(2)];
-            [0, 1, 2]
-                .map(|i| std::slice::from_raw_parts_mut((*frame).data[i], strides[i] * rows[i]))
+            let rows = [height, height.div_ceil(2), height.div_ceil(2), height];
+            [0, 1, 2, 3].map(|i| match strides[i] {
+                0 => &mut [][..],
+                _ => std::slice::from_raw_parts_mut((*frame).data[i], strides[i] * rows[i]),
+            })
         };
         draw(planes, strides)?;
 
@@ -535,7 +582,10 @@ impl Writer {
         }
         let picture = match &mut self.converted {
             Some(converted) => {
-                to_yuv422p10(&self.picture, converted)?;
+                match converted.format() {
+                    Pixel::YUV422P10LE => to_yuv422p10(&self.picture, converted)?,
+                    _ => to_yuv444p10(&self.picture, converted)?,
+                }
                 converted
             }
             None => &mut self.picture,
@@ -903,6 +953,102 @@ fn to_yuv422p10(source: &frame::Video, target: &mut frame::Video) -> Result<()> 
                 &mut out[y * stride..][..chroma_width * 2],
                 &mut near.iter().zip(far).map(|(n, f)| 3 * *n as u16 + *f as u16),
             );
+        }
+    }
+    Ok(())
+}
+
+/// Converts 8-bit YUV 4:2:0 (with or without alpha) to 10-bit 4:4:4 of the
+/// same range and matrix, with alpha when `target` has it (opaque when
+/// `source` has none).
+///
+/// Chroma is upsampled bilinearly from where it sits (MPEG-2 siting: on
+/// even columns, between pairs of lines), each sample weighted by how much
+/// of its 2×2 block is covered, so the colour of clear pixels does not
+/// tint the visible ones at an edge.
+fn to_yuv444p10(source: &frame::Video, target: &mut frame::Video) -> Result<()> {
+    let status = unsafe { ffmpeg::ffi::av_frame_make_writable(target.as_mut_ptr()) };
+    anyhow::ensure!(status >= 0, "could not get a writable frame");
+    let (width, height) = (source.width() as usize, source.height() as usize);
+    let alpha = (source.planes() > 3).then(|| (source.data(3), source.stride(3)));
+    let put = |row: &mut [u8], values: &mut dyn Iterator<Item = u16>| {
+        for (out, value) in row.as_chunks_mut::<2>().0.iter_mut().zip(values) {
+            out.copy_from_slice(&value.to_le_bytes());
+        }
+    };
+    let ten = |value: u8| ((value as u16) << 2) | (value as u16 >> 6);
+    let (luma, source_stride, stride) = (source.data(0), source.stride(0), target.stride(0));
+    let out = target.data_mut(0);
+    for y in 0..height {
+        let row = &luma[y * source_stride..][..width];
+        put(
+            &mut out[y * stride..][..width * 2],
+            &mut row.iter().map(|value| (*value as u16) << 2),
+        );
+    }
+    if target.planes() > 3 {
+        let stride = target.stride(3);
+        let out = target.data_mut(3);
+        for y in 0..height {
+            let row = &mut out[y * stride..][..width * 2];
+            match alpha {
+                Some((plane, from)) => {
+                    put(row, &mut plane[y * from..][..width].iter().map(|&a| ten(a)))
+                }
+                None => put(row, &mut std::iter::repeat(1023)),
+            }
+        }
+    }
+    let (chroma_width, chroma_rows) = (width.div_ceil(2), height.div_ceil(2));
+    // How much of each 2×2 block is covered, 0 to 1020; 1 when opaque.
+    let cover: Vec<u32> = (0..chroma_rows * chroma_width)
+        .map(|at| {
+            let (cx, cy) = (at % chroma_width, at / chroma_width);
+            alpha.map_or(1, |(plane, from)| {
+                [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .into_iter()
+                    .map(|(x, y)| {
+                        let (x, y) = ((2 * cx + x).min(width - 1), (2 * cy + y).min(height - 1));
+                        plane[y * from + x] as u32
+                    })
+                    .sum()
+            })
+        })
+        .collect();
+    for plane in 1..3 {
+        let (chroma, source_stride) = (source.data(plane), source.stride(plane));
+        let stride = target.stride(plane);
+        let out = target.data_mut(plane);
+        for y in 0..height {
+            // Even lines sit above their chroma sample, odd ones below.
+            let near = y / 2;
+            let far = match y % 2 {
+                0 => near.saturating_sub(1),
+                _ => (near + 1).min(chroma_rows - 1),
+            };
+            let values = (0..width).map(|x| {
+                let columns: [(usize, u32); 2] = match x % 2 {
+                    0 => [(x / 2, 2), (x / 2, 0)],
+                    _ => [(x / 2, 1), ((x / 2 + 1).min(chroma_width - 1), 1)],
+                };
+                let (mut weighted, mut weights, mut plain) = (0u32, 0u32, 0u32);
+                for (row, vertical) in [(near, 3), (far, 1)] {
+                    for (column, horizontal) in columns {
+                        let weight = vertical * horizontal;
+                        let value = chroma[row * source_stride + column] as u32;
+                        let covered = cover[row * chroma_width + column];
+                        weighted += weight * covered * value;
+                        weights += weight * covered;
+                        plain += weight * value;
+                    }
+                }
+                // Weights add up to 8; in 10-bit units, values times 4.
+                match weights {
+                    0 => plain.div_ceil(2) as u16,
+                    _ => ((4 * weighted + weights / 2) / weights) as u16,
+                }
+            });
+            put(&mut out[y * stride..][..width * 2], &mut values.into_iter());
         }
     }
     Ok(())

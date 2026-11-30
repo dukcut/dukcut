@@ -186,6 +186,20 @@ one moves the picture, `check` leaves the clips beneath it out of the rules
 about where text sits on the canvas (`text_clipped`, `text_near_edge`,
 `unsafe_area`, `low_contrast_text`).
 
+## Transparency
+
+Anything clear lets what is beneath show through: images and video with an
+alpha channel (ProRes 4444, PNG, QuickTime Animation, GIF, VP8 or VP9 with
+alpha; see [Sources with transparency](rendering.md#sources-with-transparency)),
+text and shapes around their outlines, keyed and masked pictures, and
+compositions where their clips draw nothing. Opacity, blend modes, masks,
+color correction, effects and transitions all work on what is visible.
+
+A project with `"output": {"background": "transparent"}` has nothing at the
+bottom: rendered to ProRes 4444 or VP9, or as a PNG frame, it is an overlay
+for another editor or another dukcut project (see
+[Transparent output](rendering.md#transparent-output)).
+
 <!-- nav -->
 
 ---

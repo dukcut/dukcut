@@ -28,7 +28,7 @@ pub use audio::{
 };
 pub use check::{CheckRule, CheckSettings, check_ignore_entry};
 pub use clip::{Adjustment, Clip, Fit, Frames, Pitch, Shadow};
-pub use color::{Background, Color, ColorStop, Gradient, GradientKind, GradientStop};
+pub use color::{Background, Color, ColorStop, Gradient, GradientKind, GradientStop, Transparent};
 pub use look::{
     BlendMode, ChromaKey, Curves, DirectionalBlur, Effects, Glow, Grade, Lut, RgbSplit, SpinBlur,
     ZoomBlur, is_identity_curve,

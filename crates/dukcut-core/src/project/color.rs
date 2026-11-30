@@ -50,6 +50,42 @@ pub enum Background {
     /// A gradient across the whole canvas. It cannot be animated; stops
     /// that are not opaque are drawn over black.
     Gradient(Gradient),
+    /// `"transparent"`: nothing, for an overlay to put over other video.
+    /// Rendered with its transparency into ProRes 4444 (`.mov`), VP9
+    /// (`.webm`) and PNG frames; anything else shows black there.
+    Transparent(Transparent),
+}
+
+/// The background `"transparent"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Transparent;
+
+impl TryFrom<String> for Transparent {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        match text.as_str() {
+            "transparent" => Ok(Transparent),
+            _ => Err(format!("expected \"transparent\", not {text:?}")),
+        }
+    }
+}
+
+impl From<Transparent> for String {
+    fn from(_: Transparent) -> String {
+        "transparent".into()
+    }
+}
+
+impl JsonSchema for Transparent {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Transparent".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"const": "transparent", "description": "No background: the output is transparent where no clip covers it."})
+    }
 }
 
 impl Default for Background {

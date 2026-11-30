@@ -42,6 +42,16 @@ pub fn probe_command(file: &Path, as_json: bool) -> Result<()> {
                     video.fps
                 );
             }
+            if video.alpha {
+                println!(
+                    "alpha     transparent where the picture is clear: the tracks beneath show through"
+                );
+            }
+            if video.alpha_undecodable {
+                println!(
+                    "alpha     the file has transparency this dukcut cannot decode (VP8/VP9 alpha needs libvpx): drawn opaque (dukcut check reports it)"
+                );
+            }
             if video.rotation_ignored {
                 println!(
                     "rotation  asked for, but not a quarter turn: drawn as stored (dukcut check reports it)"

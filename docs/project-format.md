@@ -46,7 +46,7 @@ Every clip plays exactly one thing:
 |---|---|
 | `output.fps` | A number (`30`, `29.97`) or an exact fraction (`"30000/1001"`) |
 | `output.sample_rate` | Audio sample rate, default `48000` |
-| `output.background` | `"#rrggbb"` or a [gradient](images-and-shapes.md#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated |
+| `output.background` | `"#rrggbb"` or a [gradient](images-and-shapes.md#gradients) shown where no clip covers the canvas, default black. A background gradient cannot be animated. `"transparent"` makes an overlay, rendered into ProRes 4444 `.mov`, VP9 `.webm` or PNG frames (see [Transparent output](rendering.md#transparent-output)) |
 | `output.loudness` | Integrated loudness to bring the mix to, in LUFS (see [Sound](sound.md)) |
 | `output.limiter` | A peak limiter on the mix, off by default (see [Sound](sound.md)) |
 | `output.motion_blur` | Motion blur for every clip on a video track without a `motion_blur` of its own: `{}` blurs what moves at a half-frame shutter, in footage too. Off when omitted (see [Motion blur](animation.md#motion-blur)) |

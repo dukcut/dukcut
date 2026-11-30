@@ -5,7 +5,7 @@ Every command at a glance, with a link to where it is explained.
 | Command | What it does | Read more |
 |---|---|---|
 | `init [DIR]` | Lay out a directory to edit videos in with a coding agent (`--video NAME` adds a video) | [Working with an agent](working-with-an-agent.md) |
-| `probe FILE` | Duration and stream properties of a media file, how its color and orientation are read, and whether its frame rate is variable | [Source color](rendering.md#source-color), [Source orientation](rendering.md#source-orientation), [Variable frame rate](rendering.md#variable-frame-rate) |
+| `probe FILE` | Duration and stream properties of a media file, how its color and orientation are read, whether its frame rate is variable, and whether it has transparency | [Source color](rendering.md#source-color), [Source orientation](rendering.md#source-orientation), [Variable frame rate](rendering.md#variable-frame-rate), [Sources with transparency](rendering.md#sources-with-transparency) |
 | `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets (the `cut_silences` edit cuts the silences: [Transcripts](transcripts.md#removing-silences)) | [Beats](beats.md) |
 | `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
 | `correct TRANSCRIPT` | Replace words of a transcript (`--replace 'FROM=TO'`, `--dry-run`, `-o`), or list those recognition was unsure of (`--unsure [P]`) | [Correcting a transcript](transcripts.md#correcting-a-transcript) |
@@ -18,10 +18,10 @@ Every command at a glance, with a link to where it is explained.
 | `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts; `--font`, `--color`, `--outline`, `--outline-color`, `--upper` style them, `--use STYLE` gives them a project style; `--export OUT.srt` (or `.vtt`) writes a subtitle file of the timeline instead, `--from TRACK` of a track's text clips | [Cutting by words](transcripts.md#cutting-by-words), [Exporting](transcripts.md#exporting-a-subtitle-file) |
 | `undo PROJECT`, `redo PROJECT` | Step back and forward through changes | [Undo and history](editing.md#undo-history-and-schemas) |
 | `diff OLD NEW` | What changed between two versions of a project | [Editing](editing.md) |
-| `frame PROJECT --at T -o F.png` | Render one frame | [Editing](editing.md) |
+| `frame PROJECT --at T -o F.png` | Render one frame; a PNG with alpha for a transparent background | [Editing](editing.md), [Transparent output](rendering.md#transparent-output) |
 | `sheet PROJECT -o F.png` | A contact sheet: many labelled frames in one picture | [Editing](editing.md) |
 | `check PROJECT` | Look for likely mistakes, and measure the mix's loudness | [Checking](checking.md) |
-| `render PROJECT -o OUT` | Render to a video, a GIF or a sound file | [Rendering](rendering.md) |
+| `render PROJECT -o OUT` | Render to a video, a GIF or a sound file; an overlay with alpha for a transparent background | [Rendering](rendering.md), [Transparent output](rendering.md#transparent-output) |
 | `bench [PROJECT]` | How fast a project renders, and where the time goes; a standard project without one | [Benchmarking](rendering.md#benchmarking) |
 | `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |
 | `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |
@@ -46,6 +46,7 @@ dukcut render project.json -o part.mp4 --range 2.5:10
 dukcut render project.json -o hook.mp4 --range @start:@hook_end   # between two markers
 dukcut render project.json -o out.mp4 --reencode   # never copy source video
 dukcut render project.json -o out.mov --codec prores   # for an editor
+dukcut render overlay.json -o overlay.mov   # ProRes 4444 with alpha, for a transparent background
 dukcut render project.json -o mix.wav       # the sound alone
 dukcut render project.json -o clip.gif --width 400 --fps 12
 dukcut bench project.json                   # how fast it renders, and what takes longest

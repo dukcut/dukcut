@@ -39,6 +39,13 @@ pub struct VideoStreamInfo {
     /// dukcut shows each frame from its own time, so picture and sound
     /// stay in sync, repeating or dropping frames to fit the output's rate.
     pub variable_frame_rate: bool,
+    /// The pictures have transparency (an alpha channel: ProRes 4444, PNG,
+    /// QuickTime Animation, GIF, VP8 or VP9 with alpha), which dukcut
+    /// keeps: what is clear shows the tracks beneath.
+    pub alpha: bool,
+    /// The file has transparency this dukcut cannot decode (VP8 or VP9
+    /// alpha, without libvpx's decoder): the pictures are drawn opaque.
+    pub alpha_undecodable: bool,
 }
 
 /// What a video stream's numbers mean, as dukcut reads them. Names are

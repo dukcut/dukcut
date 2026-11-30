@@ -401,6 +401,37 @@ pub(super) fn variable_frame_rate(
     );
 }
 
+/// Reports clips that play a source whose transparency this build cannot
+/// decode (VP8 or VP9 alpha without libvpx), so it is drawn as an opaque
+/// picture, black where it should be clear; compositions included.
+pub(super) fn undecodable_alpha(
+    timeline: &Timeline,
+    within: Range<i64>,
+    findings: &mut Vec<Finding>,
+) {
+    media_clips(
+        timeline,
+        0,
+        within,
+        "",
+        &mut |clip, media, seconds| {
+            media.alpha_undecodable.then(|| {
+                Finding::new(
+                    CheckRule::UndecodableAlpha,
+                    seconds.0,
+                    seconds.1,
+                    format!(
+                        "clip {} plays asset {}, whose file has transparency (VP8 or VP9 alpha) this dukcut cannot decode, so it is drawn opaque: black where it should be clear",
+                        clip.id, media.asset
+                    ),
+                    "convert it to ProRes 4444, which keeps the transparency: ffmpeg -c:v libvpx-vp9 -i in.webm -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le out.mov (use -c:v libvpx before -i for VP8)",
+                )
+            })
+        },
+        findings,
+    );
+}
+
 /// What [`media_clips`] asks of each clip: the clip, its source and the
 /// seconds of the output it is shown, and the finding about it, if any.
 type MediaRule<'a> =

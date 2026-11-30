@@ -516,11 +516,13 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
         old.height,
         old.background,
         &old.background_gradient,
+        old.transparent,
     ) != (
         new.width,
         new.height,
         new.background,
         &new.background_gradient,
+        new.transparent,
     ) || !old.fps.is_same_rate(new.fps);
     if format_differs {
         return vec![0..total];
@@ -677,6 +679,8 @@ mod tests {
                     mirrored: false,
                     rotation_ignored: false,
                     variable_frame_rate: false,
+                    alpha: false,
+                    alpha_undecodable: false,
                 }),
                 audio: None,
             })

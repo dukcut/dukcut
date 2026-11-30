@@ -35,7 +35,9 @@ them. `--crf` is on each codec's own scale (default 23 for `h264`, 28 for
 `hevc`, 33 for `vp9`, 35 for `av1`). `--preset` takes the x264 names,
 `ultrafast` … `veryslow` (default `veryfast`), mapped onto each encoder's
 speed setting. ProRes takes neither; `--profile` picks `proxy`, `lt`,
-`standard` or `hq` (default), all 4:2:2 10-bit. Pictures are tagged BT.709,
+`standard` or `hq` (default), all 4:2:2 10-bit, or `4444` (4:4:4 10-bit).
+A project with a transparent background is written as ProRes 4444 with
+its alpha (see [Transparent output](#transparent-output)). Pictures are tagged BT.709,
 limited range, and sources are converted to that (see
 [Source color](#source-color)).
 
@@ -234,6 +236,67 @@ source loses any transparency; tone mapping is several times slower than
 decoding (on six cores, about as fast as FFmpeg's filters above); other
 primaries (BT.601's) and SDR transfer curves are not converted, as players
 do not convert them either; and there is no HDR or wide-gamut output.
+
+## Transparent output
+
+A project with `"background": "transparent"` renders overlays (lower
+thirds, animated titles, logos) to put over other video in another editor
+or in another dukcut project. Where no clip covers the canvas the output is
+clear, and text, shapes and pictures keep their soft edges and opacity.
+Only some formats hold transparency:
+
+| Output | What it writes |
+|---|---|
+| `.mov`, `.mkv` | ProRes 4444 with alpha, picked for the transparency (no `--codec` needed) |
+| `.webm` | VP9 with alpha; needs libvpx, which the released binary lacks |
+| `dukcut frame -o still.png` | A PNG with alpha |
+
+```
+dukcut render overlay.json -o overlay.mov
+```
+
+Rendering it into anything else (H.264 or HEVC in `.mp4`, a GIF) fails
+before any work, naming the formats that can hold it; `--profile` other
+than `4444` fails the same way. Colours are written straight (not
+premultiplied by alpha), as ProRes 4444 and VP9 expect, and the colour
+of a clear pixel is black. Such a project is encoded in one pass, never
+in cached pieces. Contact sheets, `compare` and `dukcut check` draw it over
+black.
+
+Audio-only outputs (`.wav`, `.m4a`, ...) work as for any project.
+
+## Sources with transparency
+
+Video and images with an alpha channel show the tracks beneath them where
+they are clear: ProRes 4444, PNG and QuickTime Animation (`qtrle`) in
+`.mov`, GIF, and VP8 or VP9 with alpha in `.webm`. Their colour is taken as
+straight alpha, which is what these formats store; a file written
+premultiplied (some exports from motion graphics tools) shows dark edges.
+Masks, blend modes, opacity, color correction and effects, chroma key,
+transitions and compositions treat that transparency as they treat an
+image's. Where the picture is scaled, its edges mix only its own colours
+with what is beneath, whatever colour the clear pixels hold in the file.
+
+`dukcut probe` says so:
+
+```
+alpha     transparent where the picture is clear: the tracks beneath show through
+```
+
+With `--json`, `alpha` is `true`. VP8 and VP9 keep their transparency in
+a side stream that only libvpx's decoders read, which the released binary
+does not have. There such a file is drawn opaque, black where it should be
+clear: `probe` says so, `alpha_undecodable` is `true`, and `dukcut check`
+reports each clip of it as `undecodable_alpha`, with the command that
+converts the file to ProRes 4444, which keeps it:
+
+```
+ffmpeg -c:v libvpx-vp9 -i in.webm -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le out.mov
+```
+
+A source with transparency is never stream copied, and pieces cached by
+a version of dukcut that drew such sources differently are not reused.
+HEVC with alpha (from Apple devices) is drawn opaque.
 
 ## Source orientation
 

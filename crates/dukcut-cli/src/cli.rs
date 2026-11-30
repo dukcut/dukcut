@@ -546,7 +546,8 @@ pub struct RenderArgs {
     #[arg(long)]
     pub range: Option<String>,
     /// Video codec: h264, hevc, prores, vp9, av1 or gif; by default
-    /// h264, or vp9 for .webm and gif for .gif.
+    /// h264, or vp9 for .webm and gif for .gif. A project with a
+    /// transparent background takes prores (4444) for .mov and .mkv.
     #[arg(long, value_parser = parse_codec)]
     pub codec: Option<VideoCodec>,
     /// Speed/size trade-off, ultrafast … veryslow (default veryfast),
@@ -560,7 +561,8 @@ pub struct RenderArgs {
     /// Maximum frames between keyframes.
     #[arg(long)]
     pub keyint: Option<u32>,
-    /// ProRes profile: proxy, lt, standard or hq (default).
+    /// ProRes profile: proxy, lt, standard, hq (default) or 4444; a
+    /// project with a transparent background is always written as 4444.
     #[arg(long, value_parser = parse_profile)]
     pub profile: Option<ProresProfile>,
     /// GIF width in pixels, the height following; default 480 or the
@@ -616,7 +618,7 @@ fn parse_codec(text: &str) -> Result<VideoCodec, String> {
 }
 
 fn parse_profile(text: &str) -> Result<ProresProfile, String> {
-    ProresProfile::parse(text).ok_or_else(|| "expected proxy, lt, standard or hq".into())
+    ProresProfile::parse(text).ok_or_else(|| "expected proxy, lt, standard, hq or 4444".into())
 }
 
 fn parse_fps(text: &str) -> Result<FrameRate, String> {

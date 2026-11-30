@@ -167,6 +167,34 @@ fn write_frame(
     Ok(())
 }
 
+/// [`write_frame`] for an output that keeps transparency: the frame is
+/// drawn over nothing, with its alpha.
+fn write_transparent_frame(
+    writer: &mut Writer,
+    compositor: &mut Compositor,
+    timeline: &Timeline,
+    frame: i64,
+    timings: &mut Timings,
+) -> Result<()> {
+    let (width, height) = (timeline.width, timeline.height);
+    let started = Instant::now();
+    let mut drawing = Duration::ZERO;
+    writer.write_video_with_alpha(|planes, strides, alpha, alpha_stride| {
+        let mut canvas = Yuv420Mut {
+            width,
+            height,
+            planes,
+            strides: strides.map(|s| s as u32),
+        };
+        let drawn = Instant::now();
+        let result = compositor.draw_transparent(frame, &mut canvas, alpha, alpha_stride);
+        drawing = drawn.elapsed();
+        result
+    })?;
+    timings.picture(started.elapsed(), drawing);
+    Ok(())
+}
+
 /// Threads each piece's encoder and decoders use. Pieces run side by side,
 /// one per core, so each needs few; a fixed number also keeps a piece's
 /// bytes the same from one machine and one render to the next.
@@ -181,13 +209,19 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         "range must lie within the timeline's {} frames",
         timeline.frames
     );
-    // Settle what to write, and that this build can, before any work.
-    let codec = match dukcut_media::output_format(output, &options.encode)? {
+    // Settle what to write, and that this build can, before any work. A
+    // transparent background is kept, so the output must hold it.
+    let asked = EncodeOptions {
+        alpha: timeline.transparent,
+        ..options.encode.clone()
+    };
+    let codec = match dukcut_media::output_format(output, &asked)? {
         OutputFormat::Audio(_) => None,
         OutputFormat::Video { codec, .. } => Some(codec),
     };
     let encode = EncodeOptions {
         codec,
+        alpha: timeline.transparent && codec.is_some(),
         ..options.encode.clone()
     };
     let done = |timings| RenderStats {
@@ -210,7 +244,8 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     match codec {
         None => return Ok(done(encode_audio(timeline, &frames, output, &encode)?)),
         Some(VideoCodec::Gif) => return Ok(done(encode_gif(timeline, &frames, output, &encode)?)),
-        Some(VideoCodec::H264) if mp4 => {}
+        // Pieces are H.264, which holds no transparency.
+        Some(VideoCodec::H264) if mp4 && !encode.alpha => {}
         Some(_) => return Ok(done(encode_directly(timeline, &frames, output, &encode)?)),
     }
 
@@ -493,7 +528,16 @@ fn encode_directly(
     let mut mixer = Master::new(timeline)?;
     timings.audio += opening.elapsed();
     for frame in frames.clone() {
-        write_frame(&mut writer, &mut compositor, timeline, frame, &mut timings)?;
+        match encode.alpha {
+            true => write_transparent_frame(
+                &mut writer,
+                &mut compositor,
+                timeline,
+                frame,
+                &mut timings,
+            )?,
+            false => write_frame(&mut writer, &mut compositor, timeline, frame, &mut timings)?,
+        }
         if has_audio {
             let started = Instant::now();
             writer.write_audio(mixer.mix(frame)?)?;

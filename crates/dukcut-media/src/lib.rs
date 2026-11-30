@@ -1,5 +1,6 @@
 //! Media I/O on top of the FFmpeg libraries.
 
+mod alpha;
 mod audio;
 mod color;
 mod copy;

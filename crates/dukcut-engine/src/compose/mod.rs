@@ -151,6 +151,8 @@ struct Scratch {
     /// Source frames smeared along their motion, for motion blur of
     /// footage.
     smeared: [Picture; 2],
+    /// What the clips of a frame drawn over nothing cover.
+    cover: [Vec<u8>; 3],
 }
 
 /// What a frame is drawn on: the picture, and when the clips of a
@@ -186,6 +188,29 @@ fn own_colors(picture: &mut [Vec<u8>; 3], cover: &[Vec<u8>; 3]) {
                 let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
                 let own = under + (over + over.signum() * cover / 2) / cover;
                 *value = own.clamp(0, 255) as u8;
+            }
+        }
+    }
+}
+
+/// [`own_colors`] for a picture whose rows are `strides` apart.
+fn own_colors_strided(picture: &mut Yuv420Mut<'_>, cover: &[Vec<u8>; 3]) {
+    for p in 0..3 {
+        let under = UNDER[p] as i32;
+        let (width, height) = match p {
+            0 => (picture.width as usize, picture.height as usize),
+            _ => (picture.width as usize / 2, picture.height as usize / 2),
+        };
+        let stride = picture.strides[p] as usize;
+        for row in 0..height {
+            let values = &mut picture.planes[p][row * stride..][..width];
+            let covers = &cover[p.min(1)][row * width..][..width];
+            for (value, &cover) in values.iter_mut().zip(covers) {
+                if cover != 0 && cover != 255 {
+                    let (over, cover) = ((*value as i32 - under) * 255, cover as i32);
+                    let own = under + (over + over.signum() * cover / 2) / cover;
+                    *value = own.clamp(0, 255) as u8;
+                }
             }
         }
     }
@@ -232,6 +257,58 @@ impl<'a> Compositor<'a> {
         self.draw_on(frame, &mut surface, &mut cleared, [0.0; 2])?;
         self.background.fill_first(canvas, &mut cleared);
         Ok(())
+    }
+
+    /// Paints output frame `frame` over nothing, for an output that keeps
+    /// transparency: `canvas` gets the colours of what is drawn (straight,
+    /// not premultiplied) and `alpha`, a plane of the canvas's size with
+    /// rows `stride` apart, how much of each pixel it covers. The way a
+    /// composition is drawn apart from what is under it.
+    pub fn draw_transparent(
+        &mut self,
+        frame: i64,
+        canvas: &mut Yuv420Mut<'_>,
+        alpha: &mut [u8],
+        stride: usize,
+    ) -> Result<()> {
+        let (width, height) = (canvas.width as usize, canvas.height as usize);
+        let half = (width / 2) * (height / 2);
+        let mut cover = std::mem::take(&mut self.scratch.cover);
+        for (p, size) in [width * height, half, half].into_iter().enumerate() {
+            cover[p].clear();
+            cover[p].resize(size, 0);
+        }
+        cpu::clear(canvas, UNDER);
+        let drawn = {
+            let strides = canvas.strides;
+            let [y, u, v] = &mut canvas.planes;
+            let mut picture = Yuv420Mut {
+                width: canvas.width,
+                height: canvas.height,
+                planes: [&mut **y, &mut **u, &mut **v],
+                strides,
+            };
+            let [y, u, v] = &mut cover;
+            let mut covered = Yuv420Mut {
+                width: canvas.width,
+                height: canvas.height,
+                planes: [y, u, v],
+                strides: [width as u32, (width / 2) as u32, (width / 2) as u32],
+            };
+            let mut surface = Surface {
+                picture: &mut picture,
+                cover: Some(&mut covered),
+            };
+            self.draw_on(frame, &mut surface, &mut true, [0.0; 2])
+        };
+        if drawn.is_ok() {
+            own_colors_strided(canvas, &cover);
+            for row in 0..height {
+                alpha[row * stride..][..width].copy_from_slice(&cover[0][row * width..][..width]);
+            }
+        }
+        self.scratch.cover = cover;
+        drawn
     }
 
     /// Draws the timeline's clips at `frame` over what `surface` holds,

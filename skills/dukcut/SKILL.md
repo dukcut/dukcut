@@ -48,7 +48,8 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    frame rate (the upright size: phone video stored on its side is turned,
    and `rotation` says how; `variable_frame_rate` marks screen recordings
    and phone clips whose frames come at irregular times, which dukcut
-   follows by timestamp). `dukcut analyze file.mp4` lists silences and shot changes,
+   follows by timestamp; `alpha` marks video with transparency, such as
+   ProRes 4444 overlays, which shows the tracks beneath where clear). `dukcut analyze file.mp4` lists silences and shot changes,
    which is where to cut (`{"op":"cut_silences"}` cuts the silences in one
    edit), and for sound the tempo, beats, bars and accents
    (you cannot hear the music: this is how you know where its beats are). For speech, `dukcut transcribe file.mp4` writes
@@ -252,7 +253,15 @@ every command's `--json` answer.
 
 - The output's extension picks its format: `.mp4` is H.264 with AAC sound;
   `.mov --codec prores`, `.webm`, `.gif` and `.wav` (sound only) also work
-  (see `references/commands.md`).
+  (see `references/commands.md`). An overlay for another editor (lower
+  third, animated title) is a project with `"background": "transparent"`
+  rendered to `.mov` (ProRes 4444 with alpha) or `.webm` (VP9, libvpx
+  builds only); `.mp4` cannot hold transparency and is refused. `dukcut
+  frame` of it writes a PNG with alpha.
+- VP8/VP9 `.webm` with alpha is drawn opaque by builds without libvpx
+  (the released binary): `alpha_undecodable` in `probe`, and `check`
+  warns `undecodable_alpha` with the ffmpeg command that converts it to
+  ProRes 4444.
 - Speech recognition (`dukcut transcribe` without `--import`) exists only in
   builds with the `whisper` feature and needs a model file (`--model` or
   `DUKCUT_WHISPER_MODEL`); otherwise it says so. Then convert a transcript

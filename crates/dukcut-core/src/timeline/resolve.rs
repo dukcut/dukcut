@@ -240,12 +240,13 @@ pub fn resolve(
         sample_rate: output.sample_rate,
         background: match &output.background {
             project::Background::Color(color) => color.0,
-            project::Background::Gradient(_) => [0; 3],
+            project::Background::Gradient(_) | project::Background::Transparent(_) => [0; 3],
         },
         background_gradient: match &output.background {
-            project::Background::Color(_) => None,
             project::Background::Gradient(gradient) => Some(gradient.clone()),
+            _ => None,
         },
+        transparent: matches!(output.background, project::Background::Transparent(_)),
         frames,
         tracks,
         limiter: output
@@ -946,6 +947,8 @@ fn media_source<'p>(
             .map_or((0, false), |v| (v.rotation, v.mirrored)),
         rotation_ignored: info.video.as_ref().is_some_and(|v| v.rotation_ignored),
         variable_frame_rate: info.video.as_ref().is_some_and(|v| v.variable_frame_rate),
+        alpha: info.video.as_ref().is_some_and(|v| v.alpha),
+        alpha_undecodable: info.video.as_ref().is_some_and(|v| v.alpha_undecodable),
         // A freeze frame is silent.
         audio: info.audio.is_some() && !clip.mute && clip.speed != Animated::Fixed(0.0),
         has_sound: info.audio.is_some(),
@@ -1016,6 +1019,7 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         sample_rate: output.sample_rate,
         background: [0; 3],
         background_gradient: None,
+        transparent: false,
         frames: tracks
             .iter()
             .filter_map(|track| track.clips.last())

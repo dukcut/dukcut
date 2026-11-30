@@ -184,6 +184,10 @@ export interface ProbeResult {
     rotation_ignored: boolean;
     /** Frames come at irregular times (screen recordings, phones); `fps` is their average. Each frame is shown from its own time, repeated or dropped to fit the output's rate. */
     variable_frame_rate: boolean;
+    /** The pictures have transparency (an alpha channel), which is kept: clear parts show the tracks beneath. */
+    alpha: boolean;
+    /** The file has transparency this build cannot decode (VP8/VP9 alpha without libvpx): drawn opaque. */
+    alpha_undecodable: boolean;
   } | null;
   audio: { codec: string; sample_rate: number; channels: number } | null;
 }

@@ -263,8 +263,8 @@ export interface RenderOptions {
   /** Quality on the codec's own scale, lower is better. */
   crf?: number;
   keyint?: number;
-  /** ProRes only. */
-  profile?: "proxy" | "lt" | "standard" | "hq";
+  /** ProRes only. A project with a transparent background is always written as 4444. */
+  profile?: "proxy" | "lt" | "standard" | "hq" | "4444";
   /** GIF only: width in pixels. */
   width?: number;
   /** GIF only: frames per second. */

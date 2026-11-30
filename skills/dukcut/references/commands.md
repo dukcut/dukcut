@@ -31,7 +31,7 @@ line from the next run, with `"killed": true` and no `exit`. `DUKCUT_LOG=off` tu
 
 | Command | Answer |
 |---|---|
-| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG); its orientation (`rotation` 0/90/180/270 clockwise and `mirrored`, from the display matrix phones write: the size is the upright one, and dukcut turns the frames; `rotation_ignored` when the matrix is not a quarter turn, drawn as stored); `variable_frame_rate` when frames come at irregular times (screen recordings, phones: `fps` is the average; each frame is shown from its own timestamp, so sound stays in sync) |
+| `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG); its orientation (`rotation` 0/90/180/270 clockwise and `mirrored`, from the display matrix phones write: the size is the upright one, and dukcut turns the frames; `rotation_ignored` when the matrix is not a quarter turn, drawn as stored); `variable_frame_rate` when frames come at irregular times (screen recordings, phones: `fps` is the average; each frame is shown from its own timestamp, so sound stays in sync); `alpha` when the pictures have transparency that is kept (ProRes 4444, PNG, QuickTime Animation, GIF, VP8/VP9 with alpha), `alpha_undecodable` when the file's transparency needs a decoder this build lacks (VP8/VP9 alpha without libvpx: drawn opaque) |
 | `dukcut analyze FILE` | Its `loudness` in LUFS, its `tempo` (BPM, confidence, whether it varies), `bars`, `beats` (count and the first 16 times), `accents` and `onsets`, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
 
 | `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
@@ -324,6 +324,7 @@ redraws the frames it changed, with the same findings.
 | `upscaled` | warning | Media drawn larger than its source (crop, fit, largest scale, compositions); not SVGs or blurred clips | under 0.66 source px per output px | Larger source or less `scale` |
 | `ignored_rotation` | warning | Media whose file asks for a turn other than a quarter turn or mirror; drawn as stored | any clip of it | `rotation` on the clip, or an upright copy (`ffmpeg -i in.mp4 out.mp4`) |
 | `variable_frame_rate` | info | Media recorded at a variable frame rate; frames repeated or skipped to fit the output's rate (not freeze frames) | any clip of it | Usually fine; for exact cadence a constant-rate copy (`ffmpeg -i in.mp4 -fps_mode cfr -r 30 out.mp4`) |
+| `undecodable_alpha` | warning | Media with transparency this build cannot decode (VP8/VP9 alpha without libvpx), drawn opaque: black where clear | any clip of it | A ProRes 4444 copy: `ffmpeg -c:v libvpx-vp9 -i in.webm -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le out.mov` |
 | `jump_cut` | info | Adjacent clips of one recording, framed alike, no transition, a little left out | 1.5 frames–0.3 s | Intended? else short dissolve or punch-in |
 | `repeated_frames` | warning | The next clip replays what the previous one of the same recording just played | 1.5 frames–0.5 s, under half the clip | `trim` `head` with `ripple` (given) |
 | `nothing_beneath` | warning | A `blend` mode or adjustment clip over nothing but the background | | Move it above the clips it should work on |
@@ -382,12 +383,17 @@ sound), `.gif`, and for the sound alone `.wav`, `.flac`, `.m4a`, `.mp3`,
 VP9, AV1, MP3, Opus and Vorbis depend on the FFmpeg build; when one is
 missing the error lists what this build can write.
 
+A project with `"background": "transparent"` keeps its transparency:
+`.mov` and `.mkv` get ProRes 4444 with alpha (no `--codec` needed),
+`.webm` VP9 with alpha, and `dukcut frame` a PNG with alpha. Any other
+video output is refused, naming those. It is encoded in one pass.
+
 | Option | Meaning |
 |---|---|
 | `--codec C` | `h264`, `hevc`, `prores`, `vp9`, `av1` or `gif` |
 | `--preset veryfast` | `ultrafast` … `veryslow`: slower is smaller at the same quality |
 | `--crf N` | Quality on the codec's scale, lower is better; default 23 (h264), 28 (hevc), 33 (vp9), 35 (av1) |
-| `--profile hq` | ProRes only: `proxy`, `lt`, `standard`, `hq` |
+| `--profile hq` | ProRes only: `proxy`, `lt`, `standard`, `hq`, `4444`; a transparent project is always `4444` |
 | `--width N`, `--fps N` | GIF only; default 480 wide (at most the project's width) at 15 fps |
 | `--keyint N` | Most frames between keyframes |
 | `--reencode` | Encode every frame, even those that could be copied from their source |

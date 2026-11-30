@@ -217,6 +217,9 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     if options.wants(CheckRule::VariableFrameRate) {
         placement::variable_frame_rate(timeline, frames.clone(), &mut findings);
     }
+    if options.wants(CheckRule::UndecodableAlpha) {
+        placement::undecodable_alpha(timeline, frames.clone(), &mut findings);
+    }
 
     for scope in &scope::scopes(timeline, frames.clone()) {
         structure::structure(timeline, scope, options, &no_picture, &mut findings);

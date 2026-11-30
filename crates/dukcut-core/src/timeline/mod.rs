@@ -70,6 +70,10 @@ pub struct Timeline {
     pub background: [u8; 3],
     /// A gradient shown instead of `background`.
     pub background_gradient: Option<project::Gradient>,
+    /// The background is transparent: where nothing covers the canvas,
+    /// outputs that hold transparency show nothing, others show
+    /// `background` (black).
+    pub transparent: bool,
     /// Total length in output frames.
     pub frames: i64,
     pub tracks: Vec<Track>,
@@ -423,6 +427,11 @@ pub struct Media {
     /// The source's frames come at irregular times (a variable frame
     /// rate); each is shown from its own time.
     pub variable_frame_rate: bool,
+    /// The source's pictures have transparency that is drawn.
+    pub alpha: bool,
+    /// The source has transparency this build cannot decode, so its
+    /// pictures are drawn opaque.
+    pub alpha_undecodable: bool,
     /// Whether the clip contributes sound.
     pub audio: bool,
     /// Whether the asset has sound at all.

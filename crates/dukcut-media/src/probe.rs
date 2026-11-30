@@ -32,6 +32,7 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
             );
             // Sizes are those of the picture shown, turned upright.
             let display = crate::orient::Display::of_stream(&stream);
+            let alpha = crate::alpha::StreamAlpha::of(&stream);
             video_stream = Some(stream.index());
             let (width, height) = display.orientation.shown(decoder.width(), decoder.height());
             Ok(VideoStreamInfo {
@@ -50,6 +51,8 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
                 rotation_ignored: display.ignored,
                 // Found below, once the streams are read.
                 variable_frame_rate: false,
+                alpha: alpha.present() && !alpha.lost(),
+                alpha_undecodable: alpha.lost(),
             })
         })
         .transpose()

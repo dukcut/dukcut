@@ -9,6 +9,7 @@ use ffmpeg::software::scaling;
 use ffmpeg_next as ffmpeg;
 
 use crate::Clock;
+use crate::alpha::{self, StreamAlpha};
 use crate::color::{Colour, Fixup, Matrix, Tags, ToneMap, sws_table};
 use crate::orient::{Display, Orientation};
 
@@ -38,6 +39,8 @@ pub struct VideoReader {
     decoder: ffmpeg::decoder::Video,
     stream: usize,
     clock: Clock,
+    /// Whether the source has transparency this reader decodes; each
+    /// picture keeps it when its own format has an alpha channel.
     transparent: bool,
     /// Threads for tone mapping.
     threads: usize,
@@ -46,6 +49,9 @@ pub struct VideoReader {
     raw: ffmpeg::frame::Video,
     /// Between the two steps of a conversion.
     stage: ffmpeg::frame::Video,
+    /// Between subsampling the chroma of a picture with transparency and
+    /// converting its colour.
+    subsampled: ffmpeg::frame::Video,
     /// How pictures are turned upright.
     orientation: Orientation,
     /// A converted picture before it is turned.
@@ -148,12 +154,17 @@ impl VideoReader {
             kind: ffmpeg::threading::Type::Frame,
             count: threads,
         });
-        let decoder = context.decoder().video()?;
-        // Sources with transparency (PNG logos, for instance) keep it.
-        let transparent = decoder
-            .format()
-            .descriptor()
-            .is_some_and(|format| matches!(format.nb_components(), 2 | 4));
+        // Sources with transparency (PNG logos, ProRes 4444, for instance)
+        // keep it; VP8 and VP9 keep theirs only through libvpx's decoders.
+        let alpha = StreamAlpha::of(&stream);
+        let decoder = match alpha {
+            StreamAlpha::Side(Some(name)) => {
+                let codec = ffmpeg::decoder::find_by_name(name).context("no libvpx decoder")?;
+                context.decoder().open_as(codec)?.video()?
+            }
+            _ => context.decoder().video()?,
+        };
+        let transparent = alpha.present() && !alpha.lost();
         let threads = match threads {
             0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
             n => n,
@@ -169,6 +180,7 @@ impl VideoReader {
             conversion: None,
             raw: ffmpeg::frame::Video::empty(),
             stage: ffmpeg::frame::Video::empty(),
+            subsampled: ffmpeg::frame::Video::empty(),
             orientation,
             unturned: ffmpeg::frame::Video::empty(),
             current: ffmpeg::frame::Video::empty(),
@@ -453,6 +465,13 @@ struct Conversion {
     step: Step,
     /// The output format.
     target: Pixel,
+    /// What `scale` writes: `target`, or 4:4:4 with alpha for a picture
+    /// with transparency whose chroma is then subsampled by
+    /// [`alpha::subsample`] before `step`.
+    scaled: Pixel,
+    /// Whether the alpha of the decoded picture is copied over after a
+    /// tone map, which has none.
+    copy_alpha: bool,
 }
 
 enum Step {
@@ -469,9 +488,17 @@ impl Conversion {
         colour: Colour,
         transparent: bool,
     ) -> Result<Self> {
-        let target = match transparent && !colour.needs_linear_light() {
+        let target = match transparent {
             true => Pixel::YUVA420P,
             false => Pixel::YUV420P,
+        };
+        // Subsampled here rather than by swscale, which would let the
+        // colour of transparent pixels into their neighbours.
+        let subsample =
+            transparent && !colour.needs_linear_light() && !matches!(format, Pixel::YUVA420P);
+        let scaled = match subsample {
+            true => Pixel::YUVA444P,
+            false => target,
         };
         let scaler = |to: Pixel, from_matrix, from_full, to_matrix, to_full| -> Result<_> {
             if to == format {
@@ -503,7 +530,7 @@ impl Conversion {
         };
         let (scale, step) = if colour.is_working() {
             (
-                scaler(target, Matrix::Bt709, false, Matrix::Bt709, false)?,
+                scaler(scaled, Matrix::Bt709, false, Matrix::Bt709, false)?,
                 Step::None,
             )
         } else if colour.needs_linear_light() {
@@ -527,7 +554,7 @@ impl Conversion {
             (scale, Step::ToneMap(ToneMap::new(colour)))
         } else if colour.matrix == Matrix::Rgb {
             (
-                scaler(target, Matrix::Rgb, true, Matrix::Bt709, false)?,
+                scaler(scaled, Matrix::Rgb, true, Matrix::Bt709, false)?,
                 Step::None,
             )
         } else {
@@ -536,7 +563,7 @@ impl Conversion {
             let layout = match format {
                 Pixel::YUVJ420P => None,
                 _ => scaler(
-                    target,
+                    scaled,
                     colour.matrix,
                     colour.full_range,
                     colour.matrix,
@@ -550,6 +577,8 @@ impl Conversion {
             scale,
             step,
             target,
+            scaled,
+            copy_alpha: transparent && colour.needs_linear_light(),
         })
     }
 }
@@ -570,13 +599,8 @@ impl VideoReader {
             .is_none_or(|conversion| conversion.source != source)
         {
             let (format, width, height, colour) = source;
-            self.conversion = Some(Conversion::new(
-                format,
-                width,
-                height,
-                colour,
-                self.transparent,
-            )?);
+            let transparent = self.transparent && alpha::has_alpha(format);
+            self.conversion = Some(Conversion::new(format, width, height, colour, transparent)?);
         }
         let conversion = self.conversion.as_mut().unwrap();
         let (width, height) = (raw.width(), raw.height());
@@ -585,6 +609,24 @@ impl VideoReader {
             writable(&mut self.next, conversion.target, width, height);
         }
         match (&mut conversion.scale, &conversion.step) {
+            (scale, step) if conversion.scaled != conversion.target => {
+                let input = match scale {
+                    Some(scale) => {
+                        writable(&mut self.stage, conversion.scaled, width, height);
+                        scale.run(&self.raw, &mut self.stage)?;
+                        &self.stage
+                    }
+                    None => &self.raw,
+                };
+                match step {
+                    Step::Fixup(fixup) => {
+                        writable(&mut self.subsampled, conversion.target, width, height);
+                        alpha::subsample(input, &mut self.subsampled);
+                        fixup.run(&self.subsampled, &mut self.next);
+                    }
+                    _ => alpha::subsample(input, &mut self.next),
+                }
+            }
             (None, Step::None) => std::mem::swap(&mut self.raw, &mut self.next),
             (Some(scale), Step::None) => scale.run(&self.raw, &mut self.next)?,
             (scale, Step::Fixup(fixup)) => {
@@ -609,7 +651,13 @@ impl VideoReader {
                     None => &self.raw,
                 };
                 tone.run(input, &mut self.next, peak, self.threads);
+                if conversion.copy_alpha {
+                    alpha::copy_alpha(&self.raw, &mut self.next);
+                }
             }
+        }
+        if conversion.target == Pixel::YUVA420P {
+            alpha::bleed(&mut self.next);
         }
         if !self.orientation.is_upright() {
             // `next` is turned into a picture of its own; the one it was

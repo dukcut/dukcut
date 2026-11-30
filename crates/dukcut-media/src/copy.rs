@@ -234,6 +234,11 @@ impl CopySource {
         if crate::orient::Display::of_stream(&stream).is_turned() {
             return Ok(None);
         }
+        // H.264 holds no transparency, but a copy must never pass a picture
+        // that has some as opaque.
+        if crate::alpha::StreamAlpha::of(&stream).present() {
+            return Ok(None);
+        }
         let decoder = ffmpeg::codec::Context::from_parameters(parameters.clone())?
             .decoder()
             .video()?;

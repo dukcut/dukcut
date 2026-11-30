@@ -653,7 +653,8 @@ export interface Output {
   /** A number, or an exact fraction such as `"30000/1001"`. */
   fps: number | string;
   sample_rate?: number;
-  background?: Color | Gradient;
+  /** `"transparent"` renders overlays: kept in ProRes 4444 (`.mov`), VP9 (`.webm`) and PNG frames. */
+  background?: Color | Gradient | "transparent";
   /** Off when omitted, unless `loudness` is set. `{}` uses the defaults. */
   limiter?: Limiter;
   /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */

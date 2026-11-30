@@ -945,6 +945,7 @@ fn media_source<'p>(
             .as_ref()
             .map_or((0, false), |v| (v.rotation, v.mirrored)),
         rotation_ignored: info.video.as_ref().is_some_and(|v| v.rotation_ignored),
+        variable_frame_rate: info.video.as_ref().is_some_and(|v| v.variable_frame_rate),
         // A freeze frame is silent.
         audio: info.audio.is_some() && !clip.mute && clip.speed != Animated::Fixed(0.0),
         has_sound: info.audio.is_some(),

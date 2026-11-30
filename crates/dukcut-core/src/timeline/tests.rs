@@ -18,6 +18,7 @@ fn media(seconds: f64, video: bool, audio: bool) -> MediaInfo {
             rotation: 0,
             mirrored: false,
             rotation_ignored: false,
+            variable_frame_rate: false,
         }),
         audio: audio.then(|| AudioStreamInfo {
             codec: "aac".into(),

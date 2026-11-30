@@ -36,6 +36,12 @@ pub fn probe_command(file: &Path, as_json: bool) -> Result<()> {
                 line += &format!("; HDR ({}), tone mapped to SDR", hdr.to_uppercase());
             }
             println!("{line}");
+            if video.variable_frame_rate {
+                println!(
+                    "rate      variable: frames at irregular times, {} fps on average; each is shown from its own time (dukcut check reports it)",
+                    video.fps
+                );
+            }
             if video.rotation_ignored {
                 println!(
                     "rotation  asked for, but not a quarter turn: drawn as stored (dukcut check reports it)"

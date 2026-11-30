@@ -7,6 +7,7 @@ mod format;
 mod gif;
 mod orient;
 mod probe;
+mod rate;
 pub mod svg;
 #[doc(hidden)]
 pub mod testing;

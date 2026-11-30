@@ -20,6 +20,7 @@ mod easing;
 mod effects;
 mod flow;
 mod formats;
+mod frame_rate;
 mod gradients;
 mod interpolation;
 mod iteration;

@@ -420,6 +420,9 @@ pub struct Media {
     /// The file asks for a turn dukcut does not do, so the pictures are
     /// drawn as stored.
     pub rotation_ignored: bool,
+    /// The source's frames come at irregular times (a variable frame
+    /// rate); each is shown from its own time.
+    pub variable_frame_rate: bool,
     /// Whether the clip contributes sound.
     pub audio: bool,
     /// Whether the asset has sound at all.

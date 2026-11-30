@@ -34,6 +34,11 @@ pub struct VideoStreamInfo {
     /// The file asks for a turn other than quarter turns and mirrors,
     /// which dukcut does not do: the pictures are drawn as stored.
     pub rotation_ignored: bool,
+    /// Frames come at irregular times (a variable frame rate), as screen
+    /// recorders and phones write them; `fps` is then their average.
+    /// dukcut shows each frame from its own time, so picture and sound
+    /// stay in sync, repeating or dropping frames to fit the output's rate.
+    pub variable_frame_rate: bool,
 }
 
 /// What a video stream's numbers mean, as dukcut reads them. Names are

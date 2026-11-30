@@ -544,6 +544,7 @@ mod tests {
                     rotation,
                     mirrored,
                     rotation_ignored: false,
+                    variable_frame_rate: false,
                 }),
                 audio: None,
             })
@@ -734,6 +735,7 @@ mod tests {
                         rotation: 0,
                         mirrored: false,
                         rotation_ignored: false,
+                        variable_frame_rate: false,
                     }),
                     audio: None,
                 })

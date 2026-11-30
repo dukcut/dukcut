@@ -53,6 +53,32 @@ pub fn write_video_with_matrix(
     path: &Path,
     video: &Video,
     matrix: Option<[i32; 9]>,
+    fill: impl FnMut(u32, &mut VideoFrame),
+) -> Result<bool> {
+    write(path, video, matrix, None, fill)
+}
+
+/// Like [`write_video`], with frames at irregular times, the way screen
+/// recorders and phones write them (a variable frame rate): frame `n` is
+/// shown from `times[n]` (in units of `1 / ticks_per_second`, which is
+/// also the stream's time base) until the next one, and the last lasts as
+/// long as the one before it. `video.frames` is ignored; there are as many
+/// frames as times.
+pub fn write_video_at_times(
+    path: &Path,
+    video: &Video,
+    ticks_per_second: i32,
+    times: &[i64],
+    fill: impl FnMut(u32, &mut VideoFrame),
+) -> Result<bool> {
+    write(path, video, None, Some((ticks_per_second, times)), fill)
+}
+
+fn write(
+    path: &Path,
+    video: &Video,
+    matrix: Option<[i32; 9]>,
+    times: Option<(i32, &[i64])>,
     mut fill: impl FnMut(u32, &mut VideoFrame),
 ) -> Result<bool> {
     crate::init();
@@ -65,7 +91,23 @@ pub fn write_video_with_matrix(
         .format()
         .flags()
         .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
-    let time_base = ffmpeg::Rational::new(1, 30);
+    let time_base = ffmpeg::Rational::new(1, times.map_or(30, |(ticks, _)| ticks));
+    let pts: Vec<i64> = match times {
+        Some((_, times)) => times.to_vec(),
+        None => (0..video.frames as i64).collect(),
+    };
+    // How long each frame lasts, by its timestamp.
+    let lasts = |at: i64| -> i64 {
+        let after = pts.partition_point(|&time| time <= at);
+        match (
+            pts.get(after),
+            after.checked_sub(2).map(|before| pts[before]),
+        ) {
+            (Some(&next), _) => next - at,
+            (None, Some(before)) => at - before,
+            (None, None) => 1,
+        }
+    };
     let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
         .encoder()
         .video()?;
@@ -119,16 +161,17 @@ pub fn write_video_with_matrix(
         let mut packet = ffmpeg::Packet::empty();
         while encoder.receive_packet(&mut packet).is_ok() {
             packet.set_stream(0);
-            packet.set_duration(1);
+            packet.set_duration(packet.pts().map_or(1, lasts));
             packet.rescale_ts(time_base, stream_time_base);
             packet.write_interleaved(output)?;
         }
         Ok(())
     };
-    for n in 0..video.frames {
+    for (n, &at) in pts.iter().enumerate() {
+        let n = n as u32;
         let mut frame = VideoFrame::new(format, video.width, video.height);
         fill(n, &mut frame);
-        frame.set_pts(Some(n as i64));
+        frame.set_pts(Some(at));
         frame.set_color_space(space);
         frame.set_color_range(range);
         frame.set_color_primaries(primaries);

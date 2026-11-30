@@ -46,7 +46,9 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 
 1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
    frame rate (the upright size: phone video stored on its side is turned,
-   and `rotation` says how). `dukcut analyze file.mp4` lists silences and shot changes,
+   and `rotation` says how; `variable_frame_rate` marks screen recordings
+   and phone clips whose frames come at irregular times, which dukcut
+   follows by timestamp). `dukcut analyze file.mp4` lists silences and shot changes,
    which is where to cut (`{"op":"cut_silences"}` cuts the silences in one
    edit), and for sound the tempo, beats, bars and accents
    (you cannot hear the music: this is how you know where its beats are). For speech, `dukcut transcribe file.mp4` writes

@@ -45,6 +45,7 @@ rules! {
     ShortClip = "short_clip",
     Upscaled = "upscaled",
     IgnoredRotation = "ignored_rotation",
+    VariableFrameRate = "variable_frame_rate",
     JumpCut = "jump_cut",
     RepeatedFrames = "repeated_frames",
     NothingBeneath = "nothing_beneath",

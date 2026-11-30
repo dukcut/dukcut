@@ -212,7 +212,10 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
         placement::enlarged(timeline, 0, frames.clone(), "", 1.0, &mut findings);
     }
     if options.wants(CheckRule::IgnoredRotation) {
-        placement::ignored_rotation(timeline, 0, frames.clone(), "", &mut findings);
+        placement::ignored_rotation(timeline, frames.clone(), &mut findings);
+    }
+    if options.wants(CheckRule::VariableFrameRate) {
+        placement::variable_frame_rate(timeline, frames.clone(), &mut findings);
     }
 
     for scope in &scope::scopes(timeline, frames.clone()) {

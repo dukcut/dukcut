@@ -10,10 +10,11 @@ use ffmpeg_next as ffmpeg;
 pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
     crate::init();
     let path = path.as_ref();
-    let input = ffmpeg::format::input(path)?;
+    let mut input = ffmpeg::format::input(path)?;
 
     // Cover art is exposed as a video stream; it is not footage.
-    let video = input
+    let mut video_stream = None;
+    let mut video = input
         .streams()
         .best(Type::Video)
         .filter(|stream| !stream.disposition().contains(Disposition::ATTACHED_PIC))
@@ -31,6 +32,7 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
             );
             // Sizes are those of the picture shown, turned upright.
             let display = crate::orient::Display::of_stream(&stream);
+            video_stream = Some(stream.index());
             let (width, height) = display.orientation.shown(decoder.width(), decoder.height());
             Ok(VideoStreamInfo {
                 codec: stream.parameters().id().name().to_string(),
@@ -46,6 +48,8 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
                 rotation: display.orientation.rotation(),
                 mirrored: display.orientation.mirrored(),
                 rotation_ignored: display.ignored,
+                // Found below, once the streams are read.
+                variable_frame_rate: false,
             })
         })
         .transpose()
@@ -66,6 +70,10 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
         })
         .transpose()
         .context("unreadable audio stream")?;
+
+    if let (Some(video), Some(index)) = (&mut video, video_stream) {
+        video.variable_frame_rate = crate::rate::variable(&mut input, index);
+    }
 
     anyhow::ensure!(
         video.is_some() || audio.is_some(),

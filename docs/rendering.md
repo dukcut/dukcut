@@ -105,9 +105,12 @@ mode other than `normal`, change of speed (including playing backwards) or trans
 with `"frames": "blend"` only where each output frame asks for a source frame's own time (within 1.4 µs; one
 that falls between two frames would be mixed), and
 nothing drawn over it nor an adjustment clip above it, and its source is 8-bit 4:2:0 H.264 in an MP4/MOV file
-with the same size and constant frame rate as the output, in the output's
+with the same size and frame rate as the output, in the output's
 color: BT.709, limited range, SDR (see [Source color](#source-color)),
 and not stored on its side (see [Source orientation](#source-orientation)).
+Every copied frame must fall on an output frame by its own timestamp, so of
+a source with a variable frame rate only the groups of pictures that do are
+copied (see [Variable frame rate](#variable-frame-rate)).
 Untagged HD video counts as that, since it is decoded as BT.709 anyway, so
 copied and re-encoded stretches look the same; untagged SD video is BT.601
 and full-range video is full range, so neither is copied.
@@ -256,6 +259,48 @@ as `ignored_rotation`.
 A turned source is never stream copied (its packets would lose the
 matrix), so its stretches are re-encoded. Pieces cached by a version of
 dukcut that drew such a source as stored are not reused.
+
+## Variable frame rate
+
+Screen recorders and phones often write frames at irregular times: many
+while something moves, few or none while nothing does, or fewer when the
+phone is busy. Their frame rate is only an average. dukcut shows each
+source frame from its own timestamp until the next one starts: at any
+moment of the source, the picture is the last frame that started at or
+before it. Picture and sound stay in sync over the whole recording, and
+playing it backwards, slowed down or with `"frames": "blend"` goes by the
+same times. To fit the output's constant rate, frames are shown more than
+once where they are sparse and skipped where they are dense, which can look
+uneven in motion.
+
+`dukcut probe` says so:
+
+```
+rate      variable: frames at irregular times, 29.871 fps on average; each is shown from its own time (dukcut check reports it)
+```
+
+With `--json`, `variable_frame_rate` is `true` and `fps` is the average.
+The rule looks at the times between frames: every frame's in MP4 and MOV
+(their index lists them, so it costs nothing), the first 300 in other
+containers. A gap is irregular when it is off the median gap by more than a
+tenth of it and by more than one tick of the file's time base, so 29.97 fps
+rounded to milliseconds is not variable. Leaving out the gaps after the
+first frame and before the last (they often differ), the stream is
+variable when at least 2 gaps, and 1% of them, are irregular; a single
+dropped frame does not make it variable.
+
+`dukcut check` reports each clip that plays such a source as
+`variable_frame_rate` (info), except a freeze frame, which shows only one
+frame. When exact frame cadence matters, make a constant-rate copy at the
+output's rate and use it instead:
+
+```
+ffmpeg -i in.mp4 -fps_mode cfr -r 30 out.mp4
+```
+
+Stream copy only takes groups of pictures whose every frame falls on an
+output frame by its timestamp, so the regular stretches of such a source
+may be copied and the irregular ones are re-encoded.
 
 <!-- nav -->
 

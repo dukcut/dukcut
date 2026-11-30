@@ -1618,6 +1618,7 @@ impl Context for Music {
                     rotation: 0,
                     mirrored: false,
                     rotation_ignored: false,
+                    variable_frame_rate: false,
                 }),
                 audio: Some(crate::AudioStreamInfo {
                     codec: "aac".into(),

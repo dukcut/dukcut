@@ -182,6 +182,8 @@ export interface ProbeResult {
     mirrored: boolean;
     /** The file asks for a turn other than quarter turns and mirrors, which is not applied: drawn as stored. */
     rotation_ignored: boolean;
+    /** Frames come at irregular times (screen recordings, phones); `fps` is their average. Each frame is shown from its own time, repeated or dropped to fit the output's rate. */
+    variable_frame_rate: boolean;
   } | null;
   audio: { codec: string; sample_rate: number; channels: number } | null;
 }

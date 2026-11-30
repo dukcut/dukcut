@@ -312,6 +312,53 @@ the captions were added: the last ones are cut short to end with it (one
 that would start after it is left out), and the answer's notes say so, so
 adding subtitles never lengthens the video.
 
+## Removing silences
+
+`cut_silences` cuts the pauses of what is said in one operation. It reads
+where the sound of each clip's file is silent, follows that through the
+clip's `in` and `speed` to the timeline, and cuts what it finds as
+`cut_ranges` would: from every track, closing the gap.
+
+```bash
+dukcut edit project.json '{"op":"cut_silences","track":"voice"}' --dry-run   # what would go
+dukcut edit project.json '{"op":"cut_silences","track":"voice"}'
+dukcut check project.json
+```
+
+```
+note  cut 14 silences, 9.840s
+```
+
+| Field | Default | |
+|---|---|---|
+| `track` or `clips` | every track that does not `duck` | Whose sound decides. With several tracks, a stretch is silent only where every one of their clips playing there is |
+| `min` | `0.5` | Shortest silence cut, in timeline seconds |
+| `keep` | `0.15` | Seconds of each silence left at either side, so a cut pause lasts `2 × keep` |
+| `threshold_db` | `-35` | Sound below this level (dB relative to full scale) is silence, as for `dukcut analyze` |
+| `range` | the whole timeline | Only the silences within `[start, end]`, which can be markers |
+
+Only silence inside a clip counts: time where no clip of those tracks
+plays (a gap, b-roll on its own) is left alone. A silence that starts or
+ends the timeline is cut to its edge, with `keep` left on its inner side
+only. A word of the asset's transcript is sound however quiet it is, so
+no cut reaches into one (words whose times are `estimated` do not count).
+Cuts land on frames, leaving at least `keep`; a silence that leaves less
+than a frame to cut stays.
+
+A ducked track is music or ambience under the voice: it is never
+listened to unless named. Muted clips, freeze frames, pictures, text and
+files without sound play nothing, so they decide nothing. Clips whose
+sound cannot be followed exactly, a speed ramp or a composition with
+sound in it, are not cut into, and the notes name them. A constant speed,
+forwards or backwards, is followed exactly. Where a file is silent is
+found once and kept in `.dukcut/analysis/` next to it.
+
+When there is nothing to cut, the edit fails with a hint and nothing is
+written: lower `min`, or raise `threshold_db` (`-30`) so that quieter
+sound counts as silence. For filler sounds (um, uh), use
+`dukcut words project.json --fillers --cut` (see
+[Cutting by words](#cutting-by-words)).
+
 ### Word-by-word captions
 
 `--words` gives each subtitle its words, with when each is said in

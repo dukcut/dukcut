@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 use dukcut_core::beats::{self, Pick, Rhythm};
 use dukcut_core::{Issue, marker};
 use dukcut_engine::analyze;
+use dukcut_engine::edits::Media;
 
-use super::edit::Media;
 use crate::cli::AnalyzeArgs;
 use crate::common::{Invalid, argument_issue, load, round};
 use crate::output::{self, Analyzed, AnalyzedRhythm, BeatsAnswer, Stretch, Yes};
@@ -29,7 +29,12 @@ pub fn analyze_command(args: &AnalyzeArgs, as_json: bool) -> Result<()> {
     let info =
         dukcut_media::probe(file).with_context(|| format!("cannot read {}", file.display()))?;
     let silences = match info.audio.is_some() && !no_silence {
-        true => analyze::silences(file, *silence_db, *min_silence)?,
+        true => {
+            let (mut found, _) =
+                analyze::silences_cached(file, *silence_db, &analyze::analysis_folder(file))?;
+            found.retain(|(start, end)| end - start >= *min_silence);
+            found
+        }
         false => Vec::new(),
     };
     let scenes = match info.video.is_some() && !no_scenes {

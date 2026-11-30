@@ -46,7 +46,8 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 
 1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
    frame rate. `dukcut analyze file.mp4` lists silences and shot changes,
-   which is where to cut, and for sound the tempo, beats, bars and accents
+   which is where to cut (`{"op":"cut_silences"}` cuts the silences in one
+   edit), and for sound the tempo, beats, bars and accents
    (you cannot hear the music: this is how you know where its beats are). For speech, `dukcut transcribe file.mp4` writes
    what is said, word by word (or `--import` a transcript you were given).
    Names come out wrong unless `--prompt` spells them; fix what is still
@@ -118,7 +119,8 @@ dukcut render project.json -o part.mp4 --range @hook_end:@outro
   `@id.end-1` offsets; a range is `@a:@b` (either side may be a number) or
   `@id` for a marker with a `duration`. `--at` and `--range` of every
   command take them, and so do the times of edit operations (`cut`,
-  `cut_ranges`, `split`, `move_clip`, `add_marker`, `set_marker`).
+  `cut_ranges`, `split`, `move_clip`, `add_marker`, `set_marker`, the
+  `range` of `mark_beats` and `cut_silences`).
 - A clip's marker (`"clip": ...`) is given in timeline seconds and kept in
   seconds of the clip's source. Use it for "the moment she says X": find it
   with `dukcut words --find`, then mark it on the clip.

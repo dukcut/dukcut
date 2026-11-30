@@ -1,8 +1,11 @@
 //! `analyze`'s shot changes on sources with exactly known pictures: cuts,
 //! dissolves and a slow pan, found in a file decoded in stretches side by
-//! side, and kept next to the file.
+//! side, and kept next to the file. And its silences, cut by the
+//! `cut_silences` edit.
 
-use crate::common::workspace;
+use crate::common::media::tone;
+use crate::common::sound::pull;
+use crate::common::{RATE, workspace};
 
 use std::path::Path;
 
@@ -128,4 +131,55 @@ fn shot_changes_are_kept_next_to_the_file() {
     // Another threshold is another answer.
     let (_, cached) = analyze::scenes_cached(&path, 0.5, &folder).unwrap();
     assert!(!cached);
+}
+
+#[test]
+fn cut_silences_leaves_no_pause_longer_than_the_air_it_keeps() {
+    let dir = workspace("analyze-cut-silences");
+    // A tone in 0-1, 3-4 and 5-6 s: silent for 2 s, then for 1 s.
+    tone(&dir.join("talk.wav"), 6.0, 440.0, |t| match t {
+        t if (1.0..3.0).contains(&t) || (4.0..5.0).contains(&t) => 0.0,
+        _ => 0.5,
+    });
+    let path = dir.join("project.json");
+    std::fs::write(
+        &path,
+        r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+            "assets": {"talk": {"path": "talk.wav"}},
+            "tracks": [{"id": "voice", "kind": "audio", "clips": [
+                {"id": "talk", "asset": "talk", "start": 0, "duration": 6}]}]}"#,
+    )
+    .unwrap();
+    let mut project = dukcut_engine::read(&path).unwrap();
+    let op: dukcut_core::edit::Op = serde_json::from_str(r#"{"op": "cut_silences"}"#).unwrap();
+    let mut notes = Vec::new();
+    let media = dukcut_engine::edits::Media::new(&path);
+    dukcut_core::edit::apply_in(&mut project, &op, &mut notes, &media).unwrap();
+    assert!(
+        notes.last().unwrap().starts_with("cut 2 silences, "),
+        "{notes:?}"
+    );
+    assert!(analyze::analysis_folder(&path).is_dir());
+    // Each keeps 0.15 s at either side, to the frame: 1.7 s and 0.7 s
+    // out, less what rounding to frames keeps.
+    let timeline = dukcut_engine::resolve(&project, &path).unwrap();
+    let shorter = 6.0 - timeline.duration().as_secs_f64();
+    assert!((2.25..=2.4).contains(&shorter), "{shorter} {notes:?}");
+
+    // What is heard: no stretch below the threshold longer than 2 × 0.15
+    // s, with a frame of rounding each side and a window of slack.
+    let mixed = pull(&timeline, 0);
+    let window = RATE as usize / 100;
+    let threshold = 10f32.powf(-35.0 / 20.0);
+    let (mut run, mut longest) = (0, 0);
+    for samples in mixed.chunks(window * 2) {
+        let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+        run = if rms < threshold { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let longest = longest as f64 / 100.0;
+    assert!(
+        (0.25..=0.3 + 2.0 / 30.0 + 0.02).contains(&longest),
+        "{longest}"
+    );
 }

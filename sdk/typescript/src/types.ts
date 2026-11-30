@@ -721,7 +721,9 @@ export type Op =
   /** Marks a clip's beats (bars by default when told apart, else every 4th beat) as markers on that clip: `bar_3`, `beat_12`. Replaces the clip's markers with the same prefix. */
   | { op: "mark_beats"; clip: string; what?: BeatPick; every?: number; prefix?: string; range?: Span }
   /** Rolling edits that move each cut of `track` (or at the edges of `clips`) to the frame nearest a beat of clip `of` within `within` seconds (default 0.25). */
-  | { op: "snap"; track?: string; clips?: string[]; of: string; to?: BeatPick; every?: number; within?: number };
+  | { op: "snap"; track?: string; clips?: string[]; of: string; to?: BeatPick; every?: number; within?: number }
+  /** Cuts the silences inside what `track` (or `clips`; by default every track that does not duck) plays, as `cut_ranges` would, leaving `keep` seconds (default 0.15) at each side. Silences shorter than `min` (default 0.5) stay; below `threshold_db` (default -35) is silence. */
+  | { op: "cut_silences"; track?: string; clips?: string[]; min?: number; keep?: number; threshold_db?: number; range?: Span };
 
 /** Which moments of a clip's rhythm an edit or `beats` uses. */
 export type BeatPick = "beats" | "bars" | "accents" | "onsets";

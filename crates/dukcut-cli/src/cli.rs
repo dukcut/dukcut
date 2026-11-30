@@ -324,7 +324,7 @@ pub enum Agent {
 pub struct AnalyzeArgs {
     pub file: PathBuf,
     /// Audio below this level, in dB relative to full scale, is silence.
-    #[arg(long, default_value_t = -35.0, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = dukcut_core::edit::SILENCE_DB, allow_negative_numbers = true)]
     pub silence_db: f64,
     /// Shortest silence to report, in seconds.
     #[arg(long, default_value_t = 0.5)]

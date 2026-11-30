@@ -2048,3 +2048,282 @@ fn set_with_a_track_sets_every_clip_of_it() {
         assert!(error.message.contains(says), "{op}: {}", error.message);
     }
 }
+
+/// Media for `cut_silences`, at 20 fps so that 0.15 s is 3 frames:
+/// `x.mp4` is silent in 8-11, 12-13, 15-15.3 and 19.4-30 of its own
+/// seconds, `y.wav` in 4-8 and 20-22, `m.mp3` never; `t.mp4` is silent in
+/// 12-14 and says a word at 12.9-13.1, and `p.png` has no sound.
+struct Quiet;
+
+impl Context for Quiet {
+    fn rhythm(&self, _: &str) -> Result<Rhythm, String> {
+        Err("no rhythm".into())
+    }
+
+    fn problems(&self, _: &Project) -> Vec<Issue> {
+        Vec::new()
+    }
+
+    fn silences(&self, path: &str, threshold_db: f64) -> Result<Option<Vec<(f64, f64)>>, String> {
+        assert_eq!(threshold_db, SILENCE_DB);
+        Ok(match path {
+            "x.mp4" => Some(vec![(8.0, 11.0), (12.0, 13.0), (15.0, 15.3), (19.4, 30.0)]),
+            "y.wav" => Some(vec![(4.0, 8.0), (20.0, 22.0)]),
+            "m.mp3" => Some(Vec::new()),
+            "t.mp4" => Some(vec![(12.0, 14.0)]),
+            "p.png" => None,
+            _ => return Err(format!("cannot read {path}")),
+        })
+    }
+
+    fn transcript(&self, path: &str) -> Result<crate::transcript::Transcript, String> {
+        assert_eq!(path, "t.json");
+        crate::transcript::Transcript::parse(
+            r#"{"version": 1, "segments": [{"start": 12.9, "end": 13.1, "text": "hm",
+                "words": [{"text": "hm", "start": 12.9, "end": 13.1}]}]}"#,
+        )
+    }
+}
+
+/// A project at 20 fps with these `tracks` (JSON), and the assets of [`Quiet`].
+fn quiet_project(tracks: &str) -> Project {
+    Project::parse(&format!(
+        r#"{{"version": 1, "output": {{"width": 640, "height": 360, "fps": 20}},
+            "assets": {{"x": {{"path": "x.mp4"}}, "y": {{"path": "y.wav"}}, "music": {{"path": "m.mp3"}},
+                        "t": {{"path": "t.mp4", "transcript": "t.json"}}, "pic": {{"path": "p.png"}}}},
+            "compositions": {{"talk": {{"tracks": [{{"id": "ct", "kind": "video", "clips": [
+                {{"id": "inner", "asset": "x", "start": 0, "duration": 2}}]}}]}},
+                              "card": {{"tracks": [{{"id": "cc", "kind": "video", "clips": [
+                {{"id": "words", "text": {{"content": "Hi"}}, "start": 0, "duration": 2}}]}}]}}}},
+            "tracks": {tracks}}}"#
+    ))
+    .unwrap()
+}
+
+fn quietly(project: &mut Project, op: &str) -> Result<Vec<String>, EditError> {
+    let op: Op = serde_json::from_str(op).unwrap();
+    let mut notes = Vec::new();
+    apply_in(project, &op, &mut notes, &Quiet)?;
+    Ok(notes)
+}
+
+/// The voice: clip a plays x from 10 for 10 s, so it is silent in 0-1,
+/// 2-3, 5-5.3 and 9.4-10 of the timeline.
+const VOICE: &str = r#"[{"id": "v1", "kind": "video", "clips": [
+    {"id": "a", "asset": "x", "start": 0, "in": 10, "duration": 10}]}]"#;
+
+#[test]
+fn cut_silences_cuts_mapped_silences_leaving_air_and_dead_air_whole() {
+    let mut p = quiet_project(VOICE);
+    let notes = quietly(&mut p, r#"{"op": "cut_silences", "track": "v1"}"#).unwrap();
+    // 0-1 starts the timeline: cut to 0.85. 2-3 keeps 0.15 each side.
+    // 5-5.3 is shorter than 0.5 s. 9.4-10 ends it: cut from 9.55.
+    assert_eq!(notes.last().unwrap(), "cut 3 silences, 2.000s");
+    assert_eq!(
+        layout(&p, "v1"),
+        ["a 0 10.85 1.3", "a_2 1.3 12.85 6.7"],
+        "{notes:?}"
+    );
+
+    // Exactly what cut_ranges does with those ranges.
+    let mut by_hand = quiet_project(VOICE);
+    edit(
+        &mut by_hand,
+        r#"{"op": "cut_ranges", "ranges": [[0, 0.85], [2.15, 2.85], [9.55, 10]]}"#,
+    )
+    .unwrap();
+    assert_eq!(p, by_hand);
+
+    // A longer min leaves the inner silence; a longer keep shrinks it.
+    let mut p = quiet_project(VOICE);
+    let notes = quietly(&mut p, r#"{"op": "cut_silences", "min": 1}"#).unwrap();
+    assert_eq!(notes.last().unwrap(), "cut 2 silences, 1.550s");
+    let mut p = quiet_project(VOICE);
+    let notes = quietly(&mut p, r#"{"op": "cut_silences", "keep": 0.3}"#).unwrap();
+    assert_eq!(notes.last().unwrap(), "cut 3 silences, 1.400s");
+}
+
+#[test]
+fn cut_silences_follows_in_and_constant_speed_both_ways() {
+    // Twice as fast, x from 10 to 20 in 5 s: 12-13 is at 1-1.5, too
+    // short; 15-15.3 at 2.5-2.65; 8-11 at 0-0.5 is dead air before all.
+    let mut p = quiet_project(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+            {"id": "a", "asset": "y", "start": 0, "in": 0, "duration": 5, "speed": 2}]}]"#,
+    );
+    // y is silent at 4-8 (2-4 here) and plays to 10 (5): cut 2.15-3.85.
+    let notes = quietly(&mut p, r#"{"op": "cut_silences"}"#).unwrap();
+    assert_eq!(notes.last().unwrap(), "cut 1 silence, 1.700s");
+    assert_eq!(layout(&p, "v1"), ["a 0 0 2.15", "a_2 2.15 7.7 1.15"]);
+
+    // Backwards, y from 10 to 0 over 10 s: 4-8 plays at 2-6.
+    let mut p = quiet_project(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+            {"id": "a", "asset": "y", "start": 0, "in": 0, "duration": 10, "speed": -1}]}]"#,
+    );
+    let notes = quietly(&mut p, r#"{"op": "cut_silences"}"#).unwrap();
+    assert_eq!(notes.last().unwrap(), "cut 1 silence, 3.700s");
+    assert_eq!(p.tracks[0].clips.len(), 2);
+    assert_eq!(p.tracks[0].clips[1].start, 2.15);
+}
+
+#[test]
+fn cut_silences_listens_to_every_track_that_does_not_duck() {
+    // v1 is silent at 2-3, a2 (y from 0) at 4-8: nowhere both but where
+    // a2 alone plays, and m ducks so it does not count.
+    let tracks = r#"[{"id": "v1", "kind": "video", "clips": [
+            {"id": "a", "asset": "x", "start": 0, "in": 10, "duration": 6}]},
+        {"id": "a2", "kind": "audio", "clips": [
+            {"id": "b", "asset": "y", "start": 0, "duration": 10}]},
+        {"id": "m", "kind": "audio", "duck": {"under": ["v1", "a2"]}, "clips": [
+            {"id": "song", "asset": "music", "start": 0, "duration": 10}]}]"#;
+    let mut p = quiet_project(tracks);
+    let notes = quietly(&mut p, r#"{"op": "cut_silences"}"#).unwrap();
+    // a ends at 6: from there a2 alone is silent to 8.
+    assert_eq!(notes.last().unwrap(), "cut 1 silence, 1.700s", "{notes:?}");
+    assert_eq!(layout(&p, "a2"), ["b 0 0 6.15", "b_2 6.15 7.85 2.15"]);
+    assert_eq!(layout(&p, "m"), ["song 0 0 6.15", "song_2 6.15 7.85 2.15"]);
+
+    // Listening to the music only, nothing is silent.
+    let mut p = quiet_project(tracks);
+    let error = quietly(&mut p, r#"{"op": "cut_silences", "track": "m"}"#).unwrap_err();
+    assert!(error.message.contains("no silence to cut"), "{error:?}");
+    assert!(error.hint.unwrap().contains("lower min"));
+    // Listening to a alone: 0-1 and 2-3 (5-5.3 is short).
+    let mut p = quiet_project(tracks);
+    let notes = quietly(&mut p, r#"{"op": "cut_silences", "clips": ["a"]}"#).unwrap();
+    assert_eq!(notes.last().unwrap(), "cut 2 silences, 1.550s");
+}
+
+#[test]
+fn cut_silences_leaves_gaps_and_clips_it_cannot_follow_alone() {
+    // A gap from 4 to 6 between a (silent at its end, 3.4-4) and c
+    // (silent at its start, 6-7): both cut inside the clips, the gap kept.
+    let mut p = quiet_project(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+            {"id": "a", "asset": "x", "start": 0, "in": 16, "duration": 4},
+            {"id": "c", "asset": "y", "start": 6, "in": 7, "duration": 3}]}]"#,
+    );
+    let notes = quietly(&mut p, r#"{"op": "cut_silences"}"#).unwrap();
+    assert_eq!(notes.last().unwrap(), "cut 2 silences, 1.000s", "{notes:?}");
+    assert_eq!(
+        layout(&p, "v1"),
+        [
+            "a 0 16 3.55",
+            "a_2 3.55 19.85 0.15",
+            "c 5.7 7 0.15",
+            "c_2 5.85 7.85 2.15"
+        ]
+    );
+
+    // A ramp and a composition with sound over a's silence at 2-3 keep
+    // it; a muted clip, a picture and a text-only composition do not.
+    let over = |clip: &str| {
+        format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                {{"id": "a", "asset": "x", "start": 0, "in": 10, "duration": 9}}]}},
+               {{"id": "v2", "kind": "video", "clips": [{clip}]}}]"#
+        )
+    };
+    for (clip, kept) in [
+        (
+            r#"{"id": "r", "asset": "y", "start": 1.5, "duration": 2, "speed": [{"t": 0, "v": 1}, {"t": 2, "v": 2}]}"#,
+            Some("r (a speed ramp)"),
+        ),
+        (
+            r#"{"id": "r", "composition": "talk", "start": 1.5, "duration": 2}"#,
+            Some("r (a composition with sound)"),
+        ),
+        (
+            r#"{"id": "r", "asset": "y", "start": 1.5, "duration": 2, "mute": true}"#,
+            None,
+        ),
+        (
+            r#"{"id": "r", "asset": "pic", "start": 1.5, "duration": 2}"#,
+            None,
+        ),
+        (
+            r#"{"id": "r", "composition": "card", "start": 1.5, "duration": 2}"#,
+            None,
+        ),
+    ] {
+        let mut p = quiet_project(&over(clip));
+        let notes = quietly(&mut p, r#"{"op": "cut_silences"}"#).unwrap();
+        let cut_inner = p.tracks[0].clips.len() > 1;
+        match kept {
+            Some(named) => {
+                assert!(!cut_inner, "{clip}: {notes:?}");
+                assert_eq!(
+                    notes[0],
+                    format!("not listened to, so not cut into: {named}"),
+                    "{clip}"
+                );
+            }
+            None => assert!(cut_inner, "{clip}: {notes:?}"),
+        }
+    }
+    // Named, a clip that plays no sound is said to decide nothing.
+    let mut p = quiet_project(&over(
+        r#"{"id": "r", "asset": "pic", "start": 1.5, "duration": 2}"#,
+    ));
+    let error = quietly(&mut p, r#"{"op": "cut_silences", "track": "v2"}"#).unwrap_err();
+    assert!(error.message.contains("no silence"), "{error:?}");
+}
+
+#[test]
+fn cut_silences_keeps_to_its_range_and_to_the_words_said() {
+    let mut p = quiet_project(VOICE);
+    p.markers.push(crate::project::Marker {
+        id: "middle".into(),
+        at: 1.5,
+        duration: 3.0,
+        note: None,
+    });
+    let notes = quietly(&mut p, r#"{"op": "cut_silences", "range": "@middle"}"#).unwrap();
+    assert_eq!(notes.last().unwrap(), "cut 1 silence, 0.700s");
+    let mut p = quiet_project(VOICE);
+    let notes = quietly(&mut p, r#"{"op": "cut_silences", "range": [5, 9]}"#);
+    assert!(notes.unwrap_err().hint.unwrap().contains("threshold_db"));
+
+    // t is silent at 12-14 but says "hm" at 12.9-13.1: two silences.
+    let mut p = quiet_project(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+            {"id": "a", "asset": "t", "start": 0, "in": 10, "duration": 6}]}]"#,
+    );
+    let notes = quietly(&mut p, r#"{"op": "cut_silences"}"#).unwrap();
+    assert_eq!(notes.last().unwrap(), "cut 2 silences, 1.200s");
+    assert_eq!(
+        layout(&p, "v1"),
+        ["a 0 10 2.15", "a_2 2.15 12.75 0.5", "a_3 2.65 13.85 2.15"]
+    );
+}
+
+#[test]
+fn cut_silences_says_what_is_wrong() {
+    for (op, says) in [
+        (
+            r#"{"op": "cut_silences", "track": "v1", "clips": ["a"]}"#,
+            "not both",
+        ),
+        (
+            r#"{"op": "cut_silences", "track": "nope"}"#,
+            "no track named",
+        ),
+        (
+            r#"{"op": "cut_silences", "clips": ["inner"]}"#,
+            "composition talk",
+        ),
+        (r#"{"op": "cut_silences", "keep": -1}"#, "keep is -1"),
+    ] {
+        let mut p = quiet_project(VOICE);
+        let error = quietly(&mut p, op).unwrap_err();
+        assert!(error.message.contains(says), "{op}: {}", error.message);
+    }
+    // Without the media at hand, it says so.
+    let mut p = quiet_project(VOICE);
+    let error = edit(&mut p, r#"{"op": "cut_silences"}"#).unwrap_err();
+    assert!(
+        error.message.contains("only the dukcut command"),
+        "{error:?}"
+    );
+}

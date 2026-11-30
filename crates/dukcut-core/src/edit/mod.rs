@@ -7,6 +7,7 @@ mod cuts;
 mod lookup;
 mod markers;
 mod rhythm;
+mod silences;
 mod structure;
 
 use schemars::JsonSchema;
@@ -19,6 +20,7 @@ use crate::Issue;
 use crate::beats::{Pick, Rhythm};
 use crate::marker::{self, At, Span};
 use crate::project::{Clip, Project, TrackKind};
+use crate::transcript::Transcript;
 
 /// One edit. Times are timeline seconds, or a marker reference such as
 /// `"@hook_end"`, `"@b_roll.end"` or `"@hook_end+0.5"`, read on the
@@ -234,12 +236,45 @@ pub enum Op {
         #[serde(default)]
         within: Option<f64>,
     },
+    /// Cuts the silences inside what the clips of `track` (or the `clips`
+    /// listed) play, as `cut_ranges` would, leaving `keep` seconds of each
+    /// silence at either side. Without `track` or `clips`, every track that
+    /// does not `duck` is listened to, and a stretch is silent where all
+    /// of their clips playing there are. Time where none of them plays is
+    /// left alone. A silence at the start or end of the timeline is cut
+    /// to its edge, keeping `keep` on its inner side only. Clips whose
+    /// sound cannot be followed exactly (a speed ramp, a composition with
+    /// sound) are not cut into, and the notes name them.
+    CutSilences {
+        #[serde(default)]
+        track: Option<String>,
+        #[serde(default)]
+        clips: Vec<String>,
+        /// Shortest silence to cut, in timeline seconds; 0.5 by default.
+        #[serde(default)]
+        min: Option<f64>,
+        /// Seconds of silence left at each side of a cut; 0.15 by default.
+        #[serde(default)]
+        keep: Option<f64>,
+        /// Sound below this level, in dB relative to full scale, is
+        /// silence; -35 by default, as for `dukcut analyze`.
+        #[serde(default)]
+        threshold_db: Option<f64>,
+        /// Only the silences within this stretch of the timeline.
+        #[serde(default)]
+        range: Option<Span>,
+    },
 }
 
+/// Sound below this level, in dB relative to full scale, is silence: what
+/// `cut_silences` and `dukcut analyze` use when not told otherwise.
+pub const SILENCE_DB: f64 = -35.0;
+
 /// What some edits need from outside the project: the rhythm of its media
-/// (`mark_beats`, `snap`) and whether a changed project still holds
-/// together against its media (`snap`). The engine provides it; this
-/// crate does no media I/O.
+/// (`mark_beats`, `snap`), where it is silent and what is said in it
+/// (`cut_silences`), and whether a changed project still holds together
+/// against its media (`snap`). The engine provides it; this crate does no
+/// media I/O.
 pub trait Context {
     /// The rhythm of the media file an asset names, `path` as the asset
     /// writes it.
@@ -247,6 +282,20 @@ pub trait Context {
     /// The problems of `project` against its media, as validation reports
     /// them.
     fn problems(&self, project: &Project) -> Vec<Issue>;
+    /// Every stretch of the media file an asset names (`path` as the asset
+    /// writes it) where its sound stays below `threshold_db`, however
+    /// short, as `(start, end)` seconds of the file in order; `None` when
+    /// the file has no sound.
+    fn silences(&self, path: &str, threshold_db: f64) -> Result<Option<Vec<(f64, f64)>>, String> {
+        let _ = (path, threshold_db);
+        Err("this needs the sound of the media, which only the dukcut command hears".into())
+    }
+    /// The transcript an asset names, `path` as the asset writes it.
+    fn transcript(&self, path: &str) -> Result<Transcript, String> {
+        Err(format!(
+            "cannot read the transcript {path}: only the dukcut command reads files"
+        ))
+    }
 }
 
 /// The context of [`apply`]: no media to ask about.
@@ -337,6 +386,7 @@ pub fn apply_in(
             | Op::CutRanges { .. }
             | Op::Group { .. }
             | Op::Snap { .. }
+            | Op::CutSilences { .. }
     ) {
         drop_orphan_transitions(project);
     }
@@ -506,6 +556,26 @@ fn apply_op(
             *to,
             every.unwrap_or(1),
             within.unwrap_or(0.25),
+            notes,
+        )?,
+        Op::CutSilences {
+            track,
+            clips,
+            min,
+            keep,
+            threshold_db,
+            range,
+        } => silences::cut_silences(
+            project,
+            context,
+            &silences::Listen {
+                track: track.as_deref(),
+                clips,
+                min: min.unwrap_or(0.5),
+                keep: keep.unwrap_or(0.15),
+                threshold_db: threshold_db.unwrap_or(SILENCE_DB),
+                range: range.as_ref(),
+            },
             notes,
         )?,
         Op::SetProject { fields } => structure::set_project(project, fields)?,

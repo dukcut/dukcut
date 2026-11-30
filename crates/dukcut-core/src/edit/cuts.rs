@@ -39,6 +39,15 @@ pub(super) fn cut_ranges(
         .iter()
         .map(|span| marker::span_seconds(span, &placed).map(|(a, b)| [a, b]))
         .collect::<Result<Vec<[f64; 2]>, _>>()?;
+    cut_seconds(project, &ranges, notes)
+}
+
+/// `cut_ranges` of ranges already in seconds of the project's timeline.
+pub(super) fn cut_seconds(
+    project: &mut Project,
+    ranges: &[[f64; 2]],
+    notes: &mut Vec<String>,
+) -> Result<(), EditError> {
     if let Some([start, end]) = ranges.iter().find(|[start, end]| {
         !(start.is_finite() && end.is_finite() && 0.0 <= *start && start < end)
     }) {
@@ -47,7 +56,7 @@ pub(super) fn cut_ranges(
                 .hint("each range is [start, end] with start before end"),
         );
     }
-    let mut sorted = ranges.clone();
+    let mut sorted = ranges.to_vec();
     sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let mut joined: Vec<[f64; 2]> = Vec::new();
     for [start, end] in sorted {

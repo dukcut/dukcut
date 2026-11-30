@@ -3,23 +3,28 @@
 ## Remove the silences from a recording
 
 ```sh
-dukcut analyze talk.mp4 --no-scenes --json
-# {"duration": 61.2, "silences": [{"start": 4.1, "end": 6.3}, {"start": 20.0, "end": 23.5}], "scenes": [], "gradual_scenes": []}
-```
-
-With the whole file as one clip starting at 0, timeline times equal source
-times. Cut every silence in one `cut_ranges`, in times from before the
-edit, leaving a little air (0.15 s here) on each side:
-
-```sh
-dukcut edit project.json '{"op":"cut_ranges","ranges":[[4.25,6.15],[20.15,23.35]]}'
+dukcut edit project.json '{"op":"cut_silences","track":"voice"}' --dry-run
+# note  cut 14 silences, 9.840s
+dukcut edit project.json '{"op":"cut_silences","track":"voice"}'
+dukcut check project.json
 dukcut sheet project.json -o cuts.png --cuts
 ```
 
-(An array of `cut` operations works too, ordered from the last range to
-the first: each `cut` moves everything after it.)
+`cut_silences` finds where the voice's file is silent (below `-35` dB),
+follows it through each clip's `in` and `speed` to the timeline and cuts
+every silence of `min` 0.5 s or more, leaving `keep` 0.15 s at each side.
+Dead air at the very start or end goes whole. Without `track`, every
+track that does not `duck` is listened to. Time with no voice clip (a gap,
+b-roll alone) is never cut, nor are words of the asset's transcript.
+Speed ramps and compositions with sound are not cut into; the notes name
+them. Read the dry run's note, then apply. Nothing to cut fails with a
+hint: lower `min`, or raise `threshold_db` (`-30`). Pass `range` to work
+on one stretch (`"range": [10, 60]` or a marker).
 
-`cut` removes the range from every track, music and overlays included. Do
+For um and uh, the companion is
+`dukcut edit project.json "$(dukcut words project.json --fillers --cut)"`.
+
+The cut removes the time from every track, music and overlays included. Do
 the cutting first and add music, titles and logos afterwards.
 
 ## Know what is said

@@ -70,7 +70,7 @@ Then:
    concrete rules ("captions: word by word, white on a `#111111` pill,
    lower third of the screen"), with exact values where there are any.
    Delete the `Status: not set up` line.
-2. Set the video's `output` to match (`dukcut edit ... set_project`).
+2. Set the video's `output` to match (`dukcut edit ... set_output`).
    Define the text looks (captions, titles, lower thirds) as `styles` in
    the project (`add_style`) and have every text clip use one
    (`text.style`, `dukcut subtitles --use`), so one `set_style` restyles

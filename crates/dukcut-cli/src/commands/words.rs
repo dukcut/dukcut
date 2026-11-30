@@ -931,6 +931,7 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
     let SubtitlesArgs {
         project,
         track,
+        use_style,
         size,
         y,
         offset,
@@ -947,6 +948,21 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         preview,
         ..
     } = args;
+    // A style that does not exist is named before anything is worked out.
+    let read = dukcut_engine::read(project);
+    if let (Some(name), Ok(read)) = (use_style, &read)
+        && !read.styles.contains_key(name)
+    {
+        let known: Vec<&str> = read.styles.keys().map(String::as_str).collect();
+        let issue = Issue {
+            hint: Some(match known.is_empty() {
+                true => r#"the project has no styles; define one first: {"op": "add_style", "id": "caption", "fields": {"size": 0.07}}"#.into(),
+                false => format!("styles: {}", known.join(", ")),
+            }),
+            ..Issue::new("unknown_style", "", format!("--use {name}: no style named {name:?}"))
+        };
+        return Err(Invalid::from(issue).into());
+    }
     // Where the timeline ends before the captions are added: they must not
     // run past it (a caption's shortest length would otherwise lengthen the
     // video with frames of text over nothing).
@@ -987,17 +1003,33 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         true => text.to_uppercase(),
         false => text.to_string(),
     };
-    let existing = dukcut_engine::read(project)
+    let existing = read
         .map(|project| project.tracks.iter().any(|existing| existing.id == *track))
         .unwrap_or(true);
+    // With a style, the clips carry only what the flags given say; the
+    // style is the rest of their look.
+    let size = match use_style {
+        Some(_) => *size,
+        None => Some(size.unwrap_or(0.05)),
+    };
+    let caption_style = match (use_style, caption_style, active_color) {
+        (Some(_), None, None) => None,
+        (_, style, _) => Some(style.unwrap_or(CaptionStyle::Karaoke)),
+    };
     let mut ops = Vec::new();
     if !existing {
         ops.push(json!({"op": "add_track", "id": track, "kind": "video"}));
     }
     let mut estimated = 0;
     for (number, (cue, said)) in cues.iter().enumerate() {
-        let mut style = json!({"content": case(&cue.text), "size": size});
-        if !no_background {
+        let mut style = json!({"content": case(&cue.text)});
+        if let Some(name) = use_style {
+            style["style"] = json!(name);
+        }
+        if let Some(size) = size {
+            style["size"] = json!(size);
+        }
+        if !no_background && use_style.is_none() {
             style["background"] = json!("#000000");
         }
         for (field, value) in &look {
@@ -1013,7 +1045,7 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
             // The words are the text: written once.
             style.as_object_mut().unwrap().remove("content");
             style["words"] = json!(local);
-            if let Some(karaoke) = karaoke(*caption_style, active) {
+            if let Some(karaoke) = caption_style.and_then(|style| karaoke(style, active)) {
                 style["karaoke"] = karaoke;
             }
         }

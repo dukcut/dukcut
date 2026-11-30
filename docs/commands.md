@@ -15,7 +15,7 @@ Every command at a glance, with a link to where it is explained.
 | `markers PROJECT` | The markers, their notes and what plays there | [Markers and notes](markers-and-notes.md) |
 | `words PROJECT` | What is said on the timeline; `--find` searches it, `--fillers` finds hesitation sounds, `--cut` prints the `cut_ranges` edit that removes the matches (`--pad` keeps air) | [Words on the timeline](transcripts.md#words-on-the-timeline) |
 | `edit PROJECT OPS` | Apply edit operations, all or nothing (`--dry-run`, `--preview`) | [Edit operations](editing.md#edit-operations) |
-| `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts; `--font`, `--color`, `--outline`, `--outline-color`, `--upper` style them; `--export OUT.srt` (or `.vtt`) writes a subtitle file of the timeline instead, `--from TRACK` of a track's text clips | [Cutting by words](transcripts.md#cutting-by-words), [Exporting](transcripts.md#exporting-a-subtitle-file) |
+| `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts; `--font`, `--color`, `--outline`, `--outline-color`, `--upper` style them, `--use STYLE` gives them a project style; `--export OUT.srt` (or `.vtt`) writes a subtitle file of the timeline instead, `--from TRACK` of a track's text clips | [Cutting by words](transcripts.md#cutting-by-words), [Exporting](transcripts.md#exporting-a-subtitle-file) |
 | `undo PROJECT`, `redo PROJECT` | Step back and forward through changes | [Undo and history](editing.md#undo-history-and-schemas) |
 | `diff OLD NEW` | What changed between two versions of a project | [Editing](editing.md) |
 | `frame PROJECT --at T -o F.png` | Render one frame | [Editing](editing.md) |

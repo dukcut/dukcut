@@ -36,7 +36,7 @@ pub use look::{
 pub use motion_blur::{MotionBlur, SHUTTER_RANGE};
 pub use shake::{Jolt, Shake, shake_range};
 pub use shape::{FillRule, Mask, MaskKind, Shape, ShapeKind};
-pub use text::{Align, Entrance, Karaoke, Text, Word, joined};
+pub use text::{Align, Entrance, Karaoke, Text, TextRepr, TextStyle, Word, joined};
 pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };
@@ -57,6 +57,10 @@ pub struct Project {
     /// one unit with `composition`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub compositions: BTreeMap<String, Composition>,
+    /// Looks for text clips by id, each defined once and used by any text
+    /// clip (those of compositions included) with `text.style`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub styles: BTreeMap<String, TextStyle>,
     /// Bottom to top: later video tracks draw over earlier ones.
     #[serde(default)]
     pub tracks: Vec<Track>,

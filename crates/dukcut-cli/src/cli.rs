@@ -188,7 +188,7 @@ pub enum Command {
     /// written to an .srt or .vtt file instead, broken into cues as the
     /// clips would be, or with --from as the text clips of a track show
     /// them.
-    Subtitles(SubtitlesArgs),
+    Subtitles(Box<SubtitlesArgs>),
     /// Revert a project to its state before the last change.
     Undo { project: PathBuf },
     /// Reapply the change the last undo reverted.
@@ -404,17 +404,25 @@ pub struct SubtitlesArgs {
     /// Track to put them on; created on top when it does not exist.
     #[arg(long, default_value = "subs")]
     pub track: String,
-    /// Letter height as a fraction of the picture height.
-    #[arg(long, default_value_t = 0.05)]
-    pub size: f64,
+    /// The look of the captions is the project's text style STYLE: they
+    /// use it with `text.style` and carry only the look flags given here
+    /// (--size, --font, --color, --outline, --outline-color, and with
+    /// --words a karaoke of their own only for --style or --active-color).
+    #[arg(long = "use", value_name = "STYLE")]
+    pub use_style: Option<String>,
+    /// Letter height as a fraction of the picture height; 0.05 unless
+    /// --use names a style.
+    #[arg(long)]
+    pub size: Option<f64>,
     /// Vertical position: 0 is the middle, 1 the bottom edge.
     #[arg(long, default_value_t = 0.8, allow_negative_numbers = true)]
     pub y: f64,
     /// Seconds to shift every subtitle by.
     #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
     pub offset: f64,
-    /// Leave out the dark box behind the words.
-    #[arg(long)]
+    /// Leave out the dark box behind the words (with --use, the style
+    /// says whether there is one).
+    #[arg(long, conflicts_with = "use_style")]
     pub no_background: bool,
     /// From a transcript: most characters in one subtitle.
     #[arg(long, default_value_t = 42)]
@@ -432,9 +440,10 @@ pub struct SubtitlesArgs {
     /// With --words: `karaoke` draws the word being said in yellow,
     /// `pop` shows words one by one as they are said, popping in,
     /// `pill` puts a box behind the word being said, `plain` keeps the
-    /// times without styling.
-    #[arg(long, value_enum, default_value_t = CaptionStyle::Karaoke, requires = "words")]
-    pub style: CaptionStyle,
+    /// times without styling. `karaoke` by default; with --use, the
+    /// style's karaoke unless this is given.
+    #[arg(long, value_enum, requires = "words")]
+    pub style: Option<CaptionStyle>,
     /// With --words: color of the word being said, `#rrggbb`.
     #[arg(long, requires = "words")]
     pub active_color: Option<String>,
@@ -463,7 +472,7 @@ pub struct SubtitlesArgs {
     /// Write the subtitles of the timeline to this .srt or .vtt file
     /// instead, to upload beside the video; the project is left as it is.
     #[arg(long, value_name = "OUT", conflicts_with_all = [
-        "file", "track", "size", "y", "offset", "no_background", "words", "style",
+        "file", "track", "use_style", "size", "y", "offset", "no_background", "words", "style",
         "active_color", "font", "color", "outline", "outline_color", "dry_run", "preview",
     ])]
     pub export: Option<PathBuf>,

@@ -290,6 +290,10 @@ every command's `--json` answer.
 - Text has one font per clip; `words` give parts of it their own color,
   size or box, and with times (`dukcut subtitles --words`) a `karaoke`
   style highlights, pops in or builds up the words as they are said.
+  Define a look shared by many text clips once, in the project's
+  `styles` (`add_style`), and use it with `"text": {"style": "caption"}`
+  (`dukcut subtitles --use caption`): a field set on the clip wins, and
+  `set_style` restyles every clip that uses it.
   Letters are placed left to right without complex shaping, so Arabic,
   Hebrew and other joined or right-to-left scripts do not render correctly.
 - Shapes are rectangles, ellipses, regular polygons, stars, lines, arrows

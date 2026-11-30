@@ -75,6 +75,22 @@ if "$dukcut" subtitles reuse.json --export styled.srt --font any.ttf 2>/dev/null
   exit 1
 fi
 
+# A text style: captions that use it, restyled in one edit; it cannot be
+# removed while they use it, and an unknown one is refused.
+"$dukcut" edit reuse.json '{"op": "add_style", "id": "cap", "fields": {"size": 0.08, "outline": 0.1}}'
+"$dukcut" subtitles reuse.json cards.srt --track styled --use cap
+grep -q '"style": "cap"' reuse.json
+"$dukcut" edit reuse.json '{"op": "set_style", "style": "cap", "fields": {"color": "#ffd400"}}'
+if "$dukcut" edit reuse.json '{"op": "remove_style", "id": "cap"}' 2>/dev/null; then
+  echo "a style in use was removed" >&2
+  exit 1
+fi
+if "$dukcut" subtitles reuse.json cards.srt --track other --use nope 2>/dev/null; then
+  echo "subtitles took an unknown style" >&2
+  exit 1
+fi
+"$dukcut" validate reuse.json
+
 # The agent skill built in, installed in a home of its own and updated.
 HOME=$work XDG_CONFIG_HOME='' "$dukcut" skills install
 [ -s .claude/skills/dukcut/SKILL.md ] && [ -s .config/opencode/skills/dukcut/references/commands.md ]

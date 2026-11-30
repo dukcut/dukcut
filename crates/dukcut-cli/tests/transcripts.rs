@@ -1167,3 +1167,92 @@ fn whisper_writes_down_the_jfk_sample() {
     let ask = words.iter().find(|word| word.0 == "ask").unwrap();
     assert!((3.0..3.6).contains(&ask.1), "{ask:?}");
 }
+
+#[test]
+fn subtitles_can_use_a_style_and_carry_only_the_flags_given() {
+    let dir = linked("subtitles-style");
+    ok(
+        &dir,
+        &[
+            "edit",
+            "project.json",
+            r##"{"op": "add_style", "id": "caption", "fields": {"size": 0.07, "outline": 0.14, "karaoke": {"entrance": "pop", "active_color": "#00ff00"}}}"##,
+        ],
+    );
+    // A style no clip uses yet is noted by check.
+    let answer = ok(&dir, &["check", "project.json", "--only", "unused_style"]);
+    assert!(
+        answer.to_string().contains("style caption is not used"),
+        "{answer}"
+    );
+
+    // An unknown style fails before anything is written.
+    let before = std::fs::read_to_string(dir.join("project.json")).unwrap();
+    let (code, answer) = run(&dir, &["subtitles", "project.json", "--use", "nope"]);
+    assert_eq!(code, 2, "{answer}");
+    assert!(answer.to_string().contains("caption"), "{answer}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("project.json")).unwrap(),
+        before
+    );
+
+    let clips = |track: &str| -> Vec<Value> {
+        let project: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap())
+                .unwrap();
+        let found = project["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|found| found["id"] == track)
+            .unwrap();
+        found["clips"].as_array().unwrap().clone()
+    };
+    ok(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--use",
+            "caption",
+            "--words",
+            "--color",
+            "#ff0000",
+        ],
+    );
+    for clip in clips("subs") {
+        let text = clip["text"].as_object().unwrap();
+        assert_eq!(text["style"], json!("caption"));
+        assert_eq!(
+            text["color"],
+            json!("#ff0000"),
+            "a flag given is the clip's own"
+        );
+        for field in ["size", "outline", "background", "karaoke"] {
+            assert!(!text.contains_key(field), "{field} is the style's: {clip}");
+        }
+    }
+    // Explicit flags win; --style gives the clips a karaoke of their own.
+    ok(
+        &dir,
+        &[
+            "subtitles",
+            "project.json",
+            "--use",
+            "caption",
+            "--track",
+            "big",
+            "--size",
+            "0.09",
+            "--words",
+            "--style",
+            "pill",
+        ],
+    );
+    let first = &clips("big")[0]["text"];
+    assert_eq!(first["size"], json!(0.09));
+    assert_eq!(first["karaoke"]["active_background"], json!("#7c3aed"));
+    // The style is used now; the captions resolve and render with it.
+    let answer = ok(&dir, &["check", "project.json", "--only", "unused_style"]);
+    assert!(!answer.to_string().contains("not used"), "{answer}");
+}

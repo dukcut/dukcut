@@ -7,8 +7,8 @@ use std::sync::Arc;
 use super::validate::{
     ClipAt, animation_issues, audio_issues, chroma_key_issue, crop_issue, curve_issues,
     fade_issues, gradient_issues, inapplicable_issues, mask_issues, mixing_issues, overlap_issues,
-    overrun_issue, shadow_issues, shape_issues, shutter_issue, speed_issue, text_issues,
-    time_issues, transition_issues,
+    overrun_issue, shadow_issues, shape_issues, shutter_issue, speed_issue, style_issues,
+    text_issues, time_issues, transition_issues,
 };
 use super::{Clip, Duck, Entering, Issue, Media, Nested, Source, Timeline, Track, pointer};
 use crate::cube::Cube;
@@ -101,6 +101,16 @@ pub fn resolve(
             );
         }
     }
+    // Each style once, where it is defined; a clip that uses one with
+    // problems is resolved without it rather than reported again.
+    let mut broken_styles = BTreeSet::new();
+    for (id, style) in &project.styles {
+        let found = style_issues(id, style, base);
+        if !found.is_empty() {
+            broken_styles.insert(id.as_str());
+        }
+        issues.extend(found);
+    }
     let (order, looping, cycles) = composition_order(project);
     issues.extend(cycles);
     let transcripts = read_transcripts(project, base, &mut issues);
@@ -115,6 +125,7 @@ pub fn resolve(
         clip_ids: HashSet::new(),
         issues,
         broken: looping,
+        broken_styles,
         quiet: false,
     };
     // Each composition on its own first, with its own params, so that its
@@ -172,6 +183,16 @@ pub fn resolve(
         .assets
         .keys()
         .filter(|id| !env.media.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    let used_styles: BTreeSet<&str> = project
+        .clips()
+        .filter_map(|(_, clip)| clip.text.as_ref()?.style.as_deref())
+        .collect();
+    let unused_styles: Vec<String> = project
+        .styles
+        .keys()
+        .filter(|id| !used_styles.contains(id.as_str()))
         .cloned()
         .collect();
     let mut issues = env.issues;
@@ -240,6 +261,7 @@ pub fn resolve(
             .as_ref()
             .map_or_else(Vec::new, |check| check.ignore.clone()),
         unused_assets,
+        unused_styles,
     })
 }
 
@@ -259,6 +281,8 @@ struct Env<'p, 'f> {
     issues: Vec<Issue>,
     /// Compositions that have problems of their own, already reported.
     broken: BTreeSet<&'p str>,
+    /// Styles that have problems of their own, already reported.
+    broken_styles: BTreeSet<&'p str>,
     /// Set while a composition is resolved again for a clip that plays
     /// it: its ids were checked the first time.
     quiet: bool,
@@ -711,7 +735,7 @@ fn drawn_source<'p>(
     at: ClipAt,
     before: usize,
 ) -> Option<Source> {
-    let text = filled_text(clip, params, at, &mut env.issues);
+    let text = filled_text(env, clip, params, at);
     match (&clip.asset, text, &clip.shape) {
         (Some(asset), None, None) => media_source(env, kind, clip, asset, at, before),
         (None, None, Some(shape)) => {
@@ -765,15 +789,40 @@ fn drawn_source<'p>(
 }
 
 /// The clip's text, if it has any, with the params of whoever plays its
-/// composition filled in.
+/// composition filled in and the fields of its style where it has none.
 fn filled_text(
+    env: &mut Env<'_, '_>,
     clip: &project::Clip,
     params: Option<&BTreeMap<String, String>>,
     at: ClipAt,
-    issues: &mut Vec<Issue>,
 ) -> Option<Text> {
+    let project = env.project;
+    let issues = &mut env.issues;
     // Text inside a composition shows the params of whoever plays it.
     let mut text = clip.text.clone()?;
+    if let Some(name) = &text.style {
+        match project.styles.get(name) {
+            Some(style) if !env.broken_styles.contains(name.as_str()) => {
+                text.apply_style(style);
+            }
+            // Its problems are reported where it is defined.
+            Some(_) => {}
+            None => {
+                let known: Vec<&str> = project.styles.keys().map(String::as_str).collect();
+                issues.push(
+                    at.issue(
+                        "unknown_style",
+                        "text/style",
+                        format!("no style named {name:?}"),
+                    )
+                    .hint(format!(
+                        "known styles: {}; define one in the project's styles (add_style)",
+                        listed(&known)
+                    )),
+                );
+            }
+        }
+    }
     for (name, words) in [
         ("content", Some(&mut text.content)),
         ("highlight", text.highlight.as_mut()),
@@ -975,6 +1024,7 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         note: None,
         check_ignore: Vec::new(),
         unused_assets: Vec::new(),
+        unused_styles: Vec::new(),
     }
 }
 

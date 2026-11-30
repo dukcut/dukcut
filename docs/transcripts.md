@@ -385,6 +385,24 @@ dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.font":"font
 dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07
 ```
 
+With `--use STYLE`, the captions use the project's [style](text-and-captions.md#styles)
+of that id (`"text": {"style": "caption", "words": [...]}`) and carry no look
+of their own, so the style stays the one place to change it. Only the flags
+given on the command line land on the clips, as fields that win over the
+style's: `--size`, `--font`, `--color`, `--outline`, `--outline-color`.
+`--size` then has no default and no box is added (the style says whether
+there is one; `--no-background` cannot be combined with `--use`). With
+`--words`, the style's `karaoke` applies, unless `--style` or
+`--active-color` is given: then the clips get a `karaoke` of their own
+from that preset, which replaces the style's whole. A style that does not
+exist is an error (`unknown_style`) before anything is written.
+
+```bash
+dukcut edit project.json '{"op":"add_style","id":"caption","fields":{"font":"fonts/Anton.ttf","size":0.07,"outline":0.12,"karaoke":{"entrance":"pop"}}}'
+dukcut subtitles project.json --words --max-words 3 --use caption
+dukcut edit project.json '{"op":"set_style","style":"caption","fields":{"karaoke.active_color":"#ff3366"}}'   # restyles them all
+```
+
 ```json
 {"id": "subs_2", "start": 2.0, "duration": 1.1, "position": [0, 0.8],
  "text": {"size": 0.07, "words": [{"text": "welcome", "start": 0.0, "end": 0.5},

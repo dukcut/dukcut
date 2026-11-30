@@ -18,6 +18,7 @@ relative to the project file, and unknown fields are rejected.
 | `output.motion_blur` | Motion blur for every clip on a video track without its own `motion_blur`: `{}` turns it on for a whole montage. Off by default. See [Motion blur](#motion-blur) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`. `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
+| `styles` | Looks for text clips by id, used with `text.style` (see [Styles](#styles)) |
 | `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
 | `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
 | `note` | Free text about the project, for whoever works on it next |
@@ -236,10 +237,41 @@ its `viewBox`).
 | `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`. Display fonts often need `1` |
 | `text.words` | Parts of the text with their own style, and for captions when each is said (below) |
 | `text.karaoke` | How timed `words` look as they are said (below) |
+| `text.style` | Id of one of the project's `styles`: its fields apply where the text leaves them out (below) |
 
 The whole block of text is centered on `position`, whatever `align` is. Text
 clips go on a `video` track. `dukcut check` reports text that is cut off or
 closer than 2.5% to an edge.
+
+### Styles
+
+Define a look once and use it on any text clip, those in compositions too:
+
+```json
+"styles": {"caption": {"font": "fonts/Anton.ttf", "size": 0.07, "outline": 0.14,
+                       "karaoke": {"entrance": "pop", "active_color": "#ffd400"}},
+           "title": {"font": "fonts/Inter-Black.ttf", "size": 0.12, "color": "#ffe066"}}
+```
+```json
+"text": {"style": "title", "content": "Hello", "color": "#ffffff"}
+```
+
+- A style holds `size`, `color`, `font`, `align`, `max_width`,
+  `background`, `background_opacity`, `outline`, `outline_color`,
+  `highlight_color`, `line_height` and `karaoke`; not `content`, `words` or
+  `highlight`. Unknown fields are refused.
+- A field the clip's `text` sets wins, even at its default (`"outline": 0`
+  turns the style's off); left out or `null` takes the style's.
+- `karaoke` is taken whole: a clip's own replaces the style's, nothing is
+  merged. A style's `karaoke` applies only to clips whose words have times.
+- An animated `color` in a style uses each clip's own seconds. Font paths
+  are relative to the project file.
+- `add_style`, `set_style` (dotted names, `null` removes) and
+  `remove_style` (refused while a clip uses it) edit them; changing a style
+  changes, and re-renders, only the clips that use it. A styled clip renders
+  and caches exactly like the same clip with the fields written out.
+- `unknown_style` at the clip's `text/style`; a wrong value in a style is
+  reported at `/styles/<id>/<field>`. `dukcut check` notes `unused_style`.
 
 ### Words with their own style
 
@@ -294,7 +326,8 @@ closer than 2.5% to an edge.
 - `trim`/`split` shift word times like keyframes; each part keeps the words
   whose middle it has. A split leaving a half without words is refused; a
   `cut` removes captions it leaves without words.
-- `dukcut subtitles --words` writes these from a transcript.
+- `dukcut subtitles --words` writes these from a transcript; `--use STYLE`
+  makes them use a style instead of carrying the look.
 - In a composition, `${name}` works in `word.text`; the times stay the
   composition's.
 

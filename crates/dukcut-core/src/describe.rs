@@ -122,7 +122,11 @@ pub(crate) fn text_summary(text: &crate::project::Text) -> String {
         ),
         false => format!("text {line:?}"),
     };
-    format!("{shown}{}", words_summary(text))
+    let style = match &text.style {
+        Some(style) => format!(" style {style}"),
+        None => String::new(),
+    };
+    format!("{shown}{style}{}", words_summary(text))
 }
 
 /// ` 5 words 0.000-1.600 karaoke pop` after a caption's text, ` 2 styled
@@ -1062,7 +1066,11 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
             }
         }
         Source::Text { text, .. } => {
-            writeln!(out, "text      {:?} size {}", text.content, text.size).unwrap();
+            write!(out, "text      {:?} size {}", text.content, text.size).unwrap();
+            match &text.style {
+                Some(style) => writeln!(out, " style {style}").unwrap(),
+                None => writeln!(out).unwrap(),
+            }
             for word in &text.words {
                 let mut line = match (word.start, word.end) {
                     (Some(start), Some(end)) => format!("{start:.3}-{end:.3}  {:?}", word.text),

@@ -10,6 +10,7 @@ mod punch;
 mod rhythm;
 mod silences;
 mod structure;
+mod styles;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -142,6 +143,25 @@ pub enum Op {
         composition: String,
         fields: Map<String, Value>,
     },
+    /// Defines a look for text clips under `id`: any of the fields of
+    /// `text` that say how it looks, e.g. `{"font": "fonts/Anton.ttf",
+    /// "size": 0.07, "outline": 0.14}`. Text clips use it with
+    /// `text.style`.
+    AddStyle {
+        id: String,
+        #[serde(default)]
+        fields: Map<String, Value>,
+    },
+    /// Sets fields of a style, as `set` does for a clip: a field replaces
+    /// its value whole (`karaoke` too), `null` removes it, a dotted name
+    /// sets one field inside an object, e.g. `{"karaoke.active_color":
+    /// "#ffd400"}`. Every clip that uses the style changes with it.
+    SetStyle {
+        style: String,
+        fields: Map<String, Value>,
+    },
+    /// Removes a style no clip uses.
+    RemoveStyle { id: String },
     /// Turns clips into a group: moves them into a new composition, which
     /// starts where the first of them did, and puts one clip that plays it
     /// in their place. That clip gets the id `clip` (the composition's own
@@ -525,6 +545,9 @@ fn apply_op(
             composition,
             fields,
         } => compositions::set_composition(project, composition, fields)?,
+        Op::AddStyle { id, fields } => styles::add_style(project, id, fields)?,
+        Op::SetStyle { style, fields } => styles::set_style(project, style, fields)?,
+        Op::RemoveStyle { id } => styles::remove_style(project, id)?,
         Op::Group {
             clips,
             composition,

@@ -516,6 +516,7 @@ fn audible(
     heard.note = None;
     heard.check_ignore.clear();
     heard.unused_assets.clear();
+    heard.unused_styles.clear();
     for track in &mut heard.tracks {
         track.id.clear();
         track.note = None;

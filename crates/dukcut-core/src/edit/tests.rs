@@ -2727,3 +2727,106 @@ fn punch_in_says_what_is_wrong() {
         assert!(error.message.contains(says), "{op}: {}", error.message);
     }
 }
+
+#[test]
+fn styles_are_added_set_and_removed_and_clips_take_them_on() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "add_track", "id": "subs", "kind": "video"},
+            {"op": "add_clip", "track": "subs", "clip": {"id": "s1", "start": 0, "duration": 1, "text": {"content": "a"}}},
+            {"op": "add_clip", "track": "subs", "clip": {"id": "s2", "start": 1, "duration": 1, "text": {"content": "b", "size": 0.1}}},
+            {"op": "add_style", "id": "caption", "fields": {"size": 0.07, "karaoke": {"entrance": "pop"}}}]"#,
+    )
+    .unwrap();
+    assert_eq!(p.styles["caption"].size, Some(0.07));
+    let error = edit(&mut p, r#"{"op": "add_style", "id": "caption"}"#).unwrap_err();
+    assert!(error.message.contains("already exists"));
+    let error = edit(
+        &mut p,
+        r#"{"op": "add_style", "id": "x", "fields": {"content": "no"}}"#,
+    )
+    .unwrap_err();
+    assert!(error.message.contains("unknown field"), "{}", error.message);
+
+    // Dotted names reach inside, a field replaces whole, null removes.
+    edit(
+        &mut p,
+        r##"{"op": "set_style", "style": "caption", "fields": {"karaoke.active_color": "#ff0000", "outline": 0.1, "size": null}}"##,
+    )
+    .unwrap();
+    let style = &p.styles["caption"];
+    assert_eq!(style.size, None);
+    assert_eq!(style.outline, Some(0.1));
+    let karaoke = style.karaoke.as_ref().unwrap();
+    assert_eq!(karaoke.entrance, crate::project::Entrance::Pop);
+    assert_eq!(karaoke.active_color, crate::project::Color([255, 0, 0]));
+    let error = edit(
+        &mut p,
+        r#"{"op": "set_style", "style": "nope", "fields": {}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(error.hint.as_deref(), Some("styles: caption"));
+
+    // `set` with a track restyles all of its clips; their own fields stay.
+    edit(
+        &mut p,
+        r#"{"op": "set", "track": "subs", "fields": {"text.style": "caption"}}"#,
+    )
+    .unwrap();
+    let text = |p: &Project, id: &str| {
+        p.clips()
+            .find(|(_, clip)| clip.id == id)
+            .and_then(|(_, clip)| clip.text.clone())
+            .unwrap()
+    };
+    assert_eq!(text(&p, "s1").style.as_deref(), Some("caption"));
+    assert_eq!(text(&p, "s2").style.as_deref(), Some("caption"));
+    assert_eq!(text(&p, "s2").size, 0.1);
+    assert_eq!(text(&p, "s1").content, "a");
+
+    let error = edit(&mut p, r#"{"op": "remove_style", "id": "caption"}"#).unwrap_err();
+    assert_eq!(error.message, r#"style "caption" is used by s1, s2"#);
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "s1", "fields": {"text.style": null}},
+            {"op": "set", "clip": "s2", "fields": {"text": {"content": "b"}}},
+            {"op": "remove_style", "id": "caption"}]"#,
+    )
+    .unwrap();
+    assert!(p.styles.is_empty());
+    assert_eq!(text(&p, "s1").style, None);
+    let error = edit(&mut p, r#"{"op": "remove_style", "id": "caption"}"#).unwrap_err();
+    assert_eq!(error.hint.as_deref(), Some("styles: none"));
+    let error = edit(&mut p, r#"{"op": "set_project", "fields": {"styles": {}}}"#).unwrap_err();
+    assert_eq!(
+        error.hint.as_deref(),
+        Some("use add_style, set_style and remove_style")
+    );
+}
+
+#[test]
+fn a_style_change_is_listed_with_the_clips_it_changes() {
+    let mut old = project();
+    edit(
+        &mut old,
+        r#"[{"op": "add_track", "id": "subs", "kind": "video"},
+            {"op": "add_style", "id": "caption", "fields": {"size": 0.07}},
+            {"op": "add_clip", "track": "subs", "clip": {"id": "s1", "start": 0, "duration": 1, "text": {"style": "caption", "content": "a"}}}]"#,
+    )
+    .unwrap();
+    let mut new = old.clone();
+    edit(
+        &mut new,
+        r#"[{"op": "set_style", "style": "caption", "fields": {"size": 0.08}},
+            {"op": "add_style", "id": "title", "fields": {}}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        crate::diff::diff(&old, &new),
+        [
+            "~ style caption size 0.07 -> 0.08 (1 clip)",
+            "+ style title"
+        ]
+    );
+}

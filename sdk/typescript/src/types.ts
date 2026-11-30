@@ -64,6 +64,8 @@ export interface Key<T> {
 export type Animated<T> = T | Key<T>[];
 
 export interface Text {
+  /** Id of one of the project's `styles`: its fields apply wherever this text leaves them out (or sets them to `null`). */
+  style?: string;
   /** The words. Line breaks are kept; long lines wrap. May be left out when `words` is given: they are then shown one after the other. */
   content?: string;
   /** Letter height as a fraction of the canvas height. Default 0.06. */
@@ -88,6 +90,28 @@ export interface Text {
   /** Parts of the text with a style of their own and, for captions, when each is said. Found in `content` in order. */
   words?: Word[];
   /** Styles timed `words` as they are said. `{}` draws the word being said in yellow. */
+  karaoke?: Karaoke;
+}
+
+/**
+ * A look for text clips, defined once in the project's `styles` and used with `text.style`: any of the
+ * fields of `text` that say how it looks. A clip's text takes those it does not set itself; `karaoke` is
+ * taken whole, and only by clips whose words have times.
+ */
+export interface TextStyle {
+  size?: number;
+  /** Can be animated: keyframe times are seconds of each clip that uses the style. */
+  color?: Animated<Color>;
+  /** A .ttf or .otf file, relative to the project file. */
+  font?: string;
+  align?: "left" | "center" | "right";
+  max_width?: number;
+  background?: Color;
+  background_opacity?: number;
+  outline?: number;
+  outline_color?: Color;
+  highlight_color?: Color;
+  line_height?: number;
   karaoke?: Karaoke;
 }
 
@@ -667,6 +691,8 @@ export interface Project {
   output: Output;
   assets: Record<string, Asset>;
   compositions?: Record<string, Composition>;
+  /** Looks for text clips by id, used by any text clip (those of compositions included) with `text.style`. */
+  styles?: Record<string, TextStyle>;
   /** Bottom to top: later video tracks draw over earlier ones. */
   tracks: Track[];
   /** Named moments and stretches of the timeline. They follow cuts and ripple edits. */
@@ -709,6 +735,12 @@ export type Op =
   | { op: "add_composition"; id: string; params?: Record<string, string> }
   | { op: "remove_composition"; id: string }
   | { op: "set_composition"; composition: string; fields: { params?: Record<string, string> | null; note?: string | null } }
+  /** Defines a look for text clips; they use it with `text.style`. */
+  | { op: "add_style"; id: string; fields?: TextStyle }
+  /** Sets fields of a style as `set` does: whole replacement, `null` removes, dotted names reach inside (`"karaoke.active_color"`). Every clip that uses it changes with it. */
+  | { op: "set_style"; style: string; fields: Fields<TextStyle> }
+  /** Removes a style no clip uses. */
+  | { op: "remove_style"; id: string }
   /** Moves clips into a new composition and leaves one clip (`clip`, default the composition's id) playing it. */
   | { op: "group"; clips: string[]; composition: string; clip?: string; track?: string }
   /** On the project's timeline, a composition's, or a clip (kept in seconds of its source). `at` and `duration` are timeline seconds either way. */

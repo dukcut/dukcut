@@ -34,4 +34,5 @@ mod reverse;
 mod shake;
 mod sound;
 mod speed;
+mod styles;
 mod transitions;

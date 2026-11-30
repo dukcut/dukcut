@@ -303,6 +303,9 @@ export interface TranscribeOptions {
 
 export interface SubtitlesOptions {
   track?: string;
+  /** The project's text style the captions use (`--use`): they carry only the look options given here. */
+  use?: string;
+  /** Letter height; 0.05 unless `use` names a style. */
   size?: number;
   y?: number;
   offset?: number;
@@ -476,6 +479,7 @@ export class Dukcut {
   subtitles(project: string, file?: string, options: SubtitlesOptions = {}): Promise<EditResult> {
     const flags = [
       ...(options.track ? ["--track", options.track] : []),
+      ...(options.use ? ["--use", options.use] : []),
       ...(options.size !== undefined ? ["--size", options.size] : []),
       ...(options.y !== undefined ? ["--y", options.y] : []),
       ...(options.offset !== undefined ? ["--offset", options.offset] : []),

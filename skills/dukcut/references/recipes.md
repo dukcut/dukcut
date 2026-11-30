@@ -354,34 +354,43 @@ The gameplay below it is the same asset with `"crop"` on the game area and
 ## Captions, TikTok style
 
 Make them after editing, from the words on the timeline, a few words per
-caption, each word timed:
+caption, each word timed. Define their look once as a style, so every
+caption uses it and one edit restyles them all:
 
 ```sh
-dukcut subtitles project.json --words --style pop --max-words 3 --no-background --size 0.07 --y 0.55 \
-  --font fonts/Montserrat-Black.ttf --outline 0.12 --upper
+dukcut edit project.json '{"op":"add_style","id":"caption","fields":{"font":"fonts/Montserrat-Black.ttf","size":0.07,"outline":0.12,"karaoke":{"entrance":"pop","active_scale":1.1}}}'
+dukcut subtitles project.json --words --use caption --max-words 3 --y 0.55 --upper
 dukcut sheet project.json --range 10:14 --count 8 -o captions.png   # look at a few
 ```
 
-Styles: `karaoke` (the line shown, the word being said in yellow), `pop`
-(words pop in one by one as they are said), `pill` (a colored box behind
-the word being said), `plain` (times only). `--active-color '#rrggbb'`
-changes the word being said; `--font`, `--color`, `--outline`,
-`--outline-color` and `--upper` style every caption. Each clip comes out
-like this:
+Each clip comes out with its words and the style's name, and no look of
+its own:
 
 ```json
 {"id": "subs_4", "start": 8.53, "duration": 0.9, "position": [0, 0.55],
- "text": {"size": 0.07, "font": "fonts/Montserrat-Black.ttf", "outline": 0.12,
-          "words": [{"text": "tengo", "start": 0, "end": 0.26}, {"text": "seguro", "start": 0.26, "end": 0.7}],
-          "karaoke": {"entrance": "pop", "active_scale": 1.1}}}
+ "text": {"style": "caption",
+          "words": [{"text": "TENGO", "start": 0, "end": 0.26}, {"text": "SEGURO", "start": 0.26, "end": 0.7}]}}
 ```
 
-Restyle them all afterwards with one `set` on the track; dotted names
-change one field of each caption's `text` and keep its words:
+Without a style, `--style` picks a preset and the look goes on every clip:
+`karaoke` (the line shown, the word being said in yellow), `pop` (words
+pop in one by one as they are said), `pill` (a colored box behind the
+word being said), `plain` (times only); `--active-color`, `--font`,
+`--color`, `--outline`, `--outline-color` and `--size`. With `--use`, the
+flags given land on the clips and win over the style; `--style` or
+`--active-color` gives them a `karaoke` of their own that replaces the
+style's.
+
+Restyle them all afterwards with one `set_style`: every clip that uses
+the style changes, and only their frames are rendered again. Dotted names
+change one field inside `karaoke`:
 
 ```sh
-dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.font":"fonts/Anton.ttf","text.karaoke":{"active_color":"#ffffff","active_background":"#7c3aed","active_scale":1.08}}}'
+dukcut edit project.json '{"op":"set_style","style":"caption","fields":{"font":"fonts/Anton.ttf","karaoke":{"active_color":"#ffffff","active_background":"#7c3aed","active_scale":1.08}}}'
+dukcut edit project.json '{"op":"set","track":"subs","fields":{"text.style":"caption"}}'   # captions made without --use take it
 ```
+
+These karaoke looks go in the style's `karaoke` (or a clip's own):
 
 - Pill: `"karaoke": {"active_color": "#ffffff", "active_background": "#7c3aed", "active_scale": 1.08}`.
 - Karaoke fill: `{"active_color": "#ffd400", "spoken_color": "#ffd400", "unspoken_color": "#ffffff"}`.

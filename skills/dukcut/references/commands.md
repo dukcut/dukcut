@@ -212,6 +212,9 @@ with the state before the edit on the top row and after it below.
 | `add_composition` | `id`, `params`? | Adds an empty composition; fill it with `add_track` (`composition`) and `add_clip` |
 | `remove_composition` | `id` | Removes one no clip plays |
 | `set_composition` | `composition`, `fields` | Sets its `params`, e.g. `{"params": {"name": "Name"}}` |
+| `add_style` | `id`, `fields`? | Defines a look for text clips, e.g. `{"font": "fonts/Anton.ttf", "size": 0.07, "outline": 0.14}`; clips use it with `text.style` |
+| `set_style` | `style`, `fields` | Sets its fields like `set`: whole replacement, `null` removes, dotted names (`"karaoke.active_color"`). Every clip using it changes |
+| `remove_style` | `id` | Removes one no text clip uses; names the clips that still do |
 | `group` | `clips`, `composition`, `clip`?, `track`? | Moves those clips into a new composition and leaves one clip playing it: id `clip` (default the composition's id), on `track` (default the topmost track they were on). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its clips |
 | `add_marker` | `id`, `at`, `duration`?, `note`?, `clip`?, `composition`? | Marks a moment (or a stretch of `duration` seconds) on the project's timeline, a composition's, or a clip. Times are timeline seconds; a clip's marker must lie within the clip and is kept in seconds of its source |
 | `remove_marker` | `id` | Removes a marker |
@@ -338,7 +341,7 @@ redraws the frames it changed, with the same findings.
 | `music_over_voice` | warning | While words are said, another track not ducked under the speech is nearly as loud | < 10 dB below the voice, over ≥ 1 s | `duck` (op given) or lower it |
 | `mono_side` | warning | A clip's source has sound on one channel only | other side ≥ 40 dB lower | `audio.channels` `left`/`right` (op given) |
 | `offbeat_cut` | info | With `mark_beats` markers, a cut just missing a beat on a track otherwise cut on them | 0.04–0.25 s off | `snap` |
-| `unused_asset`, `unused_composition` | info | Nothing plays it (whole timeline only) | | `remove_asset`, `remove_composition` |
+| `unused_asset`, `unused_composition`, `unused_style` | info | Nothing plays or uses it (whole timeline only) | | `remove_asset`, `remove_composition`, `remove_style` |
 | `marker_past_end`, `hidden_marker` | info | A marker after the end, or trimmed out of view (whole timeline only) | | `set_marker`, or keep/remove it |
 
 It also prints the loudness (LUFS) and peak of the mix as it will be
@@ -427,6 +430,7 @@ source, and `encode` high calls for a faster `--preset`.
 | `dukcut subtitles PROJECT FILE.srt` | One text clip per subtitle on track `subs`; also `.vtt` or a dukcut transcript (`.json`), placed at their own times |
 | `dukcut subtitles PROJECT` | The same from the words on the timeline (the transcripts the assets name), so it matches the edited video |
 | `dukcut subtitles PROJECT --words --style pop --max-words 3` | Captions that follow the voice word by word: each clip carries its words' times and a `karaoke` style |
+| `dukcut subtitles PROJECT --words --use caption` | The same captions using the project's style `caption`: `"text": {"style": "caption", ...}`, with no look of their own |
 | `dukcut subtitles PROJECT --export out.srt` | No clips: writes the subtitles of the words on the timeline to an `.srt` or `.vtt` file (by its extension), cues made as the clips would be; the project is not changed |
 | `dukcut subtitles PROJECT --export out.vtt --from subs` | The same from the text clips of track `subs`, as they are shown (`content`, or the `words` joined) |
 | `dukcut template TEMPLATE --list` | The variables a template takes |
@@ -441,6 +445,11 @@ source, and `encode` high calls for a faster `--preset`.
 middle, 1 the bottom edge), `--offset SECONDS`, `--no-background`,
 `--font FILE` (relative to the project file), `--color`, `--outline 0.12`,
 `--outline-color`, `--upper` (capitals), `--dry-run`, `--preview out.png`.
+`--use STYLE` gives the clips `text.style` and only the look flags given
+(no default `--size`, no box; not with `--no-background`); with `--words`
+the style's `karaoke` applies unless `--style` or `--active-color` is
+given, which write a `karaoke` of the clip's own. An unknown style fails
+(`unknown_style`) before anything is written.
 From a transcript or the timeline,
 subtitles break at a pause (`--pause 0.8` seconds), after a sentence, and
 at `--max-chars 42`; `--max-words 2` makes captions of a few words. Another

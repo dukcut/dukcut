@@ -5,61 +5,106 @@ use serde::{Deserialize, Serialize};
 
 use super::{Animated, Color, black, is_black, is_default, is_white, is_zero, white};
 
-/// Text drawn on the canvas, centered on the clip's `position`.
-#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+/// Text drawn on the canvas, centered on the clip's `position`. The
+/// fields as they apply: the clip's own, or where the clip leaves one out
+/// and its `style` sets it, the style's (merged when the project is
+/// resolved). Read and written as [`TextRepr`], which tells a field left
+/// out from one set to its default value.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "TextRepr", into = "TextRepr")]
 pub struct Text {
+    /// Id of one of the project's `styles`, whose fields apply where this
+    /// text does not set them.
+    pub style: Option<String>,
+    pub content: String,
+    pub size: f64,
+    pub color: Animated<Color>,
+    pub font: Option<String>,
+    pub align: Align,
+    pub max_width: f64,
+    pub background: Option<Color>,
+    pub background_opacity: f64,
+    pub outline: f64,
+    pub outline_color: Color,
+    pub highlight: Option<String>,
+    pub highlight_color: Color,
+    pub line_height: Option<f64>,
+    pub words: Vec<Word>,
+    pub karaoke: Option<Karaoke>,
+    /// Which of the fields with a default value ([`own`]) the text was
+    /// written with, so that a style does not take their place. Those that
+    /// are an `Option` are the text's own when they are `Some`.
+    pub(crate) own: u16,
+}
+
+/// The bits of [`Text::own`].
+pub(crate) mod own {
+    pub const SIZE: u16 = 1;
+    pub const COLOR: u16 = 1 << 1;
+    pub const ALIGN: u16 = 1 << 2;
+    pub const MAX_WIDTH: u16 = 1 << 3;
+    pub const BACKGROUND_OPACITY: u16 = 1 << 4;
+    pub const OUTLINE: u16 = 1 << 5;
+    pub const OUTLINE_COLOR: u16 = 1 << 6;
+    pub const HIGHLIGHT_COLOR: u16 = 1 << 7;
+}
+
+/// Text drawn on the canvas, centered on the clip's `position`. With
+/// `style`, the fields of that style apply wherever the text leaves them
+/// out (or sets them to `null`); a field set here wins, `karaoke` whole.
+#[derive(Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "Text")]
+pub struct TextRepr {
+    /// Id of one of the project's `styles`: its fields apply wherever this
+    /// text leaves them out. A field set here wins over the style's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    style: Option<String>,
     /// The words to show. Line breaks are kept; long lines wrap. May be
     /// left out when `words` is given: the words are then shown one after
     /// the other, separated by a space (a line break after a word whose
     /// text ends with one).
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub content: String,
-    /// Letter height as a fraction of the canvas height.
-    #[serde(
-        default = "default_text_size",
-        skip_serializing_if = "is_default_text_size"
-    )]
-    pub size: f64,
-    /// Can be animated.
-    #[serde(default = "white", skip_serializing_if = "is_white")]
-    pub color: Animated<Color>,
+    content: String,
+    /// Letter height as a fraction of the canvas height. 0.06 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<f64>,
+    /// Can be animated. White by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<Animated<Color>>,
     /// A .ttf or .otf file, relative to the project file. A system sans-serif font when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font: Option<String>,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub align: Align,
-    /// Widest a line may be before wrapping, as a fraction of the canvas width.
-    #[serde(
-        default = "default_max_width",
-        skip_serializing_if = "is_default_max_width"
-    )]
-    pub max_width: f64,
+    font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    align: Option<Align>,
+    /// Widest a line may be before wrapping, as a fraction of the canvas
+    /// width. 0.9 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_width: Option<f64>,
     /// Color of a box drawn behind the text, for legibility over footage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background: Option<Color>,
-    /// How opaque that box is, from 0 to 1.
-    #[serde(
-        default = "default_background_opacity",
-        skip_serializing_if = "is_default_background_opacity"
-    )]
-    pub background_opacity: f64,
+    background: Option<Color>,
+    /// How opaque that box is, from 0 to 1. 0.6 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background_opacity: Option<f64>,
     /// Width of a contour around the letters, as a fraction of the letter
     /// height: `0.15` is a thick one. None when 0.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub outline: f64,
-    #[serde(default = "black", skip_serializing_if = "is_black")]
-    pub outline_color: Color,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outline: Option<f64>,
+    /// Black by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outline_color: Option<Color>,
     /// A part of `content` drawn in `highlight_color`, such as the key word
     /// of a title. Matched exactly, at its first occurrence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub highlight: Option<String>,
-    #[serde(default = "yellow", skip_serializing_if = "is_yellow")]
-    pub highlight_color: Color,
+    highlight: Option<String>,
+    /// `#ffd400` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    highlight_color: Option<Color>,
     /// Distance from one line to the next as a multiple of `size`, like CSS
     /// `line-height`. The font's own spacing when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub line_height: Option<f64>,
+    line_height: Option<f64>,
     /// Parts of the text with a style of their own and, for captions, the
     /// time each is said. Each word is found in `content` after the one
     /// before it, so they come in the order of the text; parts of
@@ -67,11 +112,195 @@ pub struct Text {
     /// word must have both `start` and `end`, and `karaoke` styles them as
     /// they are said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub words: Vec<Word>,
+    words: Vec<Word>,
     /// Styles the words by when they are said: the one being said, those
     /// already said and those still to come. Needs `words` with times.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    karaoke: Option<Karaoke>,
+}
+
+impl From<TextRepr> for Text {
+    fn from(repr: TextRepr) -> Self {
+        let mut mine = 0;
+        let mut take = |bit: u16, set: bool| {
+            if set {
+                mine |= bit;
+            }
+        };
+        take(own::SIZE, repr.size.is_some());
+        take(own::COLOR, repr.color.is_some());
+        take(own::ALIGN, repr.align.is_some());
+        take(own::MAX_WIDTH, repr.max_width.is_some());
+        take(own::BACKGROUND_OPACITY, repr.background_opacity.is_some());
+        take(own::OUTLINE, repr.outline.is_some());
+        take(own::OUTLINE_COLOR, repr.outline_color.is_some());
+        take(own::HIGHLIGHT_COLOR, repr.highlight_color.is_some());
+        Text {
+            style: repr.style,
+            content: repr.content,
+            size: repr.size.unwrap_or_else(default_text_size),
+            color: repr.color.unwrap_or_else(white),
+            font: repr.font,
+            align: repr.align.unwrap_or_default(),
+            max_width: repr.max_width.unwrap_or_else(default_max_width),
+            background: repr.background,
+            background_opacity: repr
+                .background_opacity
+                .unwrap_or_else(default_background_opacity),
+            outline: repr.outline.unwrap_or(0.0),
+            outline_color: repr.outline_color.unwrap_or_else(black),
+            highlight: repr.highlight,
+            highlight_color: repr.highlight_color.unwrap_or_else(yellow),
+            line_height: repr.line_height,
+            words: repr.words,
+            karaoke: repr.karaoke,
+            own: mine,
+        }
+    }
+}
+
+impl From<Text> for TextRepr {
+    /// A field is written when it is not its default, or when the text was
+    /// written with it: a default set on purpose stays, as it wins over a
+    /// style.
+    fn from(text: Text) -> Self {
+        let kept = |bit: u16, default: bool| text.own & bit != 0 || !default;
+        TextRepr {
+            size: kept(own::SIZE, is_default_text_size(&text.size)).then_some(text.size),
+            color: kept(own::COLOR, is_white(&text.color)).then(|| text.color.clone()),
+            align: kept(own::ALIGN, is_default(&text.align)).then_some(text.align),
+            max_width: kept(own::MAX_WIDTH, is_default_max_width(&text.max_width))
+                .then_some(text.max_width),
+            background_opacity: kept(
+                own::BACKGROUND_OPACITY,
+                is_default_background_opacity(&text.background_opacity),
+            )
+            .then_some(text.background_opacity),
+            outline: kept(own::OUTLINE, is_zero(&text.outline)).then_some(text.outline),
+            outline_color: kept(own::OUTLINE_COLOR, is_black(&text.outline_color))
+                .then_some(text.outline_color),
+            highlight_color: kept(own::HIGHLIGHT_COLOR, is_yellow(&text.highlight_color))
+                .then_some(text.highlight_color),
+            style: text.style,
+            content: text.content,
+            font: text.font,
+            background: text.background,
+            highlight: text.highlight,
+            line_height: text.line_height,
+            words: text.words,
+            karaoke: text.karaoke,
+        }
+    }
+}
+
+impl JsonSchema for Text {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Text".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        TextRepr::json_schema(generator)
+    }
+}
+
+impl Default for Text {
+    /// Empty text with every field at its default.
+    fn default() -> Self {
+        TextRepr::default().into()
+    }
+}
+
+/// A look for text clips, defined once in the project's `styles` and used
+/// by `text.style`: any of the fields of `text` that say how it looks
+/// rather than what it says. A clip's text takes those it does not set
+/// itself; `karaoke` is taken whole, and only by clips whose words have
+/// times.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextStyle {
+    /// Letter height as a fraction of the canvas height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Can be animated: keyframe times are seconds of each clip that uses
+    /// the style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Animated<Color>>,
+    /// A .ttf or .otf file, relative to the project file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<Align>,
+    /// Widest a line may be before wrapping, as a fraction of the canvas width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<f64>,
+    /// Color of a box drawn behind the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Color>,
+    /// How opaque that box is, from 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_opacity: Option<f64>,
+    /// Width of a contour around the letters, as a fraction of the letter height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_color: Option<Color>,
+    /// Color of the part of a clip's text its `highlight` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_color: Option<Color>,
+    /// Distance from one line to the next as a multiple of `size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
+    /// How a caption's words look as they are said. Taken whole by the
+    /// clips whose words have times and that have no `karaoke` of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub karaoke: Option<Karaoke>,
+}
+
+impl Text {
+    /// `style`'s fields where the text does not set them itself. Its
+    /// `karaoke` only when the text has none and its words have times.
+    pub fn apply_style(&mut self, style: &TextStyle) {
+        fn take<T: Clone>(own: u16, bit: u16, field: &mut T, value: &Option<T>) {
+            if let Some(value) = value.as_ref().filter(|_| own & bit == 0) {
+                *field = value.clone();
+            }
+        }
+        fn fill<T: Clone>(field: &mut Option<T>, value: &Option<T>) {
+            if field.is_none() {
+                field.clone_from(value);
+            }
+        }
+        let mine = self.own;
+        take(mine, own::SIZE, &mut self.size, &style.size);
+        take(mine, own::COLOR, &mut self.color, &style.color);
+        take(mine, own::ALIGN, &mut self.align, &style.align);
+        take(mine, own::MAX_WIDTH, &mut self.max_width, &style.max_width);
+        take(
+            mine,
+            own::BACKGROUND_OPACITY,
+            &mut self.background_opacity,
+            &style.background_opacity,
+        );
+        take(mine, own::OUTLINE, &mut self.outline, &style.outline);
+        take(
+            mine,
+            own::OUTLINE_COLOR,
+            &mut self.outline_color,
+            &style.outline_color,
+        );
+        take(
+            mine,
+            own::HIGHLIGHT_COLOR,
+            &mut self.highlight_color,
+            &style.highlight_color,
+        );
+        fill(&mut self.font, &style.font);
+        fill(&mut self.background, &style.background);
+        fill(&mut self.line_height, &style.line_height);
+        if self.is_timed() {
+            fill(&mut self.karaoke, &style.karaoke);
+        }
+    }
 }
 
 /// Written like the derived one, with `words` and `karaoke` only when set,

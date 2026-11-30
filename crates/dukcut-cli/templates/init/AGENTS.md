@@ -71,6 +71,10 @@ Then:
    lower third of the screen"), with exact values where there are any.
    Delete the `Status: not set up` line.
 2. Set the video's `output` to match (`dukcut edit ... set_project`).
+   Define the text looks (captions, titles, lower thirds) as `styles` in
+   the project (`add_style`) and have every text clip use one
+   (`text.style`, `dukcut subtitles --use`), so one `set_style` restyles
+   them all. Name them in `STYLE.md`.
 3. Fill in the `Brief` of the video's `NOTES.md`.
 
 ## Keeping the decisions

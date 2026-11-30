@@ -136,15 +136,8 @@ pub(in crate::timeline) fn text_issues(
         issues.push(at.issue("invalid_value", "text/content", "text is empty"));
     }
     words_issues(text, clip, at.path, &mut issues);
-    for (name, value, limit) in [("size", text.size, 1.0), ("max_width", text.max_width, 4.0)] {
-        if !(value > 0.0 && value <= limit) {
-            issues.push(at.issue(
-                "invalid_value",
-                &format!("text/{name}"),
-                format!("text {name} is {value}, must be above 0 and at most {limit}"),
-            ));
-        }
-    }
+    let (path, who) = (format!("{}/text", at.path), format!("clip {}", at.id));
+    issues.extend(look_issues(text, &path, &who));
     if let Some(part) = text
         .highlight
         .as_ref()
@@ -158,27 +151,6 @@ pub(in crate::timeline) fn text_issues(
             )
             .hint("it must match the content exactly, including case and accents"),
         );
-    }
-    if let Some(height) = text.line_height.filter(|h| !(*h > 0.0 && *h <= 4.0)) {
-        issues.push(at.issue(
-            "invalid_value",
-            "text/line_height",
-            format!("line_height is {height}, must be above 0 and at most 4"),
-        ));
-    }
-    if !(0.0..=0.5).contains(&text.outline) {
-        issues.push(at.issue(
-            "invalid_value",
-            "text/outline",
-            "text outline must be between 0 and 0.5",
-        ));
-    }
-    if !(0.0..=1.0).contains(&text.background_opacity) {
-        issues.push(at.issue(
-            "invalid_value",
-            "text/background_opacity",
-            "background_opacity must be between 0 and 1",
-        ));
     }
     issues
 }
@@ -319,6 +291,107 @@ fn words_issues(text: &Text, clip: &project::Clip, path: &str, issues: &mut Vec<
             .hint(r#"list the words with when they are said: "words": [{"text": "Hello", "start": 0, "end": 0.4}, ...], as `dukcut subtitles --words` writes them"#),
         );
     }
+    issues.extend(karaoke_issues(
+        karaoke,
+        &format!("{path}/text"),
+        &format!("clip {id}"),
+    ));
+}
+
+/// What is wrong with the project's style `id`, its font file relative to
+/// `base`.
+pub(in crate::timeline) fn style_issues(
+    id: &str,
+    style: &project::TextStyle,
+    base: &std::path::Path,
+) -> Vec<Issue> {
+    let path = format!("/styles/{}", crate::timeline::pointer(id));
+    let who = format!("style {id}");
+    let mut issues = Vec::new();
+    if id.trim().is_empty() {
+        issues.push(
+            Issue::new("invalid_value", path.as_str(), "a style's id is empty")
+                .hint(r#"give it a name, such as "caption""#),
+        );
+    }
+    // Its fields on a text that has no others, so only they can be wrong.
+    let mut probe = Text::default();
+    probe.apply_style(style);
+    issues.extend(look_issues(&probe, &path, &who));
+    if let Some(karaoke) = &style.karaoke {
+        issues.extend(karaoke_issues(karaoke, &path, &who));
+    }
+    if let Some(problem) = style.color.as_ref().and_then(|color| color.problem()) {
+        issues.push(
+            Issue::new(
+                "invalid_animation",
+                format!("{path}/color"),
+                format!("{who}: color {problem}"),
+            )
+            .hint(r#"use a number, or keyframes like [{"t": 0, "v": 0}, {"t": 1, "v": 1}]"#),
+        );
+    }
+    if let Some(font) = &style.font {
+        let file = base.join(font);
+        if !file.is_file() {
+            issues.push(
+                Issue::new(
+                    "font_unreadable",
+                    format!("{path}/font"),
+                    format!("{who}: no font file at {}", file.display()),
+                )
+                .hint("paths are relative to the project file; omit font to use a system font"),
+            );
+        }
+    }
+    issues
+}
+
+/// What is wrong with the numbers of `text`'s look, found at JSON pointer
+/// `path` (that of the text, or of a style) and said of `who`.
+pub(in crate::timeline) fn look_issues(text: &Text, path: &str, who: &str) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let mut wrong = |field: &str, message: String| {
+        issues.push(Issue::new(
+            "invalid_value",
+            format!("{path}/{field}"),
+            format!("{who}: {message}"),
+        ));
+    };
+    for (name, value, limit) in [("size", text.size, 1.0), ("max_width", text.max_width, 4.0)] {
+        if !(value > 0.0 && value <= limit) {
+            wrong(
+                name,
+                format!("text {name} is {value}, must be above 0 and at most {limit}"),
+            );
+        }
+    }
+    if let Some(height) = text.line_height.filter(|h| !(*h > 0.0 && *h <= 4.0)) {
+        wrong(
+            "line_height",
+            format!("line_height is {height}, must be above 0 and at most 4"),
+        );
+    }
+    if !(0.0..=0.5).contains(&text.outline) {
+        wrong("outline", "text outline must be between 0 and 0.5".into());
+    }
+    if !(0.0..=1.0).contains(&text.background_opacity) {
+        wrong(
+            "background_opacity",
+            "background_opacity must be between 0 and 1".into(),
+        );
+    }
+    issues
+}
+
+/// What is wrong with the numbers of a `karaoke`, of the text or style at
+/// JSON pointer `path`, said of `who`.
+pub(in crate::timeline) fn karaoke_issues(
+    karaoke: &project::Karaoke,
+    path: &str,
+    who: &str,
+) -> Vec<Issue> {
+    let mut issues = Vec::new();
     for (name, value, range) in [
         ("active_scale", karaoke.active_scale, 0.5..=2.0),
         ("unspoken_opacity", karaoke.unspoken_opacity, 0.0..=1.0),
@@ -327,9 +400,9 @@ fn words_issues(text: &Text, clip: &project::Clip, path: &str, issues: &mut Vec<
         if !range.contains(&value) {
             issues.push(Issue::new(
                 "invalid_value",
-                format!("{path}/text/karaoke/{name}"),
+                format!("{path}/karaoke/{name}"),
                 format!(
-                    "clip {id}: karaoke {name} is {value}, must be from {} to {}",
+                    "{who}: karaoke {name} is {value}, must be from {} to {}",
                     match name {
                         "entrance_duration" => 0.0,
                         _ => *range.start(),
@@ -339,6 +412,7 @@ fn words_issues(text: &Text, clip: &project::Clip, path: &str, issues: &mut Vec<
             ));
         }
     }
+    issues
 }
 
 /// Problems with the limiter, loudness and ducking settings.

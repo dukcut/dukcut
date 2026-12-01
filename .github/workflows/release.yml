@@ -264,7 +264,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, runner: macos-26 }
+          # macos-15: no macos-26 runner for Apple silicon took the job when 0.3.0
+          # was released (queued 15 minutes and cancelled, twice).
+          - { target: aarch64-apple-darwin, runner: macos-15 }
           - { target: x86_64-apple-darwin, runner: macos-26-intel }
     env:
       ARCHIVE: dukcut-${{ matrix.target }}

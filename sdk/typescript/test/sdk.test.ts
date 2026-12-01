@@ -136,6 +136,19 @@ test("a built project validates, renders and can be edited", async () => {
   const bench = await dukcut.bench(path, { range: [0, 2] });
   expect(bench).toMatchObject({ project: path, frames: 60, copied_frames: 0, generated: null });
   expect(bench.clips.map((clip) => clip.id)).toContain("dot");
+  // A preview at half size, then watched: rendered at the start, from the cache.
+  const preview = await dukcut.render(path, null, { scale: 0.5 });
+  expect(preview.output).toEndWith("cards.preview.mp4");
+  expect((await dukcut.probe(preview.output)).video).toMatchObject({ width: 160, height: 90 });
+  const events: string[] = [];
+  for await (const event of dukcut.watch(path, null)) {
+    events.push(event.event);
+    if (event.event === "rendered") {
+      expect(event.cached_frames).toBe(90);
+      break;
+    }
+  }
+  expect(events).toEqual(["watching", "rendered"]);
   await dukcut.render(path, join(dir, "cards.gif"), { width: 160, fps: 10 });
   const gif = await dukcut.probe(join(dir, "cards.gif"));
   expect(gif.video).toMatchObject({ codec: "gif", width: 160, height: 90 });

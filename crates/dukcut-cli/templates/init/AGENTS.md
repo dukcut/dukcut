@@ -114,7 +114,8 @@ picture or a sound you were able to check.
   is not a look. Use it for layout: text, crop, contrast, a key, a grade.
 - When something moves or changes over time (a fade, a transition, a
   punch-in, captions, speed), render that range and watch the file from
-  start to end. Pause on each cut.
+  start to end. Pause on each cut. While iterating, render a preview
+  (`--preview`, half size, much faster); render full size to deliver.
 - When sound matters, listen to the render, or to
   `dukcut render project.json -o out/mix.wav`.
 - Before you deliver, review the file you are handing over. On a long

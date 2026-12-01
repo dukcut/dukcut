@@ -4,10 +4,11 @@
 // end, looping over data. Everything else is the command itself, asked for
 // JSON, so this file stays a thin layer over it.
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -319,6 +320,13 @@ export interface RenderOptions {
   workers?: number;
   /** Video encoder: `software` (the default), `auto` (the first hardware encoder that works here, else software), or a hardware family. Hardware is faster but not reproducible, and writes in one pass with no cache; `encoders()` lists what this machine has. */
   encoder?: Encoder;
+  /** A preview: the same video at this fraction of its size (more than 0, at most 1), faster to make, into `<project>.preview.mp4` when `output` is null. `watch` takes 0.5 when it is left out. */
+  scale?: number;
+}
+
+export interface WatchOptions extends RenderOptions {
+  /** Also write each changed stretch, with a second around it, to `<output>.changed.mp4`. */
+  changed?: boolean;
 }
 
 /** What `encoder` takes. */
@@ -758,7 +766,7 @@ export class Dukcut {
     return (await this.ask<CheckResult>(["check", project, ...flags])).findings;
   }
 
-  /** Renders to `output`; `null` writes `<project>.mp4` beside the project file (`<project>.<variant>.mp4` for a variant). */
+  /** Renders to `output`; `null` writes `<project>.mp4` beside the project file (`<project>.<variant>.mp4` for a variant, `<project>.preview.mp4` with `scale` below 1). */
   render(project: string, output: string | null, options: RenderOptions = {}): Promise<RenderResult> {
     const flags = [
       ...(output !== null ? ["-o", output] : []),
@@ -776,8 +784,39 @@ export class Dukcut {
       ...(options.noCache ? ["--no-cache"] : []),
       ...(options.workers ? ["--workers", options.workers] : []),
       ...(options.encoder ? ["--encoder", options.encoder] : []),
+      ...(options.scale !== undefined ? ["--scale", options.scale] : []),
     ];
     return this.ask<RenderResult>(["render", project, ...flags]);
+  }
+
+  /** Renders the project, at half size unless `scale` says otherwise, and again each time it or a file it uses changes, yielding what happens: `watching`, then `rendered`, `invalid` or `failed` for each change. Stops when the loop over it ends, or `signal` aborts. */
+  async *watch(project: string, output: string | null, options: WatchOptions = {}, signal?: AbortSignal): AsyncGenerator<WatchEvent> {
+    const flags = [
+      ...(output !== null ? ["-o", output] : []),
+      ...variantFlag(options.variant),
+      ...(options.for ? ["--for", options.for] : []),
+      ...rangeFlag(options.range),
+      ...(options.codec ? ["--codec", options.codec] : []),
+      ...(options.preset ? ["--preset", options.preset] : []),
+      ...(options.crf !== undefined ? ["--crf", options.crf] : []),
+      ...(options.workers ? ["--workers", options.workers] : []),
+      ...(options.scale !== undefined ? ["--scale", options.scale] : []),
+      ...(options.changed ? ["--changed"] : []),
+    ];
+    const child = spawn(this.bin, ["--json", "watch", project, ...flags.map(String)], { stdio: ["ignore", "pipe", "pipe"], signal });
+    // An abort ends the loop below; any other failure is thrown after it.
+    let failure: Error | undefined;
+    child.on("error", (error) => {
+      if (error.name !== "AbortError") failure = error;
+    });
+    try {
+      for await (const line of createInterface({ input: child.stdout })) {
+        if (line.trim()) yield JSON.parse(line) as WatchEvent;
+      }
+    } finally {
+      child.kill();
+    }
+    if (failure) throw failure;
   }
 
   /** Renders a project as `render` does, without the cache, to a file that is thrown away, and measures where the time goes: decoding, drawing, encoding, sound, and each clip. Without a project, renders a standard one of generated footage, 10 seconds of 1080p at 30 fps. */

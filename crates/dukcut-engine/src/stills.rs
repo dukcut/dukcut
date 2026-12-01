@@ -38,6 +38,13 @@ impl Canvas {
         }
     }
 
+    /// A compositor for this canvas, reading sources at the fraction of
+    /// their size that the canvas is of the timeline's, as a preview
+    /// render does (see [`crate::preview`]).
+    pub fn compositor<'a>(&self, timeline: &'a Timeline) -> Compositor<'a> {
+        Compositor::new(timeline).with_source_scale(self.width as f64 / timeline.width as f64)
+    }
+
     pub fn draw(&mut self, compositor: &mut Compositor<'_>, frame: i64) -> Result<()> {
         let [y, u, v] = &mut self.planes;
         let mut target = Yuv420Mut {
@@ -63,7 +70,7 @@ pub fn frame(timeline: &Timeline, frame: i64, width: Option<u32>) -> Result<Imag
         timeline.frames - 1
     );
     let mut canvas = Canvas::for_timeline(timeline, width);
-    let mut compositor = Compositor::new(timeline);
+    let mut compositor = canvas.compositor(timeline);
     if !timeline.transparent {
         canvas.draw(&mut compositor, frame)?;
         return Ok(canvas.image());
@@ -229,8 +236,8 @@ impl Sheet {
 
     /// Draws `cells` starting at grid position `first`, left to right.
     fn fill_row_major(&mut self, timeline: &Timeline, cells: &[Cell], first: usize) -> Result<()> {
-        let mut compositor = Compositor::new(timeline);
         let mut canvas = Canvas::for_timeline(timeline, Some(self.cell.0));
+        let mut compositor = canvas.compositor(timeline);
         for (n, cell) in cells.iter().enumerate() {
             let (column, row) = (
                 ((first + n) % self.columns) as u32,

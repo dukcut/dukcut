@@ -345,6 +345,14 @@ pub enum Command {
     /// The extension picks the format: .mp4, .mov, .mkv, .webm, .gif, or
     /// .wav, .flac, .m4a, .mp3, .opus, .ogg for the sound alone.
     Render(RenderArgs),
+    /// Render a project again each time it or a file it uses changes.
+    ///
+    /// Takes the flags of `render`, at --scale 0.5 unless --scale is
+    /// given, and prints a line for each render (one JSON object per line
+    /// with --json) until it is stopped. Only the pieces that changed are
+    /// encoded again. An invalid project is reported and the last good
+    /// video kept (see docs/rendering.md#watching).
+    Watch(WatchArgs),
     /// Measure how fast a project renders on this machine, and where the
     /// time goes.
     ///
@@ -851,6 +859,31 @@ pub struct RenderArgs {
     /// (see `dukcut encoders`).
     #[arg(long, value_parser = parse_encoder, value_name = "ENCODER")]
     pub encoder: Option<EncoderChoice>,
+    /// A preview: the same video at S of its size (more than 0, at most
+    /// 1), faster to make, into `<project>.preview.mp4` by default (see
+    /// docs/rendering.md#previews).
+    #[arg(long, value_name = "S", value_parser = parse_scale)]
+    pub scale: Option<f64>,
+    /// A preview at half size: --scale 0.5.
+    #[arg(long, conflicts_with = "scale")]
+    pub preview: bool,
+}
+
+#[derive(Args)]
+pub struct WatchArgs {
+    #[command(flatten)]
+    pub render: RenderArgs,
+    /// Also write each changed stretch, with a second around it, to
+    /// `<output>.changed.mp4`, before the whole video.
+    #[arg(long)]
+    pub changed: bool,
+}
+
+fn parse_scale(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(scale) if scale > 0.0 && scale <= 1.0 => Ok(scale),
+        _ => Err("expected a number more than 0 and at most 1, e.g. 0.5".into()),
+    }
 }
 
 #[derive(Args)]

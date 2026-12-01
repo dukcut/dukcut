@@ -33,6 +33,10 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 - After a change, look before a full render: `frame` and `sheet` take
   about a second; a render takes much longer. A still cannot show motion
   or sound. When those matter, render that range and review the file.
+  While iterating, render previews (`--preview`: half size, several times
+  faster, to `<project>.preview.mp4`), or keep `dukcut watch project.json
+  --json > watch.jsonl &` running and read its new lines after each edit.
+  Render full size to deliver.
 - Review with every sense you have. If you can read a PNG, watch a video
   or hear audio — by opening the file, attaching it, or a tool that reads
   media — you do it. That includes models that see images, watch video and

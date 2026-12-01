@@ -36,6 +36,12 @@ pub struct RenderOptions {
     /// Software (the default) or a hardware video encoder. A hardware one
     /// writes the whole output in one pass, as other codecs are written.
     pub encoder: EncoderChoice,
+    /// A preview: the timeline drawn at this fraction of its size, from 0
+    /// (not included) to 1, the full size (see [`crate::preview`]). Its
+    /// pieces are cached apart from those of the full size, its sound is
+    /// the same, and nothing is copied from sources, whose pictures are
+    /// full size.
+    pub scale: f64,
 }
 
 impl Default for RenderOptions {
@@ -48,6 +54,7 @@ impl Default for RenderOptions {
             cache_limit: 2 << 30,
             workers: None,
             encoder: EncoderChoice::Software,
+            scale: 1.0,
         }
     }
 }
@@ -238,6 +245,17 @@ pub fn labels(timeline: &Timeline, frames: &Range<i64>) -> Labels {
 /// Renders `timeline` to the media file at `output`.
 pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Result<RenderStats> {
     let started = Instant::now();
+    anyhow::ensure!(
+        options.scale > 0.0 && options.scale <= 1.0,
+        "the scale of a render must be more than 0 and at most 1, not {}",
+        options.scale
+    );
+    // Sources are read at the scale the canvas was made at; 1 at full size.
+    let scaled = (options.scale < 1.0).then(|| crate::preview::scaled(timeline, options.scale));
+    let (timeline, shrink) = match &scaled {
+        Some((scaled, actual)) => (scaled, *actual),
+        None => (timeline, 1.0),
+    };
     let frames = options.frames.clone().unwrap_or(0..timeline.frames);
     anyhow::ensure!(
         0 <= frames.start && frames.start < frames.end && frames.end <= timeline.frames,
@@ -322,13 +340,17 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             let timings = encode_audio(timeline, &frames, output, &encode, &labels)?;
             return Ok(done(timings));
         }
-        Some(VideoCodec::Gif) => return Ok(done(encode_gif(timeline, &frames, output, &encode)?)),
+        Some(VideoCodec::Gif) => {
+            return Ok(done(encode_gif(
+                timeline, &frames, output, &encode, shrink,
+            )?));
+        }
         // Pieces are H.264, HEVC or AV1 (from SVT-AV1), none of which keeps
         // transparency here, and hardware pieces could not share a stream
         // with copied packets or with each other (see docs/rendering.md).
         Some(codec) if pieceable(codec, encoder) && mp4 && !encode.alpha && hardware.is_none() => {}
         Some(_) => {
-            let timings = encode_directly(timeline, &frames, output, &encode, &labels)?;
+            let timings = encode_directly(timeline, &frames, output, &encode, &labels, shrink)?;
             return Ok(done(timings));
         }
     }
@@ -337,7 +359,8 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     let preparing = Instant::now();
     // Only H.264 is copied from sources (see `CopySource::open`): an
     // HEVC or AV1 output encodes every frame, in pieces.
-    let plan = if options.reencode_all || codec != Some(VideoCodec::H264) {
+    // A source's packets are of its full size: a preview encodes them all.
+    let plan = if options.reencode_all || codec != Some(VideoCodec::H264) || shrink < 1.0 {
         CopyPlan::default()
     } else {
         plan::plan(timeline, &frames)
@@ -354,6 +377,12 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         && codec != VideoCodec::H264
     {
         settings.push_str(&format!(" {encoder}"));
+    }
+    // Only written for a preview, so the keys of full-size pieces stay. The
+    // canvas size alone does not tell it: a smaller project drawn whole
+    // reads its sources larger.
+    if shrink < 1.0 {
+        settings.push_str(&format!(" sources at {shrink:.6}"));
     }
     let pieces = pieces::split(timeline, &frames, &plan.segments, &settings)?;
     let cache = match &options.cache {
@@ -407,7 +436,9 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     timings.prepare = preparing.elapsed();
     let work = |run: Vec<(&Range<i64>, &str)>| -> Result<Timings> {
         let (width, height) = (timeline.width, timeline.height);
-        let mut compositor = Compositor::new(timeline).with_decoder_threads(PIECE_THREADS as usize);
+        let mut compositor = Compositor::new(timeline)
+            .with_decoder_threads(PIECE_THREADS as usize)
+            .with_source_scale(shrink);
         let mut timings = Timings::of(timeline);
         for (frames, key) in run {
             let opening = Instant::now();
@@ -640,6 +671,7 @@ fn encode_directly(
     output: &Path,
     encode: &EncodeOptions,
     labels: &Labels,
+    shrink: f64,
 ) -> Result<Timings> {
     let mut timings = Timings::of(timeline);
     let has_audio = Mixer::has_audio(timeline);
@@ -655,7 +687,7 @@ fn encode_directly(
     )?;
     timings.encode += opening.elapsed();
     crate::listen::prepare(timeline, frames)?;
-    let mut compositor = Compositor::new(timeline);
+    let mut compositor = Compositor::new(timeline).with_source_scale(shrink);
     let opening = Instant::now();
     let mut mixer = Master::new(timeline)?;
     timings.audio += opening.elapsed();
@@ -729,6 +761,7 @@ fn encode_gif(
     frames: &Range<i64>,
     output: &Path,
     encode: &EncodeOptions,
+    shrink: f64,
 ) -> Result<Timings> {
     let project = timeline.fps;
     let fps = encode
@@ -767,7 +800,7 @@ fn encode_gif(
     let source = (timeline.width, timeline.height);
     crate::listen::prepare(timeline, frames)?;
     let mut writer = GifWriter::create(output, source, (width, height), fps)?;
-    let mut compositor = Compositor::new(timeline);
+    let mut compositor = Compositor::new(timeline).with_source_scale(shrink);
     let mut drawing = Duration::ZERO;
     let mut draw = |frame: i64, planes: [&mut [u8]; 3], strides: [usize; 3]| {
         let mut canvas = Yuv420Mut {

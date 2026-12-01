@@ -101,7 +101,7 @@ dukcut render project.json -o out.mp4
 - [Beats](docs/beats.md): tempo, beats and bars, cutting on the beat
 
 **Output and automation**
-- [Rendering](docs/rendering.md): formats and codecs, fast re-renders, stream copy, benchmarking, source color
+- [Rendering](docs/rendering.md): formats and codecs, fast re-renders, previews and watching, stream copy, benchmarking, source color
 - [Variants and presets](docs/variants.md): the same project at another aspect, reframed to follow its subject, and settings and limits for YouTube, Shorts, TikTok, Reels and X
 - [Generating projects](docs/templates-and-sdk.md): templates and the TypeScript SDK
 - [Commands](docs/commands.md): every command, `--json` answers and exit codes

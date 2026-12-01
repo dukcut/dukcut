@@ -17,6 +17,7 @@ pub mod motion;
 mod pieces;
 mod plan;
 pub mod preset;
+pub mod preview;
 mod render;
 mod sound;
 mod space;

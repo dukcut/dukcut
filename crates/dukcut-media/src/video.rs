@@ -80,6 +80,19 @@ pub struct VideoReader {
     /// Time spent opening, seeking and decoding since
     /// [`take_busy`](Self::take_busy) last took it.
     busy: Duration,
+    /// Pictures are handed out at this fraction of their size, for a
+    /// render at a smaller canvas (see [`shrink`](Self::shrink)).
+    shrink: Option<f64>,
+    shrinker: Option<Shrinker>,
+    shrunk: ffmpeg::frame::Video,
+}
+
+/// Scales converted pictures down by area averaging: the size and format
+/// it is for, the size it makes, and its context.
+struct Shrinker {
+    from: (Pixel, u32, u32),
+    to: (u32, u32),
+    context: scaling::Context,
 }
 
 enum Feed {
@@ -255,7 +268,20 @@ impl VideoReader {
             window_bytes: WINDOW_BYTES,
             decoded: 0,
             busy: Duration::ZERO,
+            shrink: None,
+            shrinker: None,
+            shrunk: ffmpeg::frame::Video::empty(),
         }
+    }
+
+    /// Hands out every picture decoded from now on at `factor` of its size
+    /// (each side rounded to an even number of pixels, at least 2), the
+    /// pixels averaged by area: what a render at `factor` of its canvas
+    /// reads, so a source keeps as many pixels per canvas pixel as it has
+    /// at full size, and is not decoded large only to be shrunk while it
+    /// is drawn. `factor` 1 or more keeps the source's own size.
+    pub fn shrink(&mut self, factor: f64) {
+        self.shrink = (factor > 0.0 && factor < 1.0).then_some(factor);
     }
 
     /// The time this reader has spent opening its file, seeking and
@@ -756,6 +782,44 @@ impl VideoReader {
             writable(&mut self.next, self.unturned.format(), width, height);
             self.orientation.apply(&self.unturned, &mut self.next);
         }
+        if let Some(factor) = self.shrink {
+            self.shrink_next(factor)?;
+        }
+        Ok(())
+    }
+
+    /// Scales `self.next` down to `factor` of its size, as
+    /// [`shrink`](Self::shrink) says.
+    fn shrink_next(&mut self, factor: f64) -> Result<()> {
+        let from = (self.next.format(), self.next.width(), self.next.height());
+        let side = |pixels: u32| {
+            (((pixels as f64 * factor / 2.0).round() as u32) * 2).clamp(2, pixels.max(2))
+        };
+        let to = (side(from.1), side(from.2));
+        if to == (from.1, from.2) {
+            return Ok(());
+        }
+        if self
+            .shrinker
+            .as_ref()
+            .is_none_or(|shrinker| shrinker.from != from || shrinker.to != to)
+        {
+            let context = scaling::Context::get(
+                from.0,
+                from.1,
+                from.2,
+                from.0,
+                to.0,
+                to.1,
+                scaling::Flags::AREA,
+            )?;
+            self.shrinker = Some(Shrinker { from, to, context });
+        }
+        let shrinker = self.shrinker.as_mut().expect("made above");
+        writable(&mut self.shrunk, from.0, to.0, to.1);
+        shrinker.context.run(&self.next, &mut self.shrunk)?;
+        self.shrunk.set_pts(self.next.pts());
+        std::mem::swap(&mut self.next, &mut self.shrunk);
         Ok(())
     }
 }

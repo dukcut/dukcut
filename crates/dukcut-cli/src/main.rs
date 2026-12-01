@@ -11,7 +11,8 @@ use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches};
 use cli::{Cli, Command};
 use commands::{
-    bench, check, edit, info, init, motion, render, rhythm, skills, stills, template, update, words,
+    bench, check, edit, info, init, motion, render, rhythm, skills, stills, template, update,
+    watch, words,
 };
 use common::{Invalid, report};
 
@@ -209,6 +210,7 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Sheet(args) => stills::sheet_command(args, as_json),
         Command::Check(args) => check::check_command(args, as_json),
         Command::Render(args) => render::render_command(args, as_json),
+        Command::Watch(args) => watch::watch_command(args, as_json),
         Command::Bench(args) => bench::bench_command(args, as_json),
         Command::Template {
             template: path,

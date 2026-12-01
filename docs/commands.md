@@ -25,7 +25,8 @@ Every command at a glance, with a link to where it is explained.
 | `frame PROJECT --at T -o F.png` | Render one frame; a PNG with alpha for a transparent background | [Editing](editing.md), [Transparent output](rendering.md#transparent-output) |
 | `sheet PROJECT -o F.png` | A contact sheet: many labelled frames in one picture | [Editing](editing.md) |
 | `check PROJECT` | Look for likely mistakes, and measure the mix's loudness; `--for PRESET` adds a platform's limits | [Checking](checking.md) |
-| `render PROJECT [-o OUT]` | Render to a video, a GIF or a sound file; `--for PRESET` picks encoder settings for a platform; `--encoder auto` uses the machine's hardware encoder; without `-o`, `<project>.mp4` beside the project; an overlay with alpha for a transparent background | [Rendering](rendering.md), [Presets](variants.md#export-presets), [Hardware encoders](rendering.md#hardware-encoders), [Transparent output](rendering.md#transparent-output) |
+| `render PROJECT [-o OUT]` | Render to a video, a GIF or a sound file; `--for PRESET` picks encoder settings for a platform; `--encoder auto` uses the machine's hardware encoder; without `-o`, `<project>.mp4` beside the project; an overlay with alpha for a transparent background; `--scale S` or `--preview` for a fast preview at a fraction of the size, `<project>.preview.mp4` | [Rendering](rendering.md), [Presets](variants.md#export-presets), [Hardware encoders](rendering.md#hardware-encoders), [Transparent output](rendering.md#transparent-output), [Previews](rendering.md#previews) |
+| `watch PROJECT [-o OUT]` | Render a preview (`--scale 0.5` unless given) and again after every change to the project or a file it uses, printing each render and which stretch changed (one JSON object per line with `--json`); `--changed` also writes that stretch to its own file; an invalid project is reported and the watch goes on | [Watching](rendering.md#watching) |
 | `presets` | The export presets `--for` takes, with their settings and limits | [Export presets](variants.md#export-presets) |
 | `encoders` | The video encoders this dukcut has, software and hardware, and whether each hardware one works on this machine | [Hardware encoders](rendering.md#hardware-encoders) |
 | `fonts [QUERY] [--project P]` | The fonts a text can name by family, with their weights, styles and files, the project's own first; with QUERY, the face a name finds and what of it is missing, or the closest family names | [Fonts](text-and-captions.md#fonts) |
@@ -35,7 +36,7 @@ Every command at a glance, with a link to where it is explained.
 | `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
 | `skills install`, `skills update` | Install the agent skill, or update the copies installed | [Agent skill](installation.md#agent-skill) |
 
-`render`, `frame`, `sheet`, `check`, `describe`, `markers` and `validate`
+`render`, `watch`, `frame`, `sheet`, `check`, `describe`, `markers` and `validate`
 take `--variant NAME` to work on one of the project's
 [variants](variants.md), the project at another size.
 
@@ -54,6 +55,7 @@ dukcut words project.json --find "um"       # where it is said on the timeline
 dukcut edit project.json "$(dukcut words project.json --fillers --cut)"   # cut every um and uh
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
+dukcut render project.json --preview        # half size, fast, to project.preview.mp4
 dukcut render project.json -o part.mp4 --range 2.5:10
 dukcut render project.json -o hook.mp4 --range @start:@hook_end   # between two markers
 dukcut markers project.json --chapters      # 0:00 Intro, 1:12 Demo … for a video description

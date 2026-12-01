@@ -70,6 +70,7 @@ pub fn schema() -> Schema {
         ("sheet", generator.subschema_for::<SheetAnswer>()),
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
+        ("watch", generator.subschema_for::<WatchEvent>()),
         ("presets", generator.subschema_for::<PresetsAnswer>()),
         ("encoders", generator.subschema_for::<EncodersAnswer>()),
         ("fonts", generator.subschema_for::<FontsAnswer>()),
@@ -889,6 +890,45 @@ pub struct Rendered {
     /// With --encoder: which encoder was used and why, e.g. that no
     /// hardware one opened and software was used instead.
     pub encoder_note: Option<String>,
+}
+
+/// `dukcut watch`: one of these per line, as each thing happens.
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum WatchEvent {
+    /// Started: what it watches and where it renders to.
+    Watching {
+        project: PathBuf,
+        output: PathBuf,
+        /// The fraction of the project's size it renders at.
+        scale: f64,
+        /// How many files it watches: the project and those it uses.
+        files: usize,
+    },
+    /// A render finished, and its file is in place.
+    Rendered {
+        output: PathBuf,
+        width: u32,
+        height: u32,
+        frames: i64,
+        encoded_frames: i64,
+        cached_frames: i64,
+        /// Seconds of video made.
+        duration: f64,
+        /// `[start, end]` in seconds of what looks or sounds different
+        /// from the render before; null on the first render, or when
+        /// nothing does.
+        changed: Option<[f64; 2]>,
+        /// With --changed: the file that holds the changed stretch, with
+        /// a second around it.
+        changed_output: Option<PathBuf>,
+        /// Seconds it took, to the millisecond.
+        seconds: f64,
+    },
+    /// The project cannot be rendered as it is; the last video is kept.
+    Invalid { issues: Vec<Issue> },
+    /// A render failed for another reason; the last video is kept.
+    Failed { error: String },
 }
 
 /// `dukcut encoders`.

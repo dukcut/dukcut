@@ -14,6 +14,8 @@ dukcut render project.json -o mix.wav                            # the sound alo
 dukcut render project.json -o clip.gif --width 400 --fps 12
 dukcut render project.json -o out.mp4 --reencode                 # never copy source video
 dukcut render project.json -o draft.mp4 --encoder auto           # the GPU's encoder, if any
+dukcut render project.json --preview                             # half size, fast: project.preview.mp4
+dukcut watch project.json                                        # a preview again after every change
 ```
 
 ## Output formats
@@ -115,6 +117,110 @@ again.
 The cache is trimmed to 2 GB after each render, least recently used first.
 `--no-cache` renders without reading or keeping it, and `--workers N` limits
 how many pieces are encoded at once.
+
+## Previews
+
+`--scale S` renders the same video at `S` of its size, `0 < S ≤ 1`, to look
+at while working on it; `--preview` is `--scale 0.5`. Without `-o` it goes
+to `<project>.preview.mp4` (`<project>.<variant>.preview.mp4` with
+`--variant`), so it never writes over the real render.
+
+```bash
+dukcut render project.json --preview                  # 960x540 of a 1080p project
+dukcut render project.json --scale 0.25 --range 20:30 # 480x270, ten seconds
+```
+
+Every length in a project is a fraction of the canvas, so the smaller canvas
+draws the same picture: the same layout, timing and sound, text broken into
+the same lines. The size keeps the project's aspect exactly whenever an even
+size within 5% of the one asked for has it (1920x1080 has one every 32x18
+pixels), and is the nearest even size otherwise. Sources are read at the
+same fraction of their own size, their pixels averaged, so a source keeps
+as many pixels per canvas pixel as at full size. Letters are drawn at the
+size they are shown, so their edges differ slightly from the full render
+shrunk; so do effects measured in whole pixels (`pixelate` blocks, the
+rounding of shadow offsets and grain).
+
+A preview is made for speed: x264's `ultrafast` preset unless `--preset`
+names another, and nothing is copied from sources, whose pictures are full
+size. Its pieces are cached like any others, apart from those of the full
+render (the size is part of what identifies them), so a preview and the
+real render each re-render only what changed, and neither evicts the
+other's pieces but by the size limit. The sound is the same, and is shared:
+whichever of the two renders second encodes no sound. `--for` sets the
+encoder settings as for the real render; its size limits are those of the
+real render, which `check --for` checks.
+
+On a 30 s 1080p project of two H.264 sources with a dissolve and a title
+over them (a debug build, four workers, on a shared machine):
+
+| | first render | after an edit to the last 11 s |
+|---|---|---|
+| full size | 27.8 s | 14.2 s |
+| `--scale 0.5` | 5.0 s | 4.7 s |
+| `--scale 0.25` | 4.4 s | 3.5 s |
+
+`frame --width` and the cells of `sheet` read their sources the same way,
+at the size they are drawn.
+
+## Watching
+
+`watch` renders a preview, and renders it again each time the project file
+or a file it uses (media, fonts, LUTs, transcripts, images) changes. It
+takes the flags of `render`; `--scale` is `0.5` unless given, and
+`--scale 1` watches the full render.
+
+```bash
+dukcut watch project.json                       # project.preview.mp4, until Ctrl-C
+dukcut watch project.json --changed             # and each changed stretch on its own
+dukcut watch project.json -o out.mp4 --scale 1  # the full render
+```
+
+The files are looked at ten times a second (size, modification time, and
+what a small file holds), and a render starts once they have held still
+for 0.1 s, so an editor's or `dukcut edit`'s write is rendered once, whole.
+Only the pieces that changed are encoded. Each render prints a line,
+saying which stretch looks or sounds different from the render before:
+
+```
+watching  project.json (3 files) -> project.preview.mp4 at scale 0.5; Ctrl-C stops
+rendered  project.preview.mp4  960x540, 30.000s, 900 frames in 5.01s
+rendered  project.preview.mp4  960x540, 30.000s, 900 frames (555 from cache) in 2.10s, changed 18.500s to 30.000s
+```
+
+With `--changed`, that stretch, with a second on each side, is also
+rendered first to `<output>.changed.mp4`, so an edit can be looked at in
+seconds rather than minutes; the whole preview follows, mostly from the
+pieces just made.
+
+A project that does not load (a mistake, a file half written) is reported
+as `validate` reports it, the last video stays, and the watch goes on: the
+next change is rendered. Videos are written under a temporary name
+(`.project.preview.part.mp4`) and renamed when complete, so stopping a
+watch at any moment (Ctrl-C, a signal) never leaves a half-written video.
+
+With `--json`, each event is one JSON object on a line of its own, written
+as it happens:
+
+```json
+{"event":"watching","project":"project.json","output":"project.preview.mp4","scale":0.5,"files":3}
+{"event":"rendered","output":"project.preview.mp4","width":960,"height":540,"frames":900,"encoded_frames":345,"cached_frames":555,"duration":30.0,"changed":[18.5,30.0],"changed_output":null,"seconds":2.1}
+{"event":"invalid","issues":[{"code":"invalid_json","path":"","message":"EOF while parsing a value at line 2 column 0"}]}
+{"event":"failed","error":"cannot read clip.mp4"}
+```
+
+An agent that cannot keep a program in the foreground starts it in the
+background with its output to a file, reads the lines added after each
+edit, and stops it at the end:
+
+```bash
+dukcut watch project.json --json > watch.jsonl 2>&1 &
+# … edit, then read the last lines of watch.jsonl …
+kill %1
+```
+
+It reads nothing from its input, which may be closed, and ends when what
+reads its output goes away.
 
 ## Metadata
 

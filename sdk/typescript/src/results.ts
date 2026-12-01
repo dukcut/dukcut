@@ -34,6 +34,7 @@ export interface Answers {
   sheet: SheetResult;
   check: CheckResult;
   render: RenderResult;
+  watch: WatchEvent;
   presets: PresetsResult;
   encoders: EncodersResult;
   fonts: FontsResult;
@@ -88,6 +89,46 @@ export interface Preset {
   /** Largest picture it keeps, `[width, height]` in either orientation. */
   max_size: [number, number] | null;
 }
+
+/** What `watch` prints, one per line, as each thing happens. */
+export type WatchEvent =
+  | {
+      event: "watching";
+      project: string;
+      output: string;
+      /** The fraction of the project's size it renders at. */
+      scale: number;
+      /** How many files it watches: the project and those it uses. */
+      files: number;
+    }
+  | {
+      /** A render finished, and its file is in place. */
+      event: "rendered";
+      output: string;
+      width: number;
+      height: number;
+      frames: number;
+      encoded_frames: number;
+      cached_frames: number;
+      /** Seconds of video made. */
+      duration: number;
+      /** `[start, end]` in seconds of what looks or sounds different from the render before; null on the first render, or when nothing does. */
+      changed: [number, number] | null;
+      /** With `changed: true`: the file that holds the changed stretch, with a second around it. */
+      changed_output: string | null;
+      /** Seconds it took. */
+      seconds: number;
+    }
+  | {
+      /** The project cannot be rendered as it is; the last video is kept. */
+      event: "invalid";
+      issues: Issue[];
+    }
+  | {
+      /** A render failed for another reason; the last video is kept. */
+      event: "failed";
+      error: string;
+    };
 
 export interface RenderResult {
   ok: true;

@@ -11,17 +11,35 @@ use crate::output::{self, Rendered, Yes};
 
 /// Where a render goes when no file is named: `<project>.mp4` beside the
 /// project file, `<project>.<variant>.mp4` for a variant, so a variant
-/// never writes over the main render.
-fn default_output(project: &Path, variant: Option<&str>) -> PathBuf {
+/// never writes over the main render, and `.preview` before `.mp4` for a
+/// preview, which never writes over the real one.
+pub(crate) fn default_output(project: &Path, variant: Option<&str>, preview: bool) -> PathBuf {
     let stem = project
         .file_stem()
         .map_or("video".into(), |stem| stem.to_string_lossy().into_owned());
     let name = match variant {
-        Some(variant) => format!("{stem}.{variant}.mp4"),
-        None => format!("{stem}.mp4"),
+        Some(variant) => format!("{stem}.{variant}"),
+        None => stem,
     };
-    project.with_file_name(name)
+    let preview = if preview { ".preview" } else { "" };
+    project.with_file_name(format!("{name}{preview}.mp4"))
 }
+
+/// The scale `--scale` and `--preview` ask for, `default` when neither does.
+pub(crate) fn scale_of(args: &RenderArgs, default: f64) -> f64 {
+    match (args.scale, args.preview) {
+        (Some(scale), _) => scale,
+        (None, true) => PREVIEW,
+        (None, false) => default,
+    }
+}
+
+/// The scale of `--preview`, and of `watch` by default.
+pub(crate) const PREVIEW: f64 = 0.5;
+
+/// The x264 preset of a preview, unless --preset names one: it is looked
+/// at while working, not delivered, so speed counts more than size.
+pub(crate) const PREVIEW_PRESET: &str = "ultrafast";
 
 /// `dukcut render`.
 pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
@@ -42,10 +60,15 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
         no_cache,
         workers,
         encoder,
+        scale: _,
+        preview: _,
     } = args;
+    let scale = scale_of(args, 1.0);
     let encode = EncodeOptions {
         codec: *codec,
-        preset: preset.clone(),
+        preset: preset
+            .clone()
+            .or_else(|| (scale < 1.0).then(|| PREVIEW_PRESET.into())),
         crf: *crf,
         keyframe_interval: *keyint,
         profile: *profile,
@@ -55,7 +78,7 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
     };
     let output = &match output {
         Some(output) => output.clone(),
-        None => default_output(project, variant.as_deref()),
+        None => default_output(project, variant.as_deref(), scale < 1.0),
     };
     // Explicit flags first, then the preset, then the encoder's defaults.
     let encode = match preset_for {
@@ -108,6 +131,7 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
         cache: (!no_cache).then_some(cache),
         workers: *workers,
         encoder: encoder.unwrap_or_default(),
+        scale,
         ..Default::default()
     };
     let stats = dukcut_engine::render(&timeline, output, &options)?;

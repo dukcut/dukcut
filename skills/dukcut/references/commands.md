@@ -419,13 +419,16 @@ dukcut render PROJECT -o clip.gif --width 400 --fps 12
 dukcut render PROJECT --variant vertical --for tiktok   # PROJECT.vertical.mp4
 dukcut presets                                          # --for values, settings and limits
 dukcut render PROJECT -o draft.mp4 --encoder auto       # hardware encoder if any, else software
+dukcut render PROJECT --preview                         # half size, fast: PROJECT.preview.mp4
+dukcut watch PROJECT --json > watch.jsonl &             # a preview again after every change
 dukcut encoders                                         # which encoders work on this machine
 dukcut fonts --project p.json                           # fonts a text can name, the project's first
 dukcut fonts "Inter Semi Bold" --project p.json         # which face (file) a name finds, or close names
 ```
 
 Without `-o`, `render` writes `<project>.mp4` beside the project file, or
-`<project>.<variant>.mp4` with `--variant`. `render`, `frame`, `sheet`,
+`<project>.<variant>.mp4` with `--variant`, with `.preview` before `.mp4`
+for a preview. `render`, `frame`, `sheet`,
 `check`, `describe`, `markers` and `validate` take `--variant NAME`; an
 unknown name is an `unknown_variant` error listing the names.
 
@@ -468,6 +471,31 @@ video output is refused, naming those. It is encoded in one pass.
 | `--no-cache` | Do not reuse or keep encoded pieces (or the encoded sound) in `.dukcut/cache` |
 | `--workers N` | Pieces encoded at once; one per core by default |
 | `--encoder E` | `software` (default), `auto`, `videotoolbox`, `nvenc`, `qsv` |
+| `--scale S` | A preview at `S` of the size, `0 < S ≤ 1`; to `<project>.preview.mp4` without `-o` |
+| `--preview` | `--scale 0.5` |
+
+`--scale` draws the same video on a smaller canvas: same layout, timing,
+sound and line breaks of text (letters drawn at the small size, so their
+edges differ slightly). The size is even with the project's exact aspect
+(1920x1080 at 0.5 is 960x540). Sources are read at the same fraction of
+their size; `ultrafast` unless `--preset`; no stream copy. Its pieces are
+cached apart from the full render's and its sound is shared with it.
+Iterate on previews, render full size to deliver.
+
+`dukcut watch PROJECT [-o OUT] [render flags] [--changed]` renders a
+preview (`--scale 0.5` unless given; `--scale 1` for full size) and again
+whenever the project or a file it uses (media, fonts, LUTs, transcripts)
+changes and has held still for 0.1 s. Only changed pieces are encoded.
+`--changed` also writes the stretch that changed, with a second each side,
+to `<output>.changed.mp4` first. An invalid project is reported and the last
+video kept; outputs are renamed into place when complete. With `--json`,
+one object per line, flushed: `{"event": "watching", "project", "output",
+"scale", "files"}`, `{"event": "rendered", "output", "width", "height",
+"frames", "encoded_frames", "cached_frames", "duration", "changed": [start,
+end] | null, "changed_output", "seconds"}`, `{"event": "invalid",
+"issues"}`, `{"event": "failed", "error"}`. Run it in the background with
+its output to a file, read the new lines after each edit, `kill` it at the
+end; it reads no input.
 
 Where the output shows a source's frames unchanged (one clip filling the
 canvas, same size and frame rate, H.264 source and H.264 output in

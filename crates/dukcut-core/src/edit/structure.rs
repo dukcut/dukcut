@@ -15,10 +15,16 @@ pub(super) fn add_asset(
     path: &str,
     transcript: Option<&str>,
     fps: Option<FrameRate>,
+    url: Option<&str>,
+    sha256: Option<&str>,
 ) -> Result<(), EditError> {
     if project.assets.contains_key(id) {
         return Err(EditError::new(format!("asset {id:?} already exists"))
             .hint("pick another id, or remove_asset first"));
+    }
+    if path.is_empty() && url.is_none() {
+        return Err(EditError::new(format!("asset {id:?} needs a path or a url"))
+            .hint("give the file's path, relative to the project file, or a url for `dukcut fetch` to download"));
     }
     project.assets.insert(
         id.to_string(),
@@ -26,6 +32,9 @@ pub(super) fn add_asset(
             path: path.to_string(),
             transcript: transcript.map(str::to_string),
             fps,
+            url: url.map(str::to_string),
+            sha256: sha256.map(str::to_string),
+            fingerprint: None,
         },
     );
     Ok(())

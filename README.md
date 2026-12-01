@@ -95,6 +95,7 @@ dukcut render project.json -o out.mp4
 - [Editing a project](docs/editing.md): edit operations, undo, describe, frames and contact sheets
 - [Checking](docs/checking.md): every rule `dukcut check` applies
 - [Markers and notes](docs/markers-and-notes.md): named moments that survive edits
+- [Media files](docs/media-files.md): assets downloaded from an address, files that moved found again
 
 **Speech and music**
 - [Transcripts](docs/transcripts.md): speech recognition, words on the timeline, cutting by words, who speaks, subtitles and their translation

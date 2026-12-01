@@ -633,6 +633,11 @@ pub struct Media {
     /// What is said in the asset, when it names a transcript. It plays no
     /// part in what is rendered.
     pub transcript: Option<Arc<Transcript>>,
+    /// The asset's `fingerprint` (its size and the hash of its ends), when
+    /// it has one: the piece cache then knows the file by it rather than
+    /// by its path, so a file that moved is not drawn again. Not part of
+    /// what this shows as text, so the sound key does not hold it.
+    pub fingerprint: Option<String>,
 }
 
 /// What the audio stream a clip plays holds, as probed.

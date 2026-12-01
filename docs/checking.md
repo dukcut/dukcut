@@ -40,7 +40,11 @@ when it is about one), `audio` and `ignored`.
 
 A project that is not valid is not checked: `check`, like `validate`,
 lists its issues (exit status 2). Among those about media files,
-`asset_unreadable` is a file that cannot be read, `sequence_gap` an
+`asset_unreadable` is a file that cannot be read (a missing one names
+`dukcut relink`, which finds files that moved: see
+[Media files](media-files.md#files-that-moved)), `asset_not_fetched` an
+asset with a `url` that `dukcut fetch` has not downloaded yet, `invalid_url`
+an address that cannot be fetched, `sequence_gap` an
 [image sequence](images-and-shapes.md#image-sequences) with a file missing
 in the middle (named in the message), `sequence_unreadable` one with no
 files, a frame of another size or a frame that cannot be read, and

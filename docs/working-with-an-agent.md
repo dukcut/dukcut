@@ -39,7 +39,10 @@ my-channel/
 The layout is the same for one video and for many: a second video is a
 second directory in `videos/`, and nothing has to move. Asset paths are
 relative to the project file, so a video's own material is
-`media/take1.mp4` and shared material `../../media/logo.png`.
+`media/take1.mp4` and shared material `../../media/logo.png`. A file
+given by a link goes in as an asset's `url`, and `dukcut fetch` downloads
+it into the video's `media/`; `dukcut relink` finds files that moved (see
+[Media files](media-files.md)).
 
 A new `project.json` holds a single placeholder title, since a project
 needs at least one clip; the agent removes it with the first real clip.

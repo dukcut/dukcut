@@ -130,6 +130,7 @@ pub fn resolve(
     issues.extend(cycles);
     let transcripts = read_transcripts(project, base, &mut issues);
     for (id, asset) in &project.assets {
+        issues.extend(source_issues(id, asset));
         if asset.fps.is_some() && !crate::sequence::is_sequence(&asset.path) {
             issues.push(
                 Issue::new(
@@ -947,6 +948,43 @@ fn filled_text(
 
 /// Asset `asset_id` as `clip` plays it on a track of `kind`, probed once
 /// per asset. `None` when it or the clip has a problem.
+/// What is wrong with where `asset`'s file comes from: an address that
+/// cannot be fetched, a `sha256` that is no digest, or no file at all.
+fn source_issues(id: &str, asset: &project::Asset) -> Vec<Issue> {
+    let at = |field: &str| format!("/assets/{}/{field}", pointer(id));
+    let mut found = Vec::new();
+    if let Some(url) = &asset.url {
+        if let Some(why) = crate::remote::refused(url) {
+            found.push(
+                Issue::new("invalid_url", at("url"), format!("asset {id}: {why}"))
+                    .hint("give an https:// address, or remove url and give the file's path"),
+            );
+        }
+    } else if asset.path.is_empty() {
+        found.push(
+            Issue::new(
+                "invalid_value",
+                at("path"),
+                format!("asset {id} has no path"),
+            )
+            .hint("give the file's path, relative to the project file, or a url to fetch it from"),
+        );
+    }
+    if let Some(sha) = &asset.sha256
+        && !crate::sha256::is_digest(sha)
+    {
+        found.push(
+            Issue::new(
+                "invalid_value",
+                at("sha256"),
+                format!("asset {id}: sha256 is not 64 hex digits"),
+            )
+            .hint("copy the sha256 `dukcut fetch` prints, or remove it"),
+        );
+    }
+    found
+}
+
 fn media_source<'p>(
     env: &mut Env<'p, '_>,
     kind: TrackKind,
@@ -975,6 +1013,29 @@ fn media_source<'p>(
         );
         return None;
     };
+    // Not downloaded yet: said once, by the first clip that plays it. An
+    // asset no clip plays may wait, so that one can be added by url, then
+    // fetched, then used.
+    if asset.path.is_empty() {
+        if let Some(url) = &asset.url
+            && !env.media.contains_key(asset_id)
+            && crate::remote::refused(url).is_none()
+        {
+            env.issues.push(
+                Issue::new(
+                    "asset_not_fetched",
+                    format!("/assets/{}/url", pointer(asset_id)),
+                    format!(
+                        "asset {asset_id} has not been downloaded from {}",
+                        crate::remote::redact(url)
+                    ),
+                )
+                .hint("run `dukcut fetch` on the project file: it downloads the file and writes its path"),
+            );
+        }
+        env.media.insert(asset_id, None);
+        return None;
+    }
     let asset_path = env.base.join(&asset.path);
     let info = env
         .media
@@ -1078,6 +1139,10 @@ fn media_source<'p>(
                 streams: info.audio_stream_count(),
             }),
         transcript: env.transcripts.get(asset_id).cloned(),
+        fingerprint: asset
+            .fingerprint
+            .as_ref()
+            .map(|print| format!("{} {}", print.size, print.ends)),
     }))
 }
 

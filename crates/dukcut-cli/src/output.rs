@@ -36,6 +36,8 @@ pub fn schema() -> Schema {
         ("probe", generator.subschema_for::<Probed>()),
         ("analyze", generator.subschema_for::<Analyzed>()),
         ("sync", generator.subschema_for::<SyncAnswer>()),
+        ("fetch", generator.subschema_for::<FetchAnswer>()),
+        ("relink", generator.subschema_for::<RelinkAnswer>()),
         ("transcribe", generator.subschema_for::<Transcribed>()),
         ("correct", generator.subschema_for::<CorrectedAnswer>()),
         (
@@ -375,6 +377,91 @@ pub struct Analyzed<'a> {
     pub loudness: Option<f64>,
     /// Null without sound, or with `--no-beats`.
     pub rhythm: Option<AnalyzedRhythm<'a>>,
+}
+
+/// `dukcut fetch`.
+#[derive(Serialize, JsonSchema)]
+pub struct FetchAnswer {
+    pub ok: Yes,
+    /// The project file was changed (not with --dry-run, nor when nothing
+    /// was downloaded).
+    pub saved: bool,
+    /// Where downloads go.
+    pub folder: String,
+    /// Every asset with a `url` that was asked for, by id.
+    pub assets: Vec<FetchedAsset>,
+    /// The changes to the project, as `dukcut diff` lists them.
+    pub changes: Vec<String>,
+}
+
+/// What `dukcut fetch` did with one asset.
+#[derive(Serialize, JsonSchema)]
+pub struct FetchedAsset {
+    pub id: String,
+    /// Its address, without the credentials it may hold.
+    pub url: String,
+    /// `downloaded`, `present` (its file is there and was not asked
+    /// again), `unchanged` (asked again with --update, the server said it
+    /// had not changed), `updated` (downloaded again) or `would_download`
+    /// (--dry-run).
+    pub status: String,
+    /// Its file, as the asset's `path` writes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Bytes downloaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// The SHA-256 of what was downloaded, to pin as the asset's `sha256`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// `dukcut relink`.
+#[derive(Serialize, JsonSchema)]
+pub struct RelinkAnswer {
+    pub ok: Yes,
+    /// The project file was changed (not with --dry-run).
+    pub saved: bool,
+    /// Every file the project uses that was missing (and, with
+    /// --remember, every asset whose fingerprint was recorded).
+    pub files: Vec<RelinkedFile>,
+    /// Files the project names by an absolute path outside its folder,
+    /// which another machine will not have there.
+    pub outside: Vec<String>,
+    /// How many files were looked at.
+    pub searched: usize,
+    /// The search stopped at --max-files or --depth before seeing
+    /// everything.
+    pub truncated: bool,
+    /// The changes to the project, as `dukcut diff` lists them.
+    pub changes: Vec<String>,
+}
+
+/// One file `dukcut relink` looked for.
+#[derive(Serialize, JsonSchema)]
+pub struct RelinkedFile {
+    /// `asset`, `transcript` or `font`.
+    pub kind: String,
+    /// The asset's id; for a font, its place in `fonts`.
+    pub id: String,
+    /// Where the project names it (a JSON pointer).
+    pub pointer: String,
+    /// The path the project had.
+    pub was: String,
+    /// `linked` (or `would_link` with --dry-run), `remembered`,
+    /// `name_only` (a file of that name whose content is unknown or
+    /// different: linked only with --accept-name or --asset), `ambiguous`
+    /// (several such files), `not_found`.
+    pub status: String,
+    /// How it was found: `fingerprint`, `name` or `given` (--asset).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The new path, as the project writes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The files of the same name found, for `name_only` and `ambiguous`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
 }
 
 /// `dukcut sync`.

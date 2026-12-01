@@ -19,6 +19,9 @@ videos/NAME/     one video
 
 - A project's asset paths are relative to its `project.json`: this video's
   material is `media/take1.mp4`, shared material is `../../media/logo.png`.
+- Material given as a link: add it as an asset with `"url"` and run
+  `dukcut fetch project.json`, which downloads it into the video's `media/`.
+  Files that moved: `dukcut relink project.json`.
 - A new `project.json` holds one clip, `placeholder`, a title with the
   video's name, because a project needs a clip. Remove it when you add the
   first real one.

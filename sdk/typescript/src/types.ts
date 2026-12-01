@@ -1002,12 +1002,30 @@ export interface Composition {
 
 /** A media file the project uses. */
 export interface Asset {
-  /** Relative to the project file. A numbered image sequence has `%d` or `%04d` in its file name: `frames/shot_%04d.png` plays `shot_0001.png`, `shot_0002.png`, ... from the lowest number present. */
-  path: string;
+  /** Relative to the project file. A numbered image sequence has `%d` or `%04d` in its file name: `frames/shot_%04d.png` plays `shot_0001.png`, `shot_0002.png`, ... from the lowest number present. May be left out when `url` is given, until `dukcut fetch` writes it. */
+  path?: string;
+  /** An `https://` (or `http://`) address `dukcut fetch` downloads the file from. A render never downloads: until fetched, the project does not validate (`asset_not_fetched`). */
+  url?: string;
+  /** The SHA-256 (64 hex digits) the file from `url` must have; `dukcut fetch` prints it. */
+  sha256?: string;
+  /** What the file was when last seen, written by `dukcut fetch` and `dukcut relink --remember`: how `dukcut relink` recognizes it after a move. */
+  fingerprint?: Fingerprint;
   /** Frames per second of an image sequence; the project's `fps` when omitted. Only for a sequence. */
   fps?: number | string;
   /** A transcript of what is said in it (`dukcut transcribe` writes one), relative to the project file. Changes nothing rendered. */
   transcript?: string;
+}
+
+/** What a media file was when last seen. */
+export interface Fingerprint {
+  /** Size in bytes. */
+  size: number;
+  /** SHA-256 of its first and last megabyte (all of it under two). */
+  ends: string;
+  /** Its length in milliseconds, when it plays. */
+  duration_ms?: number;
+  /** Its streams, e.g. `video 1920x1080, audio 2ch`. */
+  streams?: string;
 }
 
 export interface Project {
@@ -1076,9 +1094,10 @@ export type Fields<T> = { [K in keyof T | `${string}.${string}`]?: K extends key
 
 /** One change to a project, for `Dukcut.edit`. `dukcut schema --ops` describes them. Times are timeline seconds or marker references (`At`). */
 export type Op =
-  | { op: "add_asset"; id: string; path: string; transcript?: string; fps?: number | string }
+  /** `path` or `url` (or both): a url is downloaded by `dukcut fetch`. */
+  | { op: "add_asset"; id: string; path?: string; transcript?: string; fps?: number | string; url?: string; sha256?: string }
   /** `{"transcript": null}` removes the transcript. */
-  | { op: "set_asset"; id: string; fields: { path?: string; transcript?: string | null; fps?: number | string | null } }
+  | { op: "set_asset"; id: string; fields: { path?: string; transcript?: string | null; fps?: number | string | null; url?: string | null; sha256?: string | null; fingerprint?: Fingerprint | null } }
   | { op: "remove_asset"; id: string }
   | { op: "add_track"; id: string; kind: TrackKind; index?: number; composition?: string }
   | { op: "remove_track"; id: string }

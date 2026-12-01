@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { Event, AnalyzeResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.ts";
+import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -599,6 +599,48 @@ export class Dukcut {
   /** When each recording after the first starts against the first, by their sound, with a confidence and the drift between their clocks. */
   sync(reference: string, ...others: string[]): Promise<SyncResult> {
     return this.ask<SyncResult>(["sync", reference, ...others]);
+  }
+
+  /**
+   * Downloads the assets of `project` that name a `url` and have no file yet (or, with `update`, those the server
+   * says changed) into its media folder, checks them, and writes their `path` and `fingerprint` into the project.
+   * A server on this machine or a private network is refused unless `allowPrivate`.
+   */
+  fetch(
+    project: string,
+    options: { assets?: string[]; update?: boolean; into?: string; maxSizeMb?: number; timeout?: number; allowPrivate?: boolean; dryRun?: boolean } = {},
+  ): Promise<FetchResult> {
+    const flags = [
+      ...(options.assets ?? []).flatMap((id) => ["--asset", id]),
+      ...(options.update ? ["--update"] : []),
+      ...(options.into !== undefined ? ["--into", options.into] : []),
+      ...(options.maxSizeMb !== undefined ? ["--max-size", options.maxSizeMb] : []),
+      ...(options.timeout !== undefined ? ["--timeout", options.timeout] : []),
+      ...(options.allowPrivate ? ["--allow-private"] : []),
+      ...(options.dryRun ? ["--dry-run"] : []),
+    ];
+    return this.ask<FetchResult>(["fetch", project, ...flags]);
+  }
+
+  /**
+   * Finds the files of `project` that are not where it says (under its folder, or `search`) and writes where they
+   * are: by fingerprint, by name with `acceptName`, or as `assets` (`{ id: path }`) says. `remember` records the
+   * fingerprint of every asset file that is there.
+   */
+  relink(
+    project: string,
+    options: { search?: string[]; assets?: Record<string, string>; acceptName?: boolean; remember?: boolean; depth?: number; maxFiles?: number; dryRun?: boolean } = {},
+  ): Promise<RelinkResult> {
+    const flags = [
+      ...(options.search ?? []).flatMap((dir) => ["--search", dir]),
+      ...Object.entries(options.assets ?? {}).flatMap(([id, path]) => ["--asset", `${id}=${path}`]),
+      ...(options.acceptName ? ["--accept-name"] : []),
+      ...(options.remember ? ["--remember"] : []),
+      ...(options.depth !== undefined ? ["--depth", options.depth] : []),
+      ...(options.maxFiles !== undefined ? ["--max-files", options.maxFiles] : []),
+      ...(options.dryRun ? ["--dry-run"] : []),
+    ];
+    return this.ask<RelinkResult>(["relink", project, ...flags]);
   }
 
   /** The beats (or bars, accents, onsets) of a clip's sound at the timeline times the clip plays them. */

@@ -34,6 +34,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | [Editing a project](editing.md) | Edit operations, undo, reading the timeline, looking at frames |
 | [Checking](checking.md) | What `dukcut check` finds, and how to fix or accept it |
 | [Markers and notes](markers-and-notes.md) | Names for moments that survive edits, and notes on intent |
+| [Media files](media-files.md) | Assets downloaded from an address with `dukcut fetch`, and files that moved found again with `dukcut relink` |
 
 ## Speech and music
 

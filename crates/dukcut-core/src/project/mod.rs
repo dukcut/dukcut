@@ -310,7 +310,26 @@ pub struct Asset {
     /// whose file name holds `%d`, or `%04d` for numbers padded to 4
     /// digits: `frames/shot_%04d.png` plays `shot_0001.png`,
     /// `shot_0002.png`, ... as video, from the lowest number present.
+    /// May be left out when `url` is given, until `dukcut fetch` downloads
+    /// the file and writes where it put it here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// Where the file comes from: an `https://` (or `http://`) address that
+    /// `dukcut fetch` downloads into the project's media folder. Rendering
+    /// never reaches the network: until it is fetched, the asset has no
+    /// file and the project does not validate (`asset_not_fetched`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The SHA-256 of the file `url` gives, as 64 hex digits. `dukcut
+    /// fetch` refuses a download that does not match, and prints the hash
+    /// of what it got so it can be pinned here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// What the file was when it was last seen, written by `dukcut fetch`
+    /// and `dukcut relink --remember`: how `dukcut relink` recognizes it
+    /// after it moved or was renamed. Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<Fingerprint>,
     /// Frames per second of an image sequence: a number (`24`, `29.97`)
     /// or an exact fraction (`"30000/1001"`). The project's `fps` when
     /// omitted. Only for a sequence.
@@ -321,6 +340,24 @@ pub struct Asset {
     /// `dukcut subtitles`; it changes nothing that is rendered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
+}
+
+/// What a media file was when it was last seen: enough to recognize it
+/// under another name or in another folder without reading it whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Fingerprint {
+    /// Size in bytes.
+    pub size: u64,
+    /// SHA-256 of its first and last megabyte (of all of it when it is
+    /// smaller than two), as 64 hex digits.
+    pub ends: String,
+    /// Its length in milliseconds, when it plays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Its streams, e.g. `video 1920x1080, audio 2ch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<String>,
 }
 
 /// A lane of clips that never overlap each other.

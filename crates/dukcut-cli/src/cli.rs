@@ -101,6 +101,29 @@ pub enum Command {
         #[arg(required = true, num_args = 2..)]
         files: Vec<PathBuf>,
     },
+    /// Download the assets of a project that name a `url`, so it renders
+    /// offline.
+    ///
+    /// Each one without a local copy is downloaded into `media/` beside
+    /// the project file (or `.dukcut/downloads/` when there is none),
+    /// checked (not empty, as long as the server said, its `sha256` when
+    /// the asset pins one, readable as media), and its `path` and
+    /// `fingerprint` written into the project as an edit `dukcut undo`
+    /// takes back. Only https:// and http:// are fetched, never from a
+    /// private, loopback or link-local address unless --allow-private
+    /// (or DUKCUT_FETCH_ALLOW_PRIVATE=1) is given. Uses curl.
+    Fetch(FetchArgs),
+    /// Repair the paths of files a project uses that have moved or been
+    /// renamed.
+    ///
+    /// Looks for each missing asset file and transcript, and each missing
+    /// entry of `fonts`, under the search folders (the project's own by
+    /// default). A file that matches the asset's `fingerprint` is linked;
+    /// one that only has the same name is listed and linked only with
+    /// --accept-name. A renamed file is found by its fingerprint. Paths
+    /// are written relative to the project file when the file is in its
+    /// folder, absolute otherwise, as an edit `dukcut undo` takes back.
+    Relink(RelinkArgs),
     /// Write down what is said in a media file, word by word, as a
     /// transcript next to it (`<media>.transcript.json`).
     ///
@@ -543,6 +566,66 @@ pub struct AnalyzeArgs {
     /// List every beat and accent, not only the first ones.
     #[arg(long)]
     pub all: bool,
+}
+
+#[derive(Args)]
+pub struct FetchArgs {
+    pub project: PathBuf,
+    /// Only this asset; may be repeated. Every asset with a `url` by
+    /// default.
+    #[arg(long = "asset", value_name = "ID")]
+    pub assets: Vec<String>,
+    /// Ask the server again for assets already downloaded, and download
+    /// those it says changed (by their ETag or Last-Modified).
+    #[arg(long)]
+    pub update: bool,
+    /// Where to put the files, in place of `media/` beside the project
+    /// file or `.dukcut/downloads/`.
+    #[arg(long, value_name = "DIR")]
+    pub into: Option<PathBuf>,
+    /// The largest file to download, in megabytes.
+    #[arg(long, default_value_t = 4096, value_name = "MB")]
+    pub max_size: u64,
+    /// Give up on a download that takes longer than this many seconds; no
+    /// limit by default, though one that stalls for a minute is stopped.
+    #[arg(long, value_name = "SECONDS")]
+    pub timeout: Option<u64>,
+    /// Allow addresses on this machine or its private network
+    /// (localhost, 10.x, 192.168.x, 169.254.x...), refused by default.
+    #[arg(long)]
+    pub allow_private: bool,
+    /// Say what would be downloaded, and download nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args)]
+pub struct RelinkArgs {
+    pub project: PathBuf,
+    /// A folder to look in; may be repeated. The project's own folder by
+    /// default.
+    #[arg(long = "search", value_name = "DIR")]
+    pub search: Vec<PathBuf>,
+    /// Link this asset to this file, whatever it holds; may be repeated.
+    #[arg(long = "asset", value_name = "ID=PATH")]
+    pub assets: Vec<String>,
+    /// Also link a file found only by its name, when exactly one has it,
+    /// though its content is unknown or differs from the fingerprint.
+    #[arg(long)]
+    pub accept_name: bool,
+    /// Record the fingerprint of every asset file that is there, so it can
+    /// be found by its content after it moves.
+    #[arg(long)]
+    pub remember: bool,
+    /// How many folders deep to look.
+    #[arg(long, default_value_t = 8)]
+    pub depth: usize,
+    /// Stop looking after this many files.
+    #[arg(long, default_value_t = 100_000)]
+    pub max_files: usize,
+    /// Say what would be linked, and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Args)]

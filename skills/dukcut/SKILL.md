@@ -62,7 +62,13 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 
 ## Workflow
 
-1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
+1. **Know the material.** Material given as a link (stock footage, music,
+   a logo, a file in object storage) is an asset with `"url"`: run `dukcut
+   fetch project.json` to download it into `media/` and write its `path`
+   (renders never download; `asset_not_fetched` until then; pin it with
+   the `sha256` fetch prints). Files that moved or were renamed:
+   `dukcut relink project.json` (`--dry-run` first; `--search DIR`).
+   `dukcut probe file.mp4` gives duration, size and
    frame rate (the upright size: phone video stored on its side is turned,
    and `rotation` says how; `variable_frame_rate` marks screen recordings
    and phone clips whose frames come at irregular times, which dukcut

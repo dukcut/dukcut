@@ -120,6 +120,8 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Probe { file, fps } => info::probe_command(file, *fps, as_json),
         Command::Analyze(args) => rhythm::analyze_command(args, as_json),
         Command::Sync { files } => commands::sync::sync_command(files, as_json),
+        Command::Fetch(args) => commands::fetch::fetch_command(args, as_json),
+        Command::Relink(args) => commands::relink::relink_command(args, as_json),
         Command::Transcribe(args) => words::transcribe_command(args, as_json),
         Command::Correct(args) => words::correct_command(args, as_json),
         Command::Transcripts(cli::TranscriptsCommand::Merge(args)) => {

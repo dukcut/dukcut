@@ -18,7 +18,7 @@ cargo test -p dukcut-engine --test integration transitions::NAME  # one test in 
 cargo test -p dukcut-core timeline::                              # unit tests of one module
 
 # What CI runs (all must pass), as jobs side by side: lint, then the tests of
-# the engine (in three parts), of the CLI with the smoke test and the SDK, and
+# the engine (in four parts), of the CLI with the smoke test and the SDK, and
 # of the rest:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings

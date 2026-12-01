@@ -61,8 +61,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The engine's tests run in three parts (see ENGINE_FIRST and
-          # ENGINE_SECOND), which build the same and so share a cache.
+          # The engine's tests run in four parts (see ENGINE_FIRST, ENGINE_SECOND
+          # and ENGINE_THIRD), which build the same and so share a cache.
           - name: the engine, first part
             cache: engine
             libs: -p dukcut-engine
@@ -78,6 +78,11 @@ jobs:
             libs: -p dukcut-engine
             packages: -p dukcut-engine
             part: third
+          - name: the engine, fourth part
+            cache: engine
+            libs: -p dukcut-engine
+            packages: -p dukcut-engine
+            part: fourth
           - name: the CLI and the SDK
             cache: cli
             libs: -p dukcut-engine
@@ -146,17 +151,21 @@ jobs:
         env:
           PACKAGES: ${{ matrix.packages }}
           PART: ${{ matrix.part }}
-          # The tests whose names contain one of these run in the first and
-          # in the second part, all others in the third, so every test runs
-          # exactly once. Each part takes about as long as the others.
-          ENGINE_FIRST: "transitions:: flow:: motion_blur:: check:: sync::"
-          ENGINE_SECOND: "effects:: mixing:: formats:: sound:: speed:: render:: cache:: reverse:: composition:: joins::"
+          # The tests whose names contain one of these run in the first, the
+          # second and the third part, all others in the fourth, so every test
+          # runs exactly once. Each part takes about as long as the others. A
+          # name here must not be the end of another module's (`effects::`
+          # also takes `sound_effects::`, `fonts::` also `mixed_fonts::`).
+          ENGINE_FIRST: "transitions:: luts:: visualizer:: punch:: blending:: chapters:: channels:: numbers:: moving_fills:: speakers::"
+          ENGINE_SECOND: "flow:: render:: joins:: sync:: keying:: crossfades:: shake:: reframe:: variants:: easing:: iteration:: grain:: text_motion::"
+          ENGINE_THIRD: "effects:: mixing:: composition:: reverse:: sound:: bench:: color:: gradients:: alpha:: captions:: fonts:: mattes:: censor:: orientation:: typography::"
         run: |
           filters=()
           case $PART in
             first) for f in $ENGINE_FIRST; do filters+=("$f"); done ;;
             second) for f in $ENGINE_SECOND; do filters+=("$f"); done ;;
-            third) for f in $ENGINE_FIRST $ENGINE_SECOND; do filters+=(--skip "$f"); done ;;
+            third) for f in $ENGINE_THIRD; do filters+=("$f"); done ;;
+            fourth) for f in $ENGINE_FIRST $ENGINE_SECOND $ENGINE_THIRD; do filters+=(--skip "$f"); done ;;
           esac
           cargo test --locked $PACKAGES -- "${filters[@]}"
 

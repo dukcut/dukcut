@@ -149,7 +149,7 @@ jobs:
           # The tests whose names contain one of these run in the first and
           # in the second part, all others in the third, so every test runs
           # exactly once. Each part takes about as long as the others.
-          ENGINE_FIRST: "transitions:: flow:: motion_blur::"
+          ENGINE_FIRST: "transitions:: flow:: motion_blur:: check:: sync::"
           ENGINE_SECOND: "effects:: mixing:: formats:: sound:: speed:: render:: cache:: reverse:: composition:: joins::"
         run: |
           filters=()

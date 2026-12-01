@@ -179,7 +179,12 @@ jobs:
               echo "$f" >>"$RUNNER_TEMP/stubbed-frameworks"
             fi
           done
-          echo "RUSTFLAGS=-C link-arg=-F$stubs -C link-arg=-Wl,-dead_strip_dylibs" >>"$GITHUB_ENV"
+          # FFmpeg's VideoToolbox code asks which macOS it runs on
+          # (__builtin_available), which is in clang's runtime library; rustc
+          # links without the C compiler's default libraries, so it is named.
+          runtime=$(clang -print-resource-dir)/lib/darwin/libclang_rt.osx.a
+          [ -f "$runtime" ]
+          echo "RUSTFLAGS=-C link-arg=-F$stubs -C link-arg=-Wl,-dead_strip_dylibs -C link-arg=$runtime" >>"$GITHUB_ENV"
 
       - name: Cache FFmpeg
         id: ffmpeg
@@ -259,7 +264,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, runner: macos-26 }
+          # macos-15: no macos-26 runner for Apple silicon took the job when 0.3.0
+          # was released (queued 15 minutes and cancelled, twice).
+          - { target: aarch64-apple-darwin, runner: macos-15 }
           - { target: x86_64-apple-darwin, runner: macos-26-intel }
     env:
       ARCHIVE: dukcut-${{ matrix.target }}

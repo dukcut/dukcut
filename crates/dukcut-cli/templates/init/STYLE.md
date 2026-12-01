@@ -2,7 +2,7 @@
 
 How the videos of this project are edited. It holds for every video; what
 is particular to one video is in its `NOTES.md`. The agent keeps this file
-up to date as decisions are made (see `AGENTS.md`).
+up to date, in English, as decisions are made (see `AGENTS.md`).
 
 Status: not set up
 

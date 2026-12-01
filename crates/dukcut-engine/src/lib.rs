@@ -8,6 +8,7 @@ mod compose;
 mod denoise;
 mod dynamics;
 pub mod edits;
+pub mod fingerprint;
 pub mod history;
 pub mod image;
 mod interpolate;
@@ -17,6 +18,8 @@ pub mod motion;
 mod pieces;
 mod plan;
 pub mod preset;
+pub mod preview;
+pub mod progress;
 mod render;
 mod sound;
 mod space;
@@ -42,7 +45,7 @@ pub use dukcut_media::{
 };
 /// Fonts named by family: how a name is found, and those there are.
 pub use dukcut_render::family as fonts;
-pub use render::{RenderOptions, RenderStats, Timings, render};
+pub use render::{RenderOptions, RenderStats, Timings, render, render_with};
 
 /// Reads and parses the project file at `path`.
 pub fn read(path: &Path) -> Result<Project, Vec<Issue>> {
@@ -71,7 +74,8 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
         let info = dukcut_media::probe(picture.as_deref().unwrap_or(media)).map_err(unreadable)?;
         drawn.extend(picture.map(|picture| (media.to_path_buf(), picture)));
         Ok(info)
-    })?;
+    })
+    .map_err(|issues| missing_files(project, path, issues))?;
     play_drawn(&mut timeline, &drawn);
     find_fonts(&mut timeline);
     let needs_system_font = timeline
@@ -90,6 +94,51 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
         }]);
     }
     Ok(timeline)
+}
+
+/// `issues` with the command that repairs each file that is not there: an
+/// asset not yet downloaded names `dukcut fetch`, and one whose file is
+/// missing names `dukcut relink` (and `dukcut fetch` when it has a `url`).
+fn missing_files(project: &Project, path: &Path, mut issues: Vec<Issue>) -> Vec<Issue> {
+    let base = path.parent().unwrap_or(Path::new(""));
+    let shown = path.display();
+    for issue in &mut issues {
+        let Some(id) = issue
+            .path
+            .strip_prefix("/assets/")
+            .and_then(|rest| rest.rsplit_once('/'))
+            .map(|(id, _)| id.replace("~1", "/").replace("~0", "~"))
+        else {
+            continue;
+        };
+        let Some(asset) = project.assets.get(&id) else {
+            continue;
+        };
+        match issue.code {
+            "asset_not_fetched" => {
+                issue.hint = Some(format!(
+                    "run `dukcut fetch {shown}` to download every asset that has a url (or `--asset {id}` for this one); a render never downloads"
+                ));
+            }
+            "asset_unreadable"
+                if !dukcut_core::sequence::is_sequence(&asset.path)
+                    && !base.join(&asset.path).exists() =>
+            {
+                let fetch = match &asset.url {
+                    Some(_) => {
+                        format!(", or download it again with `dukcut fetch {shown} --asset {id}`")
+                    }
+                    None => String::new(),
+                };
+                issue.message = format!("asset {id}: no file at {}", asset.path);
+                issue.hint = Some(format!(
+                    "if it moved or was renamed, `dukcut relink {shown}` finds every missing file under the project's folder (add `--search DIR` to look elsewhere){fetch}; paths are relative to the project file"
+                ));
+            }
+            _ => {}
+        }
+    }
+    issues
 }
 
 /// How `resolve` reports a media file that `dukcut_media::probe` could

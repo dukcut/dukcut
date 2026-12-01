@@ -20,7 +20,10 @@ use serde_json::{Map, Value};
 pub fn print(answer: &impl Serialize) {
     // Every field has string keys and plain values, which cannot fail.
     let value = serde_json::to_value(answer).expect("answers serialize");
-    println!("{value}");
+    match crate::progress::json() {
+        true => crate::progress::done(value),
+        false => println!("{value}"),
+    }
 }
 
 /// The JSON Schema of every answer, keyed by command (and by the flag
@@ -33,6 +36,8 @@ pub fn schema() -> Schema {
         ("probe", generator.subschema_for::<Probed>()),
         ("analyze", generator.subschema_for::<Analyzed>()),
         ("sync", generator.subschema_for::<SyncAnswer>()),
+        ("fetch", generator.subschema_for::<FetchAnswer>()),
+        ("relink", generator.subschema_for::<RelinkAnswer>()),
         ("transcribe", generator.subschema_for::<Transcribed>()),
         ("correct", generator.subschema_for::<CorrectedAnswer>()),
         (
@@ -70,6 +75,7 @@ pub fn schema() -> Schema {
         ("sheet", generator.subschema_for::<SheetAnswer>()),
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
+        ("watch", generator.subschema_for::<WatchEvent>()),
         ("presets", generator.subschema_for::<PresetsAnswer>()),
         ("encoders", generator.subschema_for::<EncodersAnswer>()),
         ("fonts", generator.subschema_for::<FontsAnswer>()),
@@ -81,6 +87,7 @@ pub fn schema() -> Schema {
         ("skills update", generator.subschema_for::<SkillsAnswer>()),
         ("invalid", generator.subschema_for::<InvalidAnswer>()),
         ("error", generator.subschema_for::<ErrorAnswer>()),
+        ("events", generator.subschema_for::<Events>()),
     ];
     let mut definitions = generator.take_definitions(true);
     // A project in an answer is described as a project file is (see
@@ -104,7 +111,7 @@ pub fn schema() -> Schema {
     json_schema!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Answers",
-        "description": "What each command prints with --json, by command. Any command can instead answer `invalid` (exit status 2: the project, an argument or the edit is at fault) or `error` (exit status 1: anything else). `probe` and `analyze` answer without `ok`.",
+        "description": "What each command prints with --json, by command. Any command can instead answer `invalid` (exit status 2: the project, an argument or the edit is at fault) or `error` (exit status 1: anything else). `probe` and `analyze` answer without `ok`. `events` are the lines printed with --json --progress, by their `event`; the last is `done` (the answer, with `event` and `t`), `failed` or `cancelled`. `watch` prints its own events with them, each render's `plan`, `stage`, `progress` and `note` between its `watching`, `rendered`, `invalid` and `failed` (which, unlike the `failed` that ends a command, has no `exit`).",
         "type": "object",
         "properties": properties,
         "required": required,
@@ -156,6 +163,163 @@ impl JsonSchema for No {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({"type": "boolean", "const": false})
     }
+}
+
+/// A type that is one string, the `event` of a line of progress.
+macro_rules! event_name {
+    ($name:ident, $text:literal) => {
+        pub struct $name;
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str($text)
+            }
+        }
+
+        impl JsonSchema for $name {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                stringify!($name).into()
+            }
+
+            fn inline_schema() -> bool {
+                true
+            }
+
+            fn json_schema(_: &mut SchemaGenerator) -> Schema {
+                json_schema!({"type": "string", "const": $text})
+            }
+        }
+    };
+}
+
+event_name!(StartedName, "started");
+event_name!(PlanName, "plan");
+event_name!(StageName, "stage");
+event_name!(ProgressName, "progress");
+event_name!(NoteName, "note");
+event_name!(DoneName, "done");
+event_name!(FailedName, "failed");
+event_name!(CancelledName, "cancelled");
+
+/// With `--json --progress`: the lines a command prints, by their `event`.
+/// Every line has `event` and `t`, the seconds since the command started.
+#[derive(JsonSchema)]
+#[allow(
+    dead_code,
+    reason = "only its schema is used: each line is written on its own"
+)]
+pub struct Events {
+    pub started: StartedEvent,
+    pub plan: PlanEvent,
+    pub stage: StageEvent,
+    pub progress: ProgressEvent,
+    pub note: NoteEvent,
+    pub done: DoneEvent,
+    pub failed: FailedEvent,
+    pub cancelled: CancelledEvent,
+}
+
+/// The first line: the command has begun.
+#[derive(Serialize, JsonSchema)]
+pub struct StartedEvent {
+    pub event: StartedName,
+    pub t: f64,
+    pub command: String,
+}
+
+/// What a render will do, once it is worked out.
+#[derive(Serialize, JsonSchema)]
+pub struct PlanEvent {
+    pub event: PlanName,
+    pub t: f64,
+    /// Frames of the output, and of them those to encode, taken from the
+    /// cache and copied from a source.
+    pub frames: i64,
+    pub encode_frames: i64,
+    pub cached_frames: i64,
+    pub copied_frames: i64,
+    /// Pieces to encode and pieces already in the cache; both 0 in one pass.
+    pub pieces: usize,
+    pub cached_pieces: usize,
+    pub workers: usize,
+    /// Written in one pass, not assembled from cached pieces.
+    pub one_pass: bool,
+    /// `none`, `cached`, or `encode`.
+    pub sound: String,
+}
+
+/// What the command is doing now.
+#[derive(Serialize, JsonSchema)]
+pub struct StageEvent {
+    pub event: StageName,
+    pub t: f64,
+    /// For a render: preparing, pieces, encoding, sound or assembling.
+    pub stage: String,
+}
+
+/// How far it is: at most four a second while it moves, and one a second
+/// at least while the command runs.
+#[derive(Serialize, JsonSchema)]
+pub struct ProgressEvent {
+    pub event: ProgressName,
+    pub t: f64,
+    pub stage: String,
+    /// Units done of `total`, and their name (frames, seconds of sound);
+    /// null for work that is not counted.
+    pub done: Option<f64>,
+    pub total: Option<f64>,
+    pub unit: Option<String>,
+    /// `done` over `total`, never going back; 1 when all is done.
+    pub fraction: Option<f64>,
+    /// Units of work per second, from those that took work (not the
+    /// cached or copied ones), and the seconds the rest should take.
+    pub rate: Option<f64>,
+    pub eta: Option<f64>,
+}
+
+/// Something worth knowing now, such as which encoder was chosen.
+#[derive(Serialize, JsonSchema)]
+pub struct NoteEvent {
+    pub event: NoteName,
+    pub t: f64,
+    pub message: String,
+}
+
+/// The last line when the command succeeded: its usual answer, with
+/// `event` and `t` added.
+#[derive(Serialize, JsonSchema)]
+pub struct DoneEvent {
+    pub event: DoneName,
+    pub t: f64,
+    pub ok: Yes,
+}
+
+/// The last line when the command failed: `exit` is its exit status, and
+/// `issues` what is wrong when the input is at fault (exit status 2).
+#[derive(Serialize, JsonSchema)]
+pub struct FailedEvent {
+    pub event: FailedName,
+    pub t: f64,
+    pub ok: No,
+    pub exit: u8,
+    pub error: String,
+    pub issues: Vec<Issue>,
+}
+
+/// The last line when SIGINT or SIGTERM stopped the command (exit status
+/// 130 or 143). Pieces it finished stay in the cache; nothing is left
+/// under the output's name.
+#[derive(Serialize, JsonSchema)]
+pub struct CancelledEvent {
+    pub event: CancelledName,
+    pub t: f64,
+    pub ok: No,
+    pub exit: u8,
+    /// SIGINT or SIGTERM.
+    pub signal: String,
+    pub stage: String,
+    /// Units done when it stopped, when they are counted.
+    pub done: Option<f64>,
 }
 
 /// The project, an argument or the edit is at fault (exit status 2).
@@ -213,6 +377,91 @@ pub struct Analyzed<'a> {
     pub loudness: Option<f64>,
     /// Null without sound, or with `--no-beats`.
     pub rhythm: Option<AnalyzedRhythm<'a>>,
+}
+
+/// `dukcut fetch`.
+#[derive(Serialize, JsonSchema)]
+pub struct FetchAnswer {
+    pub ok: Yes,
+    /// The project file was changed (not with --dry-run, nor when nothing
+    /// was downloaded).
+    pub saved: bool,
+    /// Where downloads go.
+    pub folder: String,
+    /// Every asset with a `url` that was asked for, by id.
+    pub assets: Vec<FetchedAsset>,
+    /// The changes to the project, as `dukcut diff` lists them.
+    pub changes: Vec<String>,
+}
+
+/// What `dukcut fetch` did with one asset.
+#[derive(Serialize, JsonSchema)]
+pub struct FetchedAsset {
+    pub id: String,
+    /// Its address, without the credentials it may hold.
+    pub url: String,
+    /// `downloaded`, `present` (its file is there and was not asked
+    /// again), `unchanged` (asked again with --update, the server said it
+    /// had not changed), `updated` (downloaded again) or `would_download`
+    /// (--dry-run).
+    pub status: String,
+    /// Its file, as the asset's `path` writes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Bytes downloaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// The SHA-256 of what was downloaded, to pin as the asset's `sha256`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// `dukcut relink`.
+#[derive(Serialize, JsonSchema)]
+pub struct RelinkAnswer {
+    pub ok: Yes,
+    /// The project file was changed (not with --dry-run).
+    pub saved: bool,
+    /// Every file the project uses that was missing (and, with
+    /// --remember, every asset whose fingerprint was recorded).
+    pub files: Vec<RelinkedFile>,
+    /// Files the project names by an absolute path outside its folder,
+    /// which another machine will not have there.
+    pub outside: Vec<String>,
+    /// How many files were looked at.
+    pub searched: usize,
+    /// The search stopped at --max-files or --depth before seeing
+    /// everything.
+    pub truncated: bool,
+    /// The changes to the project, as `dukcut diff` lists them.
+    pub changes: Vec<String>,
+}
+
+/// One file `dukcut relink` looked for.
+#[derive(Serialize, JsonSchema)]
+pub struct RelinkedFile {
+    /// `asset`, `transcript` or `font`.
+    pub kind: String,
+    /// The asset's id; for a font, its place in `fonts`.
+    pub id: String,
+    /// Where the project names it (a JSON pointer).
+    pub pointer: String,
+    /// The path the project had.
+    pub was: String,
+    /// `linked` (or `would_link` with --dry-run), `remembered`,
+    /// `name_only` (a file of that name whose content is unknown or
+    /// different: linked only with --accept-name or --asset), `ambiguous`
+    /// (several such files), `not_found`.
+    pub status: String,
+    /// How it was found: `fingerprint`, `name` or `given` (--asset).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The new path, as the project writes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The files of the same name found, for `name_only` and `ambiguous`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
 }
 
 /// `dukcut sync`.
@@ -889,6 +1138,72 @@ pub struct Rendered {
     /// With --encoder: which encoder was used and why, e.g. that no
     /// hardware one opened and software was used instead.
     pub encoder_note: Option<String>,
+}
+
+/// `dukcut watch`: one of these per line, as each thing happens. With
+/// --progress, each render's `plan`, `stage`, `progress` and `note` lines
+/// (see `events`) come between them, every line has `t`, and the last line
+/// is `cancelled` when a signal stops the watch (exit status 130 or 143).
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum WatchEvent {
+    /// Started: what it watches and where it renders to.
+    Watching {
+        project: PathBuf,
+        output: PathBuf,
+        /// The fraction of the project's size it renders at.
+        scale: f64,
+        /// How many files it watches: the project and those it uses.
+        files: usize,
+        /// With --progress: seconds since `watch` started, as on every
+        /// line of the progress it reports.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        t: Option<f64>,
+    },
+    /// A render finished, and its file is in place.
+    Rendered {
+        output: PathBuf,
+        width: u32,
+        height: u32,
+        frames: i64,
+        encoded_frames: i64,
+        cached_frames: i64,
+        /// Seconds of video made.
+        duration: f64,
+        /// `[start, end]` in seconds of what looks or sounds different
+        /// from the render before; null on the first render, or when
+        /// nothing does.
+        changed: Option<[f64; 2]>,
+        /// With --changed: the file that holds the changed stretch, with
+        /// a second around it.
+        changed_output: Option<PathBuf>,
+        /// Seconds it took, to the millisecond (`elapsed`, as `render`
+        /// answers).
+        elapsed: f64,
+        /// With --progress: seconds since `watch` started, as on every
+        /// line of the progress it reports.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        t: Option<f64>,
+    },
+    /// The project cannot be rendered as it is; the last video is kept.
+    /// Unlike the `failed` line that ends a command, it has no `exit`:
+    /// the watch goes on.
+    Invalid {
+        issues: Vec<Issue>,
+        /// With --progress: seconds since `watch` started, as on every
+        /// line of the progress it reports.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        t: Option<f64>,
+    },
+    /// A render failed for another reason; the last video is kept and the
+    /// watch goes on (no `exit`, unlike the `failed` that ends a command).
+    Failed {
+        error: String,
+        /// With --progress: seconds since `watch` started, as on every
+        /// line of the progress it reports.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        t: Option<f64>,
+    },
 }
 
 /// `dukcut encoders`.

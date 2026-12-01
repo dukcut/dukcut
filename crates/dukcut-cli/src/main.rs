@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod common;
 mod output;
+mod progress;
 mod runlog;
 
 use std::process::ExitCode;
@@ -11,7 +12,8 @@ use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches};
 use cli::{Cli, Command};
 use commands::{
-    bench, check, edit, info, init, motion, render, rhythm, skills, stills, template, update, words,
+    bench, check, edit, info, init, motion, render, rhythm, skills, stills, template, update,
+    watch, words,
 };
 use common::{Invalid, report};
 
@@ -51,17 +53,46 @@ fn main() -> ExitCode {
     }
     let command = names.join(" ");
     let running = runlog::begin(&command);
+    progress::begin(&command, cli.json, cli.progress);
     let outcome = run(&cli);
+    let cancelled = match &outcome {
+        Err(error) if error.is::<dukcut_engine::progress::Cancelled>() => {
+            progress::signals::caught()
+        }
+        _ => None,
+    };
     let (exit, error, issues) = match &outcome {
         Ok(()) => (0, None, &[][..]),
+        // Stopped by SIGINT or SIGTERM: what was finished is kept, and the
+        // exit status is the one the signal would have given.
+        Err(_) if cancelled.is_some() => {
+            let signal = cancelled.unwrap_or_default();
+            let exit = progress::signals::exit(signal);
+            let name = progress::signals::name(signal);
+            if progress::json() {
+                progress::cancelled(exit, name);
+            } else {
+                progress::clear();
+                eprintln!("cancelled by {name}: finished pieces stay in the cache");
+            }
+            (exit, Some(format!("cancelled by {name}")), &[][..])
+        }
         Err(error) => match error.downcast_ref::<Invalid>() {
             Some(Invalid(issues)) => {
-                report(issues, cli.json);
+                if progress::json() {
+                    progress::failed(INVALID, &error.to_string(), issues);
+                } else {
+                    progress::clear();
+                    report(issues, cli.json);
+                }
                 (INVALID, Some(error.to_string()), issues.as_slice())
             }
             None => {
                 let message = format!("{error:#}");
-                if cli.json {
+                progress::clear();
+                if progress::json() {
+                    progress::failed(1, &message, &[]);
+                } else if cli.json {
                     let answer = output::ErrorAnswer {
                         ok: output::No,
                         error: message.clone(),
@@ -74,6 +105,7 @@ fn main() -> ExitCode {
             }
         },
     };
+    progress::end();
     runlog::write(&command, exit, started.elapsed(), error.as_deref(), issues);
     drop(running);
     ExitCode::from(exit)
@@ -88,6 +120,8 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Probe { file, fps } => info::probe_command(file, *fps, as_json),
         Command::Analyze(args) => rhythm::analyze_command(args, as_json),
         Command::Sync { files } => commands::sync::sync_command(files, as_json),
+        Command::Fetch(args) => commands::fetch::fetch_command(args, as_json),
+        Command::Relink(args) => commands::relink::relink_command(args, as_json),
         Command::Transcribe(args) => words::transcribe_command(args, as_json),
         Command::Correct(args) => words::correct_command(args, as_json),
         Command::Transcripts(cli::TranscriptsCommand::Merge(args)) => {
@@ -209,6 +243,7 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Sheet(args) => stills::sheet_command(args, as_json),
         Command::Check(args) => check::check_command(args, as_json),
         Command::Render(args) => render::render_command(args, as_json),
+        Command::Watch(args) => watch::watch_command(args, as_json),
         Command::Bench(args) => bench::bench_command(args, as_json),
         Command::Template {
             template: path,

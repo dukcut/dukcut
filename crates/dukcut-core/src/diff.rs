@@ -56,14 +56,43 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
             Some(path) => path.clone(),
             None => "none".into(),
         };
+        // Where a file is, or the address it is to be fetched from, without
+        // the credentials it may hold.
+        let file = |asset: &crate::project::Asset| match (&asset.url, asset.path.is_empty()) {
+            (Some(url), true) => crate::remote::redact(url),
+            _ => asset.path.clone(),
+        };
         match old.assets.get(id) {
             None => lines.push(match &asset.transcript {
-                Some(path) => format!("+ asset {id} {} transcript {path}", asset.path),
-                None => format!("+ asset {id} {}", asset.path),
+                Some(path) => format!("+ asset {id} {} transcript {path}", file(asset)),
+                None => format!("+ asset {id} {}", file(asset)),
             }),
             Some(before) => {
-                if before.path != asset.path {
-                    lines.push(format!("~ asset {id} {} -> {}", before.path, asset.path));
+                if file(before) != file(asset) {
+                    lines.push(format!("~ asset {id} {} -> {}", file(before), file(asset)));
+                }
+                if before.url != asset.url && !asset.path.is_empty() {
+                    let url = |asset: &crate::project::Asset| {
+                        asset
+                            .url
+                            .as_deref()
+                            .map_or("none".into(), crate::remote::redact)
+                    };
+                    lines.push(format!(
+                        "~ asset {id} url {} -> {}",
+                        url(before),
+                        url(asset)
+                    ));
+                }
+                if before.sha256 != asset.sha256 {
+                    lines.push(format!(
+                        "~ asset {id} sha256 {} -> {}",
+                        before.sha256.as_deref().unwrap_or("none"),
+                        asset.sha256.as_deref().unwrap_or("none")
+                    ));
+                }
+                if before.fingerprint != asset.fingerprint {
+                    lines.push(format!("~ asset {id} fingerprint"));
                 }
                 if before.transcript != asset.transcript {
                     lines.push(format!(

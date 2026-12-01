@@ -16,6 +16,7 @@ use crate::compose::{ClipTime, Compositor, Mixer, Spent};
 use crate::mix::{self, Master};
 use crate::pieces::{self, Cache, Piece};
 use crate::plan::{self, CopyPlan};
+use crate::progress::{self, Plan, Stage, StopOnly, Unwatched, Watch};
 
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
@@ -36,6 +37,12 @@ pub struct RenderOptions {
     /// Software (the default) or a hardware video encoder. A hardware one
     /// writes the whole output in one pass, as other codecs are written.
     pub encoder: EncoderChoice,
+    /// A preview: the timeline drawn at this fraction of its size, from 0
+    /// (not included) to 1, the full size (see [`crate::preview`]). Its
+    /// pieces are cached apart from those of the full size, its sound is
+    /// the same, and nothing is copied from sources, whose pictures are
+    /// full size.
+    pub scale: f64,
 }
 
 impl Default for RenderOptions {
@@ -48,6 +55,7 @@ impl Default for RenderOptions {
             cache_limit: 2 << 30,
             workers: None,
             encoder: EncoderChoice::Software,
+            scale: 1.0,
         }
     }
 }
@@ -237,7 +245,54 @@ pub fn labels(timeline: &Timeline, frames: &Range<i64>) -> Labels {
 
 /// Renders `timeline` to the media file at `output`.
 pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Result<RenderStats> {
+    render_with(timeline, output, options, &Unwatched)
+}
+
+/// [`render`], telling `watch` how it goes and stopping when it asks. The
+/// file is written under a hidden name beside `output` and renamed to it
+/// once complete, so a render that fails or is stopped leaves no part of
+/// one there; the pieces it finished stay in the cache.
+pub fn render_with(
+    timeline: &Timeline,
+    output: &Path,
+    options: &RenderOptions,
+    watch: &dyn Watch,
+) -> Result<RenderStats> {
+    let partial = progress::partial(output);
+    let target = partial.as_deref().unwrap_or(output);
+    let rendered = render_into(timeline, output, target, options, watch);
+    if let Some(partial) = &partial {
+        match &rendered {
+            Ok(_) => std::fs::rename(partial, output)
+                .with_context(|| format!("cannot write {}", output.display()))?,
+            Err(_) => {
+                let _ = std::fs::remove_file(partial);
+            }
+        }
+    }
+    rendered
+}
+
+/// [`render_with`], writing the file at `target`; `output` names it.
+fn render_into(
+    timeline: &Timeline,
+    output: &Path,
+    target: &Path,
+    options: &RenderOptions,
+    watch: &dyn Watch,
+) -> Result<RenderStats> {
     let started = Instant::now();
+    anyhow::ensure!(
+        options.scale > 0.0 && options.scale <= 1.0,
+        "the scale of a render must be more than 0 and at most 1, not {}",
+        options.scale
+    );
+    // Sources are read at the scale the canvas was made at; 1 at full size.
+    let scaled = (options.scale < 1.0).then(|| crate::preview::scaled(timeline, options.scale));
+    let (timeline, shrink) = match &scaled {
+        Some((scaled, actual)) => (scaled, *actual),
+        None => (timeline, 1.0),
+    };
     let frames = options.frames.clone().unwrap_or(0..timeline.frames);
     anyhow::ensure!(
         0 <= frames.start && frames.start < frames.end && frames.end <= timeline.frames,
@@ -289,6 +344,9 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     let hardware = chosen.as_ref().and_then(|chosen| chosen.hardware);
     let encoder = chosen.as_ref().map(|chosen| chosen.encoder);
     let encoder_note = chosen.and_then(|chosen| chosen.note);
+    if let Some(note) = &encoder_note {
+        watch.note(note);
+    }
     let encode = EncodeOptions {
         codec,
         alpha: timeline.transparent && codec.is_some(),
@@ -317,27 +375,48 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         .is_some_and(|e| ["mp4", "mov", "m4v"].contains(&e.to_lowercase().as_str()));
     // GIF holds neither chapters nor tags.
     let labels = labels(timeline, &frames);
+    let length = frames.end - frames.start;
+    let one_pass = |stage| {
+        watch.plan(&Plan {
+            frames: length,
+            encode_frames: length,
+            one_pass: true,
+            sound_cached: Mixer::has_audio(timeline).then_some(false),
+            ..Default::default()
+        });
+        watch.stage(stage);
+    };
     match codec {
         None => {
-            let timings = encode_audio(timeline, &frames, output, &encode, &labels)?;
+            one_pass(Stage::Sound);
+            let timings = encode_audio(timeline, &frames, target, &encode, &labels, watch)?;
             return Ok(done(timings));
         }
-        Some(VideoCodec::Gif) => return Ok(done(encode_gif(timeline, &frames, output, &encode)?)),
+        Some(VideoCodec::Gif) => {
+            one_pass(Stage::Encoding);
+            return Ok(done(encode_gif(
+                timeline, &frames, target, &encode, shrink, watch,
+            )?));
+        }
         // Pieces are H.264, HEVC or AV1 (from SVT-AV1), none of which keeps
         // transparency here, and hardware pieces could not share a stream
         // with copied packets or with each other (see docs/rendering.md).
         Some(codec) if pieceable(codec, encoder) && mp4 && !encode.alpha && hardware.is_none() => {}
         Some(_) => {
-            let timings = encode_directly(timeline, &frames, output, &encode, &labels)?;
+            one_pass(Stage::Encoding);
+            let timings =
+                encode_directly(timeline, &frames, target, &encode, &labels, shrink, watch)?;
             return Ok(done(timings));
         }
     }
 
     let mut timings = Timings::of(timeline);
+    watch.stage(Stage::Preparing);
     let preparing = Instant::now();
     // Only H.264 is copied from sources (see `CopySource::open`): an
     // HEVC or AV1 output encodes every frame, in pieces.
-    let plan = if options.reencode_all || codec != Some(VideoCodec::H264) {
+    // A source's packets are of its full size: a preview encodes them all.
+    let plan = if options.reencode_all || codec != Some(VideoCodec::H264) || shrink < 1.0 {
         CopyPlan::default()
     } else {
         plan::plan(timeline, &frames)
@@ -354,6 +433,12 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
         && codec != VideoCodec::H264
     {
         settings.push_str(&format!(" {encoder}"));
+    }
+    // Only written for a preview, so the keys of full-size pieces stay. The
+    // canvas size alone does not tell it: a smaller project drawn whole
+    // reads its sources larger.
+    if shrink < 1.0 {
+        settings.push_str(&format!(" sources at {shrink:.6}"));
     }
     let pieces = pieces::split(timeline, &frames, &plan.segments, &settings)?;
     let cache = match &options.cache {
@@ -407,7 +492,9 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     timings.prepare = preparing.elapsed();
     let work = |run: Vec<(&Range<i64>, &str)>| -> Result<Timings> {
         let (width, height) = (timeline.width, timeline.height);
-        let mut compositor = Compositor::new(timeline).with_decoder_threads(PIECE_THREADS as usize);
+        let mut compositor = Compositor::new(timeline)
+            .with_decoder_threads(PIECE_THREADS as usize)
+            .with_source_scale(shrink);
         let mut timings = Timings::of(timeline);
         for (frames, key) in run {
             let opening = Instant::now();
@@ -420,8 +507,16 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                 parameter_set_id,
             )?;
             timings.encode += opening.elapsed();
-            for frame in frames.clone() {
+            let written = (frames.clone()).try_for_each(|frame| {
+                progress::check(watch)?;
                 write_frame(&mut writer, &mut compositor, timeline, frame, &mut timings)?;
+                watch.frames(1, true);
+                Ok::<_, anyhow::Error>(())
+            });
+            if let Err(error) = written {
+                drop(writer);
+                let _ = std::fs::remove_file(cache.draft(key));
+                return Err(error);
             }
             let finishing = Instant::now();
             writer.finish()?;
@@ -452,6 +547,34 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     let missing_sound = sound_key
         .as_ref()
         .filter(|key| !cache.has_sound(key, length));
+    progress::check(watch)?;
+    let copied_frames: i64 = pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            Piece::Copy(segment) => Some(segment.frames.end - segment.frames.start),
+            Piece::Encode { .. } => None,
+        })
+        .sum();
+    let cached_pieces = (pieces.iter())
+        .filter_map(|piece| match piece {
+            Piece::Encode { key, .. } if !seen.contains(key.as_str()) => Some(key.as_str()),
+            _ => None,
+        })
+        .collect::<HashSet<_>>()
+        .len();
+    watch.plan(&Plan {
+        frames: frames.end - frames.start,
+        encode_frames: total,
+        cached_frames: cached,
+        copied_frames,
+        pieces: missing.len(),
+        cached_pieces,
+        workers: if missing.is_empty() { 0 } else { workers },
+        one_pass: false,
+        sound_cached: sound_key.as_ref().map(|_| missing_sound.is_none()),
+    });
+    watch.frames(cached, false);
+    watch.stage(Stage::Pieces);
     let encoding = Instant::now();
     let (outcomes, sounded) = std::thread::scope(|scope| {
         // Mixed (measured first for a loudness target) and encoded while
@@ -464,7 +587,17 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                     audio_bitrate: encode.audio_bitrate,
                     ..Default::default()
                 };
-                let timings = encode_audio(timeline, &frames, &draft, &alone, &Labels::default())?;
+                let timings = encode_audio(
+                    timeline,
+                    &frames,
+                    &draft,
+                    &alone,
+                    &Labels::default(),
+                    &StopOnly(watch),
+                );
+                let timings = timings.inspect_err(|_| {
+                    let _ = std::fs::remove_file(&draft);
+                })?;
                 cache.publish_sound(key)?;
                 Ok::<_, anyhow::Error>(timings.audio)
             })
@@ -497,6 +630,13 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
 
     // Assemble: every picture is now a packet somewhere, in a source file or
     // a cached piece. Audio is mixed and encoded along the way.
+    progress::check(watch)?;
+    watch.stage(Stage::Assembling);
+    // Pieces that show the same as one encoded above are done with it.
+    watch.frames(
+        frames.end - frames.start - copied_frames - cached - total,
+        false,
+    );
     let assembling = Instant::now();
     let (width, height, fps) = (timeline.width, timeline.height, timeline.fps);
     let mut sound = sound_key
@@ -520,7 +660,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
     }
     let mut writer = match &sound {
         Some(sound) => Writer::create_for_copy_with_sound(
-            output,
+            target,
             width,
             height,
             fps,
@@ -531,7 +671,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             &labels,
         )?,
         None => Writer::create_for_copy(
-            output,
+            target,
             width,
             height,
             fps,
@@ -551,6 +691,7 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
                     .context("copy source is no longer readable")?;
                 let first = source.seek_to_key(segment.key.pts, segment.key.time)?;
                 copied += segment.frames.end - segment.frames.start;
+                progress::check(watch)?;
                 (&segment.frames, source, Some(first))
             }
             Piece::Encode { frames, key } => {
@@ -575,6 +716,9 @@ pub fn render(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Re
             );
             writer.copy_video(packet, shown - frames.start)?;
             frame += 1;
+            if let Piece::Copy(_) = piece {
+                watch.frames(1, false);
+            }
             // Keep the sound flowing so the two streams stay interleaved.
             if let Some(sound) = &mut sound {
                 let until = fps.frame_time(frame - frames.start);
@@ -640,6 +784,8 @@ fn encode_directly(
     output: &Path,
     encode: &EncodeOptions,
     labels: &Labels,
+    shrink: f64,
+    watch: &dyn Watch,
 ) -> Result<Timings> {
     let mut timings = Timings::of(timeline);
     let has_audio = Mixer::has_audio(timeline);
@@ -655,11 +801,12 @@ fn encode_directly(
     )?;
     timings.encode += opening.elapsed();
     crate::listen::prepare(timeline, frames)?;
-    let mut compositor = Compositor::new(timeline);
+    let mut compositor = Compositor::new(timeline).with_source_scale(shrink);
     let opening = Instant::now();
     let mut mixer = Master::new(timeline)?;
     timings.audio += opening.elapsed();
     for frame in frames.clone() {
+        progress::check(watch)?;
         match encode.alpha {
             true => write_transparent_frame(
                 &mut writer,
@@ -675,6 +822,7 @@ fn encode_directly(
             writer.write_audio(mixer.mix(frame)?)?;
             timings.audio += started.elapsed();
         }
+        watch.frames(1, true);
     }
     let finishing = Instant::now();
     writer.finish()?;
@@ -698,6 +846,7 @@ fn encode_audio(
     output: &Path,
     encode: &EncodeOptions,
     labels: &Labels,
+    watch: &dyn Watch,
 ) -> Result<Timings> {
     anyhow::ensure!(
         Mixer::has_audio(timeline),
@@ -708,7 +857,9 @@ fn encode_audio(
     let encode = delivered(timeline, encode);
     let mut writer = AudioWriter::create_labelled(output, timeline.sample_rate, &encode, labels)?;
     for frame in frames.clone() {
+        progress::check(watch)?;
         writer.write(mixer.mix(frame)?)?;
+        watch.frames(1, true);
     }
     writer.finish()?;
     Ok(Timings {
@@ -729,6 +880,8 @@ fn encode_gif(
     frames: &Range<i64>,
     output: &Path,
     encode: &EncodeOptions,
+    shrink: f64,
+    watch: &dyn Watch,
 ) -> Result<Timings> {
     let project = timeline.fps;
     let fps = encode
@@ -767,7 +920,7 @@ fn encode_gif(
     let source = (timeline.width, timeline.height);
     crate::listen::prepare(timeline, frames)?;
     let mut writer = GifWriter::create(output, source, (width, height), fps)?;
-    let mut compositor = Compositor::new(timeline);
+    let mut compositor = Compositor::new(timeline).with_source_scale(shrink);
     let mut drawing = Duration::ZERO;
     let mut draw = |frame: i64, planes: [&mut [u8]; 3], strides: [usize; 3]| {
         let mut canvas = Yuv420Mut {
@@ -788,8 +941,16 @@ fn encode_gif(
         writer.sample(|planes, strides| draw(frame, planes, strides))?;
     }
     for k in 0..count {
+        progress::check(watch)?;
         let frame = shown(k);
         writer.write_video(|planes, strides| draw(frame, planes, strides))?;
+        // Each picture stands for the timeline frames up to the next one.
+        let until = if k + 1 < count {
+            shown(k + 1)
+        } else {
+            frames.end
+        };
+        watch.frames(until - frame.max(frames.start), true);
     }
     writer.finish()?;
     timings.picture(started.elapsed(), drawing);

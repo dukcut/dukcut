@@ -8,6 +8,8 @@ Every command at a glance, with a link to where it is explained.
 | `probe FILE` | Duration and stream properties of a media file (each audio stream, when it has several, with its number for `audio.stream`; a layout of more than two channels with each channel's name), how its color and orientation are read, whether its frame rate is variable, whether it has transparency, and its chapters and tags. A numbered image sequence is named with its pattern (`'frames/shot_%04d.png'`), played at `--fps` (default 30): it reports its files (`sequence.first`, `sequence.frames`) | [Source color](rendering.md#source-color), [Image sequences](images-and-shapes.md#image-sequences), [Source orientation](rendering.md#source-orientation), [Variable frame rate](rendering.md#variable-frame-rate), [Sources with transparency](rendering.md#sources-with-transparency), [Metadata](rendering.md#metadata) |
 | `analyze FILE` | Loudness, silences, shot changes, tempo, beats and onsets (the `cut_silences` edit cuts the silences: [Transcripts](transcripts.md#removing-silences)) | [Beats](beats.md) |
 | `sync FILE_A FILE_B [FILE…]` | When each recording starts against the first, by their sound, with a confidence and the drift between their clocks (the `sync` edit moves clips by it) | [Syncing recordings](sound.md#syncing-recordings) |
+| `fetch PROJECT` | Download the assets that name a `url` into `media/` and write their paths (`--asset ID`, `--update`, `--into DIR`, `--max-size MB`, `--timeout S`, `--allow-private`, `--dry-run`) | [Assets from an address](media-files.md#assets-from-an-address) |
+| `relink PROJECT` | Find the files of a project that moved or were renamed and write where they are (`--search DIR`, `--asset ID=PATH`, `--accept-name`, `--remember`, `--depth N`, `--max-files N`, `--dry-run`) | [Files that moved](media-files.md#files-that-moved) |
 | `transcribe FILE` | Write down what is said, word by word | [Transcripts](transcripts.md) |
 | `correct TRANSCRIPT` | Replace words of a transcript (`--replace 'FROM=TO'`, `--dry-run`, `-o`), or list those recognition was unsure of (`--unsure [P]`); say who speaks (`--speaker ID` with `--range`/`--find`, `--rename OLD=NEW`, `--name ID=NAME`, `--by-channel LEFT,RIGHT`) | [Correcting a transcript](transcripts.md#correcting-a-transcript), [Speakers](transcripts.md#speakers) |
 | `transcripts merge FILE FILE… --speaker ID… -o OUT` | One transcript of the transcripts of one recording per person, each word with its speaker; `--offset ID=SECONDS` from `dukcut sync`, bleed between mics dropped | [Speakers](transcripts.md#speakers) |
@@ -25,7 +27,8 @@ Every command at a glance, with a link to where it is explained.
 | `frame PROJECT --at T -o F.png` | Render one frame; a PNG with alpha for a transparent background | [Editing](editing.md), [Transparent output](rendering.md#transparent-output) |
 | `sheet PROJECT -o F.png` | A contact sheet: many labelled frames in one picture | [Editing](editing.md) |
 | `check PROJECT` | Look for likely mistakes, and measure the mix's loudness; `--for PRESET` adds a platform's limits | [Checking](checking.md) |
-| `render PROJECT [-o OUT]` | Render to a video, a GIF or a sound file; `--for PRESET` picks encoder settings for a platform; `--encoder auto` uses the machine's hardware encoder; without `-o`, `<project>.mp4` beside the project; an overlay with alpha for a transparent background | [Rendering](rendering.md), [Presets](variants.md#export-presets), [Hardware encoders](rendering.md#hardware-encoders), [Transparent output](rendering.md#transparent-output) |
+| `render PROJECT [-o OUT]` | Render to a video, a GIF or a sound file; `--for PRESET` picks encoder settings for a platform; `--encoder auto` uses the machine's hardware encoder; without `-o`, `<project>.mp4` beside the project; an overlay with alpha for a transparent background; `--scale S` or `--preview` for a fast preview at a fraction of the size, `<project>.preview.mp4` | [Rendering](rendering.md), [Presets](variants.md#export-presets), [Hardware encoders](rendering.md#hardware-encoders), [Transparent output](rendering.md#transparent-output), [Previews](rendering.md#previews) |
+| `watch PROJECT [-o OUT]` | Render a preview (`--scale 0.5` unless given) and again after every change to the project or a file it uses, printing each render and which stretch changed (one JSON object per line with `--json`); `--changed` also writes that stretch to its own file; an invalid project is reported and the watch goes on | [Watching](rendering.md#watching) |
 | `presets` | The export presets `--for` takes, with their settings and limits | [Export presets](variants.md#export-presets) |
 | `encoders` | The video encoders this dukcut has, software and hardware, and whether each hardware one works on this machine | [Hardware encoders](rendering.md#hardware-encoders) |
 | `fonts [QUERY] [--project P]` | The fonts a text can name by family, with their weights, styles and files, the project's own first; with QUERY, the face a name finds and what of it is missing, or the closest family names | [Fonts](text-and-captions.md#fonts) |
@@ -35,7 +38,7 @@ Every command at a glance, with a link to where it is explained.
 | `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
 | `skills install`, `skills update` | Install the agent skill, or update the copies installed | [Agent skill](installation.md#agent-skill) |
 
-`render`, `frame`, `sheet`, `check`, `describe`, `markers` and `validate`
+`render`, `watch`, `frame`, `sheet`, `check`, `describe`, `markers` and `validate`
 take `--variant NAME` to work on one of the project's
 [variants](variants.md), the project at another size.
 
@@ -54,6 +57,7 @@ dukcut words project.json --find "um"       # where it is said on the timeline
 dukcut edit project.json "$(dukcut words project.json --fillers --cut)"   # cut every um and uh
 dukcut validate project.json                # check a project without rendering
 dukcut render project.json -o out.mp4       # render it
+dukcut render project.json --preview        # half size, fast, to project.preview.mp4
 dukcut render project.json -o part.mp4 --range 2.5:10
 dukcut render project.json -o hook.mp4 --range @start:@hook_end   # between two markers
 dukcut markers project.json --chapters      # 0:00 Intro, 1:12 Demo … for a video description
@@ -90,9 +94,71 @@ folder is safe.
 
 Add `--json` to any command for machine-readable output. Exit status is `0` on
 success, `2` when the project or an edit is invalid (each problem is printed
-with a stable code, a JSON pointer to the offending value and a suggested fix)
-and `1` for any other failure. `dukcut schema --answers` prints the JSON
+with a stable code, a JSON pointer to the offending value and a suggested fix),
+`130` or `143` when SIGINT or SIGTERM stopped a `render`, `bench` or `watch`
+(see below; `watch` only ends that way), and `1` for any other failure. `dukcut schema --answers` prints the JSON
 Schema of every command's answer, keyed by command, and of the two failures.
+
+### Progress
+
+With `--json --progress`, stdout carries one JSON object per line, each
+with an `event` and `t` (seconds since the command started), and the last
+line is `done` (the usual answer with `event` and `t` added), `failed` or
+`cancelled`. Without `--progress`, stdout holds the answer alone, as
+always; stderr is never part of the stream.
+
+| `event` | When | Fields |
+|---|---|---|
+| `started` | first, at once | `command` |
+| `plan` | a render, once it knows what to do | `frames`, `encode_frames`, `cached_frames`, `copied_frames`, `pieces` (to encode), `cached_pieces`, `workers`, `one_pass`, `sound` (`none`, `cached`, `encode`) |
+| `stage` | what it does changes | `stage`: for a render `preparing`, `pieces`, `encoding` (one pass), `sound` (audio only), `assembling`; `transcribing`; the operations of an `edit`; else the command |
+| `progress` | at most 4 a second while it moves, at least 1 a second while it runs | `stage`, `done`, `total`, `unit` (`frames`, or `seconds` of sound), `fraction`, `rate` (units per second of work), `eta` (seconds) |
+| `note` | something worth knowing now | `message`, e.g. that `--encoder auto` fell back to software |
+| `done` | last, on success | the command's answer |
+| `failed` | last, on failure | `exit` (`1` or `2`), `error`, `issues` |
+| `cancelled` | last, on SIGINT or SIGTERM | `exit`, `signal`, `stage`, `done` |
+
+`done`, `total` and `fraction` are `null` for work that is not counted
+(`check`, `analyze`, `sheet`, the analyses of `edit`): those send
+heartbeats with their `stage` only. A render counts frames as they are
+done: cached frames at once, encoded ones as each worker finishes them,
+copied ones as they are copied, so `fraction` never goes back and reaches 1
+just before `done`. `rate` and `eta` come from the frames that needed
+encoding, not from those that were free, once the work has run a second.
+
+`watch` renders again and again, so its stream is longer: `started`, its
+own `watching`, then for each render that render's `plan`, `stage`,
+`progress` and `note` lines followed by its own `rendered`, `invalid` or
+`failed` ([Watching](rendering.md#watching) has those), and `cancelled`
+last when a signal stops it. Its own lines carry `t` too. `t` runs from the
+start of the watch and never goes back; the counts (`done`, `fraction`,
+`rate`) start again with each render, and each render that finishes ends at
+`fraction` 1 before its `rendered` (with `--changed`, the changed stretch is
+a render of its own, first). Between renders nothing is written, not even a
+heartbeat. A `failed` from `watch` itself has no `exit`: one render failed
+and the watch goes on; the `failed` that ends a command always has one.
+Without `--progress`, `watch --json` prints its own events alone, without
+`t`.
+
+Lines come from one writer, each whole and flushed. A heartbeat every
+second means the process is alive; a `done` that stops moving for long
+while the `stage` stays the same means it is stuck on something; no line for
+several seconds means it is gone.
+
+SIGINT or SIGTERM stops a `render` (or `bench`) at the next frame: the
+pieces already encoded stay in the cache, so the next render starts from
+them; the output is written under a hidden name beside it
+(`.out.<pid>.partial.mp4`) and only renamed when complete, so nothing is
+left under the output's name, and the hidden file is removed; and it exits
+with `130` (SIGINT) or `143` (SIGTERM) after the `cancelled` line. `watch`
+renders the same way and ends the same way, whether it was rendering (its
+`cancelled` line names the render's `stage` and `done`) or waiting for a
+change (`stage` `watching`). A second signal ends any of them at once.
+Other commands end on the signal as before.
+
+Without `--json`, a render draws one line on stderr that updates in place
+(done, rate, time left) when stderr is a terminal; `--progress` prints such
+a line every ten seconds when it is not.
 
 ## Run log
 
@@ -111,11 +177,14 @@ jq -c 'select(.command == "render") | .metrics' /tmp/dukcut/runs.jsonl          
 ```
 
 A run the system kills (out of memory, say) cannot write its line when it
-ends. So `render`, `check`, `analyze`, `transcribe`, `frame`, `sheet` and
-`bench` keep a locked file in `/tmp/dukcut/running/` while they run, and the
+ends. So `render`, `watch`, `check`, `analyze`, `transcribe`, `frame`,
+`sheet` and `bench` keep a locked file in `/tmp/dukcut/running/` while they run, and the
 next run of `dukcut` that finds one whose run is gone writes that run's line:
 its start `time`, `pid`, `args` and `command`, `"killed": true` and an
-`error`, but no `exit` or `elapsed`.
+`error`, but no `exit` or `elapsed`. A render or a watch stopped by SIGINT
+or SIGTERM is not killed: it writes its own line, with `exit` 130 or 143
+and an `error` of `cancelled by SIGTERM`, which for `watch` is how it
+usually ends.
 
 ```bash
 jq -c 'select(.killed) | {time, args}' /tmp/dukcut/runs.jsonl                   # runs that died

@@ -1645,3 +1645,27 @@ const dukcut = new Dukcut();                                // $DUKCUT_BIN, or d
 await dukcut.validate(path);                                // throws DukcutError with .issues
 await dukcut.render(path, "out.mp4");
 ```
+
+## Material from a link, and files that moved
+
+```bash
+# A stock clip and a track given as links: add them by url, then download.
+dukcut edit project.json '[{"op":"add_asset","id":"broll","url":"https://cdn.example.com/city.mp4"},
+  {"op":"add_asset","id":"music","url":"https://example.com/track.mp3"}]'
+# (an asset no clip plays may wait unfetched: add its clips after fetch)
+dukcut fetch project.json            # into media/, writes path + fingerprint
+# Pin what was downloaded, so a changed file at the address is refused:
+dukcut edit project.json '{"op":"set_asset","id":"music","fields":{"sha256":"<hex fetch printed>"}}'
+dukcut fetch project.json --update   # later: re-download what the server says changed
+
+# Before media moves (or the project goes to another machine):
+dukcut relink project.json --remember
+# After: find it again, check the plan, then write it.
+dukcut relink project.json --search /Volumes/Footage --dry-run
+dukcut relink project.json --search /Volumes/Footage
+# A same-named file of unknown content is listed as name_only: check it, then
+dukcut relink project.json --asset interview=/Volumes/Footage/day2/interview.mp4
+```
+
+A server on this machine or a private network is refused; `--allow-private`
+only for a project you trust.

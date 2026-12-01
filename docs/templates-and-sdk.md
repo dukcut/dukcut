@@ -85,6 +85,16 @@ await dukcut.validate(path);                                // throws DukcutErro
 await dukcut.edit(path, { op: "trim", clip: "c1", tail: 0.5, ripple: true });
 await dukcut.render(path, "out.mp4");
 await dukcut.render(path, "hook.mp4", { range: [0, "@hook_end"] });   // seconds or markers
+// How far it is as it goes, and stopping it: rejects with DukcutError, .cancelled true.
+const stop = new AbortController();
+await dukcut.render(path, "out.mp4", {
+  onProgress: (event) => event.event === "progress" && console.log(event.stage, event.fraction, event.eta),
+  signal: stop.signal,
+});
+// A preview again after every change; with onProgress, each render's progress too.
+for await (const event of dukcut.watch(path, null, { onProgress: (event) => event.event === "progress" && console.log(event.fraction), signal: stop.signal })) {
+  if (event.event === "rendered") console.log(event.output, event.changed);   // or invalid / failed: it goes on
+}
 const marks = await dukcut.markers(path);                   // where each marker is now
 const chapters = await dukcut.chapters(path);               // timestamp and title, for a description
 await dukcut.sheet(path, "marks.png", { markers: true });   // one frame per marker

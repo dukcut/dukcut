@@ -19,6 +19,11 @@ pub struct Cli {
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Report progress as it goes. With --json: one JSON object per line on
+    /// stdout, each with an `event`, the answer last as `done`. Without: a
+    /// line on stderr, even when it is not a terminal.
+    #[arg(long, global = true)]
+    pub progress: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -96,6 +101,29 @@ pub enum Command {
         #[arg(required = true, num_args = 2..)]
         files: Vec<PathBuf>,
     },
+    /// Download the assets of a project that name a `url`, so it renders
+    /// offline.
+    ///
+    /// Each one without a local copy is downloaded into `media/` beside
+    /// the project file (or `.dukcut/downloads/` when there is none),
+    /// checked (not empty, as long as the server said, its `sha256` when
+    /// the asset pins one, readable as media), and its `path` and
+    /// `fingerprint` written into the project as an edit `dukcut undo`
+    /// takes back. Only https:// and http:// are fetched, never from a
+    /// private, loopback or link-local address unless --allow-private
+    /// (or DUKCUT_FETCH_ALLOW_PRIVATE=1) is given. Uses curl.
+    Fetch(FetchArgs),
+    /// Repair the paths of files a project uses that have moved or been
+    /// renamed.
+    ///
+    /// Looks for each missing asset file and transcript, and each missing
+    /// entry of `fonts`, under the search folders (the project's own by
+    /// default). A file that matches the asset's `fingerprint` is linked;
+    /// one that only has the same name is listed and linked only with
+    /// --accept-name. A renamed file is found by its fingerprint. Paths
+    /// are written relative to the project file when the file is in its
+    /// folder, absolute otherwise, as an edit `dukcut undo` takes back.
+    Relink(RelinkArgs),
     /// Write down what is said in a media file, word by word, as a
     /// transcript next to it (`<media>.transcript.json`).
     ///
@@ -345,6 +373,17 @@ pub enum Command {
     /// The extension picks the format: .mp4, .mov, .mkv, .webm, .gif, or
     /// .wav, .flac, .m4a, .mp3, .opus, .ogg for the sound alone.
     Render(RenderArgs),
+    /// Render a project again each time it or a file it uses changes.
+    ///
+    /// Takes the flags of `render`, at --scale 0.5 unless --scale is
+    /// given, and prints a line for each render (one JSON object per line
+    /// with --json) until it is stopped. Only the pieces that changed are
+    /// encoded again. An invalid project is reported and the last good
+    /// video kept. With --json --progress, each render's progress lines
+    /// come between its events. SIGINT or SIGTERM stops it cleanly, even
+    /// mid-render, with exit status 130 or 143 (see
+    /// docs/rendering.md#watching).
+    Watch(WatchArgs),
     /// Measure how fast a project renders on this machine, and where the
     /// time goes.
     ///
@@ -527,6 +566,66 @@ pub struct AnalyzeArgs {
     /// List every beat and accent, not only the first ones.
     #[arg(long)]
     pub all: bool,
+}
+
+#[derive(Args)]
+pub struct FetchArgs {
+    pub project: PathBuf,
+    /// Only this asset; may be repeated. Every asset with a `url` by
+    /// default.
+    #[arg(long = "asset", value_name = "ID")]
+    pub assets: Vec<String>,
+    /// Ask the server again for assets already downloaded, and download
+    /// those it says changed (by their ETag or Last-Modified).
+    #[arg(long)]
+    pub update: bool,
+    /// Where to put the files, in place of `media/` beside the project
+    /// file or `.dukcut/downloads/`.
+    #[arg(long, value_name = "DIR")]
+    pub into: Option<PathBuf>,
+    /// The largest file to download, in megabytes.
+    #[arg(long, default_value_t = 4096, value_name = "MB")]
+    pub max_size: u64,
+    /// Give up on a download that takes longer than this many seconds; no
+    /// limit by default, though one that stalls for a minute is stopped.
+    #[arg(long, value_name = "SECONDS")]
+    pub timeout: Option<u64>,
+    /// Allow addresses on this machine or its private network
+    /// (localhost, 10.x, 192.168.x, 169.254.x...), refused by default.
+    #[arg(long)]
+    pub allow_private: bool,
+    /// Say what would be downloaded, and download nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args)]
+pub struct RelinkArgs {
+    pub project: PathBuf,
+    /// A folder to look in; may be repeated. The project's own folder by
+    /// default.
+    #[arg(long = "search", value_name = "DIR")]
+    pub search: Vec<PathBuf>,
+    /// Link this asset to this file, whatever it holds; may be repeated.
+    #[arg(long = "asset", value_name = "ID=PATH")]
+    pub assets: Vec<String>,
+    /// Also link a file found only by its name, when exactly one has it,
+    /// though its content is unknown or differs from the fingerprint.
+    #[arg(long)]
+    pub accept_name: bool,
+    /// Record the fingerprint of every asset file that is there, so it can
+    /// be found by its content after it moves.
+    #[arg(long)]
+    pub remember: bool,
+    /// How many folders deep to look.
+    #[arg(long, default_value_t = 8)]
+    pub depth: usize,
+    /// Stop looking after this many files.
+    #[arg(long, default_value_t = 100_000)]
+    pub max_files: usize,
+    /// Say what would be linked, and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Args)]
@@ -851,6 +950,31 @@ pub struct RenderArgs {
     /// (see `dukcut encoders`).
     #[arg(long, value_parser = parse_encoder, value_name = "ENCODER")]
     pub encoder: Option<EncoderChoice>,
+    /// A preview: the same video at S of its size (more than 0, at most
+    /// 1), faster to make, into `<project>.preview.mp4` by default (see
+    /// docs/rendering.md#previews).
+    #[arg(long, value_name = "S", value_parser = parse_scale)]
+    pub scale: Option<f64>,
+    /// A preview at half size: --scale 0.5.
+    #[arg(long, conflicts_with = "scale")]
+    pub preview: bool,
+}
+
+#[derive(Args)]
+pub struct WatchArgs {
+    #[command(flatten)]
+    pub render: RenderArgs,
+    /// Also write each changed stretch, with a second around it, to
+    /// `<output>.changed.mp4`, before the whole video.
+    #[arg(long)]
+    pub changed: bool,
+}
+
+fn parse_scale(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(scale) if scale > 0.0 && scale <= 1.0 => Ok(scale),
+        _ => Err("expected a number more than 0 and at most 1, e.g. 0.5".into()),
+    }
 }
 
 #[derive(Args)]

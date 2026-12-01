@@ -2,6 +2,8 @@
 //! replaces nothing, and adding a video.
 
 mod common;
+#[path = "files/fetch_relink.rs"]
+mod fetch_relink;
 
 use std::fs;
 

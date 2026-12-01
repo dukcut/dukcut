@@ -98,6 +98,9 @@ pub struct Compositor<'a> {
     scratch: Scratch,
     /// Threads each decoder may use; 0 for every core.
     decoder_threads: usize,
+    /// The fraction of their own size sources are read at: below 1 for a
+    /// timeline scaled down from a larger one (see `crate::preview`).
+    source_scale: f64,
     spent: Spent,
 }
 
@@ -265,6 +268,7 @@ impl<'a> Compositor<'a> {
             heard: HashMap::new(),
             scratch: Scratch::default(),
             decoder_threads: 0,
+            source_scale: 1.0,
             spent: Spent::of(timeline),
         }
     }
@@ -278,6 +282,14 @@ impl<'a> Compositor<'a> {
     /// compositors work side by side.
     pub fn with_decoder_threads(mut self, threads: usize) -> Self {
         self.decoder_threads = threads;
+        self
+    }
+
+    /// Reads every source at `scale` of its own size, for a timeline that
+    /// [`crate::preview::scaled`] made `scale` times smaller: each source
+    /// keeps the pixels per canvas pixel it has at full size.
+    pub fn with_source_scale(mut self, scale: f64) -> Self {
+        self.source_scale = scale;
         self
     }
 
@@ -446,7 +458,7 @@ impl<'a> Compositor<'a> {
     fn reader<'s>(
         slots: &'s mut Vec<(Reading, usize, VideoReader)>,
         most: usize,
-        threads: usize,
+        (threads, shrink): (usize, f64),
         clip_index: usize,
         media: &Media,
         busy: Option<usize>,
@@ -464,7 +476,8 @@ impl<'a> Compositor<'a> {
         let at = match found {
             Some(at) => at,
             None => {
-                let reader = VideoReader::open_at_rate(&media.path, media.rate, threads)?;
+                let mut reader = VideoReader::open_at_rate(&media.path, media.rate, threads)?;
+                reader.shrink(shrink);
                 let opened = (path.clone(), clip_index, reader);
                 match slots.len() < most {
                     true => {

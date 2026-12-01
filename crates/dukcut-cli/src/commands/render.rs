@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use dukcut_core::Timeline;
 use dukcut_engine::{EncodeOptions, RenderOptions};
 
 use crate::cli::RenderArgs;
@@ -11,66 +12,66 @@ use crate::output::{self, Rendered, Yes};
 
 /// Where a render goes when no file is named: `<project>.mp4` beside the
 /// project file, `<project>.<variant>.mp4` for a variant, so a variant
-/// never writes over the main render.
-fn default_output(project: &Path, variant: Option<&str>) -> PathBuf {
+/// never writes over the main render, and `.preview` before `.mp4` for a
+/// preview, which never writes over the real one.
+pub(crate) fn default_output(project: &Path, variant: Option<&str>, preview: bool) -> PathBuf {
     let stem = project
         .file_stem()
         .map_or("video".into(), |stem| stem.to_string_lossy().into_owned());
     let name = match variant {
-        Some(variant) => format!("{stem}.{variant}.mp4"),
-        None => format!("{stem}.mp4"),
+        Some(variant) => format!("{stem}.{variant}"),
+        None => stem,
     };
-    project.with_file_name(name)
+    let preview = if preview { ".preview" } else { "" };
+    project.with_file_name(format!("{name}{preview}.mp4"))
 }
 
-/// `dukcut render`.
-pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
-    let RenderArgs {
-        project,
-        output,
-        variant,
-        preset_for,
-        range,
-        codec,
-        preset,
-        crf,
-        keyint,
-        profile,
-        width,
-        fps,
-        reencode,
-        no_cache,
-        workers,
-        encoder,
-    } = args;
+/// The scale `--scale` and `--preview` ask for, `default` when neither does.
+pub(crate) fn scale_of(args: &RenderArgs, default: f64) -> f64 {
+    match (args.scale, args.preview) {
+        (Some(scale), _) => scale,
+        (None, true) => PREVIEW,
+        (None, false) => default,
+    }
+}
+
+/// The scale of `--preview`, and of `watch` by default.
+pub(crate) const PREVIEW: f64 = 0.5;
+
+/// The x264 preset of a preview, unless --preset names one: it is looked
+/// at while working, not delivered, so speed counts more than size.
+pub(crate) const PREVIEW_PRESET: &str = "ultrafast";
+
+/// What `render` and `watch` settle before reading the project: the file
+/// to write, its encoder settings (explicit flags first, then `--for`'s,
+/// then the encoder's defaults) and the scale. A format this build cannot
+/// write, or a hardware family with no encoder for the codec at all, is
+/// refused here; one that has but cannot start here fails in the render.
+pub(crate) fn settings(args: &RenderArgs, scale: f64) -> Result<(PathBuf, EncodeOptions)> {
     let encode = EncodeOptions {
-        codec: *codec,
-        preset: preset.clone(),
-        crf: *crf,
-        keyframe_interval: *keyint,
-        profile: *profile,
-        width: *width,
-        fps: *fps,
+        codec: args.codec,
+        preset: (args.preset.clone()).or_else(|| (scale < 1.0).then(|| PREVIEW_PRESET.into())),
+        crf: args.crf,
+        keyframe_interval: args.keyint,
+        profile: args.profile,
+        width: args.width,
+        fps: args.fps,
         ..Default::default()
     };
-    let output = &match output {
+    let output = match &args.output {
         Some(output) => output.clone(),
-        None => default_output(project, variant.as_deref()),
+        None => default_output(&args.project, args.variant.as_deref(), scale < 1.0),
     };
-    // Explicit flags first, then the preset, then the encoder's defaults.
-    let encode = match preset_for {
-        Some(preset) => preset.encode(output, &encode).map_err(|message| {
+    let encode = match args.preset_for {
+        Some(preset) => preset.encode(&output, &encode).map_err(|message| {
             let mut issue = dukcut_core::Issue::new("invalid_argument", "", message);
             issue.hint = Some("name the output .mp4, or pass --codec to choose another".into());
             Invalid::from(issue)
         })?,
         None => encode,
     };
-    // A format this build cannot write fails before the project is read.
-    let format = dukcut_engine::output_format(output, &encode)?;
-    // So does a hardware family that has no encoder for the codec at all;
-    // one that has but cannot start here fails in the render (exit 1).
-    if let Some(dukcut_engine::EncoderChoice::Hardware(hardware)) = encoder {
+    let format = dukcut_engine::output_format(&output, &encode)?;
+    if let Some(dukcut_engine::EncoderChoice::Hardware(hardware)) = args.encoder {
         let refused = match format {
             dukcut_engine::OutputFormat::Audio(_) => Some(format!(
                 "{} holds only sound; --encoder {hardware} encodes video",
@@ -90,28 +91,55 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
             return Err(Invalid::from(issue).into());
         }
     }
-    let mut timeline = load_variant(project, variant.as_deref())?;
-    // The project's own loudness wins over the preset's.
-    if let Some(preset) = preset_for {
+    Ok((output, encode))
+}
+
+/// The project's timeline as `args` asks for it, and how to render it:
+/// `--for`'s loudness unless the project sets its own, the frames of
+/// `--range` (all when it is not given), and the cache beside the project.
+pub(crate) fn load(
+    args: &RenderArgs,
+    encode: &EncodeOptions,
+    scale: f64,
+) -> Result<(Timeline, RenderOptions)> {
+    let mut timeline = load_variant(&args.project, args.variant.as_deref())?;
+    if let Some(preset) = args.preset_for {
         preset.apply(&mut timeline);
     }
-    let range = optional_range(&timeline, range)?;
-    let cache = project
-        .parent()
+    let range = optional_range(&timeline, &args.range)?;
+    let cache = (args.project.parent())
         .unwrap_or(Path::new(""))
         .join(".dukcut")
         .join("cache");
     let options = RenderOptions {
-        encode,
+        encode: encode.clone(),
         frames: range.map(|range| frames(&timeline, range)),
-        reencode_all: *reencode,
-        cache: (!no_cache).then_some(cache),
-        workers: *workers,
-        encoder: encoder.unwrap_or_default(),
+        reencode_all: args.reencode,
+        cache: (!args.no_cache).then_some(cache),
+        workers: args.workers,
+        encoder: args.encoder.unwrap_or_default(),
+        scale,
         ..Default::default()
     };
-    let stats = dukcut_engine::render(&timeline, output, &options)?;
-    if let Some(note) = &stats.encoder_note {
+    Ok((timeline, options))
+}
+
+/// `dukcut render`.
+pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
+    let scale = scale_of(args, 1.0);
+    // A format this build cannot write fails before the project is read.
+    let (output, encode) = settings(args, scale)?;
+    let output = &output;
+    let (timeline, options) = load(args, &encode, scale)?;
+    crate::progress::signals::catch();
+    let stats = dukcut_engine::render_with(&timeline, output, &options, &crate::progress::Watcher);
+    crate::progress::signals::release();
+    let stats = stats?;
+    crate::progress::clear();
+    // With progress as JSON lines, the note went out as it was known.
+    if let Some(note) = &stats.encoder_note
+        && !crate::progress::json()
+    {
         eprintln!("note: {note}");
     }
     let seconds = timeline.fps.frame_time(stats.frames).as_secs_f64();

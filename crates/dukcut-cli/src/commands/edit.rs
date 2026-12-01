@@ -78,6 +78,15 @@ fn parse_ops(text: &str) -> Result<Vec<Op>, String> {
         Value::Array(list) => list,
         single => vec![single],
     };
+    // Some operations analyse footage (stabilize, follow, sync…) for a
+    // while: the stage of the progress names the operations.
+    let mut names: Vec<&str> = Vec::new();
+    for name in list.iter().filter_map(|op| op["op"].as_str()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    crate::progress::stage(&names.join(","));
     list.into_iter()
         .enumerate()
         .map(|(index, op)| {
@@ -159,4 +168,34 @@ pub fn apply_ops(
         );
     }
     Ok(())
+}
+
+/// Applies `ops` to the project at `path` and saves it with its undo
+/// history, without asking the result to validate: `fetch` and `relink`
+/// repair one part of a project that may still have other files missing.
+/// Returns the changes, as `dukcut diff` lists them.
+pub fn save_ops(path: &Path, ops: &[Op], dry_run: bool) -> Result<Vec<String>> {
+    let before_text =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let before = Project::parse(&before_text)
+        .map_err(|error| Invalid::from(Issue::new("invalid_json", "", error.to_string())))?;
+    let mut after = before.clone();
+    let mut notes = Vec::new();
+    let context = Media::new(path);
+    for (index, op) in ops.iter().enumerate() {
+        edit::apply_in(&mut after, op, &mut notes, &context).map_err(|error| {
+            Invalid::from(Issue {
+                hint: error.hint,
+                ..Issue::new("edit_failed", format!("/{index}"), error.message)
+            })
+        })?;
+    }
+    let changes = diff::diff(&before, &after);
+    if !dry_run && !changes.is_empty() {
+        let after_text = after.to_json();
+        std::fs::write(path, &after_text)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        history::record(path, &before_text, &after_text).context("cannot record undo history")?;
+    }
+    Ok(changes)
 }

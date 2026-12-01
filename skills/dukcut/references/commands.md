@@ -18,7 +18,28 @@ Each run appends a JSON line to `/tmp/dukcut/runs.jsonl` (`args`, `command`,
 encoded/copied/cached, `realtime`, `pieces`, `workers`, `encoding`,
 `assembling`, `bytes`). Read it to see what failed earlier or where a render
 spent its time. A long command the system killed (out of memory, say) gets a
-line from the next run, with `"killed": true` and no `exit`. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
+line from the next run, with `"killed": true` and no `exit`; one stopped by
+SIGINT/SIGTERM (`render`, `bench`, `watch`) writes its own, with `exit`
+130/143. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
+
+`--json --progress` turns stdout into JSON lines, each with `event` and `t`:
+`started` first; `plan` (a render: `frames`, `encode_frames`,
+`cached_frames`, `copied_frames`, `pieces`, `cached_pieces`, `workers`,
+`one_pass`, `sound`); `stage`; `progress` (`stage`, `done`, `total`, `unit`,
+`fraction`, `rate`, `eta`; at least once a second while running, at most 4
+a second); `note`; and last `done` (the usual answer plus `event`, `t`),
+`failed` (`exit`, `error`, `issues`) or `cancelled` (`exit` 130/143,
+`signal`, `stage`, `done`). Without `--progress` stdout is the answer
+alone. A preview's counts are its own frames and pieces. `watch` adds its
+own events (with `t`) around each render's `plan`/`stage`/`progress`/`note`;
+the counts restart per render, `t` runs from the watch's start; nothing is
+written while it waits. A `failed` without `exit` is one render of `watch`
+failing (it goes on).
+
+Exit status: `0` ok, `2` invalid project, edit or argument, `130`/`143`
+SIGINT/SIGTERM stopped `render`, `bench` or `watch` (finished pieces stay
+cached, nothing left under the output's name, no hidden `.partial` file),
+`1` anything else.
 
 ## Starting
 
@@ -33,6 +54,8 @@ line from the next run, with `"killed": true` and no `exit`. `DUKCUT_LOG=off` tu
 |---|---|
 | `dukcut probe FILE` | Duration, and codec, size, frame rate, sample rate of its streams; each audio stream's `channels`, `stream` number (for `audio.stream`), `layout` (`5.1`, `7.1`, …; `null` when the file names none) and `channel_names` (`FL FR FC LFE BL BR`), and `audio_streams` listing them all when there are several; the video's color (matrix, range, primaries, transfer, bit depth, which of them were assumed, and `hdr` for PQ/HLG); its orientation (`rotation` 0/90/180/270 clockwise and `mirrored`, from the display matrix phones write: the size is the upright one, and dukcut turns the frames; `rotation_ignored` when the matrix is not a quarter turn, drawn as stored); `variable_frame_rate` when frames come at irregular times (screen recordings, phones: `fps` is the average; each frame is shown from its own timestamp, so sound stays in sync); `alpha` when the pictures have transparency that is kept (ProRes 4444, PNG, QuickTime Animation, GIF, VP8/VP9 with alpha), `alpha_undecodable` when the file's transparency needs a decoder this build lacks (VP8/VP9 alpha without libvpx: drawn opaque). Animated GIF/APNG/WebP are video (one frame: `still`), not called variable rate. `dukcut probe 'frames/shot_%04d.png' --fps 24` probes an image sequence: `sequence` gives its `first` number and `frames` count; its `chapters` (`start`, `end`, `title`) and container `tags` (FFmpeg's own `encoder` and MP4 brands included): check a render's with it |
 | `dukcut analyze FILE` | Its `loudness` in LUFS, its `tempo` (BPM, confidence, whether it varies), `bars`, `beats` (count and the first 16 times), `accents` and `onsets`, then one line per `silence START-END LENGTH` and per `scene TIME` (a shot change) |
+| `dukcut fetch PROJECT` | Downloads every asset with a `url` and no file into `media/` beside the project (`.dukcut/downloads/` without one; `--into DIR`), named `<last segment made safe>-<8 hex of the url>.<ext>` (ext from `Content-Type` when the url has none), checks it (not empty, `Content-Length`, readable as media: `fetch_not_media`, `sha256` when pinned: `sha256_mismatch`) and writes its `path` and `fingerprint` as an edit (`undo` takes it back). Prints `ID  downloaded  PATH  BYTES bytes  sha256 HEX`: pin it as the asset's `sha256`. `--asset ID` (repeatable), `--update` (asks again with ETag/Last-Modified: `unchanged` or `updated`), `--max-size MB` (4096: `fetch_too_large`), `--timeout S`, `--dry-run`. Refuses non-http(s) (`invalid_url`), localhost/private/link-local hosts (`fetch_refused_private`; `--allow-private` or `DUKCUT_FETCH_ALLOW_PRIVATE=1`), more than 5 redirects or https→http (`fetch_refused_redirect`). Credentials in urls are shown as `***`. Needs `curl`. `--json`: `saved`, `folder`, `changes`, `assets[]` (`id`, `url`, `status`, `path`, `bytes`, `sha256`) |
+| `dukcut relink PROJECT` | Finds missing asset files, transcripts and `fonts` entries under the project's folder (or `--search DIR`, repeatable; `--depth` 8, `--max-files` 100000; hidden folders skipped) and writes their new paths as an edit (relative inside the project's folder, absolute outside). Linked when the file matches the asset's `fingerprint` (size + hash of its first and last MB; found under another name too); a same-named file of unknown or other content is `name_only` (linked with `--accept-name`), several are `ambiguous`; `--asset ID=PATH` links by hand. `--remember` records the fingerprint of every asset file that is there (do it while files are in place; fingerprinted files keep their render cache when moved). `--dry-run`. `--json`: `saved`, `changes`, `searched`, `truncated`, `outside` (absolute paths outside the folder), `files[]` (`kind`, `id`, `pointer`, `was`, `status`, `by`, `path`, `candidates`) |
 | `dukcut sync A B [C…]` | When each file after the first starts against the first, by their sound (a camera and a recorder, several cameras): `FILE  starts S s after A (confidence C, drift P ppm, O s shared)`, or `no match` below confidence 0.4. `--json`: `files[]` with `offset` (seconds into A where it begins; negative earlier), `confidence` 0–1, `matched`, `drift_ppm` (null under 20 s shared), `overlap`, `duration`. A file without audio: exit 2, `no_sound`. Analysis kept in `.dukcut/analysis` |
 
 | `dukcut transcribe FILE` | Writes `FILE.transcript.json`: what is said, word by word (speech recognition; only in builds with the `whisper` feature) |
@@ -209,8 +232,8 @@ with the state before the edit on the top row and after it below.
 
 | Operation | Fields | Effect |
 |---|---|---|
-| `add_asset` | `id`, `path`, `transcript`?, `fps`? | Registers a media file, with the transcript of what is said in it; `fps` for an image sequence (`frames/shot_%04d.png`) |
-| `set_asset` | `id`, `fields` | Sets `path` or `transcript`, e.g. `{"transcript": "talk.mp4.transcript.json"}`; `null` removes the transcript |
+| `add_asset` | `id`, `path` (or `url`), `transcript`?, `fps`?, `url`?, `sha256`? | Registers a media file, with the transcript of what is said in it; `fps` for an image sequence (`frames/shot_%04d.png`); `url` alone for a file `dukcut fetch` downloads |
+| `set_asset` | `id`, `fields` | Sets `path`, `transcript`, `url`, `sha256` or `fingerprint`, e.g. `{"transcript": "talk.mp4.transcript.json"}`; `null` removes one |
 | `remove_asset` | `id` | Drops one no clip uses |
 | `add_track` | `id`, `kind`, `index`?, `composition`? | Adds a track on top, or at `index` (0 is the bottom); to that composition when named |
 | `remove_track` | `id` | Removes a track and its clips; refused while a clip's `matte` names it |
@@ -419,13 +442,25 @@ dukcut render PROJECT -o clip.gif --width 400 --fps 12
 dukcut render PROJECT --variant vertical --for tiktok   # PROJECT.vertical.mp4
 dukcut presets                                          # --for values, settings and limits
 dukcut render PROJECT -o draft.mp4 --encoder auto       # hardware encoder if any, else software
+dukcut render PROJECT --preview                         # half size, fast: PROJECT.preview.mp4
+dukcut watch PROJECT --json --progress > watch.jsonl 2> watch.log &   # a preview again after every change
 dukcut encoders                                         # which encoders work on this machine
 dukcut fonts --project p.json                           # fonts a text can name, the project's first
 dukcut fonts "Inter Semi Bold" --project p.json         # which face (file) a name finds, or close names
+dukcut --json --progress render PROJECT -o out.mp4 > render.log &   # long render: read the lines as it goes
 ```
 
+A long render: run it in the background with `--json --progress`, its
+stdout to a file, and read the last lines now and then. `plan` says what it
+will cost (`encode_frames`; all cached means it ends at once). A line every
+second means it is alive; `done` moving means it is working, `eta` how long
+it has left; no line for 10 s means it died (look at the run log). Stop it
+with SIGTERM (`kill PID`): finished pieces stay cached, no output is left,
+and the next render picks up from the cache.
+
 Without `-o`, `render` writes `<project>.mp4` beside the project file, or
-`<project>.<variant>.mp4` with `--variant`. `render`, `frame`, `sheet`,
+`<project>.<variant>.mp4` with `--variant`, with `.preview` before `.mp4`
+for a preview. `render`, `frame`, `sheet`,
 `check`, `describe`, `markers` and `validate` take `--variant NAME`; an
 unknown name is an `unknown_variant` error listing the names.
 
@@ -468,6 +503,39 @@ video output is refused, naming those. It is encoded in one pass.
 | `--no-cache` | Do not reuse or keep encoded pieces (or the encoded sound) in `.dukcut/cache` |
 | `--workers N` | Pieces encoded at once; one per core by default |
 | `--encoder E` | `software` (default), `auto`, `videotoolbox`, `nvenc`, `qsv` |
+| `--scale S` | A preview at `S` of the size, `0 < S ≤ 1`; to `<project>.preview.mp4` without `-o` |
+| `--preview` | `--scale 0.5` |
+
+`--scale` draws the same video on a smaller canvas: same layout, timing,
+sound and line breaks of text (letters drawn at the small size, so their
+edges differ slightly). The size is even with the project's exact aspect
+(1920x1080 at 0.5 is 960x540). Sources are read at the same fraction of
+their size; `ultrafast` unless `--preset`; no stream copy. Its pieces are
+cached apart from the full render's and its sound is shared with it.
+Iterate on previews, render full size to deliver.
+
+`dukcut watch PROJECT [-o OUT] [render flags] [--changed]` renders a
+preview (`--scale 0.5` unless given; `--scale 1` for full size) and again
+whenever the project or a file it uses (media, fonts, LUTs, transcripts)
+changes and has held still for 0.1 s. Only changed pieces are encoded.
+`--changed` also writes the stretch that changed, with a second each side,
+to `<output>.changed.mp4` first. An invalid project is reported and the last
+video kept; outputs are written as `render` writes them (hidden, renamed
+when complete). With `--json`, one object per line, flushed: `{"event":
+"watching", "project", "output", "scale", "files"}`, `{"event": "rendered",
+"output", "width", "height", "frames", "encoded_frames", "cached_frames",
+"duration", "changed": [start, end] | null, "changed_output", "elapsed"}`,
+`{"event": "invalid", "issues"}`, `{"event": "failed", "error"}`; with
+`--progress` also each render's progress lines and `t` on every line, and
+`cancelled` last. SIGINT/SIGTERM stops it (exit 130/143), mid-render too,
+cleanly.
+
+The loop for an agent: `dukcut watch PROJECT --json --progress > watch.jsonl
+2> watch.log &` (stderr apart keeps every line JSON; `--progress` matters
+for long projects), edit, read the lines after the last `rendered` until
+the next `rendered`/`invalid`/`failed`, repeat; `kill` it at the end; then
+`dukcut --json --progress render PROJECT -o out.mp4` in full to deliver.
+It reads no input.
 
 Where the output shows a source's frames unchanged (one clip filling the
 canvas, same size and frame rate, H.264 source and H.264 output in

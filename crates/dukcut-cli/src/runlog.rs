@@ -35,9 +35,12 @@ pub fn metrics(metrics: Value) {
 }
 
 /// Commands that can run long enough to be killed, which hold a file in
-/// `running/` while they run.
+/// `running/` while they run. `watch` runs until it is stopped: SIGINT and
+/// SIGTERM end it cleanly, with a line of its own (exit status 130 or
+/// 143), so only a watch killed otherwise is logged as `killed`.
 const LONG: &[&str] = &[
     "render",
+    "watch",
     "check",
     "analyze",
     "transcribe",

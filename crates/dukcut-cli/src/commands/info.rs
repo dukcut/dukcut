@@ -38,7 +38,10 @@ pub fn probe_command(file: &Path, fps: FrameRate, as_json: bool) -> Result<()> {
                 .collect(),
             tags: labels.tags.into_iter().collect(),
         };
-        println!("{}", serde_json::to_string(&probed)?);
+        match crate::progress::json() {
+            true => crate::progress::done(serde_json::to_value(&probed)?),
+            false => println!("{}", serde_json::to_string(&probed)?),
+        }
     } else {
         println!("duration  {}", info.duration);
         if let Some(sequence) = &info.sequence {

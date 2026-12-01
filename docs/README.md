@@ -34,6 +34,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | [Editing a project](editing.md) | Edit operations, undo, reading the timeline, looking at frames |
 | [Checking](checking.md) | What `dukcut check` finds, and how to fix or accept it |
 | [Markers and notes](markers-and-notes.md) | Names for moments that survive edits, and notes on intent |
+| [Media files](media-files.md) | Assets downloaded from an address with `dukcut fetch`, and files that moved found again with `dukcut relink` |
 
 ## Speech and music
 
@@ -46,7 +47,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 
 | Page | What you'll find |
 |---|---|
-| [Rendering](rendering.md) | Output formats and codecs, fast re-renders, stream copy, benchmarking, source color |
+| [Rendering](rendering.md) | Output formats and codecs, fast re-renders, previews and watching, stream copy, benchmarking, source color |
 | [Variants and presets](variants.md) | The same project at another aspect (vertical, square), reframed automatically to follow its subject, and encoder settings and limits for YouTube, Shorts, TikTok, Reels and X |
 | [Generating projects](templates-and-sdk.md) | Making projects from data: templates and the TypeScript SDK |
 | [Commands](commands.md) | Every command, `--json` answers and exit codes |

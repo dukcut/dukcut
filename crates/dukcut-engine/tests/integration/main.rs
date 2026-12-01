@@ -44,6 +44,7 @@ mod moving_fills;
 mod nesting;
 mod numbers;
 mod orientation;
+mod preview;
 mod punch;
 mod reframe;
 mod render;

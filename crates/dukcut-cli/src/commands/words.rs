@@ -71,6 +71,7 @@ pub fn transcribe_command(args: &TranscribeArgs, as_json: bool) -> Result<()> {
                 ),
                 (_, model) => model.unwrap_or_default(),
             };
+            crate::progress::stage("transcribing");
             let progress = Progress::new();
             let options = transcribe::Options {
                 model,
@@ -411,6 +412,12 @@ impl Progress {
     fn reporter(&self) -> transcribe::Reporter {
         let (started, terminal, state) = (self.started, self.terminal, self.state.clone());
         transcribe::Reporter(Arc::new(move |transcribe::Progress { done, total }| {
+            // As JSON lines, the count is the seconds of sound heard.
+            if crate::progress::json() {
+                crate::progress::total(total, "seconds", 1000.0);
+                crate::progress::reached(done);
+                return;
+            }
             let Ok(mut heard) = state.lock() else { return };
             if heard.total == 0.0 {
                 eprintln!("transcribing {total:.1}s of sound…");

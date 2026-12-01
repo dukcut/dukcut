@@ -95,13 +95,14 @@ dukcut render project.json -o out.mp4
 - [Editing a project](docs/editing.md): edit operations, undo, describe, frames and contact sheets
 - [Checking](docs/checking.md): every rule `dukcut check` applies
 - [Markers and notes](docs/markers-and-notes.md): named moments that survive edits
+- [Media files](docs/media-files.md): assets downloaded from an address, files that moved found again
 
 **Speech and music**
 - [Transcripts](docs/transcripts.md): speech recognition, words on the timeline, cutting by words, who speaks, subtitles and their translation
 - [Beats](docs/beats.md): tempo, beats and bars, cutting on the beat
 
 **Output and automation**
-- [Rendering](docs/rendering.md): formats and codecs, fast re-renders, stream copy, benchmarking, source color
+- [Rendering](docs/rendering.md): formats and codecs, fast re-renders, previews and watching, stream copy, benchmarking, source color
 - [Variants and presets](docs/variants.md): the same project at another aspect, reframed to follow its subject, and settings and limits for YouTube, Shorts, TikTok, Reels and X
 - [Generating projects](docs/templates-and-sdk.md): templates and the TypeScript SDK
 - [Commands](docs/commands.md): every command, `--json` answers and exit codes

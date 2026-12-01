@@ -9,6 +9,8 @@ export interface Answers {
   probe: ProbeResult;
   analyze: AnalyzeResult;
   sync: SyncResult;
+  fetch: FetchResult;
+  relink: RelinkResult;
   transcribe: TranscribeResult;
   correct: CorrectResult;
   "correct --unsure": UnsureResult;
@@ -34,6 +36,7 @@ export interface Answers {
   sheet: SheetResult;
   check: CheckResult;
   render: RenderResult;
+  watch: WatchEvent;
   presets: PresetsResult;
   encoders: EncodersResult;
   fonts: FontsResult;
@@ -47,6 +50,105 @@ export interface Answers {
   invalid: InvalidAnswer;
   /** What any command answers when anything else goes wrong (exit status 1). */
   error: ErrorAnswer;
+  /** With `--json --progress`: the lines a command prints, by their `event`. */
+  events: Events;
+}
+
+/** Every line of `--json --progress`, by its `event`. Each has `t`, seconds since the command started. */
+export interface Events {
+  started: StartedEvent;
+  plan: PlanEvent;
+  stage: StageEvent;
+  progress: ProgressEvent;
+  note: NoteEvent;
+  done: DoneEvent;
+  failed: FailedEvent;
+  cancelled: CancelledEvent;
+}
+
+/** Any line of `--json --progress`. */
+export type Event = Events[keyof Events];
+
+/** The first line: the command has begun. */
+export interface StartedEvent {
+  event: "started";
+  t: number;
+  command: string;
+}
+
+/** What a render will do, once worked out. */
+export interface PlanEvent {
+  event: "plan";
+  t: number;
+  /** Frames of the output, and of them those to encode, taken from the cache and copied from a source. */
+  frames: number;
+  encode_frames: number;
+  cached_frames: number;
+  copied_frames: number;
+  /** Pieces to encode and pieces already in the cache; both 0 in one pass. */
+  pieces: number;
+  cached_pieces: number;
+  workers: number;
+  one_pass: boolean;
+  sound: "none" | "cached" | "encode" | string;
+}
+
+/** What the command is doing now; for a render `preparing`, `pieces`, `encoding`, `sound` or `assembling`. */
+export interface StageEvent {
+  event: "stage";
+  t: number;
+  stage: string;
+}
+
+/** How far it is: at most four a second while it moves, at least one a second while it runs. */
+export interface ProgressEvent {
+  event: "progress";
+  t: number;
+  stage: string;
+  /** Units done of `total` (frames, or seconds of sound); null for work that is not counted. */
+  done: number | null;
+  total: number | null;
+  unit: string | null;
+  /** Never goes back; 1 when all is done. */
+  fraction: number | null;
+  /** Units of work per second, from those that took work, and the seconds the rest should take. */
+  rate: number | null;
+  eta: number | null;
+}
+
+/** Something worth knowing now, such as which encoder was chosen. */
+export interface NoteEvent {
+  event: "note";
+  t: number;
+  message: string;
+}
+
+/** The last line of a success: the command's usual answer, with `event` and `t`. */
+export interface DoneEvent {
+  event: "done";
+  t: number;
+  ok: true;
+}
+
+/** The last line of a failure, with the exit status and, when the input is at fault, the issues. */
+export interface FailedEvent {
+  event: "failed";
+  t: number;
+  ok: false;
+  exit: number;
+  error: string;
+  issues: Issue[];
+}
+
+/** The last line when SIGINT or SIGTERM stopped it (exit status 130 or 143); finished pieces stay in the cache. */
+export interface CancelledEvent {
+  event: "cancelled";
+  t: number;
+  ok: false;
+  exit: number;
+  signal: string;
+  stage: string;
+  done: number | null;
 }
 
 export interface InvalidAnswer {
@@ -88,6 +190,50 @@ export interface Preset {
   /** Largest picture it keeps, `[width, height]` in either orientation. */
   max_size: [number, number] | null;
 }
+
+/** What `watch` prints, one per line, as each thing happens. With `--progress` (`onProgress`), each render's `plan`, `stage`, `progress` and `note` lines come between them and every line has `t`, seconds since the watch started. */
+export type WatchEvent =
+  | {
+      event: "watching";
+      project: string;
+      output: string;
+      /** The fraction of the project's size it renders at. */
+      scale: number;
+      /** How many files it watches: the project and those it uses. */
+      files: number;
+      t?: number;
+    }
+  | {
+      /** A render finished, and its file is in place. */
+      event: "rendered";
+      output: string;
+      width: number;
+      height: number;
+      frames: number;
+      encoded_frames: number;
+      cached_frames: number;
+      /** Seconds of video made. */
+      duration: number;
+      /** `[start, end]` in seconds of what looks or sounds different from the render before; null on the first render, or when nothing does. */
+      changed: [number, number] | null;
+      /** With `changed: true`: the file that holds the changed stretch, with a second around it. */
+      changed_output: string | null;
+      /** Seconds it took, as `elapsed` of a render's answer. */
+      elapsed: number;
+      t?: number;
+    }
+  | {
+      /** The project cannot be rendered as it is; the last video is kept. */
+      event: "invalid";
+      issues: Issue[];
+      t?: number;
+    }
+  | {
+      /** A render failed for another reason; the last video is kept and the watch goes on (no `exit`, unlike the `failed` that ends a command). */
+      event: "failed";
+      error: string;
+      t?: number;
+    };
 
 export interface RenderResult {
   ok: true;
@@ -574,6 +720,69 @@ export interface AnalyzeResult {
   loudness: number | null;
   /** Null without sound, or with `noBeats`. */
   rhythm: Rhythm | null;
+}
+
+/** `dukcut fetch`: the assets with a `url` downloaded into the project's media folder. */
+export interface FetchResult {
+  ok: true;
+  /** The project file was changed. */
+  saved: boolean;
+  /** Where downloads go. */
+  folder: string;
+  assets: FetchedAsset[];
+  /** The changes to the project, as `dukcut diff` lists them. */
+  changes: string[];
+}
+
+/** What `dukcut fetch` did with one asset. */
+export interface FetchedAsset {
+  id: string;
+  /** Its address, without the credentials it may hold. */
+  url: string;
+  /** `downloaded`, `present`, `unchanged`, `updated` or `would_download`. */
+  status: string;
+  /** Its file, as the asset's `path` writes it. */
+  path?: string;
+  /** Bytes downloaded. */
+  bytes?: number;
+  /** The SHA-256 of what was downloaded, to pin as the asset's `sha256`. */
+  sha256?: string;
+}
+
+/** `dukcut relink`: the files of a project that moved, found and linked again. */
+export interface RelinkResult {
+  ok: true;
+  /** The project file was changed. */
+  saved: boolean;
+  files: RelinkedFile[];
+  /** Files named by an absolute path outside the project's folder. */
+  outside: string[];
+  /** How many files were looked at. */
+  searched: number;
+  /** The search stopped at `maxFiles` or `depth` before seeing everything. */
+  truncated: boolean;
+  /** The changes to the project, as `dukcut diff` lists them. */
+  changes: string[];
+}
+
+/** One file `dukcut relink` looked for. */
+export interface RelinkedFile {
+  /** `asset`, `transcript` or `font`. */
+  kind: string;
+  /** The asset's id; for a font, its place in `fonts`. */
+  id: string;
+  /** Where the project names it (a JSON pointer). */
+  pointer: string;
+  /** The path the project had. */
+  was: string;
+  /** `linked`, `would_link`, `remembered`, `name_only`, `ambiguous` or `not_found`. */
+  status: string;
+  /** `fingerprint`, `name` or `given`. */
+  by?: string;
+  /** The new path, as the project writes it. */
+  path?: string;
+  /** The files of the same name found, for `name_only` and `ambiguous`. */
+  candidates?: string[];
 }
 
 /** `dukcut sync`: when each file after the first starts against the first, by their sound. */

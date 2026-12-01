@@ -33,6 +33,13 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 - After a change, look before a full render: `frame` and `sheet` take
   about a second; a render takes much longer. A still cannot show motion
   or sound. When those matter, render that range and review the file.
+  While iterating, render previews (`--preview`: half size, several times
+  faster, to `<project>.preview.mp4`), or keep `dukcut watch project.json
+  --json --progress > watch.jsonl 2> watch.log &` running (drop
+  `--progress` for a short project) and read its lines after each edit:
+  the render's `progress`, then `rendered` (or `invalid`/`failed`, and the
+  watch goes on). `kill` it when done (exit 143, nothing half-written).
+  Render full size to deliver, with `--progress` (step 6).
 - Review with every sense you have. If you can read a PNG, watch a video
   or hear audio — by opening the file, attaching it, or a tool that reads
   media — you do it. That includes models that see images, watch video and
@@ -46,7 +53,7 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 - Read every still you write. A PNG path is not a look.
 - Exit code 2 means your project or edit is wrong: each problem comes with a
   code, the JSON pointer of the offending value and a fix. Correct and retry.
-  Exit code 1 is any other failure.
+  Exit code 1 is any other failure; 130 or 143, stopped by SIGINT/SIGTERM.
 - Add `--json` when you will parse the answer; the plain text is shorter to
   read.
 - Name the moments you work with as markers and refer to them as `@id`
@@ -55,7 +62,13 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 
 ## Workflow
 
-1. **Know the material.** `dukcut probe file.mp4` gives duration, size and
+1. **Know the material.** Material given as a link (stock footage, music,
+   a logo, a file in object storage) is an asset with `"url"`: run `dukcut
+   fetch project.json` to download it into `media/` and write its `path`
+   (renders never download; `asset_not_fetched` until then; pin it with
+   the `sha256` fetch prints). Files that moved or were renamed:
+   `dukcut relink project.json` (`--dry-run` first; `--search DIR`).
+   `dukcut probe file.mp4` gives duration, size and
    frame rate (the upright size: phone video stored on its side is turned,
    and `rotation` says how; `variable_frame_rate` marks screen recordings
    and phone clips whose frames come at irregular times, which dukcut
@@ -133,7 +146,11 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    clean up a voice with `audio` (denoise, highpass, gate, compressor) on
    its clip or track (see `references/recipes.md`).
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
-   a small edit only encodes what changed. When rendering is slow, `dukcut
+   a small edit only encodes what changed. A long one (minutes): run
+   `dukcut --json --progress render … > render.log &` in the background and
+   read its last line now and then (`progress` with `fraction` and `eta`
+   every second; no line for 10 s means it died; `kill` it to stop, and the
+   next render resumes from the cache). When rendering is slow, `dukcut
    bench project.json` says where the time goes and which clips cost most.
    For drafts and long exports on the user's own machine, offer
    `--encoder auto`: the GPU's encoder (Mac, NVIDIA, Intel) is several times

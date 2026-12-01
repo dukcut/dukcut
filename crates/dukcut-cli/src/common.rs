@@ -151,3 +151,17 @@ pub fn summary(timeline: &Timeline) -> String {
         timeline.fps
     )
 }
+
+/// An issue with what to do about it.
+pub trait Hinted {
+    fn with_hint(self, hint: impl Into<String>) -> Self;
+}
+
+impl Hinted for Issue {
+    fn with_hint(self, hint: impl Into<String>) -> Self {
+        Issue {
+            hint: Some(hint.into()),
+            ..self
+        }
+    }
+}

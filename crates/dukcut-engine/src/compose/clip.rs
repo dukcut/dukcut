@@ -154,7 +154,7 @@ impl<'a> Compositor<'a> {
         let reader = Self::reader(
             &mut self.pictures[at.track],
             most,
-            self.decoder_threads,
+            (self.decoder_threads, self.source_scale),
             at.index,
             media,
             at.busy,
@@ -245,6 +245,7 @@ impl<'a> Compositor<'a> {
                 compositor: Compositor {
                     background: self.background.clone(),
                     decoder_threads: self.decoder_threads,
+                    source_scale: self.source_scale,
                     ..Compositor::new(&nested.timeline)
                 },
                 picture: Default::default(),

@@ -44,6 +44,9 @@ pub enum Op {
     /// said in it when there is one.
     AddAsset {
         id: String,
+        /// The file, relative to the project file. May be left out when
+        /// `url` is given, until `dukcut fetch` downloads it.
+        #[serde(default)]
         path: String,
         #[serde(default)]
         transcript: Option<String>,
@@ -51,6 +54,12 @@ pub enum Op {
         /// omitted.
         #[serde(default)]
         fps: Option<FrameRate>,
+        /// Where `dukcut fetch` downloads the file from.
+        #[serde(default)]
+        url: Option<String>,
+        /// The SHA-256 the downloaded file must have.
+        #[serde(default)]
+        sha256: Option<String>,
     },
     /// Sets asset fields, e.g. `{"transcript": "talk.mp4.transcript.json"}`.
     /// `null` removes the transcript.
@@ -730,7 +739,17 @@ fn apply_op(
             path,
             transcript,
             fps,
-        } => structure::add_asset(project, id, path, transcript.as_deref(), *fps)?,
+            url,
+            sha256,
+        } => structure::add_asset(
+            project,
+            id,
+            path,
+            transcript.as_deref(),
+            *fps,
+            url.as_deref(),
+            sha256.as_deref(),
+        )?,
         Op::SetAsset { id, fields } => structure::set_asset(project, id, fields)?,
         Op::RemoveAsset { id } => structure::remove_asset(project, id)?,
         Op::AddTrack {

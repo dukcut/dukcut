@@ -247,7 +247,7 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
             }
             format!(
                 "{} {:?} {} {:?}{speed}",
-                identity(&media.path)?,
+                media_identity(media)?,
                 media.picture,
                 media.still,
                 clip.source_time(frame, fps)
@@ -521,6 +521,27 @@ fn identity(path: &Path) -> Result<String> {
         .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_nanos());
     Ok(format!("{} {} {modified}", path.display(), metadata.len()))
+}
+
+/// The [`identity`] of a clip's file; for an asset with a `fingerprint`,
+/// that fingerprint in place of its path, with its size and modification
+/// time as they are now, so that a file moved (which keeps its time) keeps
+/// its pieces, and one changed in place does not.
+fn media_identity(media: &dukcut_core::Media) -> Result<String> {
+    let Some(print) = &media.fingerprint else {
+        return identity(&media.path);
+    };
+    if dukcut_media::sequence_identity(&media.path).is_some() {
+        return identity(&media.path);
+    }
+    let metadata = std::fs::metadata(&media.path)
+        .with_context(|| format!("cannot read {}", media.path.display()))?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    Ok(format!("fingerprint {print} {} {modified}", metadata.len()))
 }
 
 /// A 128-bit digest as 32 hex digits.
@@ -968,6 +989,38 @@ mod tests {
         let linked = media_keys_of(r#"{"path": "a.mp4", "transcript": "a.json"}"#, "");
         assert!(!plain.is_empty());
         assert_eq!(plain, linked);
+    }
+
+    #[test]
+    fn a_fingerprint_keys_a_file_wherever_it_is() {
+        let dir = std::env::temp_dir().join("dukcut-piece-keys");
+        let plain = media_keys("");
+        // Where it came from changes nothing.
+        let fetched = r#"{"path": "a.mp4", "url": "https://example.com/a.mp4", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}"#;
+        assert_eq!(media_keys_of(fetched, ""), plain);
+        // A fingerprint takes the place of the path: the same file moved,
+        // keeping its modification time, keeps its keys.
+        let print = r#""fingerprint": {"size": 11, "ends": "ab"}"#;
+        let here = media_keys_of(&format!(r#"{{"path": "a.mp4", {print}}}"#), "");
+        assert!(here.iter().all(|key| !plain.contains(key)));
+        let moved = dir.join("moved.mp4");
+        std::fs::copy(dir.join("a.mp4"), &moved).unwrap();
+        let time = std::fs::metadata(dir.join("a.mp4"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&moved)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let there = media_keys_of(&format!(r#"{{"path": "moved.mp4", {print}}}"#), "");
+        assert_eq!(here, there);
+        // Changed in place, it is another file whatever its fingerprint says.
+        std::fs::write(&moved, "not decoded, longer").unwrap();
+        let changed = media_keys_of(&format!(r#"{{"path": "moved.mp4", {print}}}"#), "");
+        assert_ne!(here, changed);
     }
 
     #[test]

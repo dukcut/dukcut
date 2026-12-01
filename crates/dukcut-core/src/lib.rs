@@ -3,6 +3,7 @@
 pub mod beats;
 pub mod caption;
 pub mod cube;
+pub mod cues;
 pub mod describe;
 pub mod diff;
 pub mod edit;
@@ -12,7 +13,9 @@ pub mod motion;
 pub mod path;
 pub mod project;
 pub mod sequence;
+pub mod speakers;
 pub mod srt;
+pub mod sync;
 pub mod template;
 pub mod time;
 pub mod timeline;
@@ -25,6 +28,6 @@ pub use media::{
 pub use project::{Fit, Project, TrackKind};
 pub use time::{FrameRate, Time};
 pub use timeline::{
-    Clip, Entering, Font, Hears, Issue, Media, Playing, Source, Timeline, Track, Visualizer,
-    font_dirs, font_is_path, resolve,
+    Clip, Entering, Font, Hears, Issue, Media, Playing, SoundShape, Source, Timeline, Track,
+    Visualizer, font_dirs, font_is_path, resolve,
 };

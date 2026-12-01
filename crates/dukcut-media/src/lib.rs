@@ -19,7 +19,7 @@ mod video;
 mod webp;
 mod writer;
 
-pub use audio::{AudioReader, ReverseAudioReader};
+pub use audio::{AudioReader, ReverseAudioReader, Tap};
 pub use copy::{CopySource, PacketInfo, ParameterSets, SoundPackets};
 pub use ffmpeg_next::Packet;
 pub use ffmpeg_next::frame::Video as VideoFrame;

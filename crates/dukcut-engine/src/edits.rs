@@ -25,6 +25,8 @@ pub struct Media {
     found: RefCell<HashMap<String, Rhythm>>,
     /// Silences found during this run, by the asset's path and threshold.
     quiet: RefCell<HashMap<(String, u64), Silences>>,
+    /// Matches found during this run, by the two assets' paths.
+    synced: RefCell<HashMap<(String, String), dukcut_core::sync::Match>>,
 }
 
 impl Media {
@@ -33,6 +35,7 @@ impl Media {
             project: project.to_path_buf(),
             found: Default::default(),
             quiet: Default::default(),
+            synced: Default::default(),
         }
     }
 
@@ -120,6 +123,17 @@ impl edit::Context for Media {
     ) -> Result<dukcut_core::motion::Reframe, String> {
         crate::motion::reframe(project, &self.project, request)
             .map_err(|error| format!("{error:#}"))
+    }
+
+    fn sync(&self, reference: &str, other: &str) -> Result<dukcut_core::sync::Match, String> {
+        let key = (reference.to_string(), other.to_string());
+        if let Some(found) = self.synced.borrow().get(&key) {
+            return Ok(*found);
+        }
+        let found = crate::sync::align(&self.file(reference), &self.file(other))
+            .map_err(|error| format!("{error:#}"))?;
+        self.synced.borrow_mut().insert(key, found);
+        Ok(found)
     }
 
     fn transcript(&self, path: &str) -> Result<Transcript, String> {

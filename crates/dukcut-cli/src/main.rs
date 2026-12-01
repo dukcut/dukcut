@@ -87,8 +87,12 @@ fn run(cli: &Cli) -> Result<()> {
         }
         Command::Probe { file, fps } => info::probe_command(file, *fps, as_json),
         Command::Analyze(args) => rhythm::analyze_command(args, as_json),
+        Command::Sync { files } => commands::sync::sync_command(files, as_json),
         Command::Transcribe(args) => words::transcribe_command(args, as_json),
         Command::Correct(args) => words::correct_command(args, as_json),
+        Command::Transcripts(cli::TranscriptsCommand::Merge(args)) => {
+            commands::speakers::merge_command(args, as_json)
+        }
         Command::Validate { project, variant } => {
             info::validate_command(project, variant.as_deref(), as_json)
         }
@@ -169,6 +173,8 @@ fn run(cli: &Cli) -> Result<()> {
             fillers,
             cut,
             pad,
+            speaker,
+            dialogue,
         } => words::words_command(
             project,
             range,
@@ -178,6 +184,8 @@ fn run(cli: &Cli) -> Result<()> {
                 fillers: *fillers,
                 cut: *cut,
                 pad: *pad,
+                speakers: speaker,
+                dialogue: *dialogue,
             },
             as_json,
         ),

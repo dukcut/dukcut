@@ -27,6 +27,85 @@ For um and uh, the companion is
 The cut removes the time from every track, music and overlays included. Do
 the cutting first and add music, titles and logos afterwards.
 
+## Camera and recorder: sync, mute the camera, then cut both
+
+```sh
+dukcut sync media/recorder.wav media/cam.mp4
+# media/cam.mp4  starts 2.2101 s after media/recorder.wav (confidence 0.91, 612.0 s shared)
+dukcut edit project.json '{"op":"sync","clips":["cam","recorder"],"reference":"recorder","mute":"others"}'
+dukcut edit project.json '{"op":"cut_silences","track":"sound"}' --dry-run
+```
+
+Put the camera clip on a video track and the recorder's on an audio track
+(`sound`), both whole files. `sync` moves the camera so the same moment
+plays at once (to the sample: the rest of a frame goes into `in`) and
+mutes its sound; the recorder stays. Then cut: `cut_silences` listens to
+the `sound` track, and every cut removes the time from every track, so
+picture and sound stay together. For several cameras list them all with
+the recorder (`"clips": ["recorder","cam_a","cam_b"]`, each on its own
+track). If the camera was cut already, `{"op":"sync","asset":"cam","with":
+"recorder","track":"sound","mute":"reference"}` gives each of its pieces
+its stretch of the recorder. A refusal means the confidence was low:
+check both recorded the same take; music that loops can match at the
+wrong repeat. Over long recordings read the drift in the notes:
+`"drift": true` corrects it with a tiny `speed`.
+
+## Two-mic podcast: sync, transcribe each mic, merge, captions per speaker
+
+```sh
+dukcut sync media/ana.wav media/ben.wav
+# media/ben.wav  starts 0.8350 s before media/ana.wav (confidence 0.87, 640.3 s shared)
+dukcut transcribe media/ana.wav && dukcut transcribe media/ben.wav
+dukcut transcripts merge media/ana.wav media/ben.wav --speaker ana --speaker ben \
+  --offset ben=-0.835 -o media/both.transcript.json
+dukcut correct media/both.transcript.json --name 'ana=Ana Ruiz' --name 'ben=Ben Ortiz'
+dukcut edit project.json '{"op":"set_asset","id":"ana","fields":{"transcript":"media/both.transcript.json"}}'
+dukcut words project.json --dialogue                  # read it; fix a turn with correct --speaker ID --range S:E
+dukcut edit project.json '[{"op":"add_style","id":"host","fields":{"color":"#ffd166","outline":0.1}},
+                           {"op":"add_style","id":"guest","fields":{"color":"#8ecae6","outline":0.1}}]'
+dukcut subtitles project.json --use-speaker ana=host --use-speaker ben=guest
+dukcut subtitles project.json --export out/podcast.vtt  # <v Ana Ruiz> voice tags
+```
+
+Line the files up first (the `sync` edit, as in the recipe above, with
+both mics on audio tracks), so that the merged transcript, in the first
+file's seconds, matches the clip that plays it: link it to the asset of
+the first file (`ana`), whose clip starts where the timeline's time is that
+file's. The offset is what `sync` prints for the second file, with its
+sign. Read the `bleed` lines: each is a word the other mic picked up,
+kept once by recognition's confidence, which is a heuristic. Two people
+talking at once stay two cues: a cue never holds two speakers. With both
+people on one stereo file (a lav on each channel), skip the merge:
+`dukcut correct media/lavs.wav --by-channel ana,ben`, then look at the
+`unsure` stretches. With one mixed mic, label by hand: `--speaker S1` for
+all, then `--speaker S2 --range 12.5:40` or `--find "phrase"` for the other
+person, and `--rename`.
+
+## Subtitles in Spanish, translated by you
+
+```sh
+dukcut subtitles project.json --export out/cues.json          # English cues with ids
+# write out/cues.es.json: the same JSON, "language": "es", each "text" translated
+dukcut subtitles project.json out/cues.es.json --check --against out/cues.json
+dukcut subtitles project.json out/cues.es.json --export out/video.es.vtt
+dukcut subtitles project.json --export out/video.en.vtt
+```
+
+Translate every cue and only its `text`: keep each `id`, `start`, `end`
+and `speaker`, invent no cue and merge none. Keep numbers in digits. Say
+it in about as many characters as the original, since the cue lasts as
+long: `cue_too_fast` means a viewer cannot read it in its time, so say it
+shorter rather than re-timing it. `--check` exits 2 on errors (a cue
+missing, invented, doubled or empty) and lists warnings (`cue_digits`,
+`cue_too_fast`, `cue_too_long`, `cue_retimed`, `cue_speaker`): fix and
+check again until it is clean. To burn the Spanish captions in, add them
+as a track (`dukcut subtitles project.json out/cues.es.json --against
+out/cues.json --track subs_es`) and render one language per video with a
+variant per language whose `ops` remove the other caption track
+(`{"op":"remove_track","id":"subs"}`). In a script the caption font lacks
+(Japanese, Arabic), `dukcut check` says which font draws it
+(`font_fallback`).
+
 ## Know what is said
 
 ```sh
@@ -594,6 +673,45 @@ and fade the first one's sound with `gain_db` keys
 (`[{"t": 4, "v": 0}, {"t": 5, "v": -60}]`), not `fade_out`, which would
 also darken its picture.
 
+## Hide a click at a cut
+
+A hard cut in the middle of a waveform clicks (`check` says `abrupt_audio`).
+Cross the sound over for 20 ms and leave the picture cut:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"b","fields":{"audio.crossfade":0.02}}'
+```
+
+For every cut of a track at once (after `cut_silences`, for one), set it on
+the track: `{"op":"set_track","track":"v1","fields":{"audio.crossfade":0.01}}`.
+It is shortened where a clip has no spare source, and skipped at cuts with a
+transition, a fade or speed changes.
+
+## Change of scene with the sound leading
+
+The next shot's sound starts under the current picture (a J-cut), crossing
+over the room tone for 0.3 s:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"b","fields":{"audio.split":0.8,"audio.crossfade":0.3}}'
+```
+
+`b` needs 0.95 s of source before its `in` (`split` + half the crossfade).
+A negative `split` is an L-cut: the first shot's sound goes on under the
+second picture. Picture frames and cached pieces stay as they were.
+
+## Fade music out naturally
+
+A linear fade out sounds like it drops at the end; `exp` fades evenly in
+decibels:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"song","fields":{"fade_out":4,"audio.curve":"exp"}}'
+```
+
+For a crossfade between two songs keep the default (`equal_power`), or use
+`s_curve` for a gentler start and end.
+
 ## Slow motion
 
 `speed` below `1` slows a clip down; `"frames": "blend"` makes the frames in
@@ -855,14 +973,29 @@ The whole mix gets one gain to reach `-14` LUFS and peaks are held at
 
 ## Clean up a voice recording
 
-Cut rumble, quiet the room between sentences, even out the level, then
-bring the whole mix to a loudness target:
+Take out the steady noise (hiss, fan, hum), cut rumble, quiet the room
+between sentences, even out the level, then bring the whole mix to a
+loudness target:
 
 ```sh
-dukcut edit project.json '[{"op":"set","clip":"talk","fields":{"audio":{"highpass":80,"gate":{"threshold_db":-45,"range_db":-20},"compressor":{}}}},
+dukcut edit project.json '[{"op":"set","clip":"talk","fields":{"audio":{"denoise":{},"highpass":80,"gate":{"threshold_db":-50,"range_db":-15},"compressor":{}}}},
   {"op":"set_output","fields":{"loudness":-14}}]'
 dukcut check project.json --no-pictures
 ```
+
+`denoise` goes first in the chain, so the gate and compressor work on clean
+sound (a compressor raises noise in the pauses; denoise takes it down
+again). The default `amount` 0.5 takes up to 20 dB off the noise and leaves
+the voice's level alone; go up to 0.7 for a loud fan, and listen: above
+that, speech starts to sound thin and watery. It measures the noise on the
+quietest tenth of the source; for a recording without pauses, point it at a
+stretch of noise alone: `"denoise": {"profile": [0.2, 1.5]}` (source
+seconds; `dukcut analyze` lists the silences). Once denoised, the gate
+needs a lower threshold and less `range_db`, or none at all. A hum that is
+left: narrow cuts at its frequency and the next harmonics, e.g. for 50 Hz
+mains `"eq": [{"freq": 50, "gain_db": -18, "q": 8}, {"freq": 100,
+"gain_db": -12, "q": 8}, {"freq": 150, "gain_db": -9, "q": 8}]` (60, 120,
+180 in the Americas), or `"highpass": 120` when the voice is not deep.
 
 Set the gate's `threshold_db` between the noise floor and the quietest
 words: `dukcut analyze` on the source lists its silences, and the level in
@@ -872,6 +1005,34 @@ than silence. The gate does nothing to noise under the words. For several
 clips of one speaker, put the same `audio` on their track instead
 (`set_track`), so one compressor works on all of them. A touch of presence:
 `"eq": [{"kind": "peak", "freq": 3000, "gain_db": 2}]`; hiss: `"lowpass": 12000`.
+
+## A voice in a room, a radio voice, a word that echoes
+
+A subtle room on a dry voice, on its track (every clip shares the space, and
+the tail of one runs under the next):
+
+```sh
+dukcut edit project.json '[{"op":"set_track","track":"voice","fields":{"audio":{"reverb":{}}}}]'
+```
+
+Bigger: `{"reverb": {"decay": 1.5, "mix": 0.25}}`; a dark hall `"damping": 0.8`.
+A telephone or radio voice is a band and some grit: `{"highpass": 400,
+"lowpass": 3400, "eq": [{"freq": 1500, "gain_db": 6, "q": 1}], "compressor":
+{"threshold_db": -30, "ratio": 8}}` on the clip.
+
+To echo one word out, split it off (`split`, twice) and move that clip to a track
+of its own with a delay; the echoes ring on after it while the voice goes
+on:
+
+```sh
+dukcut edit project.json '[{"op":"add_track","id":"echo","kind":"audio"},
+  {"op":"set_track","track":"echo","fields":{"audio":{"delay":{"time":0.3,"feedback":0.45,"mix":0.4},"reverb":{"mix":0.2}}}},
+  {"op":"move_clip","clip":"word","track":"echo"}]'
+```
+
+`"ping_pong": true` bounces the echoes between left and right. The sound
+stops where the timeline ends: when the echoing word is near the end, let
+the picture run on until the tail has died away (`check` says `tail_cut`).
 
 ## Microphone on one channel
 
@@ -886,6 +1047,54 @@ dukcut edit project.json '{"op":"set","clip":"talk","fields":{"audio":{"channels
 `swap` fixes swapped cables. To place a sound to one side, `"pan": -0.5`
 (left) to `0.5` (right); it can be animated to follow something across the
 picture.
+
+## The lavalier from a recorder file
+
+A field recorder (Zoom, Sound Devices, Tascam) writes each microphone on a
+channel of its own, often without naming a layout: `dukcut probe` says
+`4 ch (channels not named)` and `check` says `unnamed_channels`, because by
+default they are all mixed together. Ask the user which input the lavalier
+and the boom were on, then play the lavalier alone:
+
+```sh
+dukcut edit project.json '{"op":"set","clip":"talk","fields":{"audio":{"channels":1}}}'
+```
+
+`[1, 2]` keeps two as left and right. To use both microphones, put the
+asset on two audio tracks, one clip with `"channels": 1`, the other with
+`2`, and balance them with `gain_db`. Just the dialogue of a 5.1 film clip:
+`"channels": "center"`.
+
+## Game sound and microphone from separate OBS streams
+
+OBS can record the desktop and the microphone into separate audio streams
+of one file. `probe` lists them (`stream 1 (main)`, `stream 2`); a clip
+plays only the main one, so `check` says `unchosen_stream`. Play each on
+its own track, so the game can duck under the voice:
+
+```json
+{"id": "game", "kind": "audio", "duck": {"under": ["mic"]},
+ "clips": [{"id": "g", "asset": "rec", "start": 0, "duration": 120, "audio": {"stream": 1}}]},
+{"id": "mic", "kind": "audio",
+ "clips": [{"id": "m", "asset": "rec", "start": 0, "duration": 120, "audio": {"stream": 2, "denoise": {}}}]}
+```
+
+When the asset is also on a video track for its picture, mute that clip
+(`"mute": true`) so its main stream is not heard twice.
+
+## A mono podcast file
+
+```sh
+dukcut edit project.json '{"op":"set_output","fields":{"channels":"mono","loudness":-19}}'
+dukcut render project.json -o episode.m4a
+```
+
+(`.mp3` where the build has LAME; the released binary has AAC, FLAC and WAV.)
+
+The mix is summed to one channel before the loudness and the limiter, so
+the level is measured on what is delivered: −19 LUFS mono is what podcast
+platforms ask for where they ask −16 for stereo. A sound panned to one side
+comes out 6 dB down.
 
 ## Vertical video from horizontal footage
 

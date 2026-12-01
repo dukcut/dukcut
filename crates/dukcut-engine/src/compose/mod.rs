@@ -8,6 +8,7 @@
 mod adjust;
 mod blur;
 mod clip;
+mod crossing;
 mod mask;
 mod matte;
 mod mixer;

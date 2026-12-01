@@ -21,6 +21,9 @@ dukcut words project.json --find "pricing" --find "um"  # where, with the clip t
 dukcut edit project.json "$(dukcut words project.json --fillers --cut)"   # cut every um and uh
 dukcut subtitles project.json                           # captions from the words on the timeline
 dukcut subtitles project.json --export out/talk.srt     # or a subtitle file of them, to upload beside the video
+dukcut transcripts merge ana.wav ben.wav --speaker ana --speaker ben -o both.json   # one mic per person: who says what
+dukcut words project.json --dialogue                    # read it as a dialogue
+dukcut subtitles project.json --export cues.json        # cues to translate, then check and add the translation
 ```
 
 ## Making a transcript
@@ -60,7 +63,8 @@ dukcut transcribe talk.mp4 --model ggml-base.en.bin     # or set DUKCUT_WHISPER_
 `ggml-tiny.en.bin` (75 MB) is faster and rougher; `ggml-base.bin`,
 `ggml-small.bin` and up understand other languages too. Options:
 `--language es` (detected by default; English for `.en` models),
-`--threads N` (up to 8 by default), `--translate` (write English instead),
+`--threads N` (up to 8 by default), `--translate` (write English instead;
+see below),
 `--prompt TEXT` (words to expect, spelled as they should be written).
 Names are what recognition gets wrong most: put the proper names, brands
 and jargon said in the recording in `--prompt` (`--prompt "TheGrefg,
@@ -83,6 +87,22 @@ click before it) starts after the last such pause, and ends before one it
 trails into, while a shorter stop inside a word stays in it. They are good to a few
 hundredths of a second on clear speech, coarser with noise or music
 underneath. Leave a little air when cutting.
+
+`--translate` makes whisper write the speech down in English, whatever
+language is spoken; it can translate into English only. The words are
+English placed on speech in another language, so their times say where
+the sentence is, not where each word is: every word is marked
+`"estimated": true`, `language` is `en`, and `origin` says it was
+translated. Captions from it are fine by the sentence (`--max-chars`),
+not word by word. For any other language, see
+[Translating subtitles](#translating-subtitles).
+
+A tinydiarize model (its file name has `tdrz` in it, such as `ggml-small.en-tdrz.bin`;
+English only) also marks where the speaker changes. dukcut then gives the
+segments the speakers `S1` and `S2`, changing at each turn, all marked
+`speaker_unsure`: the turns are heard, but that the next speaker is the
+other of two is a guess. Check them with `dukcut words PROJECT --dialogue`
+and fix them as in [Speakers](#speakers).
 
 ## Correcting a transcript
 
@@ -158,6 +178,111 @@ dukcut edit project.json '{"op":"remove_track","id":"subs"}'
 dukcut subtitles project.json
 ```
 
+## Speakers
+
+A transcript can say who speaks: each segment has a `speaker` (an id such
+as `ana`), and `speakers` gives an id the name captions show and, if
+wanted, a color or style for their captions (see
+[Captions per speaker](text-and-captions.md#captions-per-speaker)). A
+segment never holds two speakers. With speakers, `dukcut words` names them,
+`--speaker ID` keeps one person's words (for `--find`, `--fillers` and
+`--cut` too: cut only the host's "um"s), `--dialogue` prints what is said
+turn by turn, and subtitles break where the speaker changes and name them
+in subtitle files.
+
+There are three ways to get them, from the most reliable:
+
+**One recording per person** (each with their own mic, the usual podcast
+and remote interview): transcribe each file, then merge.
+
+```bash
+dukcut sync ana.wav ben.wav                  # ben.wav starts 2.2101 s after ana.wav
+dukcut transcribe ana.wav && dukcut transcribe ben.wav
+dukcut transcripts merge ana.wav ben.wav --speaker ana --speaker ben --offset ben=2.2101 -o both.json
+```
+
+```
+speaker  ana  812 words
+speaker  ben  944 words
+  bleed     14.020  "right." from ana's mic is ben's, dropped
+merged  both.json  231 segments
+```
+
+`transcripts merge FILE FILE… -o OUT` takes transcripts (or the media files
+they are beside), at least two, and one `--speaker ID` per file in their
+order. `--offset ID=SECONDS` adds SECONDS to that transcript's times to put
+them on the first one's clock: what `dukcut sync FIRST OTHER` says of
+OTHER, with its sign ("starts 2.21 s after" is `2.21`, "before" is
+negative). Words that would land before 0 are left out and counted. Every
+segment gets its file's speaker, and the words are interleaved by time:
+a segment is a run of one person's words. Each mic also picks up the other
+person, faintly; recognition often writes that down too. When the same
+word (case and punctuation aside) is in two transcripts with its middle
+within 0.3 s of the other's, it is said once, and it is kept from the
+transcript recognition was surer of it in (a word with no `probability`
+counts as least sure). This is a heuristic on recognition's confidence,
+not a measurement of which mic was louder: read the `bleed` list. The
+language is kept when all name the same one. `--dry-run` writes nothing.
+The `--json` answer has `output`, `saved`, `segments`, `words` (by
+speaker), `bleed` (each with `start`, `end`, `text`, `kept`, `dropped`),
+`before_start` and `notes`.
+
+**One file with a person on each channel** (two lavalier mics recorded
+left and right, a call recorded as dual mono):
+
+```bash
+dukcut correct interview.wav --by-channel ana,ben          # ana on the left
+```
+
+Each word goes to the speaker of the channel that is louder while it is
+said: the mean level of each channel over the word's time, measured on a
+10 ms grid (once, kept in `.dukcut/analysis` beside the file). When one is
+not louder by `--margin` dB (6 by default), or both are silent there, the
+word still goes to the louder but its segment is marked `"speaker_unsure":
+true` and listed in the answer: two people talking at once, or a mic that
+hears both about as well. This is a measurement, and it is as good as the
+separation of the mics; a mono file has the same sound on both channels,
+which the answer's notes point out. TRANSCRIPT must then be the media file
+(its transcript is beside it), or give the recording with `--media FILE`.
+
+**One mixed recording** (one mic, or a mixed-down file): telling voices
+apart needs a speaker model, which dukcut does not have (beyond the
+tinydiarize turns above). Label it by hand, which is quick from a
+dialogue:
+
+```bash
+dukcut correct talk.mp4 --speaker S1                      # everything, to start
+dukcut correct talk.mp4 --speaker S2 --range 12.5:40      # the words said in 12.5-40 s
+dukcut correct talk.mp4 --speaker S2 --find "thanks for having me"
+dukcut correct talk.mp4 --rename S1=ana --rename S2=ben --name 'ana=Ana Ruiz' --name 'ben=Ben Ortiz'
+```
+
+`--speaker ID` gives ID to every word, or to the words whose middle is
+within `--range START:END` (seconds of the media file), or to those of
+`--find PHRASE` (repeatable, matched as `words --find` matches); with both,
+the words found within the range. A segment that now holds two speakers is
+split where it changes. `--rename OLD=NEW` renames a speaker everywhere
+(NEW must not be taken); `--name ID=NAME` sets the name subtitles and
+dialogues show. All of them can be combined with `--dry-run` and `-o`, as
+the rest of `correct`; they cannot be combined with `--replace`. Their
+`--json` answer has `file`, `output`, `saved`, `labelled`, `relabelled`
+(words that had another speaker), `renamed` (segments), `segments`,
+`speakers` (by id: `name`, `words`, `unsure`), `unsure` (segments whose
+speaker is a guess, each with `start`, `end`, `speaker`, `text`) and
+`notes`.
+
+```
+$ dukcut words project.json --dialogue
+Ana Ruiz 0:00  So, are you ready?
+
+Ben Ortiz 0:02  Sure. Let's go.
+```
+
+`--dialogue` prints a paragraph per turn, led by the speaker's name (or
+`(unknown)`) and the time; it is also the form to hand to a language
+model to label or summarise. Its `--json` answer adds `turns`, each with
+`speaker`, `name`, `start`, `end` and `text`.
+
 ## The format
 
 ```json
@@ -178,7 +303,10 @@ dukcut subtitles project.json
 | `version` | Always `1` |
 | `language` | As the recognizer names it, usually a code such as `en`; optional |
 | `origin` | What made it; optional |
+| `speakers` | Optional: by id, `name` (what captions show), `color` (`#rrggbb`, of their captions) and `style` (a project text style for their captions) |
 | `segments` | Stretches of speech in order: `start`, `end` (seconds in the media file), `text` and `words` |
+| `segment.speaker` | Who says it: an id, in `speakers` or not; optional |
+| `segment.speaker_unsure` | `true` when the speaker is a guess |
 | `word.text` | The word with the punctuation that follows it (`Americans,`) |
 | `word.start`, `word.end` | Seconds in the media file |
 | `word.probability` | How sure the recognizer was, `0` to `1`, when it says |
@@ -218,13 +346,15 @@ composition are not heard, and the words of a clip played backwards
 as `unheard`, with the reason `muted`, `frozen`, `no sound` or `reversed`. The picture and sound of one
 recording on two tracks say each word once.
 
-`--range START:END` and `--clip ID` narrow it; `--find PHRASE`
+`--range START:END`, `--clip ID` and `--speaker ID` (an id or a name;
+repeatable) narrow it; `--find PHRASE`
 (repeatable) matches words in a row, ignoring case and punctuation, even
 across a cut. `--fillers` adds the hesitation sounds of the transcript's
 language (see [Cutting by words](#cutting-by-words)). `--json` gives every
 word with its timeline `start`/`end`, `clip`, `track`, `asset`,
-`source_start`/`source_end`, `probability`, `estimated` and `partial`,
-grouped `lines`, and `unheard` clips; with `--find` or `--fillers`,
+`source_start`/`source_end`, `probability`, `estimated`, `partial` and
+`speaker`, grouped `lines` (with their `speaker`; a line breaks where the
+speaker changes, and the text form names them), and `unheard` clips; with `--find` or `--fillers`,
 `matches` each with `phrase`, `start`, `end`, `clips`, `text`, its `words`,
 `previous_end`/`next_start` (where the words said just before and after it
 end and start, also when `--range` or `--clip` leaves them out) and `cut`,
@@ -423,8 +553,9 @@ transcript (`transcribe --import` estimates them) or the timeline.
 
 `--export FILE` writes the subtitles of the edited timeline to a file to
 upload beside the video, instead of adding text clips. The extension picks
-the format: `.srt` (SubRip) or `.vtt` (WebVTT). The project is not changed
-and no history step is made.
+the format: `.srt` (SubRip), `.vtt` (WebVTT) or `.json` (a cue file, to
+translate: see [Translating subtitles](#translating-subtitles)). The
+project is not changed and no history step is made.
 
 ```bash
 dukcut subtitles project.json --export out/talk.srt               # from the words on the timeline
@@ -447,12 +578,95 @@ as the clip is on the timeline, so captions corrected by hand export as
 they are shown. `--upper` writes the text in capitals. `--range START:END`
 keeps what shows within it, with times from its start, to match a video
 made with `render --range`. A cue ends where the next begins at the
-latest; times are written to the millisecond.
+latest; times are written to the millisecond. A line longer than 42
+characters (16 in Chinese, Japanese and Korean) is broken in two, evenly,
+at a space where it has one, since players show lines as they are given.
 
-Flags that style or place clips (`--font`, `--color`, `--size`, `--words`,
-`--track`, `--offset`, `--dry-run`, ...) and a subtitle FILE cannot be
+A cue said by someone, when the transcripts say who speaks, starts with
+the speaker's name in capitals in SubRip (`ANA RUIZ: Hello`) and with a
+voice tag in WebVTT (`<v Ana Ruiz>Hello`). Read back by `subtitles` or
+`transcribe --import`, both give the cue its speaker again; in SubRip a
+line counts as named only when the name is in capitals (`OK: fine` would
+too). Without speakers, files are written as before. `--from TRACK` exports
+text clips, which do not keep a speaker.
+
+With a FILE, `--export` converts its cues (a cue file, a subtitle file or a
+transcript) instead of the timeline's, for one subtitle file per language
+(see below). Flags that style or place clips (`--font`, `--color`,
+`--size`, `--words`, `--track`, `--offset`, `--dry-run`, ...) cannot be
 given with `--export`. The `--json` answer has `output`, `format`, `cues`,
-`end` (where the last cue ends, in seconds) and `notes`.
+`end` (where the last cue ends, in seconds), `language` (the track's, the
+file's or the transcripts', when known) and `notes`.
+
+## Translating subtitles
+
+Subtitles in other languages reach more people. Speech recognition
+translates into English only (`transcribe --translate`); for any other
+language the translator is the agent running dukcut (or a person, or a
+service). dukcut gives it the cues with stable ids and times, checks what
+comes back, and puts it on the timeline or in subtitle files:
+
+```bash
+dukcut subtitles project.json --export cues.json            # 1. cues with ids, times and speakers
+# 2. translate each cue's "text" into cues.es.json, keeping everything else; set "language": "es"
+dukcut subtitles project.json cues.es.json --check --against cues.json   # 3. check it
+dukcut subtitles project.json cues.es.json --against cues.json --track subs_es   # 4a. captions on a track
+dukcut subtitles project.json cues.es.json --export out/talk.es.vtt      # 4b. or a subtitle file
+```
+
+```json
+{"language": "en", "cues": [
+  {"id": 1, "start": 0.5, "end": 1.8, "speaker": "ana", "text": "We sold 1,500 units."},
+  {"id": 2, "start": 3.0, "end": 3.9, "speaker": "ben", "text": "That is a lot."}]}
+```
+
+A cue file is JSON rather than SubRip because it survives a pass through a
+language model: each cue is an object, its `id` says which source cue it
+translates (numbered from 1; a string of digits reads too), and lines are
+`\n` in `text`. A bare list of cues reads as well, and fields a
+translator adds are ignored. `--export cues.json` takes the same flags as
+any export (`--from TRACK`, `--range`, `--max-chars`, ...).
+
+A cue file given as FILE is checked before anything is added, alone or,
+with `--against SOURCE`, as the translation of SOURCE. Errors refuse it
+(exit 2, `invalid`, each issue at `/cues/<id>` with a hint); warnings come
+back as notes. `--check` checks and adds nothing: its `--json` answer has
+`file`, `against`, `cues`, `errors`, `warnings` and `findings` (each with
+`code`, `severity`, `id`, `message`, `hint`).
+
+| Code | Severity | Found when |
+|---|---|---|
+| `cue_missing` | error | A cue of the source has no translation |
+| `cue_unknown` | error | A cue's id is not in the source (an invented cue) |
+| `cue_duplicate` | error | Two cues have one id |
+| `cue_empty` | error | A cue has no text |
+| `cue_times` | error | A cue ends before it starts, or starts before 0 |
+| `cue_retimed` | warning | Its times differ from the source's by more than a millisecond (fine when deliberate) |
+| `cue_speaker` | warning | Its speaker is not the source's |
+| `cue_too_fast` | warning | It needs more than 20 characters a second to read (10 in Chinese, Japanese and Korean) |
+| `cue_too_long` | warning | It takes more than two lines of 42 characters (16 in Chinese, Japanese and Korean) |
+| `cue_digits` | warning | A number written in digits in the source cue is not in it (`1,500` and `1.500` are the same number) |
+
+These are heuristics for a translation that a person would also check:
+they catch what goes wrong mechanically (a cue dropped, merged or made up,
+a price lost, a line too long to read in its time), not a bad translation.
+The reading speeds and line lengths are the usual broadcast guidelines.
+
+Added to a track, the cues keep their times exactly, and the track keeps
+the file's `language` (or `--language LANG`) as its `language` field,
+which changes nothing rendered; `--use STYLE`, `--use-speaker` and
+`--names` work as for any captions, the speakers' names coming from the
+project's transcripts. Every caption track is drawn: to render one
+language per video, give each language a [variant](variants.md) whose
+`ops` remove the other caption tracks; the answer notes when another
+language's captions are on the timeline. Captions in a script the caption
+font lacks are drawn with a fallback font, which `dukcut check` reports
+(`font_fallback`, or `missing_glyph` when no font has them; see
+[Fonts](text-and-captions.md#fonts)).
+
+dukcut does not write subtitle streams into the video file; ship the
+`.srt`/`.vtt` files beside it, one per language (`talk.es.vtt`), as video
+platforms take them.
 
 <!-- nav -->
 

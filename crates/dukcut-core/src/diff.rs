@@ -624,6 +624,11 @@ pub fn changed_frames(old: &Timeline, new: &Timeline) -> Vec<Range<i64>> {
             heard.push(start..end);
         }
     }
+    // A mono output sums both sides of everything heard, visualizers'
+    // sound included.
+    if visualized && old.channels != new.channels {
+        heard.push(0..total);
+    }
     if heard.is_empty() {
         return ranges;
     }
@@ -680,8 +685,11 @@ fn playing(timeline: &Timeline, frame: i64, heard: bool) -> Vec<String> {
         now.clips()
             .into_iter()
             .filter(|(_, clip)| !heard || clip.plays_audio())
-            .map(|(_, clip)| {
+            .map(|(index, clip)| {
                 let source_time = clip.source_time(frame, timeline.fps);
+                // The sound of the next clip may cross in, or lead, under this one.
+                let next = (track.clips.get(index + 1))
+                    .map(|next| (next.audio.crossfade, next.audio.split, next.audio.curve));
                 // A clip that fades or animates also depends on how far into it we are.
                 let progress = if clip.is_steady() {
                     0
@@ -720,8 +728,7 @@ fn playing(timeline: &Timeline, frame: i64, heard: bool) -> Vec<String> {
                         (&clip.shake, &clip.motion_blur),
                         clip.blend,
                         // The sound: the clip's own processing and its track's.
-                        &clip.audio,
-                        &track.audio,
+                        (&clip.audio, &track.audio, next),
                     ),
                 );
                 // Where the clip begins in its source is covered by `source_time`.
@@ -807,6 +814,7 @@ mod tests {
     fn resolve(project: &Project) -> Timeline {
         crate::resolve(project, std::path::Path::new("/p"), &mut |_| {
             Ok(crate::MediaInfo {
+                audio_streams: Vec::new(),
                 duration: crate::Time::from_secs_f64(60.0),
                 still: false,
                 video: Some(crate::VideoStreamInfo {

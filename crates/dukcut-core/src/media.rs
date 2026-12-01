@@ -11,7 +11,14 @@ pub struct MediaInfo {
     /// A single image rather than moving video.
     pub still: bool,
     pub video: Option<VideoStreamInfo>,
+    /// The main audio stream: the one a clip plays unless its
+    /// `audio.stream` names another.
     pub audio: Option<AudioStreamInfo>,
+    /// Every audio stream of the file, in its order, when it has more than
+    /// one (a second language, a commentary, a screen recorder's microphone
+    /// apart from the desktop sound); empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_streams: Vec<AudioStreamInfo>,
     /// A numbered image sequence (a path with `%04d`) rather than one
     /// file. `duration` is its frames at `video.fps`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,9 +127,40 @@ pub struct VideoColor {
     pub assumed: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 pub struct AudioStreamInfo {
     pub codec: String,
     pub sample_rate: u32,
     pub channels: u32,
+    /// Its number among the file's audio streams, from 1: what a clip's
+    /// `audio.stream` names it by.
+    pub stream: u32,
+    /// The channel layout the file names, as FFmpeg names it (`mono`,
+    /// `stereo`, `5.1`, `5.1(side)`, `7.1`, ...); `None` when the file
+    /// names none, as field recorders often write channels that are each
+    /// a microphone of their own.
+    pub layout: Option<String>,
+    /// What each channel is, in order, as FFmpeg names them (`FL`, `FR`,
+    /// `FC`, `LFE`, `BL`, `BR`, `SL`, `SR`, ...); empty when the file
+    /// names no layout.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channel_names: Vec<String>,
+}
+
+impl MediaInfo {
+    /// The audio stream `number` (from 1) of the file, or its main one.
+    pub fn audio_stream(&self, number: Option<u32>) -> Option<&AudioStreamInfo> {
+        match number {
+            None => self.audio.as_ref(),
+            Some(number) if self.audio_streams.is_empty() => {
+                self.audio.as_ref().filter(|_| number == 1)
+            }
+            Some(number) => self.audio_streams.get((number as usize).checked_sub(1)?),
+        }
+    }
+
+    /// How many audio streams the file has.
+    pub fn audio_stream_count(&self) -> usize {
+        self.audio_streams.len().max(self.audio.is_some() as usize)
+    }
 }

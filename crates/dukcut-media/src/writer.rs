@@ -50,6 +50,9 @@ pub struct EncodeOptions {
     /// Encode the video with this family's hardware encoder rather than the
     /// software one; see [`choose_encoder`](crate::choose_encoder).
     pub hardware: Option<Hardware>,
+    /// Write the sound as one channel: the left of the stereo samples
+    /// handed to the writer, which the mix makes the same on both sides.
+    pub mono: bool,
 }
 
 /// Written out rather than derived so that `alpha` and `hardware` show
@@ -73,6 +76,8 @@ impl std::fmt::Debug for EncodeOptions {
         if let Some(hardware) = &self.hardware {
             s.field("hardware", hardware);
         }
+        // `mono` is left out: pieces hold no sound, and the sound's own
+        // key says how many channels it has.
         s.finish()
     }
 }
@@ -91,6 +96,7 @@ impl Default for EncodeOptions {
             fps: None,
             alpha: false,
             hardware: None,
+            mono: false,
         }
     }
 }
@@ -175,6 +181,8 @@ struct AudioLane {
     encoder: ffmpeg::encoder::Audio,
     route: Route,
     rate: u32,
+    /// Channels written: 2, or 1 for the left of each stereo sample.
+    channels: usize,
     /// The sample layout the encoder takes.
     format: Sample,
     frame_size: usize,
@@ -709,6 +717,7 @@ impl Writer {
                     codec,
                     rate,
                     options.audio_bitrate,
+                    options.mono,
                 )?)
             }
             _ => None,
@@ -947,8 +956,13 @@ impl AudioWriter {
         };
         let mut output = ffmpeg::format::output(path)
             .with_context(|| format!("cannot create {}", path.display()))?;
-        let (encoder, stream, time_base) =
-            AudioLane::add(&mut output, codec, rate, options.audio_bitrate)?;
+        let (encoder, stream, time_base) = AudioLane::add(
+            &mut output,
+            codec,
+            rate,
+            options.audio_bitrate,
+            options.mono,
+        )?;
         labels.apply(&mut output)?;
         output.write_header()?;
         let route = Route {
@@ -1049,6 +1063,7 @@ impl AudioLane {
         codec: AudioCodec,
         rate: u32,
         bitrate: usize,
+        mono: bool,
     ) -> Result<(ffmpeg::encoder::Audio, usize, Rational)> {
         let name = codec.encoder().context("no audio encoder")?;
         let found = ffmpeg::encoder::find_by_name(name)
@@ -1075,7 +1090,10 @@ impl AudioLane {
             .audio()?;
         let time_base = Rational::new(1, rate as i32);
         encoder.set_rate(rate as i32);
-        encoder.set_channel_layout(ChannelLayout::STEREO);
+        encoder.set_channel_layout(match mono {
+            true => ChannelLayout::MONO,
+            false => ChannelLayout::STEREO,
+        });
         let format = match codec {
             AudioCodec::Opus => Sample::F32(SampleType::Packed),
             AudioCodec::Flac | AudioCodec::Pcm => Sample::I32(SampleType::Packed),
@@ -1107,6 +1125,7 @@ impl AudioLane {
     fn new(encoder: ffmpeg::encoder::Audio, route: Route) -> Self {
         AudioLane {
             rate: encoder.rate(),
+            channels: encoder.channels() as usize,
             format: encoder.format(),
             // PCM takes frames of any size.
             frame_size: match encoder.frame_size() {
@@ -1152,11 +1171,17 @@ impl AudioLane {
         output: &mut ffmpeg::format::context::Output,
     ) -> Result<()> {
         let count = interleaved.len() / 2;
-        let mut samples = frame::Audio::new(self.format, count, ChannelLayout::STEREO);
+        let (layout, step) = match self.channels {
+            1 => (ChannelLayout::MONO, 2),
+            _ => (ChannelLayout::STEREO, 1),
+        };
+        let mut samples = frame::Audio::new(self.format, count, layout);
         samples.set_rate(self.rate);
+        // The samples written, interleaved: every one, or the left ones.
+        let written = interleaved.iter().step_by(step);
         match self.format {
             Sample::F32(SampleType::Planar) => {
-                for channel in 0..2 {
+                for channel in 0..self.channels {
                     for (out, pair) in samples
                         .plane_mut::<f32>(channel)
                         .iter_mut()
@@ -1172,7 +1197,7 @@ impl AudioLane {
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
-                    .zip(interleaved)
+                    .zip(written)
                 {
                     out.copy_from_slice(&sample.to_ne_bytes());
                 }
@@ -1183,7 +1208,7 @@ impl AudioLane {
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
-                    .zip(interleaved)
+                    .zip(written)
                 {
                     out.copy_from_slice(&pcm24(*sample).to_ne_bytes());
                 }

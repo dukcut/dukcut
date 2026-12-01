@@ -33,6 +33,8 @@ pub(super) fn hard_edges(timeline: &Timeline, frames: &Range<i64>) -> Vec<Edge> 
     let mut edges = Vec::new();
     for scope in scopes(timeline, frames.clone()) {
         for track in &scope.timeline.tracks {
+            // A cut whose sound crosses over or splits does not click there.
+            let cuts = track.audio_cuts(fps);
             for (index, clip) in track.clips.iter().enumerate() {
                 if !clip.plays_audio() {
                     continue;
@@ -73,7 +75,11 @@ pub(super) fn hard_edges(timeline: &Timeline, frames: &Range<i64>) -> Vec<Edge> 
                 let start = clip.start_frame + scope.offset;
                 let end = clip.end_frame + scope.offset;
                 let path = format!("{}{}", scope.prefix, clip.id);
-                if clip.fade_in == 0 && clip.transition.is_none() && !continues_before && start > 0
+                if clip.fade_in == 0
+                    && clip.transition.is_none()
+                    && cuts[index].is_none()
+                    && !continues_before
+                    && start > 0
                 {
                     edges.push(Edge {
                         frame: start,
@@ -86,7 +92,8 @@ pub(super) fn hard_edges(timeline: &Timeline, frames: &Range<i64>) -> Vec<Edge> 
                         after: None,
                     });
                 }
-                let next_fades = next.is_some_and(|next| next.transition.is_some());
+                let next_fades = next.is_some_and(|next| next.transition.is_some())
+                    || cuts.get(index + 1).is_some_and(Option::is_some);
                 if clip.fade_out == 0 && !next_fades && !continues_after {
                     edges.push(Edge {
                         frame: end,
@@ -245,14 +252,15 @@ fn fix(edge: &Edge, field: &str, fps: dukcut_core::FrameRate) -> String {
                 false => neighbour,
             };
             format!(
-                "cross the sound over with a 2-frame dissolve: {{\"op\":\"set\",\"clip\":\"{incoming}\",\"fields\":{{\"transition\":{{\"kind\":\"dissolve\",\"duration\":{}}}}}}} (or move the sound to an audio track and fade it over 0.03 s)",
+                "cross the sound over, leaving the picture cut: {{\"op\":\"set\",\"clip\":\"{incoming}\",\"fields\":{{\"audio.crossfade\":0.02}}}} (or every cut of the track: {{\"op\":\"set_track\",\"track\":\"{}\",\"fields\":{{\"audio.crossfade\":0.01}}}}), or a {}s dissolve",
+                edge.track,
                 number(2.0 / fps.as_f64())
             )
         }
         None => match &edge.after {
             Some(before) => format!(
-                "fade both: {{\"op\":\"set\",\"clip\":\"{before}\",\"fields\":{{\"fade_out\":0.03}}}} and {{\"op\":\"set\",\"clip\":\"{}\",\"fields\":{{\"fade_in\":0.03}}}}, or a dissolve on {}",
-                edge.id, edge.id
+                "cross the sound over: {{\"op\":\"set\",\"clip\":\"{}\",\"fields\":{{\"audio.crossfade\":0.02}}}} (or every cut of the track: {{\"op\":\"set_track\",\"track\":\"{}\",\"fields\":{{\"audio.crossfade\":0.01}}}}), or fade both: fade_out 0.03 on {before} and fade_in 0.03 on {}",
+                edge.id, edge.track, edge.id
             ),
             None => format!(
                 "fade it: {{\"op\":\"set\",\"clip\":\"{}\",\"fields\":{{\"{field}\":0.03}}}}",

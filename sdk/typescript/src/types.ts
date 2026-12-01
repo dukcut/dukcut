@@ -745,7 +745,7 @@ export interface Clip extends Placement {
   mute?: boolean;
   /** Plays the asset over and over for the clip's whole `duration`, starting again from its beginning past its end (`in` is where the first pass starts). Moving pictures only; a looping clip plays no sound. */
   loop?: boolean;
-  /** Sound processing of the clip's own sound: channels, filters, EQ, gate, compressor, pan. */
+  /** Sound processing of the clip's own sound: denoise, channels, filters, EQ, gate, compressor, pan. */
   audio?: ClipAudio;
   /** Markers on moments of the clip's source, in seconds of its asset or composition (like `in`): they move with the clip, hide while trimmed away and go with the half that shows them when it is split. */
   markers?: Marker[];
@@ -818,8 +818,44 @@ export interface Compressor {
   knee_db?: number;
 }
 
-/** Sound processing of a track's summed sound, in this order. Each part is off when omitted. */
-export interface TrackAudio {
+/**
+ * Lowers a steady background noise (hiss, hum, a fan) under and between
+ * the words, from a profile measured once on the clip's source. `{}` suits
+ * a voice.
+ */
+export interface Denoise {
+  /** 0 (off) to 1: the noise comes down by up to `amount` x 40 dB. Above about 0.7 speech starts to sound thin. Default 0.5. */
+  amount?: number;
+  /** `[start, end]` seconds of the source that hold only the noise. Default: the quietest tenth of the source. */
+  profile?: [number, number];
+}
+
+/** Echoes every `time` seconds, each `feedback` times the last; they ring on past a clip's end. */
+export interface Delay {
+  /** Seconds between echoes, 0.01 to 5. Default 0.25. */
+  time?: number;
+  /** Each echo's level next to the one before, 0 to 0.95. Default 0.35. */
+  feedback?: number;
+  /** 0 (dry only) to 1 (echoes only): dry at `1 - mix`, the first echo at `mix`. Default 0.3. */
+  mix?: number;
+  /** Echoes alternate left and right. Default false. */
+  ping_pong?: boolean;
+}
+
+/** An algorithmic reverb, stereo and deterministic; its tail rings on past a clip's end. `{}` is a small room. */
+export interface Reverb {
+  /** 0 (dry only) to 1 (reverb only): dry at `1 - mix`. Default 0.15. */
+  mix?: number;
+  /** Seconds to die away by 60 dB (RT60), 0.1 to 10. Default 0.6. */
+  decay?: number;
+  /** 0 (bright) to 1 (dark): how much faster the highs die away. Default 0.5. */
+  damping?: number;
+  /** Seconds before the reverb starts, 0 to 0.5. Default 0.01. */
+  pre_delay?: number;
+}
+
+/** The filters, EQ, gate and compressor that clips and tracks both have. */
+interface AudioFilters {
   /** Cuts below this many Hz, 12 dB per octave. */
   highpass?: number;
   /** Cuts above this many Hz, 12 dB per octave. */
@@ -827,20 +863,68 @@ export interface TrackAudio {
   eq?: EqBand[];
   gate?: Gate;
   compressor?: Compressor;
+  /**
+   * Seconds the sound crosses over, centred on where it cuts. On a track:
+   * at every hard cut between its clips (0.01 hides a click), shorter where
+   * the source runs out. On a clip: from the clip before it, whatever the
+   * picture does. 0 to 10; default 0.
+   */
+  crossfade?: number;
 }
 
-/** Which channels of its source a clip plays: as recorded, one of them on both sides, their average, or swapped. */
-export type Channels = "stereo" | "left" | "right" | "mono" | "swap";
+/** Sound processing of a track's summed sound, in this order, then `delay` and `reverb`. Each part is off when omitted. */
+export interface TrackAudio extends AudioFilters {
+  delay?: Delay;
+  reverb?: Reverb;
+}
+
+/** The gain curve of a fade or crossfade. */
+export type FadeCurve = "linear" | "equal_power" | "s_curve" | "exp" | "log";
+/**
+ * Which channels of its source a clip plays: as recorded (a source of more
+ * than two channels mixed down to stereo), one of them on both sides, their
+ * average, or swapped; or channels of the source picked by number from 1 or
+ * by name: one plays it on both sides, two play as left and right.
+ */
+export type Channels =
+  | "stereo"
+  | "left"
+  | "right"
+  | "mono"
+  | "swap"
+  | SourceChannel
+  /** One or two: left, then right. */
+  | SourceChannel[];
+
+/** A channel of a source: its number from 1, or its name where the source's layout names it. `surround_*` are the side channels where there are, else the back ones. */
+export type SourceChannel =
+  | number
+  | "front_left"
+  | "front_right"
+  | "center"
+  | "lfe"
+  | "surround_left"
+  | "surround_right"
+  | "back_left"
+  | "back_right";
 
 /**
- * Sound processing of a clip: `channels`, then the filters, EQ, gate and
- * compressor, then the clip's gain, fades and transition, then `pan`.
+ * Sound processing of a clip: `denoise`, `channels`, then the filters, EQ,
+ * gate and compressor, then the clip's gain, fades, crossfade and transition, then `pan`.
  */
-export interface ClipAudio extends TrackAudio {
+export interface ClipAudio extends AudioFilters {
   /** Default `stereo`. */
   channels?: Channels;
+  /** The audio stream of the asset played, by its number from 1 (`dukcut probe` lists them); its main one when omitted. Clips that play an asset only. */
+  stream?: number;
+  /** Clips that play an asset only. */
+  denoise?: Denoise;
   /** Balance from -1 (left only) to 1 (right only); the side panned away from is lowered. Default 0. */
   pan?: Animated<number>;
+  /** Seconds the clip's sound starts before its picture at the cut from the clip before it (a J-cut); negative, that clip's sound goes on under this one (an L-cut). -30 to 30; default 0. */
+  split?: number;
+  /** Shape of the sound's fades and of the crossfade into this clip. Default: linear fades; crossfades linear within one recording, equal power otherwise. */
+  curve?: FadeCurve;
 }
 
 export type TrackKind = "video" | "audio";
@@ -869,6 +953,8 @@ export interface Track {
   audio?: TrackAudio;
   /** Free text about the track. Changes nothing rendered. */
   note?: string;
+  /** Language of the captions on the track, e.g. `es`. Changes nothing rendered. */
+  language?: string;
   clips: Clip[];
 }
 
@@ -892,6 +978,8 @@ export interface Output {
   limiter?: Limiter;
   /** Integrated loudness to bring the mix to, in LUFS, e.g. -14. Turns the limiter on. */
   loudness?: number;
+  /** Channels of the rendered sound: `stereo` (default) or `mono`, half the sum of the mix's left and right, before `loudness` and the limiter. */
+  channels?: "stereo" | "mono";
   /** Motion blur for every clip on a video track without its own `motion_blur`. Off when omitted. */
   motion_blur?: MotionBlur;
 }
@@ -1039,7 +1127,9 @@ export type Op =
   /** Takes the shake out of a clip's footage, as position, rotation and scale keys combined with its own. `strength` 0 to 1 (0.7), `crop` "auto" or a zoom. */
   | { op: "stabilize"; clip: string; strength?: number; crop?: "auto" | number }
   /** Keeps the subject of the footage in the frame of `variant` (its `focus` keys), or without one in the project's canvas (each clip's `position` keys), shot by shot: held while the subject stays, panned when it walks, cut when it jumps. `smooth` 0 to 1 (0.5). */
-  | { op: "reframe"; variant?: string; clips?: string[]; track?: string; smooth?: number };
+  | { op: "reframe"; variant?: string; clips?: string[]; track?: string; smooth?: number }
+  /** Lines up `clips` that recorded the same moment by their sound: all but the `reference` (the first by default) move (`adjust: "in"` changes what they play instead), to the frame with the rest in `in`. Or, with `asset`, `with` and `track`, every clip of `asset` gets a clip of `with` on `track`. Refused below `min_confidence` (0.4) unless `force`; `drift` also corrects clock drift with a `speed`. */
+  | { op: "sync"; clips?: string[]; reference?: string; asset?: string; with?: string; track?: string; adjust?: "start" | "in"; mute?: "none" | "others" | "reference"; min_confidence?: number; force?: boolean; drift?: boolean };
 
 /** Which moments of a clip's rhythm an edit or `beats` uses. */
 export type BeatPick = "beats" | "bars" | "accents" | "onsets";
@@ -1065,7 +1155,18 @@ export interface Transcript {
   language?: string;
   /** What made it, e.g. `whisper.cpp ggml-base.en.bin`. */
   origin?: string;
+  /** The people who speak, by the id segments name them with. */
+  speakers?: Record<string, TranscriptSpeaker>;
   segments: TranscriptSegment[];
+}
+
+export interface TranscriptSpeaker {
+  /** How subtitles and dialogues name them; the id otherwise. */
+  name?: string;
+  /** Color of their captions, `#rrggbb`, unless a style says it. */
+  color?: string;
+  /** The project's text style their captions use. */
+  style?: string;
 }
 
 export interface TranscriptSegment {
@@ -1073,6 +1174,10 @@ export interface TranscriptSegment {
   start: number;
   end: number;
   text: string;
+  /** Who says it: an id of `speakers`, or any id. */
+  speaker?: string;
+  /** The speaker is a guess (overlapping speech, channels too close). */
+  speaker_unsure?: boolean;
   words?: TranscriptWord[];
 }
 

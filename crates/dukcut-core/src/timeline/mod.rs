@@ -18,12 +18,14 @@ use crate::project::{
 };
 use crate::{Fit, FrameRate, Time, TrackKind};
 
+mod crossing;
 mod resolve;
 #[cfg(test)]
 mod tests;
 mod validate;
 pub mod variant;
 
+pub use crossing::{AudioCut, crossfade_curve};
 pub use resolve::resolve;
 pub use validate::look_range;
 
@@ -61,7 +63,7 @@ impl Issue {
 }
 
 /// A project that passed validation, with clip edges snapped to output frames.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Timeline {
     pub width: u32,
     pub height: u32,
@@ -82,6 +84,9 @@ pub struct Timeline {
     pub limiter: Option<project::Limiter>,
     /// Integrated loudness to normalize the mix to, in LUFS.
     pub loudness: Option<f64>,
+    /// How many channels the sound is delivered in. Always stereo on the
+    /// timeline of a composition, whose sound plays in the project's mix.
+    pub channels: project::AudioLayout,
     /// The project's compositions by id, each as it plays with its own
     /// params. Empty on the timeline of a composition.
     pub compositions: BTreeMap<String, Timeline>,
@@ -102,6 +107,37 @@ pub struct Timeline {
     /// Ids of the project's styles that no text clip uses, in id order.
     /// Empty on the timeline of a composition.
     pub unused_styles: Vec<String>,
+}
+
+// Written out rather than derived so that the parts added later show only
+// when they are set: the sound key is made of this text, and a project
+// that does not use them keeps its key.
+impl std::fmt::Debug for Timeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Timeline");
+        out.field("width", &self.width)
+            .field("height", &self.height)
+            .field("fps", &self.fps)
+            .field("sample_rate", &self.sample_rate)
+            .field("background", &self.background)
+            .field("background_gradient", &self.background_gradient)
+            .field("transparent", &self.transparent)
+            .field("frames", &self.frames)
+            .field("tracks", &self.tracks)
+            .field("limiter", &self.limiter)
+            .field("loudness", &self.loudness);
+        if self.channels != project::AudioLayout::Stereo {
+            out.field("channels", &self.channels);
+        }
+        out.field("compositions", &self.compositions)
+            .field("markers", &self.markers)
+            .field("note", &self.note)
+            .field("metadata", &self.metadata)
+            .field("check_ignore", &self.check_ignore)
+            .field("unused_assets", &self.unused_assets)
+            .field("unused_styles", &self.unused_styles)
+            .finish()
+    }
 }
 
 impl Timeline {
@@ -546,7 +582,7 @@ pub struct Nested {
     pub fitted: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Media {
     /// Id of the asset.
     pub asset: String,
@@ -584,9 +620,61 @@ pub struct Media {
     pub audio: bool,
     /// Whether the asset has sound at all.
     pub has_sound: bool,
+    /// The audio stream played, by its number among the asset's from 1
+    /// (the clip's `audio.stream`); its main one when `None`.
+    pub stream: Option<u32>,
+    /// The channels of that stream played on the left and on the right,
+    /// from 0, when the clip's `audio.channels` picks them; all of them,
+    /// mixed to stereo, when `None`.
+    pub pick: Option<[usize; 2]>,
+    /// What the stream played holds. It plays no part in the sound beyond
+    /// what the file itself holds.
+    pub sound: Option<SoundShape>,
     /// What is said in the asset, when it names a transcript. It plays no
     /// part in what is rendered.
     pub transcript: Option<Arc<Transcript>>,
+}
+
+/// What the audio stream a clip plays holds, as probed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundShape {
+    pub channels: u32,
+    /// FFmpeg's name of its layout; `None` when the file names none.
+    pub layout: Option<String>,
+    /// How many audio streams the asset has.
+    pub streams: usize,
+}
+
+// Written out rather than derived so that the parts added later show only
+// when they are set: the sound key is made of this text, and a project
+// that does not use them keeps its key.
+impl std::fmt::Debug for Media {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Media");
+        out.field("asset", &self.asset)
+            .field("path", &self.path)
+            .field("source_in", &self.source_in)
+            .field("source_duration", &self.source_duration)
+            .field("picture", &self.picture)
+            .field("still", &self.still)
+            .field("turned", &self.turned)
+            .field("rotation_ignored", &self.rotation_ignored)
+            .field("variable_frame_rate", &self.variable_frame_rate)
+            .field("alpha", &self.alpha)
+            .field("alpha_undecodable", &self.alpha_undecodable)
+            .field("looped", &self.looped)
+            .field("rate", &self.rate)
+            .field("audio", &self.audio)
+            .field("has_sound", &self.has_sound)
+            .field("transcript", &self.transcript);
+        if let Some(stream) = &self.stream {
+            out.field("stream", stream);
+        }
+        if let Some(pick) = &self.pick {
+            out.field("pick", pick);
+        }
+        out.finish()
+    }
 }
 
 impl Clip {
@@ -905,8 +993,14 @@ impl Clip {
 
     /// Linear audio gain at `position` frames from the clip's start, fades included.
     pub fn gain_at(&self, position: f64, fps: FrameRate) -> f64 {
+        self.level_at(position, fps) * self.fade(position)
+    }
+
+    /// Linear audio gain at `position` frames from the clip's start from
+    /// its `gain_db` alone, without its fades.
+    pub fn level_at(&self, position: f64, fps: FrameRate) -> f64 {
         let seconds = position * fps.den as f64 / fps.num as f64;
-        10f64.powf(self.gain_db.at(seconds).unwrap_or(0.0) / 20.0) * self.fade(position)
+        10f64.powf(self.gain_db.at(seconds).unwrap_or(0.0) / 20.0)
     }
 
     /// Stereo balance at `position` frames from the clip's start, from -1 to 1.

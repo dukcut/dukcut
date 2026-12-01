@@ -96,9 +96,35 @@ pub fn probe_command(file: &Path, fps: FrameRate, as_json: bool) -> Result<()> {
                 );
             }
         }
-        if let Some(audio) = &info.audio {
+        // Every stream, by the number a clip's audio.stream names it by,
+        // when there are several; the main one is marked.
+        let several = info.audio_streams.len() > 1;
+        let main = info.audio.as_ref().map(|audio| audio.stream);
+        let streams = match several {
+            true => info.audio_streams.iter().collect(),
+            false => info.audio.iter().collect::<Vec<_>>(),
+        };
+        for audio in streams {
+            // Mono and stereo say nothing more than their channel count.
+            let layout = match &audio.layout {
+                _ if audio.channels <= 2 => String::new(),
+                Some(layout) => format!(" {layout} ({})", audio.channel_names.join(" ")),
+                None => " (channels not named)".into(),
+            };
+            let number = match several {
+                true => format!(
+                    " stream {}{}",
+                    audio.stream,
+                    if main == Some(audio.stream) {
+                        " (main)"
+                    } else {
+                        ""
+                    }
+                ),
+                false => String::new(),
+            };
             println!(
-                "audio     {} {} Hz {} ch",
+                "audio    {number} {} {} Hz {} ch{layout}",
                 audio.codec, audio.sample_rate, audio.channels
             );
         }

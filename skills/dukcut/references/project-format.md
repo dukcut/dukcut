@@ -14,13 +14,14 @@ relative to the project file, and unknown fields are rejected.
 | `output.sample_rate` | Audio sample rate, default `48000` |
 | `output.background` | `"#rrggbb"` or a [gradient](#gradients) shown where no clip covers the canvas, default black. Its gradient can be animated (keys in seconds from the start). `"transparent"` makes an overlay: rendered to `.mov` (ProRes 4444) or `.webm` (VP9) with alpha, PNG frames with alpha |
 | `output.loudness` | Integrated loudness to bring the whole mix to, in LUFS: `-14` for online video, `-23` for broadcast. Turns the limiter on |
+| `output.channels` | `stereo` (default) or `mono`: each sample is (left + right) / 2 (a centred sound keeps its level, one side only is −6 dB), before loudness (measured on the one channel) and the limiter. Every output writes one channel. No surround output |
 | `output.limiter` | `{"ceiling_db": -1, "release": 0.1}` keeps every sample at or below the ceiling. Off by default; `{}` uses those values |
 | `output.motion_blur` | Motion blur for every clip on a video track without its own `motion_blur`: `{}` turns it on for a whole montage. Off by default. See [Motion blur](#motion-blur) |
 | `assets` | Media files by id: `{"talk": {"path": "media/talk.mp4"}}`; a path with `%04d` is an image sequence, with `fps` (see [Images](#images)). `"transcript": "media/talk.mp4.transcript.json"` names what `dukcut transcribe` wrote for it (relative to the project); `dukcut words` and `dukcut subtitles` read it, and it changes nothing rendered |
 | `compositions` | Reusable blocks of clips by id, each with `tracks` and optional `params` (see [Compositions](#compositions)) |
 | `styles` | Looks for text clips by id, used with `text.style` (see [Styles](#styles)) |
 | `fonts` | Font folders and files, relative to the project file, searched for fonts named by family after the `fonts` folder beside the project and before the installed ones: `["../../media/fonts"]` |
-| `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` |
+| `tracks` | Bottom to top. Each has `id`, `kind` (`video` or `audio`) and `clips`, and may have a `note` and a `language` (of its captions, e.g. `es`; changes nothing rendered) |
 | `markers` | Named moments and stretches of the timeline, with notes (see [Markers and notes](#markers-and-notes)) |
 | `note` | Free text about the project, for whoever works on it next |
 | `check` | `{"ignore": ["jump_cut", "upscaled:logo"]}`: findings of `dukcut check` that were accepted, by code or `code:clip-or-track-id`. Changes nothing rendered |
@@ -99,28 +100,49 @@ before ducking. Tracks inside compositions can have one too. Every part is
 off when omitted.
 
 ```json
-"audio": {"channels": "left", "highpass": 80, "eq": [{"kind": "peak", "freq": 3000, "gain_db": 2}],
+"audio": {"denoise": {}, "channels": "left", "highpass": 80, "eq": [{"kind": "peak", "freq": 3000, "gain_db": 2}],
           "gate": {"threshold_db": -45}, "compressor": {}, "pan": -0.2}
 ```
 
-Order, per clip: source at its `speed` → `channels` → `highpass` → `lowpass`
-→ `eq` → `gate` → `compressor` → `gain_db`, fades, transition crossfade →
-`pan`. Per track: sum of its clips → `highpass` → `lowpass` → `eq` → `gate`
-→ `compressor` → `duck`. Then the mix → `output.loudness` → limiter.
+Order, per clip: source (its `stream` and picked channels, made stereo) at its `speed` → `denoise` → `channels` →
+`highpass` → `lowpass` → `eq` → `gate` → `compressor` → `gain_db`, fades,
+`crossfade` / `split` or transition crossfade → `pan`. Per track: sum of its clips → `highpass` →
+`lowpass` → `eq` → `gate` → `compressor` → `delay` → `reverb` → `duck`.
+Then the mix → summed to mono (`output.channels: "mono"`) → `output.loudness` → limiter.
 
 | Field | Meaning |
 |---|---|
-| `channels` | Clips only. `stereo` (default), `left` / `right` (that channel on both sides), `mono` (their average), `swap` |
+| `channels` | Clips only. `stereo` (default), `left` / `right` (that channel on both sides), `mono` (their average), `swap`. Or channels of the source, as they are: a number from 1 or a name (`front_left`, `front_right`, `center`, `lfe`, `surround_left`/`surround_right` = side channels if any, else back; `back_left`, `back_right`) plays it on both sides; a list of two plays them as left and right. Unknown for the source: `unknown_channel`. By default a mono source plays 3 dB down on each side; 5.1/7.1 is mixed down per BS.775 (L = FL + 0.707 FC + 0.707 SL/BL, LFE out, not scaled down: use a limiter); more than two channels with no layout named (recorder mics) are mixed as the usual layout for that count, and `check` says `unnamed_channels` |
+| `stream` | Clips that play an asset only. Which audio stream of the file, from 1 (`probe` lists them); the main one when omitted, and `check` says `unchosen_stream` when the file has others. Unknown: `unknown_stream` |
 | `pan` | Clips only. `-1` (left only) to `1` (right only), default `0`: the far side is lowered, 3 dB at ±0.5, silent at ±1. Can be animated |
 | `highpass` / `lowpass` | Cutoff in Hz, 12 dB/octave, −3 dB at the cutoff. Below half of `output.sample_rate` |
 | `eq` | Bands `{"kind": "peak" \| "low_shelf" \| "high_shelf", "freq", "gain_db" (−24..24), "q" (0.05..20, default 0.707)}` |
 | `gate` | `threshold_db` (−50), `range_db` (−40, how much it lowers when closed), `attack` (0.002), `hold` (0.1), `release` (0.15). Quiets pauses; does not remove noise under speech |
 | `compressor` | `threshold_db` (−20), `ratio` (3, 1..20), `attack` (0.01), `release` (0.15), `makeup_db` (0), `knee_db` (6). Stereo-linked. `{}` suits speech |
+| `denoise` | Clips that play an asset only. `amount` (0.5, 0..1: noise down by up to `amount` × 40 dB; above 0.7 speech turns thin), `profile` (`[start, end]` source seconds of noise alone; default: the quietest tenth of the source). Spectral (Wiener gains, decision-directed SNR) for steady noise: hiss, fan, hum. The noise is measured once per source and kept in `.dukcut/analysis`; the sound stays where it was to the sample. `{}` suits a voice |
+| `delay` | Tracks only. `time` (0.25 s, 0.01..5), `feedback` (0.35, 0..0.95: each echo next to the last), `mix` (0.3: dry at `1 - mix`, first echo at `mix`), `ping_pong` (false: echoes alternate left and right) |
+| `reverb` | Tracks only. `mix` (0.15: dry at `1 - mix`), `decay` (0.6 s to fall 60 dB, 0.1..10: 0.3 small room, 1 hall, 3 cathedral), `damping` (0.5, 0 bright..1 dark), `pre_delay` (0.01 s, 0..0.5). Stereo, deterministic. `{}` is a subtle room |
+| `crossfade` | Clip: seconds the sound crosses over from the clip before it (which must end where it starts), centred on where the sound cuts; the picture still cuts hard. Track: the same at every hard cut between its clips (no transition, fade or own crossfade there), shortened to the spare source. 0..10 |
+| `split` | Clips only. Seconds the sound leads its picture at that cut (J-cut; the clip before stops as early); negative: the clip before goes on under this picture (L-cut). −30..30 |
+| `curve` | Clips only. Shape of the sound's fades and of the crossfade into it: `linear`, `equal_power` (`sin`), `s_curve`, `exp` (even in dB: natural music fade out), `log`. Default: linear fades; crossfades linear within one recording, equal power otherwise |
+
+`crossfade` and `split` need both clips at speed 1, no fade at that cut,
+and spare source: the incoming clip `split` + half the crossfade before its
+`in`, the outgoing one half the crossfade − `split` after its end (the
+error gives the `trim`). They never change the picture or its cached
+pieces. With a transition too, the transition makes the picture and these
+the sound.
 
 Ignored on clips without sound (text, shapes, adjustment clips, freeze
-frames, muted clips), like `gain_db`. With any filter, gate or compressor,
-`render --range` mixes from the start of the timeline so the range sounds
-exactly like the full render.
+frames, muted clips), like `gain_db`. With any of these but `channels`, `pan`,
+`crossfade`, `split` and `curve`, `render --range` mixes from the start of the timeline so the range
+sounds exactly like the full render.
+
+A delay's echoes and a reverb's tail ring on past the end of a clip, over
+gaps and under the next clip, but stop where the timeline ends (after its
+last clip): `check` reports `tail_cut`; let the picture run on longer.
+Inside a composition they stop where the clip playing it ends. To echo one
+word, put its clip on a track of its own with the `delay`.
 
 ## Clip
 
@@ -157,7 +179,7 @@ exactly like the full render.
 | `gain_db` | Volume change in decibels, default `0`. Can be animated |
 | `mute` | `true` silences the clip's own sound |
 | `loop` | `true` plays the asset over and over for the clip's whole `duration` (past its end it starts again from its beginning; `in` is where the first pass starts), so a short GIF or clip fills any length. Moving pictures only; a looping clip is silent, never reads past its source and is never stream-copied |
-| `audio` | Channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
+| `audio` | Denoise, channels, pan, filters, EQ, gate, compressor of its sound. See [Sound effects](#sound-effects-audio) |
 | `note` | Free text about the clip. Changes nothing rendered |
 | `markers` | Markers on moments of its source, in seconds of its asset or composition (like `in`). See [Markers and notes](#markers-and-notes) |
 
@@ -1161,7 +1183,9 @@ file's own seconds. `dukcut transcribe` writes it; an asset names it with
 | `word.text` | The word with the punctuation after it (`Americans,`) |
 | `word.start`, `word.end` | Seconds in the media file |
 | `word.probability` | How sure the recognizer was, 0 to 1, when known |
-| `word.estimated` | `true` when the times were guessed from the segment's (subtitles have no word times) |
+| `word.estimated` | `true` when the times were guessed from the segment's (subtitles have no word times; `--translate` output) |
+| `speakers` | Optional, by id: `name` (shown in captions and dialogues), `color` (`#rrggbb`), `style` (a project text style for their captions) |
+| `segment.speaker`, `segment.speaker_unsure` | Who says it (an id), and `true` when that is a guess; a segment never holds two speakers |
 
 A transcript that cannot be read is `transcript_unreadable`, one that is
 not valid `invalid_transcript`, both at `/assets/<id>/transcript`.

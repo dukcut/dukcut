@@ -1,8 +1,9 @@
 //! The timeline's sound as it is heard: tracks mixed and ducked, brought to
 //! the loudness target, then limited.
 //!
-//! Ducking and the limiter have memory, and both look ahead; the filters,
-//! gates and compressors of clips and tracks have memory too. So that a
+//! Ducking and the limiter have memory, and both look ahead; the
+//! denoisers, filters, gates, compressors, delays and reverbs of clips and
+//! tracks have memory too. So that a
 //! stretch of the timeline sounds the same whether it is rendered on its own
 //! or as part of the whole, the mix always starts from the beginning of the
 //! timeline when any of them is used, and plays on past the end of what is
@@ -14,6 +15,7 @@ use std::ops::Range;
 
 use anyhow::Result;
 use dukcut_core::Timeline;
+use dukcut_core::project::AudioLayout;
 
 use crate::compose::Mixer;
 use crate::dynamics::{Ducker, Limiter, LoudnessMeter, amplitude};
@@ -36,6 +38,9 @@ struct Chain<'a> {
     /// The one track whose sound goes into the mix, ducked as it is
     /// heard; every track when `None`.
     solo: Option<usize>,
+    /// The sound is delivered in one channel: each sample of the mix is
+    /// half the sum of its left and right, on both sides.
+    mono: bool,
 }
 
 /// One track's sound during one frame, before ducking and everything done
@@ -81,12 +86,27 @@ impl<'a> Chain<'a> {
             },
             energy: None,
             solo: None,
+            mono: timeline.channels == AudioLayout::Mono,
         }
     }
 
     /// Mixes the next frame and appends it to `out`. With ducking it comes
-    /// out `lead` samples late, the first ones standing for silence.
+    /// out `lead` samples late, the first ones standing for silence. For a
+    /// mono output both sides are summed here, so loudness, the limiter
+    /// and everything that listens to the mix hear what is delivered.
     fn next(&mut self, out: &mut Vec<f32>) -> Result<()> {
+        let start = out.len();
+        self.next_stereo(out)?;
+        if self.mono {
+            for pair in out[start..].as_chunks_mut::<2>().0 {
+                let sum = (pair[0] + pair[1]) * 0.5;
+                *pair = [sum, sum];
+            }
+        }
+        Ok(())
+    }
+
+    fn next_stereo(&mut self, out: &mut Vec<f32>) -> Result<()> {
         let buses = self.mixer.tracks(self.frame)?;
         if let Some(energy) = &mut self.energy {
             let each = buses
@@ -161,7 +181,7 @@ pub(crate) fn frame_start(timeline: &Timeline, frame: i64) -> i64 {
 /// any normalization or limiting, in LUFS. `None` when it is silent.
 pub fn measure(timeline: &Timeline) -> Result<Option<f64>> {
     let mut chain = Chain::new(timeline, 0);
-    let mut meter = LoudnessMeter::new(timeline.sample_rate);
+    let mut meter = LoudnessMeter::of(timeline);
     let mut skip = chain.lead * 2;
     let mut left = frame_start(timeline, timeline.frames) as usize * 2;
     let mut buffer = Vec::new();
@@ -272,7 +292,7 @@ pub fn normalize(timeline: &Timeline) -> Result<Option<Normalization>> {
 /// `gain_db`, limiter included.
 fn rendered_loudness(timeline: &Timeline, gain_db: f64) -> Result<Option<f64>> {
     let mut master = Master::with_gain(timeline, amplitude(gain_db) as f32, None);
-    let mut meter = LoudnessMeter::new(timeline.sample_rate);
+    let mut meter = LoudnessMeter::of(timeline);
     for frame in 0..timeline.frames {
         meter.push(master.mix(frame)?);
     }
@@ -546,8 +566,40 @@ fn audible(
         track.id.clear();
         track.note = None;
         track.matte = false;
+        // Effects that do nothing at their settings.
+        if track
+            .audio
+            .delay
+            .as_ref()
+            .is_some_and(|delay| delay.mix == 0.0)
+        {
+            track.audio.delay = None;
+        }
+        if track
+            .audio
+            .reverb
+            .as_ref()
+            .is_some_and(|reverb| reverb.mix == 0.0)
+        {
+            track.audio.reverb = None;
+        }
+        // A fade curve does nothing on a clip that neither fades nor
+        // crosses over, and the track's crossfade nothing without a cut.
+        let cuts = track.audio_cuts(timeline.fps);
+        if track.audio.crossfade != 0.0 && cuts.iter().all(Option::is_none) {
+            track.audio.crossfade = 0.0;
+        }
+        for (n, clip) in track.clips.iter_mut().enumerate() {
+            let crosses = cuts[n].is_some() || cuts.get(n + 1).is_some_and(Option::is_some);
+            if clip.fade_in == 0 && clip.fade_out == 0 && clip.transition.is_none() && !crosses {
+                clip.audio.curve = None;
+            }
+        }
         for clip in &mut track.clips {
             clip.id.clear();
+            if (clip.audio.denoise.as_ref()).is_some_and(|denoise| denoise.amount == 0.0) {
+                clip.audio.denoise = None;
+            }
             clip.note = None;
             clip.crop = None;
             clip.fit = Fit::default();
@@ -589,4 +641,117 @@ fn audible(
         }
     }
     heard
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timeline(track: &str, clip: &str) -> Timeline {
+        timeline_with("", track, clip)
+    }
+
+    /// [`timeline`] with `output` added to the project's output, playing
+    /// an asset of four channels in two audio streams.
+    fn timeline_with(output: &str, track: &str, clip: &str) -> Timeline {
+        let dir = std::env::temp_dir().join("dukcut-sound-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Written once: its modification time is part of every key.
+        if !dir.join("a.wav").exists() {
+            std::fs::write(dir.join("a.wav"), "not decoded").unwrap();
+        }
+        let json = format!(
+            r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30{output}}},
+                "assets": {{"a": {{"path": "a.wav"}}}},
+                "tracks": [{{"id": "v", "kind": "audio"{track}, "clips": [
+                    {{"id": "c", "asset": "a", "start": 0, "duration": 2{clip}}}]}}]}}"#
+        );
+        let project = dukcut_core::Project::parse(&json).unwrap();
+        let stream = |number| dukcut_core::AudioStreamInfo {
+            stream: number,
+            layout: None,
+            channel_names: Vec::new(),
+            codec: "pcm_s16le".into(),
+            sample_rate: 48_000,
+            channels: 4,
+        };
+        dukcut_core::resolve(&project, &dir, &mut |_| {
+            Ok(dukcut_core::MediaInfo {
+                audio_streams: vec![stream(1), stream(2)],
+                duration: dukcut_core::Time::from_secs_f64(10.0),
+                still: false,
+                video: None,
+                sequence: None,
+                audio: Some(stream(1)),
+            })
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn channels_and_streams_said_as_they_are_leave_the_sound_key_as_it_was() {
+        let key = |output: &str, clip: &str| {
+            sound_key(&timeline_with(output, "", clip), &(0..60)).unwrap()
+        };
+        let plain = key("", "");
+        assert_eq!(
+            key(
+                r#", "channels": "stereo""#,
+                r#", "audio": {"channels": "stereo"}"#
+            ),
+            plain
+        );
+        // Each that changes what is heard changes it.
+        let mut keys = vec![plain];
+        for (output, clip) in [
+            (r#", "channels": "mono""#, ""),
+            ("", r#", "audio": {"stream": 2}"#),
+            ("", r#", "audio": {"stream": 1}"#),
+            ("", r#", "audio": {"channels": 3}"#),
+            ("", r#", "audio": {"channels": [3, 4]}"#),
+            ("", r#", "audio": {"channels": [4, 3]}"#),
+        ] {
+            let found = key(output, clip);
+            assert!(!keys.contains(&found), "{output}{clip}");
+            keys.push(found);
+        }
+    }
+
+    #[test]
+    fn effects_that_do_nothing_leave_the_sound_key_as_it_was() {
+        let key = |track: &str, clip: &str| sound_key(&timeline(track, clip), &(0..60)).unwrap();
+        let plain = key("", "");
+        let silent = key(
+            r#", "audio": {"delay": {"mix": 0}, "reverb": {"mix": 0}}"#,
+            r#", "audio": {"denoise": {"amount": 0}}"#,
+        );
+        assert_eq!(silent, plain);
+        // Nor do a crossfade of 0, a split of 0, a curve on a clip with no
+        // fade, or a track's crossfade on a track without a cut.
+        let uncrossed = key(
+            r#", "audio": {"crossfade": 0.01, "delay": {"mix": 0}}"#,
+            r#", "audio": {"crossfade": 0, "split": 0, "curve": "exp", "denoise": {"amount": 0}}"#,
+        );
+        assert_eq!(uncrossed, plain);
+        // Each that does something changes it.
+        let mut keys = vec![plain];
+        for (track, clip) in [
+            ("", r#", "audio": {"denoise": {}}"#),
+            ("", r#", "audio": {"denoise": {"profile": [0, 1]}}"#),
+            (r#", "audio": {"delay": {}}"#, ""),
+            (r#", "audio": {"delay": {"ping_pong": true}}"#, ""),
+            (r#", "audio": {"reverb": {}}"#, ""),
+            (r#", "audio": {"reverb": {"damping": 0}}"#, ""),
+            ("", r#", "fade_in": 0.5"#),
+            ("", r#", "fade_in": 0.5, "audio": {"curve": "exp"}"#),
+            (
+                "",
+                r#", "fade_in": 0.5, "audio": {"curve": "exp", "denoise": {}}"#,
+            ),
+        ] {
+            let found = key(track, clip);
+            assert!(!keys.contains(&found), "{track}{clip}");
+            keys.push(found);
+        }
+    }
 }

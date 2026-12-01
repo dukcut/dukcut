@@ -146,6 +146,7 @@ pub(crate) fn probe(path: &Path) -> Result<MediaInfo> {
         ),
     };
     Ok(MediaInfo {
+        audio_streams: Vec::new(),
         duration,
         still: frames <= 1,
         video: Some(VideoStreamInfo {

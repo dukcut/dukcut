@@ -6,6 +6,40 @@ pub struct Cue {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    /// Who says it: written as a name in capitals before the text in
+    /// SubRip (`ANA: Hello`), as a voice tag in WebVTT (`<v Ana>Hello`).
+    pub speaker: Option<String>,
+}
+
+/// A WebVTT voice tag that starts a line, `<v Ana>` or `<v.loud Ana>`:
+/// the name, and the rest of the line.
+fn voice(line: &str) -> Option<(String, &str)> {
+    let rest = line.trim_start().strip_prefix("<v")?;
+    if !rest.starts_with([' ', '.', '\t']) {
+        return None;
+    }
+    let (inside, after) = rest.split_once('>')?;
+    let name = match inside.strip_prefix('.') {
+        Some(classes) => classes.split_once([' ', '\t'])?.1,
+        None => inside,
+    };
+    let name = unescape(name.trim());
+    (!name.is_empty()).then_some((name, after))
+}
+
+/// A SubRip speaker label that starts a line, as `--export` writes it: a
+/// name in capitals (`ANA: Hello`, `DR. LEE: Yes`), and the rest.
+fn label(line: &str) -> Option<(String, &str)> {
+    let (name, rest) = line.split_once(": ")?;
+    let name = name.trim();
+    let fits = !name.is_empty()
+        && name.chars().count() <= 32
+        && name.chars().any(char::is_uppercase)
+        && !name.chars().any(char::is_lowercase)
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '\'' | '’'));
+    (fits && !rest.trim().is_empty()).then(|| (name.to_string(), rest))
 }
 
 /// `00:01:02,500` (or with a period) as seconds.
@@ -92,7 +126,25 @@ fn cues(text: &str, vtt: bool, timestamp: fn(&str) -> Option<f64>) -> Result<Vec
         if end <= start {
             return Err(format!("subtitle {} ends before it starts", number + 1));
         }
+        let mut speaker = None;
         let words: Vec<String> = lines
+            .enumerate()
+            .map(|(index, line)| {
+                if index > 0 {
+                    return line;
+                }
+                let found = match vtt {
+                    true => voice(line),
+                    false => label(line),
+                };
+                match found {
+                    Some((name, rest)) => {
+                        speaker = Some(name);
+                        rest
+                    }
+                    None => line,
+                }
+            })
             .map(plain)
             .map(|line| match vtt {
                 true => unescape(&line),
@@ -105,6 +157,7 @@ fn cues(text: &str, vtt: bool, timestamp: fn(&str) -> Option<f64>) -> Result<Vec
                 start,
                 end,
                 text: words.join("\n"),
+                speaker,
             });
         }
     }
@@ -141,6 +194,11 @@ pub fn tidy(cues: &[Cue]) -> Vec<Cue> {
                 .filter(|line| !line.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n"),
+            speaker: cue
+                .speaker
+                .as_ref()
+                .map(|name| name.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|name| !name.is_empty()),
         })
         .filter(|cue| !cue.text.is_empty())
         .collect();
@@ -163,12 +221,17 @@ fn written(seconds: f64, separator: char) -> String {
 }
 
 /// An .srt file of the cues, [`tidy`] first: numbered from 1, a blank line
-/// after each.
+/// after each, the speaker's name in capitals before the text of a cue
+/// that has one.
 pub fn write(cues: &[Cue]) -> String {
     let mut out = String::new();
     for (number, cue) in tidy(cues).iter().enumerate() {
+        let name = match &cue.speaker {
+            Some(name) => format!("{}: ", name.to_uppercase().replace(": ", " ")),
+            None => String::new(),
+        };
         out.push_str(&format!(
-            "{}\n{} --> {}\n{}\n\n",
+            "{}\n{} --> {}\n{name}{}\n\n",
             number + 1,
             written(cue.start, ','),
             written(cue.end, ','),
@@ -178,12 +241,17 @@ pub fn write(cues: &[Cue]) -> String {
     out
 }
 
-/// A WebVTT file of the cues, [`tidy`] first, their text escaped.
+/// A WebVTT file of the cues, [`tidy`] first, their text escaped, a voice
+/// tag (`<v Ana>`) before the text of a cue that has a speaker.
 pub fn write_vtt(cues: &[Cue]) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for cue in tidy(cues) {
+        let voice = match &cue.speaker {
+            Some(name) => format!("<v {}>", escape(name)),
+            None => String::new(),
+        };
         out.push_str(&format!(
-            "{} --> {}\n{}\n\n",
+            "{} --> {}\n{voice}{}\n\n",
             written(cue.start, '.'),
             written(cue.end, '.'),
             escape(&cue.text)
@@ -201,7 +269,41 @@ mod tests {
             start,
             end,
             text: text.into(),
+            speaker: None,
         }
+    }
+
+    fn said_by(start: f64, end: f64, text: &str, speaker: &str) -> Cue {
+        Cue {
+            speaker: Some(speaker.into()),
+            ..cue(start, end, text)
+        }
+    }
+
+    #[test]
+    fn speakers_are_written_and_read_back() {
+        let cues = [
+            said_by(1.0, 2.0, "Hello & welcome", "Ana"),
+            said_by(2.0, 3.0, "Thanks.\nGlad to be here", "Ben Ortiz"),
+            cue(3.0, 4.0, "Note: no speaker"),
+        ];
+        assert_eq!(
+            write(&cues),
+            "1\n00:00:01,000 --> 00:00:02,000\nANA: Hello & welcome\n\n2\n00:00:02,000 --> 00:00:03,000\nBEN ORTIZ: Thanks.\nGlad to be here\n\n3\n00:00:03,000 --> 00:00:04,000\nNote: no speaker\n\n"
+        );
+        assert_eq!(
+            write_vtt(&cues),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v Ana>Hello &amp; welcome\n\n00:00:02.000 --> 00:00:03.000\n<v Ben Ortiz>Thanks.\nGlad to be here\n\n00:00:03.000 --> 00:00:04.000\nNote: no speaker\n\n"
+        );
+        assert_eq!(parse_vtt(&write_vtt(&cues)).unwrap(), cues);
+        // SubRip has the name in capitals only.
+        let back = parse(&write(&cues)).unwrap();
+        let speakers: Vec<Option<&str>> = back.iter().map(|c| c.speaker.as_deref()).collect();
+        assert_eq!(speakers, [Some("ANA"), Some("BEN ORTIZ"), None]);
+        assert_eq!(back[1].text, "Thanks.\nGlad to be here");
+        // A class on the voice, and a closing tag.
+        let classed = parse_vtt("WEBVTT\n\n00:01.000 --> 00:02.000\n<v.loud Ana>Hi</v>\n").unwrap();
+        assert_eq!(classed, [said_by(1.0, 2.0, "Hi", "Ana")]);
     }
 
     #[test]
@@ -263,16 +365,8 @@ mod tests {
         assert_eq!(
             cues,
             [
-                Cue {
-                    start: 1.0,
-                    end: 3.5,
-                    text: "Hello there\nsecond line".into()
-                },
-                Cue {
-                    start: 60.25,
-                    end: 62.0,
-                    text: "Top".into()
-                },
+                cue(1.0, 3.5, "Hello there\nsecond line"),
+                cue(60.25, 62.0, "Top"),
             ]
         );
         assert_eq!(
@@ -292,16 +386,8 @@ mod tests {
         assert_eq!(
             cues,
             [
-                Cue {
-                    start: 1.0,
-                    end: 3.5,
-                    text: "Hello there".into()
-                },
-                Cue {
-                    start: 3600.25,
-                    end: 3602.0,
-                    text: "Later".into()
-                },
+                said_by(1.0, 3.5, "Hello there", "Ana"),
+                cue(3600.25, 3602.0, "Later"),
             ]
         );
         assert!(parse_vtt("1\n00:00:01,000 --> 00:00:02,000\nx\n").is_err());

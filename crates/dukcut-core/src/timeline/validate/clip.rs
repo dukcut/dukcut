@@ -641,6 +641,42 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
         }
     }
 
+    if clip.audio.denoise.is_some() && clip.asset.is_none() {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "audio/denoise",
+                "audio.denoise applies only to clips that play an asset",
+            )
+            .hint(match clip.composition.is_some() {
+                true => "set denoise on the clips inside the composition, whose sources the noise is measured on",
+                false => "text, shapes and adjustments make no sound to clean",
+            }),
+        );
+    }
+    if clip.asset.is_none() {
+        let picked = clip.audio.channels.picked().is_some();
+        for (set, field) in [
+            (clip.audio.stream.is_some(), "stream"),
+            (picked, "channels"),
+        ] {
+            if set {
+                issues.push(
+                    at.issue(
+                        "invalid_value",
+                        &format!("audio/{field}"),
+                        format!(
+                            "audio.{field} picks the sound of an asset, and the clip plays none"
+                        ),
+                    )
+                    .hint(match clip.composition.is_some() {
+                        true => "set it on the clips inside the composition, which play the assets",
+                        false => "text, shapes and adjustments make no sound",
+                    }),
+                );
+            }
+        }
+    }
     if clip.looped && clip.asset.is_none() {
         issues.push(
             at.issue(

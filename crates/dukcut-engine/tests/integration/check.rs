@@ -594,7 +594,7 @@ fn abrupt_audio_hears_sound_that_starts_or_stops_dead() {
     assert!(
         findings[0]
             .hint
-            .contains(r#"{"op":"set","clip":"u","fields":{"fade_out":0.03}}"#),
+            .contains(r#"{"op":"set","clip":"v","fields":{"audio.crossfade":0.02}}"#),
         "{}",
         findings[0].hint
     );

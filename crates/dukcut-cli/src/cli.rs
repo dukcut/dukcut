@@ -83,6 +83,19 @@ pub enum Command {
     /// Find silences, shot changes, loudness and the rhythm (tempo, beats,
     /// bars, onsets) of a media file.
     Analyze(AnalyzeArgs),
+    /// Find how recordings of the same moment line up, by their sound: a
+    /// camera and a separate sound recorder, or several cameras.
+    ///
+    /// Prints when each file after the first starts against the first, in
+    /// seconds (negative when it started earlier), with a confidence from 0
+    /// to 1 (below 0.4 is no match: they share no sound) and, where they
+    /// share at least 20 seconds, the drift between their clocks in
+    /// millionths. The `sync` edit writes the answer into a project.
+    Sync {
+        /// The reference recording, then the others.
+        #[arg(required = true, num_args = 2..)]
+        files: Vec<PathBuf>,
+    },
     /// Write down what is said in a media file, word by word, as a
     /// transcript next to it (`<media>.transcript.json`).
     ///
@@ -96,7 +109,15 @@ pub enum Command {
     /// `<media>.transcript.json` is beside it. Each --replace 'FROM=TO'
     /// writes TO wherever the words FROM are said in a row, matched as
     /// `dukcut words --find` matches them; an empty TO removes them.
+    ///
+    /// --speaker ID says who speaks (all of it, or the words within
+    /// --range or found with --find), --rename OLD=NEW renames a speaker,
+    /// --name ID=NAME gives one a display name, and --by-channel A,B tells
+    /// two people apart by the channel of the recording each is louder in.
     Correct(CorrectArgs),
+    /// Work with several transcripts at once.
+    #[command(subcommand)]
+    Transcripts(TranscriptsCommand),
     /// Check a project without rendering it.
     Validate {
         project: PathBuf,
@@ -250,6 +271,14 @@ pub enum Command {
         /// that stay.
         #[arg(long, value_name = "SECONDS", default_value_t = 0.0)]
         pad: f64,
+        /// Only the words of this speaker (an id or a name of the
+        /// transcript). Repeatable.
+        #[arg(long, value_name = "ID")]
+        speaker: Vec<String>,
+        /// Print what is said as a dialogue: a paragraph for each turn,
+        /// led by the speaker and the time.
+        #[arg(long, conflicts_with_all = ["find", "fillers", "cut"])]
+        dialogue: bool,
     },
     /// Apply edit operations to a project, all or nothing.
     ///
@@ -405,6 +434,40 @@ pub enum Command {
     Skills(SkillsCommand),
 }
 
+/// What `dukcut transcripts` does.
+#[derive(Subcommand)]
+pub enum TranscriptsCommand {
+    /// Merge the transcripts of one recording per person into one
+    /// transcript of them all, each word with who says it.
+    ///
+    /// Words are interleaved by time. A word one microphone picked up from
+    /// the other person (the same word at the same time in both) is kept
+    /// once, from the transcript recognition was surer of it in.
+    Merge(MergeArgs),
+}
+
+#[derive(Args)]
+pub struct MergeArgs {
+    /// The transcripts, one per person (or the media files they are
+    /// beside), at least two.
+    #[arg(required = true, num_args = 2..)]
+    pub files: Vec<PathBuf>,
+    /// Who speaks in each file, in their order: one --speaker per file.
+    #[arg(long, value_name = "ID", required = true)]
+    pub speaker: Vec<String>,
+    /// Seconds to add to the times of ID's transcript to put them on the
+    /// clock of the first, as `dukcut sync FIRST OTHER` says it ("starts
+    /// 2.21 s after" is `ID=2.21`). Repeatable.
+    #[arg(long, value_name = "ID=SECONDS", allow_hyphen_values = true)]
+    pub offset: Vec<String>,
+    /// Where to write the merged transcript.
+    #[arg(short, long)]
+    pub output: PathBuf,
+    /// Report what the merge would give without writing it.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
 /// What `dukcut skills` does.
 #[derive(Subcommand)]
 pub enum SkillsCommand {
@@ -499,13 +562,51 @@ pub struct CorrectArgs {
     pub transcript: PathBuf,
     /// Write TO where the words FROM are said, e.g. 'de grefg=TheGrefg'
     /// or 'um=' to remove them. Repeatable, applied in order.
-    #[arg(long, value_name = "FROM=TO", required_unless_present = "unsure")]
+    #[arg(long, value_name = "FROM=TO",
+        required_unless_present_any = ["unsure", "speaker", "rename", "name", "by_channel"])]
     pub replace: Vec<String>,
     /// List the words recognized with a probability under P (0.5 by
     /// default) instead, with the words around them; changes nothing.
     #[arg(long, value_name = "P", num_args = 0..=1, default_missing_value = "0.5",
-        conflicts_with_all = ["replace", "dry_run", "output"])]
+        conflicts_with_all = ["replace", "dry_run", "output", "speaker", "rename", "name", "by_channel"])]
     pub unsure: Option<f64>,
+    /// Who says the words: all of them, or those within --range or
+    /// found with --find.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["replace", "by_channel"])]
+    pub speaker: Option<String>,
+    /// With --speaker: only the words said within START:END, seconds of
+    /// the media file.
+    #[arg(long, value_name = "START:END", requires = "speaker")]
+    pub range: Option<String>,
+    /// With --speaker: only the words of this phrase, wherever it is
+    /// said. Repeatable.
+    #[arg(long, value_name = "PHRASE", requires = "speaker")]
+    pub find: Vec<String>,
+    /// Rename the speaker OLD to NEW everywhere. Repeatable.
+    #[arg(long, value_name = "OLD=NEW", conflicts_with = "replace")]
+    pub rename: Vec<String>,
+    /// Give the speaker ID the name subtitles and dialogues show, e.g.
+    /// 'ana=Ana Ruiz'. Repeatable.
+    #[arg(long, value_name = "ID=NAME", conflicts_with = "replace")]
+    pub name: Vec<String>,
+    /// Tell two speakers apart by channel: each word goes to the one of
+    /// the recording's left and right channels that is louder while it
+    /// is said, e.g. `--by-channel ana,ben` (ana on the left).
+    #[arg(long, value_name = "LEFT,RIGHT", conflicts_with = "replace")]
+    pub by_channel: Option<String>,
+    /// With --by-channel: the recording, when TRANSCRIPT is the
+    /// transcript file rather than the media beside it.
+    #[arg(long, requires = "by_channel")]
+    pub media: Option<PathBuf>,
+    /// With --by-channel: how many dB louder one channel must be for the
+    /// word to be its speaker's for sure; closer, it is marked unsure.
+    #[arg(
+        long,
+        value_name = "DB",
+        default_value_t = 6.0,
+        requires = "by_channel"
+    )]
+    pub margin: f64,
     /// Report what would change without writing it.
     #[arg(long)]
     pub dry_run: bool,
@@ -581,23 +682,46 @@ pub struct SubtitlesArgs {
     /// Write the words in capitals.
     #[arg(long)]
     pub upper: bool,
+    /// Captions of the speaker ID use the project's text style STYLE,
+    /// e.g. `ana=host`. Repeatable. Otherwise a speaker's `style` and
+    /// `color` in the transcript apply.
+    #[arg(long, value_name = "ID=STYLE", conflicts_with = "export")]
+    pub use_speaker: Vec<String>,
+    /// Start each caption with its speaker's name in capitals (`ANA:
+    /// ...`), as captions for the deaf and hard of hearing do.
+    #[arg(long, conflicts_with_all = ["words", "export"])]
+    pub names: bool,
+    /// The language of the captions, e.g. `es`, kept on their track: a
+    /// cue file exported from the track says it.
+    #[arg(long, value_name = "LANG", conflicts_with = "export")]
+    pub language: Option<String>,
+    /// With FILE, a cue file: the cue file it translates. Its cues must
+    /// all be there with their ids, none added, and the times kept; what
+    /// else is wrong is noted.
+    #[arg(long, value_name = "SOURCE", requires = "file")]
+    pub against: Option<PathBuf>,
+    /// With FILE, a cue file: check it (against --against) and say what
+    /// is wrong, adding nothing.
+    #[arg(long, requires = "file", conflicts_with = "export")]
+    pub check: bool,
     /// Report what would change without saving.
     #[arg(long)]
     pub dry_run: bool,
     /// Write a before/after picture of what changed to this PNG file.
     #[arg(long)]
     pub preview: Option<PathBuf>,
-    /// Write the subtitles of the timeline to this .srt or .vtt file
-    /// instead, to upload beside the video; the project is left as it is.
+    /// Write the subtitles of the timeline (or of FILE) to this .srt,
+    /// .vtt or .json (cue file) instead, to upload beside the video or to
+    /// translate; the project is left as it is.
     #[arg(long, value_name = "OUT", conflicts_with_all = [
-        "file", "track", "use_style", "size", "y", "offset", "no_background", "words", "style",
+        "track", "use_style", "size", "y", "offset", "no_background", "words", "style",
         "active_color", "font", "color", "outline", "outline_color", "dry_run", "preview",
     ])]
     pub export: Option<PathBuf>,
     /// With --export: the subtitles are the text clips of this track, as
     /// they are shown, rather than the words on the timeline.
     #[arg(long, value_name = "TRACK", requires = "export",
-        conflicts_with_all = ["max_chars", "max_words", "pause"])]
+        conflicts_with_all = ["max_chars", "max_words", "pause", "file"])]
     pub from: Option<String>,
     /// With --export: only START:END, in seconds or markers. The file's
     /// times start at START, as in a video made with `render --range`.

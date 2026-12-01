@@ -305,6 +305,12 @@ mod whisper {
         params.set_n_threads(threads as i32);
         params.set_language(Some(&language));
         params.set_translate(options.translate);
+        // tinydiarize models (`ggml-small.en-tdrz.bin`) mark where the
+        // speaker changes.
+        let turns = model
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains("tdrz"));
+        params.set_tdrz_enable(turns);
         params.set_token_timestamps(true);
         params.set_print_special(false);
         params.set_print_progress(false);
@@ -337,6 +343,8 @@ mod whisper {
         // Where the last timed piece ended: with DTW, each token is placed
         // at one moment, near its end, so it runs from the one before.
         let mut previous = 0.0f64;
+        // With turns: who speaks, S1 or S2, changed at each turn.
+        let mut speaker = 1;
         for segment in state.as_iter() {
             let start = segment.start_timestamp() as f64 / 100.0;
             let end = segment.end_timestamp() as f64 / 100.0;
@@ -377,6 +385,11 @@ mod whisper {
             }
             let mut words = transcript::words_from_tokens(&tokens, start, end);
             tighten(&mut words, samples, RATE);
+            if options.translate {
+                // English words placed on speech in another language: the
+                // times say where the sentence is, not where each word is.
+                words.iter_mut().for_each(|word| word.estimated = true);
+            }
             let text = words
                 .iter()
                 .map(|word| word.text.as_str())
@@ -387,8 +400,15 @@ mod whisper {
                     start: (start * 1000.0).round() / 1000.0,
                     end: (end * 1000.0).round() / 1000.0,
                     text,
+                    speaker: turns.then(|| format!("S{speaker}")),
+                    // A turn is heard; that the next speaker is the other
+                    // of two is a guess.
+                    speaker_unsure: turns,
                     words,
                 });
+            }
+            if turns && segment.next_segment_speaker_turn() {
+                speaker = 3 - speaker;
             }
         }
         let detected = whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(String::from);
@@ -404,13 +424,19 @@ mod whisper {
                 detected.or(Some(language)).filter(|l| l != "auto")
             },
             origin: Some(format!(
-                "whisper.cpp {name}{}",
+                "whisper.cpp {name}{}{}",
                 if timed_by_dtw {
                     ""
                 } else {
                     "; word times rough (no DTW heads for this model)"
+                },
+                match (options.translate, turns) {
+                    (true, _) => "; translated to English, word times estimated",
+                    (false, true) => "; speakers from tinydiarize turns",
+                    (false, false) => "",
                 }
             )),
+            speakers: Default::default(),
             segments,
         })
     }

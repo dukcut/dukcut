@@ -611,6 +611,9 @@ fn settings(clip: &Clip) -> String {
     }
     if clip.plays_audio() {
         let audio = &clip.audio;
+        if let Some(stream) = audio.stream {
+            write!(out, " stream {stream}").unwrap();
+        }
         if audio.channels != crate::project::Channels::Stereo {
             write!(out, " channels {}", audio.channels.name()).unwrap();
         }
@@ -622,6 +625,7 @@ fn settings(clip: &Clip) -> String {
     if clip.fade_in > 0 || clip.fade_out > 0 {
         write!(out, " fade {}/{} frames", clip.fade_in, clip.fade_out).unwrap();
     }
+    out.push_str(&crossing(&clip.audio));
     if let Some(entering) = &clip.transition {
         write!(out, " {}", transition(entering)).unwrap();
     }
@@ -630,6 +634,25 @@ fn settings(clip: &Clip) -> String {
         .is_some_and(|media| media.picture.is_some() && !media.audio && !media.still)
     {
         out.push_str(" silent");
+    }
+    out
+}
+
+/// How the clip's sound crosses in apart from the picture, and the curve of
+/// its fades: ` sound crossfade 0.020s`, ` sound leads 0.500s`, ` sound
+/// trails 0.800s`, ` curve exp`.
+fn crossing(audio: &crate::project::ClipAudio) -> String {
+    let mut out = String::new();
+    if audio.crossfade != 0.0 {
+        write!(out, " sound crossfade {:.3}s", audio.crossfade).unwrap();
+    }
+    match audio.split {
+        0.0 => {}
+        lead if lead > 0.0 => write!(out, " sound leads {lead:.3}s").unwrap(),
+        trail => write!(out, " sound trails {:.3}s", -trail).unwrap(),
+    }
+    if let Some(curve) = audio.curve {
+        write!(out, " curve {}", curve.name()).unwrap();
     }
     out
 }
@@ -661,9 +684,13 @@ fn transition(entering: &Entering) -> String {
     format!("{style} {:.3}s in", entering.style.duration())
 }
 
-/// The limiter and loudness target, e.g. ` loudness -14 LUFS, limiter -1dB`.
+/// The channels, limiter and loudness target, e.g. ` mono, loudness -14
+/// LUFS, limiter -1dB`.
 fn mix(timeline: &Timeline) -> Option<String> {
     let mut parts = Vec::new();
+    if timeline.channels != crate::project::AudioLayout::Stereo {
+        parts.push(format!(" {}", timeline.channels.name()));
+    }
     if let Some(target) = timeline.loudness {
         parts.push(format!(" loudness {target} LUFS"));
     }
@@ -673,10 +700,13 @@ fn mix(timeline: &Timeline) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(","))
 }
 
-/// The sound processing of a clip or track, e.g. ` highpass 80Hz eq 2
-/// bands gate -50dB compressor -20dB 3:1`.
+/// The sound processing of a clip or track, e.g. ` denoise 0.5 highpass
+/// 80Hz eq 2 bands gate -50dB compressor -20dB 3:1 reverb 0.6s mix 0.15`.
 fn sound(chain: crate::project::Chain) -> String {
     let mut out = String::new();
+    if let Some(denoise) = chain.denoise {
+        write!(out, " denoise {}", denoise.amount).unwrap();
+    }
     if let Some(cutoff) = chain.highpass {
         write!(out, " highpass {cutoff}Hz").unwrap();
     }
@@ -698,6 +728,15 @@ fn sound(chain: crate::project::Chain) -> String {
             compressor.threshold_db, compressor.ratio
         )
         .unwrap();
+    }
+    if let Some(delay) = chain.delay {
+        write!(out, " delay {}s mix {}", delay.time, delay.mix).unwrap();
+        if delay.ping_pong {
+            out.push_str(" ping-pong");
+        }
+    }
+    if let Some(reverb) = chain.reverb {
+        write!(out, " reverb {}s mix {}", reverb.decay, reverb.mix).unwrap();
     }
     out
 }
@@ -981,7 +1020,11 @@ fn tracks(out: &mut String, timeline: &Timeline, within: &Range<i64>, indent: &s
                 true => " matte",
                 false => "",
             },
-            sound(track.audio.chain()),
+            sound(track.audio.chain())
+                + &match track.audio.crossfade {
+                    0.0 => String::new(),
+                    seconds => format!(" crossfade {seconds:.3}s at cuts"),
+                },
             ducking(timeline, track),
             note(&track.note)
         )

@@ -31,7 +31,8 @@ mod visualizer;
 
 pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
 pub use audio::{
-    Chain, Channels, ClipAudio, Compressor, Duck, EqBand, EqKind, Gate, Limiter, TrackAudio,
+    AudioLayout, Chain, ChannelName, Channels, ClipAudio, Compressor, Delay, Denoise, Duck, EqBand,
+    EqKind, FadeCurve, Gate, Limiter, Reverb, SourceChannel, TrackAudio,
 };
 pub use check::{CheckRule, CheckSettings, check_ignore_entry};
 pub use clip::{Adjustment, Clip, Fit, Frames, Pitch, Shadow};
@@ -276,6 +277,11 @@ pub struct Output {
     /// One gain applies to the whole programme, and the limiter follows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loudness: Option<f64>,
+    /// How many channels the sound is delivered in: `stereo` (the default)
+    /// or `mono`, the two sides of the mix summed into one channel at
+    /// half their sum, before `loudness` and the limiter.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub channels: AudioLayout,
     /// Motion blur for every clip on a video track that has none of its
     /// own: `{}` blurs what moves at the film standard's half-frame
     /// shutter, in footage too. A clip's own `motion_blur` takes its place,
@@ -335,6 +341,11 @@ pub struct Track {
     /// Free text about the track. Changes nothing that is rendered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The language of the captions on this track, e.g. `es`: what
+    /// `dukcut subtitles --export` writes in a cue file and names in its
+    /// answer. Changes nothing that is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(default)]
     pub clips: Vec<Clip>,
 }

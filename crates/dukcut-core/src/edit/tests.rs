@@ -1606,6 +1606,7 @@ impl Context for Music {
                 _ => return Err("missing".into()),
             };
             Ok(crate::MediaInfo {
+                audio_streams: Vec::new(),
                 duration: crate::Time::from_secs_f64(seconds),
                 still: false,
                 video: video.then(|| crate::VideoStreamInfo {
@@ -1624,6 +1625,9 @@ impl Context for Music {
                 }),
                 sequence: None,
                 audio: Some(crate::AudioStreamInfo {
+                    stream: 1,
+                    layout: None,
+                    channel_names: Vec::new(),
                     codec: "aac".into(),
                     sample_rate: 48_000,
                     channels: 2,
@@ -2959,4 +2963,114 @@ fn a_matte_follows_splits_and_cuts_and_its_track_stays_while_used() {
             {"op": "remove_track", "id": "words"}]"#,
     )
     .unwrap();
+}
+
+#[test]
+fn a_sound_crossing_goes_where_a_transition_would() {
+    let mut p = project();
+    edit(
+        &mut p,
+        r#"[{"op": "set", "clip": "b", "fields": {"audio.crossfade": 0.02, "audio.split": 0.5, "audio.curve": "exp"}},
+            {"op": "set_track", "track": "v1", "fields": {"audio.crossfade": 0.01}},
+            {"op": "split", "clip": "b", "at": 7}]"#,
+    )
+    .unwrap();
+    let (first, second) = (
+        p.clip_mut("b").unwrap().audio.clone(),
+        p.clip_mut("b_2").unwrap().audio.clone(),
+    );
+    assert_eq!((first.crossfade, first.split), (0.02, 0.5));
+    // The cut between the halves is a plain one; their fades keep the curve.
+    assert_eq!((second.crossfade, second.split), (0.0, 0.0));
+    assert_eq!(second.curve, Some(crate::project::FadeCurve::Exp));
+    assert_eq!(p.tracks[0].audio.crossfade, 0.01);
+    // With nothing left before it to cross from, it is dropped.
+    edit(&mut p, r#"{"op": "remove_clip", "clip": "a"}"#).unwrap();
+    let audio = &p.clip_mut("b").unwrap().audio;
+    assert_eq!((audio.crossfade, audio.split), (0.0, 0.0));
+}
+
+/// The media of a camera and a recorder, matched as given.
+struct Matched(crate::sync::Match);
+
+impl Context for Matched {
+    fn rhythm(&self, _: &str) -> Result<Rhythm, String> {
+        Err("no rhythm".into())
+    }
+
+    fn problems(&self, _: &Project) -> Vec<Issue> {
+        Vec::new()
+    }
+
+    fn sync(&self, _: &str, _: &str) -> Result<crate::sync::Match, String> {
+        Ok(self.0)
+    }
+}
+
+#[test]
+fn sync_puts_the_clip_on_a_frame_its_rest_in_in_and_trims_what_its_file_lacks() {
+    let project: Project = serde_json::from_str(
+        r#"{"version": 1, "output": {"width": 64, "height": 36, "fps": 30},
+            "assets": {"cam": {"path": "cam.mp4"}, "rec": {"path": "rec.wav"}},
+            "tracks": [
+              {"id": "v", "kind": "video", "clips": [{"id": "cam", "asset": "cam", "start": 0, "duration": 10}]},
+              {"id": "a", "kind": "audio", "clips": [{"id": "rec", "asset": "rec", "start": 0, "duration": 12}]}]}"#,
+    )
+    .unwrap();
+    let found = |offset: f64, drift_ppm: Option<f64>, confidence: f64| {
+        Matched(crate::sync::Match {
+            offset,
+            confidence,
+            drift_ppm,
+            overlap: 8.0,
+            reference_duration: 12.0,
+            duration: 10.0,
+        })
+    };
+    let run = |project: &Project, op: &str, media: &Matched| {
+        let mut project = project.clone();
+        let mut notes = Vec::new();
+        let op: Op = serde_json::from_str(op).unwrap();
+        apply_in(&mut project, &op, &mut notes, media).map(|()| {
+            let cam = project.clip_mut("cam").unwrap().clone();
+            (cam, notes)
+        })
+    };
+    let moved = r#"{"op": "sync", "clips": ["cam", "rec"], "reference": "rec"}"#;
+    // The camera began 1.01 s into the recorder: frame 30 would come before
+    // its first sample, so frame 31, 0.023333 s into it.
+    let (cam, notes) = run(&project, moved, &found(1.01, None, 0.9)).unwrap();
+    assert_eq!((cam.start, cam.source_in), (1.033333, 0.023333));
+    assert!((cam.duration - 9.976667).abs() < 1e-6, "{cam:?}");
+    assert!(
+        notes[0].starts_with("cam: starts 1.0100 s into the reference"),
+        "{notes:?}"
+    );
+    // It began 2.5 s before: what it has before the recorder's start is
+    // trimmed off its head.
+    let (cam, _) = run(&project, moved, &found(-2.5, None, 0.9)).unwrap();
+    assert_eq!((cam.start, cam.source_in, cam.duration), (0.0, 2.5, 7.5));
+    // Kept in place, it plays from 2.5 s in.
+    let kept = r#"{"op": "sync", "clips": ["rec", "cam"], "adjust": "in", "mute": "others"}"#;
+    let (cam, _) = run(&project, kept, &found(-2.5, None, 0.9)).unwrap();
+    assert_eq!(
+        (cam.start, cam.source_in, cam.duration, cam.mute),
+        (0.0, 2.5, 7.5, true)
+    );
+    // Drift, corrected as a speed that resamples.
+    let drifting = r#"{"op": "sync", "clips": ["cam", "rec"], "reference": "rec", "drift": true}"#;
+    let (cam, notes) = run(&project, drifting, &found(-2.5, Some(40.0), 0.9)).unwrap();
+    assert_eq!(cam.speed, crate::project::Animated::Fixed(1.00004));
+    assert_eq!(cam.pitch, crate::project::Pitch::Shift);
+    assert!(
+        notes[0].contains("drift +40.0 ppm (corrected with speed)"),
+        "{notes:?}"
+    );
+    // Unsure: refused, unless forced.
+    let error = run(&project, moved, &found(1.0, None, 0.3)).unwrap_err();
+    assert!(error.message.contains("confidence 0.30"), "{error:?}");
+    let forced = r#"{"op": "sync", "clips": ["cam", "rec"], "reference": "rec", "force": true}"#;
+    assert!(run(&project, forced, &found(1.0, None, 0.3)).is_ok());
+    let wrong = r#"{"op": "sync", "clips": ["cam", "rec"], "asset": "cam"}"#;
+    assert!(run(&project, wrong, &found(1.0, None, 0.9)).is_err());
 }

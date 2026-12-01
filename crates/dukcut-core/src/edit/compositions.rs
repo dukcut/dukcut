@@ -174,6 +174,7 @@ pub(super) fn group(
             // on, whose own processing goes on applying to them.
             audio: lane.audio.clone(),
             note: None,
+            language: None,
             clips: moved,
         });
     }

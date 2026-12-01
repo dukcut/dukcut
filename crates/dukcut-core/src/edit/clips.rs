@@ -156,6 +156,8 @@ pub(super) fn split(
     }
     // The cut between the halves is a plain one.
     second.transition = None;
+    second.audio.crossfade = 0.0;
+    second.audio.split = 0.0;
     second.fade_in = 0.0;
     second.fade_out = second.fade_out.min(second.duration);
     first.fade_out = 0.0;

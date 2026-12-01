@@ -67,11 +67,22 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    which is where to cut (`{"op":"cut_silences"}` cuts the silences in one
    edit), and for sound the tempo, beats, bars and accents (these are the
    exact times; if you can hear, also listen, and reject a tempo that came
-   out at half or double). For speech, `dukcut transcribe file.mp4` writes
+   out at half or double). A camera and a separate recorder (or several
+   cameras) of one take: `dukcut sync recorder.wav cam.mp4` says how they
+   line up, and `{"op":"sync","clips":["cam","recorder"],"reference":"recorder","mute":"others"}`
+   moves the camera to the recorder's sound and mutes its own; sync first,
+   then cut (cuts take every track with them). For speech, `dukcut transcribe file.mp4` writes
    what is said, word by word (or `--import` a transcript you were given).
    Names come out wrong unless `--prompt` spells them; fix what is still
    wrong with `dukcut correct file.mp4 --replace 'de grefg=TheGrefg'`
-   (`--unsure` lists the doubtful words), before adding captions. Then
+   (`--unsure` lists the doubtful words), before adding captions. With
+   several people, say who speaks: one mic each, transcribe each file and
+   `dukcut transcripts merge a.wav b.wav --speaker ana --speaker ben
+   --offset ben=SECONDS -o both.json` (the offset from `dukcut sync`);
+   one person per channel, `dukcut correct file.wav --by-channel ana,ben`;
+   one mixed mic, label by hand from `dukcut words project.json
+   --dialogue` with `dukcut correct file --speaker ben --range 12.5:40`.
+   Then
    name it in the asset (`"transcript": "file.mp4.transcript.json"`) and
    `dukcut words project.json` shows what is said on the timeline, at
    timeline times, with `--find "phrase"` to locate it and `--fillers`
@@ -119,8 +130,8 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    not finish the review: look or listen at the time it names, and also
    where it is silent, then apply the fix or accept it. For finished sound set
    `output.loudness` (e.g. `-14`) and `duck` the music under the voice;
-   clean up a voice with `audio` (highpass, gate, compressor) on its clip
-   or track (see `references/recipes.md`).
+   clean up a voice with `audio` (denoise, highpass, gate, compressor) on
+   its clip or track (see `references/recipes.md`).
 6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
    a small edit only encodes what changed. When rendering is slow, `dukcut
    bench project.json` says where the time goes and which clips cost most.
@@ -140,7 +151,13 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    For a subtitle file to upload beside the video, `dukcut subtitles
    project.json --export out/video.srt` (or `.vtt`; `--from subs` for the
    captions on track `subs` as they are shown); it does not change the
-   project. Then review that file, as under "Review it yourself".
+   project. Then review that file, as under "Review it yourself". To
+   translate, `--export cues.json`, write each cue's `text` in the other
+   language yourself (keep `id`, `start`, `end`, `speaker`; set
+   `"language"`), check it with `dukcut subtitles project.json cues.es.json
+   --check --against cues.json`, fix what it reports, then export
+   `dukcut subtitles project.json cues.es.json --export out/video.es.vtt`
+   (or add it as captions with `--track subs_es`).
 
 To find your place in a long project without reading the file, use
 `dukcut describe project.json` (compact, one line per clip), or narrow it
@@ -345,7 +362,8 @@ cut first and add music, titles and logos afterwards.
   camera shake, motion blur, keyframe animation (eases: cubic, quad, expo, back, elastic, bounce, CSS
   cubic beziers, springs, steps), placement, compositions (reusable blocks and groups),
   markers and notes, variants (the project at another aspect),
-  mixing and sound effects (channels, pan, filters, EQ, gate, compressor).
+  mixing and sound effects (denoise, channels and streams of a source,
+  mono output, pan, filters, EQ, gate, compressor, delay, reverb).
 - [references/commands.md](references/commands.md): every command and flag,
   every edit operation, what the answers look like.
 - [references/recipes.md](references/recipes.md): marking moments and cutting
@@ -383,6 +401,8 @@ every command's `--json` answer.
   speech; leave a little air when cutting. Put the proper names, brands and
   jargon said in `--prompt "TheGrefg, Ibai"`, or they come out as they
   sound. It takes minutes (progress on stderr); run it in the background.
+  `--translate` writes English only, with estimated word times; any
+  other language you translate yourself through a cue file.
 - Color is corrected per clip with `grade` (brightness, contrast, gamma,
   saturation, hue, white balance, tone `curves`, a `.cube` `lut`, all of
   them animatable: a curve's keys are whole curves with as many points) and
@@ -479,10 +499,19 @@ every command's `--json` answer.
   `loudness` and `limiter`). A clip's
   `mask` cuts it to a rectangle, an ellipse or a path; it can move and
   change size over time, but not change kind or path.
-- Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`) and
-  `audio.pan`; per clip or track `highpass`, `lowpass`, `eq` bands, a
-  noise `gate` and a `compressor`. The gate only quiets pauses; there is no
-  spectral noise reduction, reverb or de-essing.
+- Sound: per clip `audio.channels` (`left`, `right`, `mono`, `swap`, or
+  channels of a source with more picked by number or name: `1`,
+  `"center"`, `[1, 2]`), `audio.stream` (one of several audio streams,
+  from 1), `audio.pan` and `audio.denoise` (spectral, for steady noise: hiss, fan,
+  hum; not traffic, voices or music behind); `audio.crossfade` and
+  `audio.split` cross the sound over or make a J/L-cut at a hard picture
+  cut, `audio.curve` shapes fades (`equal_power`, `exp`…); a track's
+  `audio.crossfade` (0.01) declicks every cut; per clip or track
+  `highpass`, `lowpass`, `eq` bands, a noise `gate` and a `compressor`;
+  per track a `delay` (echoes) and a `reverb`, whose tails stop where the
+  timeline ends. A 5.1/7.1 source is mixed down to stereo per BS.775 (LFE
+  left out); `output.channels: "mono"` delivers one channel. No surround
+  output, de-essing, pitch correction or voice changing.
 - Transitions: dissolve, dip to a color, wipe, slide and push, and the
   montage camera moves zoom, whip pan and spin (motion blurred, mirrored
   edges so no background shows), between clips that meet on one track.

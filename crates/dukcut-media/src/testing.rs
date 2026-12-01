@@ -287,3 +287,62 @@ pub fn write_animated_webp(
     file.extend(body);
     std::fs::write(path, file).with_context(|| format!("cannot write {}", path.display()))
 }
+
+/// Writes a Matroska file with one 16-bit PCM audio stream per entry of
+/// `streams`, at `rate` Hz, the way screen recorders keep a microphone
+/// apart from the desktop sound: each entry is its channel count and its
+/// samples, interleaved, from -1 to 1.
+pub fn write_audio_streams(path: &Path, rate: u32, streams: &[(u32, Vec<f32>)]) -> Result<()> {
+    crate::init();
+    let mut output = ffmpeg::format::output_as(path, "matroska")
+        .with_context(|| format!("cannot create {}", path.display()))?;
+    for (channels, _) in streams {
+        let mut stream = output.add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::PCM_S16LE))?;
+        // SAFETY: the parameters belong to the stream just added.
+        unsafe {
+            let parameters = (*stream.as_mut_ptr()).codecpar;
+            (*parameters).codec_type = ffmpeg::ffi::AVMediaType::AVMEDIA_TYPE_AUDIO;
+            (*parameters).codec_id = ffmpeg::ffi::AVCodecID::AV_CODEC_ID_PCM_S16LE;
+            (*parameters).sample_rate = rate as i32;
+            (*parameters).format = ffmpeg::ffi::AVSampleFormat::AV_SAMPLE_FMT_S16 as i32;
+            (*parameters).bits_per_coded_sample = 16;
+            (*parameters).block_align = 2 * *channels as i32;
+            ffmpeg::ffi::av_channel_layout_default(&mut (*parameters).ch_layout, *channels as i32);
+        }
+        stream.set_time_base(ffmpeg::Rational::new(1, rate as i32));
+    }
+    output.write_header()?;
+    // A tenth of a second of each stream at a time, in turn.
+    let block = rate as usize / 10;
+    let longest = streams
+        .iter()
+        .map(|(channels, samples)| samples.len() / *channels as usize)
+        .max()
+        .unwrap_or(0);
+    for start in (0..longest).step_by(block) {
+        for (index, (channels, samples)) in streams.iter().enumerate() {
+            let channels = *channels as usize;
+            let frames = samples.len() / channels;
+            if start >= frames {
+                continue;
+            }
+            let end = (start + block).min(frames);
+            let bytes: Vec<u8> = samples[start * channels..end * channels]
+                .iter()
+                .flat_map(|sample| {
+                    ((sample.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()
+                })
+                .collect();
+            let mut packet = ffmpeg::Packet::copy(&bytes);
+            packet.set_stream(index);
+            packet.set_pts(Some(start as i64));
+            packet.set_dts(Some(start as i64));
+            packet.set_duration((end - start) as i64);
+            let time_base = output.stream(index).unwrap().time_base();
+            packet.rescale_ts(ffmpeg::Rational::new(1, rate as i32), time_base);
+            packet.write_interleaved(&mut output)?;
+        }
+    }
+    output.write_trailer()?;
+    Ok(())
+}

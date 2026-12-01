@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
+import type { AnalyzeResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -256,6 +256,8 @@ export interface FindOptions {
   fillers?: boolean;
   /** Seconds of air a cut keeps next to the words that stay (default 0). */
   pad?: number;
+  /** Only the words of these speakers (ids or names of the transcripts). */
+  speaker?: string | string[];
 }
 
 function findFlags(phrases: string | string[], options: FindOptions): (string | number)[] {
@@ -265,7 +267,31 @@ function findFlags(phrases: string | string[], options: FindOptions): (string | 
     ...(options.pad !== undefined ? ["--pad", options.pad] : []),
     ...rangeFlag(options.range),
     ...(options.clip ? ["--clip", options.clip] : []),
+    ...speakerFlags(options.speaker),
   ];
+}
+
+function speakerFlags(speaker: string | string[] | undefined): string[] {
+  return speaker === undefined ? [] : [speaker].flat().flatMap((id) => ["--speaker", id]);
+}
+
+export interface SpeakerOptions {
+  /** Who says the words: all of them, or those within `range` (seconds of the media file) or found with `find`. */
+  speaker?: string;
+  range?: [number, number];
+  find?: string | string[];
+  /** `{ old: new }`: rename speakers. */
+  rename?: Record<string, string>;
+  /** `{ id: name }`: the names subtitles and dialogues show. */
+  name?: Record<string, string>;
+  /** `[left, right]`: each word goes to the speaker of the louder channel of the recording. */
+  byChannel?: [string, string];
+  /** With `byChannel`, the recording when `transcript` is the transcript file. */
+  media?: string;
+  /** With `byChannel`, dB one channel must be louder by for a sure answer (default 6). */
+  margin?: number;
+  dryRun?: boolean;
+  output?: string;
 }
 
 export interface RenderOptions {
@@ -354,6 +380,14 @@ export interface SubtitlesOptions {
   outlineColor?: Color;
   /** Write the words in capitals. */
   upper?: boolean;
+  /** `{ speaker: style }`: captions of a speaker use the project's text style. */
+  useSpeaker?: Record<string, string>;
+  /** Start each caption with its speaker's name in capitals. */
+  names?: boolean;
+  /** Language of the captions, kept on their track (a cue file's own by default). */
+  language?: string;
+  /** With a cue `file`: the cue file it translates; a translation missing or inventing cues is refused. */
+  against?: string;
   dryRun?: boolean;
   preview?: string;
 }
@@ -361,6 +395,8 @@ export interface SubtitlesOptions {
 export interface SubtitlesExportOptions {
   /** Take the subtitles from the text clips of this track instead of the words on the timeline. */
   from?: string;
+  /** Take them from this cue file, subtitle file or transcript instead. */
+  file?: string;
   /** Only this stretch; the file's times then start at its start, as `render` with `range` does. */
   range?: TimeRange;
   /** From the words: longest subtitle in characters (default 42), most words in one, and the pause in seconds that starts a new one (default 0.8). */
@@ -445,6 +481,11 @@ export class Dukcut {
     return this.ask<AnalyzeResult>(["analyze", file, ...flags]);
   }
 
+  /** When each recording after the first starts against the first, by their sound, with a confidence and the drift between their clocks. */
+  sync(reference: string, ...others: string[]): Promise<SyncResult> {
+    return this.ask<SyncResult>(["sync", reference, ...others]);
+  }
+
   /** The beats (or bars, accents, onsets) of a clip's sound at the timeline times the clip plays them. */
   beats(project: string, clip: string, options: { range?: TimeRange; what?: BeatPick; every?: number } = {}): Promise<BeatsResult> {
     const flags = [
@@ -522,10 +563,52 @@ export class Dukcut {
     return this.ask<UnsureResult>(["correct", transcript, "--unsure", ...(below === undefined ? [] : [below])]);
   }
 
-  /** What is said on the timeline, from the transcripts the project's assets name. */
-  words(project: string, options: { range?: TimeRange; clip?: string } = {}): Promise<WordsResult> {
-    const flags = [...rangeFlag(options.range), ...(options.clip ? ["--clip", options.clip] : [])];
+  /** What is said on the timeline, from the transcripts the project's assets name; with `dialogue`, by turn too. */
+  words(project: string, options: { range?: TimeRange; clip?: string; speaker?: string | string[]; dialogue?: boolean } = {}): Promise<WordsResult> {
+    const flags = [
+      ...rangeFlag(options.range),
+      ...(options.clip ? ["--clip", options.clip] : []),
+      ...speakerFlags(options.speaker),
+      ...(options.dialogue ? ["--dialogue"] : []),
+    ];
     return this.ask<WordsResult>(["words", project, ...flags]);
+  }
+
+  /** Says who speaks in a transcript (or the one beside a media file): by hand, by channel, renamed or named. */
+  speakers(transcript: string, options: SpeakerOptions): Promise<SpeakersResult> {
+    const flags = [
+      ...(options.speaker ? ["--speaker", options.speaker] : []),
+      ...(options.range ? ["--range", `${options.range[0]}:${options.range[1]}`] : []),
+      ...[options.find ?? []].flat().flatMap((phrase) => ["--find", phrase]),
+      ...Object.entries(options.rename ?? {}).flatMap(([from, to]) => ["--rename", `${from}=${to}`]),
+      ...Object.entries(options.name ?? {}).flatMap(([id, name]) => ["--name", `${id}=${name}`]),
+      ...(options.byChannel ? ["--by-channel", options.byChannel.join(",")] : []),
+      ...(options.media ? ["--media", options.media] : []),
+      ...(options.margin !== undefined ? ["--margin", options.margin] : []),
+      ...(options.dryRun ? ["--dry-run"] : []),
+      ...(options.output ? ["-o", options.output] : []),
+    ];
+    return this.ask<SpeakersResult>(["correct", transcript, ...flags]);
+  }
+
+  /**
+   * Merges the transcripts of one recording per person into `output`: `speakers` names who speaks in each, and
+   * `offsets` (`{ id: seconds }`, as `sync` gives them) moves a transcript onto the first one's clock.
+   */
+  mergeTranscripts(files: string[], speakers: string[], output: string, options: { offsets?: Record<string, number>; dryRun?: boolean } = {}): Promise<MergeResult> {
+    const flags = [
+      ...speakers.flatMap((id) => ["--speaker", id]),
+      ...Object.entries(options.offsets ?? {}).flatMap(([id, seconds]) => ["--offset", `${id}=${seconds}`]),
+      "-o",
+      output,
+      ...(options.dryRun ? ["--dry-run"] : []),
+    ];
+    return this.ask<MergeResult>(["transcripts", "merge", ...files, ...flags]);
+  }
+
+  /** Checks a cue file, as the translation of `against` when given. A file with errors fails with them as issues. */
+  checkCues(project: string, file: string, against?: string): Promise<CueCheckResult> {
+    return this.ask<CueCheckResult>(["subtitles", project, file, "--check", ...(against ? ["--against", against] : [])]);
   }
 
   /** Where each phrase is said on the timeline, ignoring case and punctuation; with `fillers`, hesitation sounds too. */
@@ -561,6 +644,10 @@ export class Dukcut {
       ...(options.outline !== undefined ? ["--outline", options.outline] : []),
       ...(options.outlineColor ? ["--outline-color", options.outlineColor] : []),
       ...(options.upper ? ["--upper"] : []),
+      ...Object.entries(options.useSpeaker ?? {}).flatMap(([id, style]) => ["--use-speaker", `${id}=${style}`]),
+      ...(options.names ? ["--names"] : []),
+      ...(options.language ? ["--language", options.language] : []),
+      ...(options.against ? ["--against", options.against] : []),
       ...(options.dryRun ? ["--dry-run"] : []),
       ...(options.preview ? ["--preview", options.preview] : []),
     ];
@@ -568,9 +655,9 @@ export class Dukcut {
   }
 
   /**
-   * Writes the subtitles of the timeline to an .srt or .vtt `output` (picked by its extension), leaving the
-   * project as it is: from the words on the timeline, broken into cues as `subtitles` would, or with `from`
-   * the text clips of that track as they are shown.
+   * Writes the subtitles of the timeline to an .srt, .vtt or .json cue file `output` (picked by its extension),
+   * leaving the project as it is: from the words on the timeline, broken into cues as `subtitles` would, with
+   * `from` the text clips of that track as they are shown, or with `file` the cues of that file.
    */
   exportSubtitles(project: string, output: string, options: SubtitlesExportOptions = {}): Promise<SubtitlesExportResult> {
     const flags = [
@@ -581,7 +668,7 @@ export class Dukcut {
       ...(options.pause !== undefined ? ["--pause", options.pause] : []),
       ...(options.upper ? ["--upper"] : []),
     ];
-    return this.ask<SubtitlesExportResult>(["subtitles", project, "--export", output, ...flags]);
+    return this.ask<SubtitlesExportResult>(["subtitles", project, ...(options.file ? [options.file] : []), "--export", output, ...flags]);
   }
 
   async validate(project: string, options: { variant?: string } = {}): Promise<Summary> {

@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::validate::{
-    ClipAt, animation_issues, audio_issues, chroma_key_issue, crop_issue, curve_issues,
-    fade_issues, gradient_issues, inapplicable_issues, link_mattes, link_visualizers, loop_issue,
-    mask_issues, mixing_issues, overlap_issues, overrun_issue, shadow_issues, shape_issues,
-    shutter_issue, speed_issue, style_issues, text_issues, time_issues, transition_issues,
-    visualizer_issues,
+    ClipAt, animation_issues, audio_issues, chroma_key_issue, crop_issue, crossfade_issues,
+    curve_issues, fade_issues, gradient_issues, inapplicable_issues, link_mattes, link_visualizers,
+    loop_issue, mask_issues, mixing_issues, overlap_issues, overrun_issue, shadow_issues,
+    shape_issues, shutter_issue, speed_issue, style_issues, text_issues, time_issues,
+    transition_issues, visualizer_issues,
 };
 use super::{
     Clip, Duck, Entering, Font, Hears, Issue, Media, Nested, Source, Timeline, Track, Visualizer,
@@ -281,6 +281,7 @@ pub fn resolve(
             .clone()
             .or_else(|| output.loudness.map(|_| project::Limiter::default())),
         loudness: output.loudness,
+        channels: output.channels,
         compositions,
         markers: crate::marker::place(project, None),
         note: project.note.clone(),
@@ -366,6 +367,12 @@ fn resolve_tracks<'p>(
         if env.issues.len() == track_start {
             env.issues
                 .extend(transition_issues(&track_path, &mut clips, output.fps));
+            env.issues.extend(crossfade_issues(
+                &track_path,
+                track.audio.crossfade,
+                &clips,
+                output.fps,
+            ));
         }
         resolved_tracks.push(Track {
             id: track.id.clone(),
@@ -1015,6 +1022,13 @@ fn media_source<'p>(
     if env.issues.len() > before {
         return None;
     }
+    let picked = match picked_sound(clip, asset_id, info, at) {
+        Ok(picked) => picked,
+        Err(issue) => {
+            env.issues.push(*issue);
+            return None;
+        }
+    };
     let one_frame = project.output.fps.frame_time(1).as_secs_f64();
     if let Some(issue) = match clip.looped {
         true => loop_issue(clip, asset_id, info, kind, at),
@@ -1054,8 +1068,107 @@ fn media_source<'p>(
             .and(info.video.as_ref())
             .map(|v| v.fps),
         has_sound: info.audio.is_some(),
+        stream: clip.audio.stream,
+        pick: picked,
+        sound: info
+            .audio_stream(clip.audio.stream)
+            .map(|stream| crate::timeline::SoundShape {
+                channels: stream.channels,
+                layout: stream.layout.clone(),
+                streams: info.audio_stream_count(),
+            }),
         transcript: env.transcripts.get(asset_id).cloned(),
     }))
+}
+
+/// The channels, from 0, of the audio stream `clip` plays that its
+/// `audio.channels` picks, when it picks them; or the problem with its
+/// `audio.stream` or `audio.channels` for the asset `info` describes.
+fn picked_sound(
+    clip: &project::Clip,
+    asset_id: &str,
+    info: &MediaInfo,
+    at: ClipAt,
+) -> Result<Option<[usize; 2]>, Box<Issue>> {
+    let streams = || {
+        let all: Vec<&crate::AudioStreamInfo> = match info.audio_streams.is_empty() {
+            true => info.audio.iter().collect(),
+            false => info.audio_streams.iter().collect(),
+        };
+        all.iter()
+            .map(|stream| {
+                format!(
+                    "{} ({} {})",
+                    stream.stream,
+                    stream.codec,
+                    stream
+                        .layout
+                        .clone()
+                        .unwrap_or_else(|| format!("{} channels", stream.channels))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let Some(stream) = info.audio_stream(clip.audio.stream) else {
+        return match clip.audio.stream {
+            None => Ok(None),
+            Some(number) => Err(Box::new(
+                at.issue(
+                    "unknown_stream",
+                    "audio/stream",
+                    format!("asset {asset_id} has no audio stream {number}"),
+                )
+                .hint(match info.audio.is_some() {
+                    true => format!("its audio streams, numbered from 1: {}", streams()),
+                    false => "it has no sound; leave audio.stream out".into(),
+                }),
+            )),
+        };
+    };
+    let Some(wanted) = clip.audio.channels.picked() else {
+        return Ok(None);
+    };
+    let has = match stream.channel_names.is_empty() {
+        true => format!(
+            "it has {} channels, which the file does not name: pick them by number, 1 to {}",
+            stream.channels, stream.channels
+        ),
+        false => format!(
+            "it has {} channels ({}: {}), numbered from 1",
+            stream.channels,
+            stream.layout.as_deref().unwrap_or("unnamed"),
+            stream.channel_names.join(", ")
+        ),
+    };
+    let mut pick = [0; 2];
+    for (side, channel) in wanted.into_iter().enumerate() {
+        let found = match channel {
+            project::SourceChannel::Number(number) => (1..=stream.channels)
+                .contains(&number)
+                .then(|| number as usize - 1),
+            project::SourceChannel::Name(name) => name.find(&stream.channel_names),
+        };
+        let Some(found) = found else {
+            return Err(Box::new(
+                at.issue(
+                    "unknown_channel",
+                    "audio/channels",
+                    format!(
+                        "asset {asset_id} has no channel {}{}",
+                        channel.name(),
+                        match clip.audio.stream {
+                            Some(number) => format!(" in its audio stream {number}"),
+                            None => String::new(),
+                        }
+                    ),
+                )
+                .hint(has),
+            ));
+        };
+        pick[side] = found;
+    }
+    Ok(Some(pick))
 }
 
 /// Reads the transcript every asset names, used or not, reporting those
@@ -1131,6 +1244,7 @@ fn nested_timeline(output: &project::Output, tracks: Vec<Track>) -> Timeline {
         tracks,
         limiter: None,
         loudness: None,
+        channels: project::AudioLayout::Stereo,
         compositions: BTreeMap::new(),
         markers: Vec::new(),
         note: None,

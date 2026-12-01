@@ -25,7 +25,7 @@ use anyhow::Result;
 use dukcut_core::Time;
 use dukcut_core::project::{Animated, Pitch};
 use dukcut_core::time::FLICKS_PER_SECOND;
-use dukcut_media::{AudioReader, ReverseAudioReader};
+use dukcut_media::{AudioReader, ReverseAudioReader, Tap};
 
 /// Zero crossings of the resampling kernel on each side.
 const CROSSINGS: f64 = 12.0;
@@ -181,6 +181,7 @@ impl Sped {
     /// size of its speed.
     pub fn open(
         path: &Path,
+        tap: Tap,
         rate: u32,
         source_in: Time,
         pace: Pace,
@@ -234,7 +235,12 @@ impl Sped {
         };
         let reader = match backwards {
             // Index -margin is sample `first + margin`.
-            true => Feed::Backward(ReverseAudioReader::open(path, rate, first + margin + 1)?),
+            true => Feed::Backward(ReverseAudioReader::open(
+                path,
+                tap,
+                rate,
+                first + margin + 1,
+            )?),
             false => {
                 // The exact time of sample `first - margin`, so the reader starts on it.
                 let start = first - margin;
@@ -242,7 +248,7 @@ impl Sped {
                     (start as i128 * FLICKS_PER_SECOND as i128 + rate as i128 - 1)
                         .div_euclid(rate as i128) as i64,
                 );
-                Feed::Forward(AudioReader::open(path, rate, start_time)?)
+                Feed::Forward(AudioReader::tapped(path, tap, rate, start_time)?)
             }
         };
         Ok(Sped {

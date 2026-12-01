@@ -55,13 +55,14 @@ ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
 | `remove_clip` | Remove a clip; `ripple` closes the gap |
 | `move_clip` | Change a clip's `start` and/or `track` |
 | `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
-| `split` | Split a clip in two at a timeline time |
+| `split` | Split a clip in two at a timeline time. The cut between the halves is a plain one: no transition, fade, audio `crossfade` or `split` |
 | `set` | Set any fields of a `clip`, or of every clip of a `track`; `null` resets one to its default |
 | `set_track` | Set track fields, such as `duck` or `audio` |
 | `set_output` | Set output fields |
 | `cut` | Delete a time range from every track of the project and close the gap |
 | `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first. A clip cut in several places keeps its id on its first piece, and the others are named in timeline order (`main_2`, `main_3`, …, skipping ids already taken) (see [Transcripts](transcripts.md)) |
 | `cut_silences` | Cut the silences inside what a `track` (or `clips`; by default every track that does not duck) plays, leaving `keep` seconds of each at either side, as `cut_ranges` would (see [Transcripts](transcripts.md#removing-silences)) |
+| `sync` | Line up `clips` that recorded the same moment by their sound: all but the `reference` move (`adjust: "in"` changes what they play instead), to the frame with the rest in `in`; `mute: "others"` silences them; refused below `min_confidence` (0.4) unless `force`; `drift: true` also corrects clock drift with a `speed`. Or `asset`, `with` and `track`: every clip of `asset` gets a clip of `with` on `track` (see [Syncing recordings](sound.md#syncing-recordings)) |
 | `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
 | `add_style`, `set_style`, `remove_style` | Define a look for text clips, set its fields (every clip using it changes), remove one no clip uses (see [Styles](text-and-captions.md#styles)) |
 | `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](compositions.md)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |

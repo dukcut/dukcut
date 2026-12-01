@@ -179,7 +179,12 @@ jobs:
               echo "$f" >>"$RUNNER_TEMP/stubbed-frameworks"
             fi
           done
-          echo "RUSTFLAGS=-C link-arg=-F$stubs -C link-arg=-Wl,-dead_strip_dylibs" >>"$GITHUB_ENV"
+          # FFmpeg's VideoToolbox code asks which macOS it runs on
+          # (__builtin_available), which is in clang's runtime library; rustc
+          # links without the C compiler's default libraries, so it is named.
+          runtime=$(clang -print-resource-dir)/lib/darwin/libclang_rt.osx.a
+          [ -f "$runtime" ]
+          echo "RUSTFLAGS=-C link-arg=-F$stubs -C link-arg=-Wl,-dead_strip_dylibs -C link-arg=$runtime" >>"$GITHUB_ENV"
 
       - name: Cache FFmpeg
         id: ffmpeg

@@ -1,7 +1,7 @@
 # {{video}}
 
-What this video is and what was decided for it. What holds for every video
-is in `STYLE.md`, two directories up.
+What this video is and what was decided for it, kept in English by the
+agent. What holds for every video is in `STYLE.md`, two directories up.
 
 ## Brief
 

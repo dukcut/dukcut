@@ -83,6 +83,10 @@ the turn you give it:
 - in the video's `NOTES.md`, with the date, when it holds for that video
   only ("open on the product shot, not the logo").
 
+The agent talks with you in your language, but writes these files in
+English, as it does the markers and notes it leaves in a project; what the
+video shows and says stays in the video's own language.
+
 Both are plain Markdown: read them, edit them, or tell the agent to. What
 belongs to a moment of the timeline is kept in the project instead, as
 [markers and notes](markers-and-notes.md), which move with the edits.

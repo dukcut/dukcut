@@ -20,8 +20,9 @@ to bring this skill to the new version.
 A directory made by `dukcut init` has an `AGENTS.md`, a `STYLE.md` and a
 `videos/` directory. When you are in one, read `AGENTS.md` first and do
 what it says: it has you ask the user how they want their videos the first
-time, and write every decision of theirs down in `STYLE.md` (all videos)
-or the video's `NOTES.md` (that video). When the user starts from nothing
+time, and write every decision of theirs down in English, whatever
+language you talk in, in `STYLE.md` (all videos) or the video's
+`NOTES.md` (that video). When the user starts from nothing
 and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 --video NAME` adds a video to a directory already set up).
 

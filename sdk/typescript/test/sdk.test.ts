@@ -2,7 +2,7 @@
 
 // @ts-ignore: provided by bun, which runs these tests.
 import { beforeAll, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -132,6 +132,14 @@ test("a built project validates, renders and can be edited", async () => {
   // Rendering again takes every piece from the cache.
   const second = await dukcut.render(path, join(dir, "again.mp4"));
   expect(second.cached_frames).toBe(90);
+  // With onProgress, the same answer, after the lines that led to it.
+  const events: string[] = [];
+  const third = await dukcut.render(path, join(dir, "third.mp4"), { onProgress: (event) => events.push(event.event === "plan" ? `plan ${event.cached_frames}` : event.event) });
+  expect(third).toMatchObject({ ok: true, frames: 90, cached_frames: 90 });
+  expect(third).not.toHaveProperty("event");
+  expect(events[0]).toBe("started");
+  expect(events).toContain("plan 90");
+  expect(events.at(-1)).toBe("progress");
   // A benchmark renders it all again, the cache left alone.
   const bench = await dukcut.bench(path, { range: [0, 2] });
   expect(bench).toMatchObject({ project: path, frames: 60, copied_frames: 0, generated: null });
@@ -140,15 +148,25 @@ test("a built project validates, renders and can be edited", async () => {
   const preview = await dukcut.render(path, null, { scale: 0.5 });
   expect(preview.output).toEndWith("cards.preview.mp4");
   expect((await dukcut.probe(preview.output)).video).toMatchObject({ width: 160, height: 90 });
-  const events: string[] = [];
+  const watched: string[] = [];
   for await (const event of dukcut.watch(path, null)) {
-    events.push(event.event);
+    watched.push(event.event);
     if (event.event === "rendered") {
       expect(event.cached_frames).toBe(90);
       break;
     }
   }
-  expect(events).toEqual(["watching", "rendered"]);
+  expect(watched).toEqual(["watching", "rendered"]);
+  // With onProgress, each render's progress goes there, before its event.
+  const told: string[] = [];
+  for await (const event of dukcut.watch(path, null, { onProgress: (event) => told.push(event.event) })) {
+    told.push(event.event);
+    expect(event.t).toBeNumber();
+    if (event.event === "rendered") break;
+  }
+  expect(told.slice(0, 2)).toEqual(["started", "watching"]);
+  expect(told).toContain("plan");
+  expect(told.indexOf("progress")).toBeLessThan(told.indexOf("rendered"));
   await dukcut.render(path, join(dir, "cards.gif"), { width: 160, fps: 10 });
   const gif = await dukcut.probe(join(dir, "cards.gif"));
   expect(gif.video).toMatchObject({ codec: "gif", width: 160, height: 90 });
@@ -351,4 +369,32 @@ test("beats are found, placed on the timeline, marked and cut to", async () => {
   expect(marked.notes[0]).toContain("marked 3 beats of clip song");
   const snapped = await dukcut.edit(path, { op: "snap", track: "back", of: "song", within: 0.3 });
   expect(snapped.notes.at(-1)).toBe("snap: 2 cuts moved, 0 stayed");
+});
+
+test("aborting a render stops it and leaves no output", async () => {
+  const build = project({ width: 64, height: 36, fps: 30 });
+  build.track("v").shape({ size: [0.5, 0.5], color: "#ff0000" }, { duration: 600, position: [{ t: 0, v: [-1, 0] }, { t: 600, v: [1, 0] }] });
+  const path = await build.save(join(dir, "long.json"));
+  const output = join(dir, "long.mp4");
+  const controller = new AbortController();
+  const stopped = dukcut.render(path, output, {
+    workers: 1,
+    signal: controller.signal,
+    // Once it has begun encoding.
+    onProgress: (event) => event.event === "progress" && controller.abort(),
+  });
+  const error = await stopped.then(() => undefined, (error) => error);
+  expect(error).toBeInstanceOf(DukcutError);
+  expect(error.cancelled).toBe(true);
+  expect(existsSync(output)).toBe(false);
+  // A watch aborted while it renders a preview ends its loop quietly.
+  const watching = new AbortController();
+  const seen: string[] = [];
+  for await (const event of dukcut.watch(path, null, { workers: 1, signal: watching.signal, onProgress: (event) => event.event === "progress" && watching.abort() })) {
+    seen.push(event.event);
+  }
+  expect(seen).toEqual(["watching"]);
+  expect(existsSync(join(dir, "long.preview.mp4"))).toBe(false);
+  // Neither left a hidden file behind.
+  expect(readdirSync(dir).filter((name) => name.includes(".part"))).toEqual([]);
 });

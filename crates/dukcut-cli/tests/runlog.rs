@@ -1,5 +1,6 @@
 //! The run log: a JSON line per run, with what a render measured and why a
-//! run failed, and none when it is turned off.
+//! run failed, and none when it is turned off; and the progress of a run as
+//! JSON lines, up to a cancelled render.
 
 mod common;
 
@@ -173,4 +174,342 @@ fn a_killed_run_is_logged_by_the_next_one() {
     // Only once.
     assert_eq!(dukcut(&dir, logged, &["validate", "p.json"]), 0);
     assert_eq!(lines(&log).len(), 4);
+}
+
+/// A project of `seconds` of a square crossing a 64x36 frame, so no two
+/// pieces show the same and each must be encoded.
+fn moving(dir: &Path, name: &str, seconds: u32) {
+    std::fs::write(
+        dir.join(name),
+        format!(
+            r##"{{"version": 1, "output": {{"width": 64, "height": 36, "fps": 30}},
+            "tracks": [{{"id": "v", "kind": "video", "clips": [
+              {{"id": "red", "start": 0, "duration": {seconds},
+               "shape": {{"size": [0.5, 0.5], "color": "#ff0000"}},
+               "position": [{{"t": 0, "v": [-1, 0]}}, {{"t": {seconds}, "v": [1, 0]}}]}}]}}]}}"##
+        ),
+    )
+    .unwrap();
+}
+
+/// Runs `dukcut --json --progress …` in `dir`: its exit code and its lines.
+fn events(dir: &Path, arguments: &[&str]) -> (i32, Vec<Value>) {
+    let output = Command::new(env!("CARGO_BIN_EXE_dukcut"))
+        .current_dir(dir)
+        .env("DUKCUT_LOG", "off")
+        .args(["--json", "--progress"])
+        .args(arguments)
+        .output()
+        .unwrap();
+    let lines = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("not JSON: {line}")))
+        .collect();
+    (output.status.code().unwrap(), lines)
+}
+
+fn named<'a>(lines: &'a [Value], event: &str) -> Vec<&'a Value> {
+    lines.iter().filter(|line| line["event"] == event).collect()
+}
+
+#[test]
+fn progress_comes_as_json_lines_and_changes_nothing_rendered() {
+    let dir = workspace("progress");
+    moving(&dir, "p.json", 2);
+
+    // Without --progress, the answer alone, as before.
+    let plain = Command::new(env!("CARGO_BIN_EXE_dukcut"))
+        .current_dir(&dir)
+        .env("DUKCUT_LOG", "off")
+        .args(["--json", "render", "p.json", "-o", "a.mp4"])
+        .output()
+        .unwrap();
+    let plain: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert_eq!(plain["encoded_frames"], 60, "{plain}");
+
+    let (code, lines) = events(&dir, &["render", "p.json", "-o", "b.mp4", "--no-cache"]);
+    assert_eq!(code, 0, "{lines:?}");
+    let t: Vec<f64> = lines
+        .iter()
+        .map(|line| line["t"].as_f64().unwrap())
+        .collect();
+    assert!(t.windows(2).all(|t| t[0] <= t[1]), "{t:?}");
+    assert_eq!(lines[0]["event"], "started");
+    assert_eq!(lines[0]["command"], "render");
+    let plan = named(&lines, "plan");
+    assert_eq!(plan.len(), 1, "{lines:?}");
+    assert_eq!(
+        (
+            plan[0]["frames"].as_i64(),
+            plan[0]["encode_frames"].as_i64()
+        ),
+        (Some(60), Some(60))
+    );
+    let stages: Vec<&str> = named(&lines, "stage")
+        .iter()
+        .map(|line| line["stage"].as_str().unwrap())
+        .collect();
+    assert_eq!(stages, ["preparing", "pieces", "assembling"]);
+    let fractions: Vec<f64> = named(&lines, "progress")
+        .iter()
+        .map(|line| line["fraction"].as_f64().unwrap())
+        .collect();
+    assert!(fractions.windows(2).all(|f| f[0] <= f[1]), "{fractions:?}");
+    assert_eq!(fractions.last(), Some(&1.0), "{lines:?}");
+    // The answer is the last line, the same as without --progress.
+    let done = lines.last().unwrap();
+    assert_eq!(done["event"], "done");
+    let mut answer = done.as_object().unwrap().clone();
+    answer.remove("event");
+    answer.remove("t");
+    let keys = |object: &serde_json::Map<String, Value>| object.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&answer), keys(plain.as_object().unwrap()));
+    assert_eq!(answer["encoded_frames"], 60);
+    // Watching changes no byte.
+    let bytes = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    assert!(bytes("a.mp4") == bytes("b.mp4"), "the outputs differ");
+
+    // Everything cached, which the plan says at once.
+    let (code, lines) = events(&dir, &["render", "p.json", "-o", "c.mp4"]);
+    assert_eq!(code, 0);
+    let plan = named(&lines, "plan")[0];
+    assert_eq!(plan["cached_frames"], 60, "{plan}");
+    assert_eq!(plan["encode_frames"], 0, "{plan}");
+    assert_eq!(plan["cached_pieces"], 1, "{plan}");
+    assert!(bytes("a.mp4") == bytes("c.mp4"), "the outputs differ");
+
+    // A preview counts its own frames and pieces, none of them cached by
+    // the full renders, and ends at fraction 1 too.
+    let (code, lines) = events(&dir, &["render", "p.json", "--preview"]);
+    assert_eq!(code, 0, "{lines:?}");
+    let plan = named(&lines, "plan")[0];
+    assert_eq!(
+        (&plan["frames"], &plan["encode_frames"], &plan["pieces"]),
+        (&60.into(), &60.into(), &1.into()),
+        "{plan}"
+    );
+    let last = named(&lines, "progress").last().copied().unwrap();
+    assert_eq!(last["fraction"], 1.0, "{last}");
+    assert_eq!(lines.last().unwrap()["output"], "p.preview.mp4");
+
+    // A failure is the last line, with the exit status.
+    let (code, lines) = events(&dir, &["render", "missing.json"]);
+    assert_eq!(code, 2);
+    let failed = lines.last().unwrap();
+    assert_eq!(
+        (&failed["event"], &failed["exit"]),
+        (&"failed".into(), &2.into())
+    );
+    assert!(!failed["issues"].as_array().unwrap().is_empty(), "{failed}");
+    let (code, lines) = events(&dir, &["render", "p.json", "-o", "nowhere/x.mp4"]);
+    assert_eq!(code, 1);
+    let failed = lines.last().unwrap();
+    assert_eq!(
+        (&failed["event"], &failed["exit"]),
+        (&"failed".into(), &1.into())
+    );
+    assert!(failed["error"].is_string(), "{failed}");
+}
+
+#[test]
+fn a_cancelled_render_keeps_its_pieces_and_leaves_no_output() {
+    use std::io::BufRead;
+
+    let dir = workspace("progress-cancelled");
+    let log = dir.join("log");
+    // Far longer than the test waits.
+    moving(&dir, "p.json", 3600);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dukcut"))
+        .current_dir(&dir)
+        .env("DUKCUT_LOG", &log)
+        .args(["--json", "--progress", "render", "p.json", "-o", "out.mp4"])
+        .args(["--workers", "1"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut printed = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    // Once two pieces are encoded (one worker takes them in order), however
+    // slow the machine.
+    for line in printed.by_ref() {
+        let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if line["event"] == "progress" && line["done"].as_f64().unwrap() >= 120.0 {
+            break;
+        }
+        assert_ne!(line["event"], "done", "it finished before it was stopped");
+    }
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let rest: Vec<Value> = printed
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    let last = rest.last().unwrap();
+    assert_eq!(last["event"], "cancelled", "{rest:?}");
+    assert_eq!(
+        (&last["signal"], &last["exit"]),
+        (&"SIGTERM".into(), &143.into())
+    );
+
+    // Nothing under the output's name, no partial file, no half piece.
+    let names = |dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let here = names(&dir);
+    assert!(!here.iter().any(|name| name.contains("out")), "{here:?}");
+    let cached = names(&dir.join(".dukcut/cache"));
+    assert!(
+        !cached.iter().any(|name| name.contains("part")),
+        "{cached:?}"
+    );
+    // The run log has its line, with its exit status: it was not killed.
+    let runs = lines(&log);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["exit"], 143);
+    assert_eq!(runs[0]["error"], "cancelled by SIGTERM");
+
+    // The pieces it finished are used again.
+    let (code, again) = events(
+        &dir,
+        &["render", "p.json", "-o", "start.mp4", "--range", "0:4"],
+    );
+    assert_eq!(code, 0);
+    let plan = named(&again, "plan")[0];
+    assert_eq!(plan["cached_frames"], 120, "{plan}");
+}
+
+#[test]
+fn watch_reports_each_renders_progress_and_a_signal_stops_it_cleanly() {
+    use std::io::BufRead;
+
+    let dir = workspace("progress-watch");
+    let log = dir.join("log");
+    moving(&dir, "short.json", 2);
+    // Far longer than the test waits.
+    moving(&dir, "long.json", 3600);
+    let watch = |project: &str| {
+        Command::new(env!("CARGO_BIN_EXE_dukcut"))
+            .current_dir(&dir)
+            .env("DUKCUT_LOG", &log)
+            .args(["--json", "--progress", "watch", project, "--workers", "1"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let parse = |line: std::io::Result<String>| -> Value {
+        let line = line.unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line}"))
+    };
+    let stop = |child: &std::process::Child| {
+        let killed = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+    };
+
+    // A render's events come between `watching` and `rendered`, every
+    // line with `event` and `t`; a signal while it waits ends it.
+    let mut child = watch("short.json");
+    let mut printed = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut seen = Vec::new();
+    for line in printed.by_ref() {
+        let line = parse(line);
+        let rendered = line["event"] == "rendered";
+        seen.push(line);
+        if rendered {
+            break;
+        }
+    }
+    stop(&child);
+    seen.extend(printed.map(parse));
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    let names: Vec<&str> = seen
+        .iter()
+        .map(|line| line["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(names[..2], ["started", "watching"], "{names:?}");
+    let rendered = names.iter().position(|e| *e == "rendered").unwrap();
+    assert!(names[2..rendered].contains(&"plan"), "{names:?}");
+    let between = &seen[2..rendered];
+    let last = named(between, "progress").last().copied().unwrap();
+    assert_eq!(
+        (&last["done"], &last["fraction"]),
+        (&60.0.into(), &1.0.into())
+    );
+    assert_eq!(seen[rendered]["frames"], 60);
+    let t: Vec<f64> = seen
+        .iter()
+        .map(|line| line["t"].as_f64().unwrap())
+        .collect();
+    assert!(t.windows(2).all(|t| t[0] <= t[1]), "{t:?}");
+    let cancelled = seen.last().unwrap();
+    assert_eq!(
+        (&cancelled["event"], &cancelled["stage"], &cancelled["exit"]),
+        (&"cancelled".into(), &"watching".into(), &143.into()),
+        "{seen:?}"
+    );
+
+    // Stopped during a render: no video, no hidden file of it, its
+    // finished pieces kept.
+    let mut child = watch("long.json");
+    let mut printed = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    for line in printed.by_ref() {
+        let line = parse(line);
+        if line["event"] == "progress" && line["done"].as_f64().unwrap() >= 60.0 {
+            break;
+        }
+        assert_ne!(
+            line["event"], "rendered",
+            "it finished before it was stopped"
+        );
+    }
+    stop(&child);
+    let rest: Vec<Value> = printed.map(parse).collect();
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    let last = rest.last().unwrap();
+    assert_eq!(
+        (&last["event"], &last["stage"]),
+        (&"cancelled".into(), &"pieces".into())
+    );
+    let here: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !here
+            .iter()
+            .any(|name| name.contains("long") && name != "long.json"),
+        "{here:?}"
+    );
+    assert!(!here.iter().any(|name| name.contains(".part")), "{here:?}");
+    let (code, again) = events(
+        &dir,
+        &["render", "long.json", "--preview", "--range", "0:2"],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(named(&again, "plan")[0]["cached_frames"], 60, "{again:?}");
+
+    // Each watch has its line in the run log, stopped rather than killed.
+    let runs = lines(&log);
+    let watches: Vec<&Value> = runs
+        .iter()
+        .filter(|run| run["command"] == "watch")
+        .collect();
+    assert_eq!(watches.len(), 2, "{runs:?}");
+    for run in watches {
+        assert_eq!(
+            (&run["exit"], &run["error"]),
+            (&143.into(), &"cancelled by SIGTERM".into())
+        );
+        assert!(run.get("killed").is_none(), "{run}");
+    }
 }

@@ -18,7 +18,28 @@ Each run appends a JSON line to `/tmp/dukcut/runs.jsonl` (`args`, `command`,
 encoded/copied/cached, `realtime`, `pieces`, `workers`, `encoding`,
 `assembling`, `bytes`). Read it to see what failed earlier or where a render
 spent its time. A long command the system killed (out of memory, say) gets a
-line from the next run, with `"killed": true` and no `exit`. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
+line from the next run, with `"killed": true` and no `exit`; one stopped by
+SIGINT/SIGTERM (`render`, `bench`, `watch`) writes its own, with `exit`
+130/143. `DUKCUT_LOG=off` turns it off, `DUKCUT_LOG=DIR` moves it.
+
+`--json --progress` turns stdout into JSON lines, each with `event` and `t`:
+`started` first; `plan` (a render: `frames`, `encode_frames`,
+`cached_frames`, `copied_frames`, `pieces`, `cached_pieces`, `workers`,
+`one_pass`, `sound`); `stage`; `progress` (`stage`, `done`, `total`, `unit`,
+`fraction`, `rate`, `eta`; at least once a second while running, at most 4
+a second); `note`; and last `done` (the usual answer plus `event`, `t`),
+`failed` (`exit`, `error`, `issues`) or `cancelled` (`exit` 130/143,
+`signal`, `stage`, `done`). Without `--progress` stdout is the answer
+alone. A preview's counts are its own frames and pieces. `watch` adds its
+own events (with `t`) around each render's `plan`/`stage`/`progress`/`note`;
+the counts restart per render, `t` runs from the watch's start; nothing is
+written while it waits. A `failed` without `exit` is one render of `watch`
+failing (it goes on).
+
+Exit status: `0` ok, `2` invalid project, edit or argument, `130`/`143`
+SIGINT/SIGTERM stopped `render`, `bench` or `watch` (finished pieces stay
+cached, nothing left under the output's name, no hidden `.partial` file),
+`1` anything else.
 
 ## Starting
 
@@ -420,11 +441,20 @@ dukcut render PROJECT --variant vertical --for tiktok   # PROJECT.vertical.mp4
 dukcut presets                                          # --for values, settings and limits
 dukcut render PROJECT -o draft.mp4 --encoder auto       # hardware encoder if any, else software
 dukcut render PROJECT --preview                         # half size, fast: PROJECT.preview.mp4
-dukcut watch PROJECT --json > watch.jsonl &             # a preview again after every change
+dukcut watch PROJECT --json --progress > watch.jsonl 2> watch.log &   # a preview again after every change
 dukcut encoders                                         # which encoders work on this machine
 dukcut fonts --project p.json                           # fonts a text can name, the project's first
 dukcut fonts "Inter Semi Bold" --project p.json         # which face (file) a name finds, or close names
+dukcut --json --progress render PROJECT -o out.mp4 > render.log &   # long render: read the lines as it goes
 ```
+
+A long render: run it in the background with `--json --progress`, its
+stdout to a file, and read the last lines now and then. `plan` says what it
+will cost (`encode_frames`; all cached means it ends at once). A line every
+second means it is alive; `done` moving means it is working, `eta` how long
+it has left; no line for 10 s means it died (look at the run log). Stop it
+with SIGTERM (`kill PID`): finished pieces stay cached, no output is left,
+and the next render picks up from the cache.
 
 Without `-o`, `render` writes `<project>.mp4` beside the project file, or
 `<project>.<variant>.mp4` with `--variant`, with `.preview` before `.mp4`
@@ -488,14 +518,22 @@ whenever the project or a file it uses (media, fonts, LUTs, transcripts)
 changes and has held still for 0.1 s. Only changed pieces are encoded.
 `--changed` also writes the stretch that changed, with a second each side,
 to `<output>.changed.mp4` first. An invalid project is reported and the last
-video kept; outputs are renamed into place when complete. With `--json`,
-one object per line, flushed: `{"event": "watching", "project", "output",
-"scale", "files"}`, `{"event": "rendered", "output", "width", "height",
-"frames", "encoded_frames", "cached_frames", "duration", "changed": [start,
-end] | null, "changed_output", "seconds"}`, `{"event": "invalid",
-"issues"}`, `{"event": "failed", "error"}`. Run it in the background with
-its output to a file, read the new lines after each edit, `kill` it at the
-end; it reads no input.
+video kept; outputs are written as `render` writes them (hidden, renamed
+when complete). With `--json`, one object per line, flushed: `{"event":
+"watching", "project", "output", "scale", "files"}`, `{"event": "rendered",
+"output", "width", "height", "frames", "encoded_frames", "cached_frames",
+"duration", "changed": [start, end] | null, "changed_output", "elapsed"}`,
+`{"event": "invalid", "issues"}`, `{"event": "failed", "error"}`; with
+`--progress` also each render's progress lines and `t` on every line, and
+`cancelled` last. SIGINT/SIGTERM stops it (exit 130/143), mid-render too,
+cleanly.
+
+The loop for an agent: `dukcut watch PROJECT --json --progress > watch.jsonl
+2> watch.log &` (stderr apart keeps every line JSON; `--progress` matters
+for long projects), edit, read the lines after the last `rendered` until
+the next `rendered`/`invalid`/`failed`, repeat; `kill` it at the end; then
+`dukcut --json --progress render PROJECT -o out.mp4` in full to deliver.
+It reads no input.
 
 Where the output shows a source's frames unchanged (one clip filling the
 canvas, same size and frame rate, H.264 source and H.264 output in

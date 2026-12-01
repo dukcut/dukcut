@@ -48,6 +48,105 @@ export interface Answers {
   invalid: InvalidAnswer;
   /** What any command answers when anything else goes wrong (exit status 1). */
   error: ErrorAnswer;
+  /** With `--json --progress`: the lines a command prints, by their `event`. */
+  events: Events;
+}
+
+/** Every line of `--json --progress`, by its `event`. Each has `t`, seconds since the command started. */
+export interface Events {
+  started: StartedEvent;
+  plan: PlanEvent;
+  stage: StageEvent;
+  progress: ProgressEvent;
+  note: NoteEvent;
+  done: DoneEvent;
+  failed: FailedEvent;
+  cancelled: CancelledEvent;
+}
+
+/** Any line of `--json --progress`. */
+export type Event = Events[keyof Events];
+
+/** The first line: the command has begun. */
+export interface StartedEvent {
+  event: "started";
+  t: number;
+  command: string;
+}
+
+/** What a render will do, once worked out. */
+export interface PlanEvent {
+  event: "plan";
+  t: number;
+  /** Frames of the output, and of them those to encode, taken from the cache and copied from a source. */
+  frames: number;
+  encode_frames: number;
+  cached_frames: number;
+  copied_frames: number;
+  /** Pieces to encode and pieces already in the cache; both 0 in one pass. */
+  pieces: number;
+  cached_pieces: number;
+  workers: number;
+  one_pass: boolean;
+  sound: "none" | "cached" | "encode" | string;
+}
+
+/** What the command is doing now; for a render `preparing`, `pieces`, `encoding`, `sound` or `assembling`. */
+export interface StageEvent {
+  event: "stage";
+  t: number;
+  stage: string;
+}
+
+/** How far it is: at most four a second while it moves, at least one a second while it runs. */
+export interface ProgressEvent {
+  event: "progress";
+  t: number;
+  stage: string;
+  /** Units done of `total` (frames, or seconds of sound); null for work that is not counted. */
+  done: number | null;
+  total: number | null;
+  unit: string | null;
+  /** Never goes back; 1 when all is done. */
+  fraction: number | null;
+  /** Units of work per second, from those that took work, and the seconds the rest should take. */
+  rate: number | null;
+  eta: number | null;
+}
+
+/** Something worth knowing now, such as which encoder was chosen. */
+export interface NoteEvent {
+  event: "note";
+  t: number;
+  message: string;
+}
+
+/** The last line of a success: the command's usual answer, with `event` and `t`. */
+export interface DoneEvent {
+  event: "done";
+  t: number;
+  ok: true;
+}
+
+/** The last line of a failure, with the exit status and, when the input is at fault, the issues. */
+export interface FailedEvent {
+  event: "failed";
+  t: number;
+  ok: false;
+  exit: number;
+  error: string;
+  issues: Issue[];
+}
+
+/** The last line when SIGINT or SIGTERM stopped it (exit status 130 or 143); finished pieces stay in the cache. */
+export interface CancelledEvent {
+  event: "cancelled";
+  t: number;
+  ok: false;
+  exit: number;
+  signal: string;
+  stage: string;
+  done: number | null;
 }
 
 export interface InvalidAnswer {
@@ -90,7 +189,7 @@ export interface Preset {
   max_size: [number, number] | null;
 }
 
-/** What `watch` prints, one per line, as each thing happens. */
+/** What `watch` prints, one per line, as each thing happens. With `--progress` (`onProgress`), each render's `plan`, `stage`, `progress` and `note` lines come between them and every line has `t`, seconds since the watch started. */
 export type WatchEvent =
   | {
       event: "watching";
@@ -100,6 +199,7 @@ export type WatchEvent =
       scale: number;
       /** How many files it watches: the project and those it uses. */
       files: number;
+      t?: number;
     }
   | {
       /** A render finished, and its file is in place. */
@@ -116,18 +216,21 @@ export type WatchEvent =
       changed: [number, number] | null;
       /** With `changed: true`: the file that holds the changed stretch, with a second around it. */
       changed_output: string | null;
-      /** Seconds it took. */
-      seconds: number;
+      /** Seconds it took, as `elapsed` of a render's answer. */
+      elapsed: number;
+      t?: number;
     }
   | {
       /** The project cannot be rendered as it is; the last video is kept. */
       event: "invalid";
       issues: Issue[];
+      t?: number;
     }
   | {
-      /** A render failed for another reason; the last video is kept. */
+      /** A render failed for another reason; the last video is kept and the watch goes on (no `exit`, unlike the `failed` that ends a command). */
       event: "failed";
       error: string;
+      t?: number;
     };
 
 export interface RenderResult {

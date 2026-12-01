@@ -195,32 +195,80 @@ pieces just made.
 
 A project that does not load (a mistake, a file half written) is reported
 as `validate` reports it, the last video stays, and the watch goes on: the
-next change is rendered. Videos are written under a temporary name
-(`.project.preview.part.mp4`) and renamed when complete, so stopping a
-watch at any moment (Ctrl-C, a signal) never leaves a half-written video.
+next change is rendered. Each video, the changed stretch's too, is written
+as `render` writes one, under a hidden name renamed when complete (see
+[Progress and stopping](#progress-and-stopping)), so stopping a watch at any
+moment never leaves a half-written video or a hidden file. Ctrl-C or SIGTERM
+stops it at once when it waits, or at the next frame when it renders, the
+pieces it finished kept; it exits with 130 or 143, as `render` does.
 
 With `--json`, each event is one JSON object on a line of its own, written
 as it happens:
 
 ```json
 {"event":"watching","project":"project.json","output":"project.preview.mp4","scale":0.5,"files":3}
-{"event":"rendered","output":"project.preview.mp4","width":960,"height":540,"frames":900,"encoded_frames":345,"cached_frames":555,"duration":30.0,"changed":[18.5,30.0],"changed_output":null,"seconds":2.1}
+{"event":"rendered","output":"project.preview.mp4","width":960,"height":540,"frames":900,"encoded_frames":345,"cached_frames":555,"duration":30.0,"changed":[18.5,30.0],"changed_output":null,"elapsed":2.1}
 {"event":"invalid","issues":[{"code":"invalid_json","path":"","message":"EOF while parsing a value at line 2 column 0"}]}
 {"event":"failed","error":"cannot read clip.mp4"}
 ```
 
+With `--json --progress`, each render's progress comes between them, as
+`render --progress` reports it, and every line has `t`, the seconds since
+the watch started ([Progress](commands.md#progress) says how the two
+streams fit):
+
+```json
+{"command":"watch","event":"started","t":0.0}
+{"event":"watching","project":"project.json","output":"project.preview.mp4","scale":0.5,"files":3,"t":0.001}
+{"event":"stage","stage":"preparing","t":0.11}
+{"event":"plan","frames":900,"encode_frames":345,"cached_frames":555,…,"t":0.15}
+{"event":"progress","stage":"pieces","done":700.0,"total":900.0,"fraction":0.7777,…,"t":1.4}
+{"event":"progress","stage":"assembling","done":900.0,"total":900.0,"fraction":1.0,…,"t":2.2}
+{"event":"rendered","output":"project.preview.mp4",…,"elapsed":2.1,"t":2.2}
+{"event":"cancelled","ok":false,"exit":143,"signal":"SIGTERM","stage":"watching","done":null,"t":95.3}
+```
+
 An agent that cannot keep a program in the foreground starts it in the
-background with its output to a file, reads the lines added after each
-edit, and stops it at the end:
+background with its output to a file (stderr apart, so every line of the
+file is JSON), reads the lines added after each edit, and stops it at the
+end; `--progress` tells it how far a long re-render is. The video to
+deliver is then rendered in full, with `--progress` to see it go:
 
 ```bash
-dukcut watch project.json --json > watch.jsonl 2>&1 &
-# … edit, then read the last lines of watch.jsonl …
-kill %1
+dukcut watch project.json --json --progress > watch.jsonl 2> watch.log &
+# … edit, then read the lines of watch.jsonl after the last `rendered` …
+kill %1                                      # exits 143, nothing half-written
+dukcut --json --progress render project.json -o final.mp4
 ```
 
 It reads nothing from its input, which may be closed, and ends when what
 reads its output goes away.
+
+## Progress and stopping
+
+A render shows how far it is on a terminal. `--json --progress` reports it
+as JSON lines on stdout instead, the answer last
+([Progress](commands.md#progress) has every event, and how `watch` reports
+each of its renders). A preview counts its own frames and pieces, those
+of the smaller video:
+
+```bash
+dukcut --json --progress render project.json -o out.mp4
+{"command":"render","event":"started","t":0.0}
+{"event":"plan","frames":3600,"encode_frames":600,"cached_frames":3000,"copied_frames":0,"pieces":10,"cached_pieces":50,"workers":6,"one_pass":false,"sound":"cached","t":0.04}
+{"event":"progress","stage":"pieces","done":3180.0,"total":3600.0,"unit":"frames","fraction":0.8833,"rate":160.2,"eta":2.6,"t":1.31}
+…
+{"event":"done","ok":true,"output":"out.mp4","frames":3600,"encoded_frames":600,"cached_frames":3000,…,"t":4.2}
+```
+
+Every render writes its file under a hidden name beside the output
+(`.out.<pid>.partial.mp4`) and renames it when it is complete, so a render
+that fails or is stopped never leaves part of a file under the output's
+name, and an earlier file there stays until the new one replaces it. This
+holds for previews and for every video `watch` writes, which render the
+same way. Ctrl-C or SIGTERM stops a render at the next frame: the pieces it
+finished stay in the cache and the next render starts from them. The exit
+statuses are in [Machine-readable output](commands.md#machine-readable-output).
 
 ## Metadata
 

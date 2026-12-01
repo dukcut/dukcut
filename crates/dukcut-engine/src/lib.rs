@@ -18,6 +18,7 @@ mod pieces;
 mod plan;
 pub mod preset;
 pub mod preview;
+pub mod progress;
 mod render;
 mod sound;
 mod space;
@@ -43,7 +44,7 @@ pub use dukcut_media::{
 };
 /// Fonts named by family: how a name is found, and those there are.
 pub use dukcut_render::family as fonts;
-pub use render::{RenderOptions, RenderStats, Timings, render};
+pub use render::{RenderOptions, RenderStats, Timings, render, render_with};
 
 /// Reads and parses the project file at `path`.
 pub fn read(path: &Path) -> Result<Project, Vec<Issue>> {

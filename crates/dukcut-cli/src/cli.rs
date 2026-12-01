@@ -19,6 +19,11 @@ pub struct Cli {
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Report progress as it goes. With --json: one JSON object per line on
+    /// stdout, each with an `event`, the answer last as `done`. Without: a
+    /// line on stderr, even when it is not a terminal.
+    #[arg(long, global = true)]
+    pub progress: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -351,7 +356,10 @@ pub enum Command {
     /// given, and prints a line for each render (one JSON object per line
     /// with --json) until it is stopped. Only the pieces that changed are
     /// encoded again. An invalid project is reported and the last good
-    /// video kept (see docs/rendering.md#watching).
+    /// video kept. With --json --progress, each render's progress lines
+    /// come between its events. SIGINT or SIGTERM stops it cleanly, even
+    /// mid-render, with exit status 130 or 143 (see
+    /// docs/rendering.md#watching).
     Watch(WatchArgs),
     /// Measure how fast a project renders on this machine, and where the
     /// time goes.

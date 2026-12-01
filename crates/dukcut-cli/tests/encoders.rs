@@ -126,7 +126,11 @@ fn a_preview_has_its_own_file_and_watch_renders_each_change_and_outlives_mistake
         let line = events
             .recv_timeout(Duration::from_secs(60))
             .expect("an event from watch");
-        serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line}"))
+        let event: Value =
+            serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line}"));
+        // Without --progress, watch's own events alone, without `t`.
+        assert!(event.get("t").is_none(), "{event}");
+        event
     };
     let watching = next();
     assert_eq!(
@@ -161,13 +165,21 @@ fn a_preview_has_its_own_file_and_watch_renders_each_change_and_outlives_mistake
     let mended = next();
     assert_eq!(mended["event"], "rendered", "{mended}");
     assert_eq!(mended["changed"], json!([0.5, 1.0]));
-    child.kill().unwrap();
-    child.wait().unwrap();
+    assert!(mended["elapsed"].is_number(), "{mended}");
+    // SIGTERM while it waits: it ends as `render` would, with nothing more
+    // printed without --progress.
+    let stopped = std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    assert!(events.recv_timeout(Duration::from_secs(5)).is_err());
     // Nothing half-written is left beside the outputs.
     let names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains(".part."))
+        .filter(|name| name.contains(".part"))
         .collect();
     assert!(names.is_empty(), "{names:?}");
 }

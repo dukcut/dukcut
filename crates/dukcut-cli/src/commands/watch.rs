@@ -4,9 +4,11 @@
 //! second) rather than watched through the system, which needs no
 //! dependency and works the same everywhere. A render starts once what
 //! changed has held still for [`QUIET`], since editors and `dukcut edit`
-//! write in more than one step. Each video is written under a name of its
-//! own and renamed into place when it is complete, so whatever stops the
-//! watch (Ctrl-C, a signal) never leaves a half-written output.
+//! write in more than one step. Each video is rendered as `render` renders
+//! one (`dukcut_engine::render_with`): written under a hidden name and
+//! renamed into place when it is complete, so a render that fails or is
+//! stopped never leaves a half-written output. SIGINT and SIGTERM stop the
+//! watch, cleanly, during a render or between two, as they stop `render`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -16,12 +18,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use dukcut_core::{Source, Timeline};
+use dukcut_engine::progress::Cancelled;
 use dukcut_engine::{EncodeOptions, RenderOptions};
 
 use crate::cli::WatchArgs;
-use crate::commands::render::{PREVIEW, PREVIEW_PRESET, default_output, scale_of};
-use crate::common::{Invalid, frames, load_variant, optional_range, report, round};
+use crate::commands::render::{PREVIEW, load, scale_of, settings};
+use crate::common::{Invalid, report, round};
 use crate::output::WatchEvent;
+use crate::progress::{self, Watcher, signals};
 
 /// How long what changed must hold still before it is rendered.
 pub const QUIET: Duration = Duration::from_millis(100);
@@ -155,10 +159,13 @@ pub fn states(files: &[PathBuf]) -> States {
 /// Files up to this size are read whole each time they are looked at.
 const SMALL: u64 = 1 << 20;
 
-/// Prints one event: a line of JSON, or of text, flushed at once so a
-/// program reading a pipe sees it. A reader that has gone away ends the
-/// watch.
-fn emit(event: &WatchEvent, as_json: bool) {
+/// Prints one event: a line of JSON (with `t` among the lines of
+/// `--progress`), or of text, flushed at once so a program reading a pipe
+/// sees it. False when the reader has gone away, which ends the watch.
+fn emit(event: &WatchEvent, as_json: bool) -> bool {
+    if let Some(written) = progress::event(event) {
+        return written;
+    }
     let line = match (as_json, event) {
         (true, event) => serde_json::to_string(event).expect("events serialize"),
         (
@@ -168,6 +175,7 @@ fn emit(event: &WatchEvent, as_json: bool) {
                 output,
                 scale,
                 files,
+                ..
             },
         ) => format!(
             "watching  {} ({files} files) -> {} at scale {scale}; Ctrl-C stops",
@@ -185,7 +193,7 @@ fn emit(event: &WatchEvent, as_json: bool) {
                 duration,
                 changed,
                 changed_output,
-                seconds,
+                elapsed,
                 ..
             },
         ) => {
@@ -201,35 +209,20 @@ fn emit(event: &WatchEvent, as_json: bool) {
                 (None, _) => String::new(),
             };
             format!(
-                "rendered  {}  {width}x{height}, {duration:.3}s, {frames} frames{cached} in {seconds:.2}s{changed}",
+                "rendered  {}  {width}x{height}, {duration:.3}s, {frames} frames{cached} in {elapsed:.2}s{changed}",
                 output.display()
             )
         }
-        (false, WatchEvent::Invalid { issues }) => {
+        (false, WatchEvent::Invalid { issues, .. }) => {
             report(issues, false);
             "waiting for the next change".into()
         }
-        (false, WatchEvent::Failed { error }) => {
+        (false, WatchEvent::Failed { error, .. }) => {
             format!("failed  {error}\nwaiting for the next change")
         }
     };
     let mut out = std::io::stdout().lock();
-    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
-        std::process::exit(0);
-    }
-}
-
-/// `path` with `.part` before its extension and a dot before its name:
-/// where a render is written before it is renamed into place.
-fn partial(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map_or("video".into(), |name| name.to_string_lossy().into_owned());
-    let name = match name.rsplit_once('.') {
-        Some((stem, extension)) => format!(".{stem}.part.{extension}"),
-        None => format!(".{name}.part"),
-    };
-    path.with_file_name(name)
+    writeln!(out, "{line}").and_then(|()| out.flush()).is_ok()
 }
 
 /// `output` with `.changed` before its extension.
@@ -261,53 +254,34 @@ fn changed_stretch(before: &Timeline, after: &Timeline, within: &Range<i64>) -> 
     (start < end).then_some(start..end)
 }
 
-/// Renders `timeline` to `output` by way of a partial file.
+/// Renders `timeline` to `output` as `render` does, its progress counted
+/// apart from the renders before it.
 fn render_to(
     timeline: &Timeline,
     output: &Path,
     options: &RenderOptions,
 ) -> Result<dukcut_engine::RenderStats> {
-    let part = partial(output);
-    let rendered = dukcut_engine::render(timeline, &part, options);
-    match rendered {
-        Ok(stats) => {
-            std::fs::rename(&part, output)?;
-            Ok(stats)
-        }
-        Err(error) => {
-            let _ = std::fs::remove_file(&part);
-            Err(error)
-        }
+    progress::resume();
+    let rendered = dukcut_engine::render_with(timeline, output, options, &Watcher);
+    // Stopped, the `cancelled` line says where the render was.
+    if !rendered
+        .as_ref()
+        .is_err_and(|error| error.is::<Cancelled>())
+    {
+        progress::pause(WAITING);
     }
+    rendered
 }
+
+/// What `watch` is doing between two renders, as a `cancelled` line names it.
+const WAITING: &str = "watching";
 
 /// Loads and renders the project once: the timeline rendered and its
 /// event.
 fn render_once(settings: &Settings, before: Option<&Timeline>) -> Result<(Timeline, WatchEvent)> {
     let started = Instant::now();
-    let render = &settings.args.render;
-    let mut timeline = load_variant(&render.project, render.variant.as_deref())?;
-    if let Some(preset) = render.preset_for {
-        preset.apply(&mut timeline);
-    }
-    let range = optional_range(&timeline, &render.range)?;
-    let within = range.map_or(0..timeline.frames, |range| frames(&timeline, range));
-    let cache = render
-        .project
-        .parent()
-        .unwrap_or(Path::new(""))
-        .join(".dukcut")
-        .join("cache");
-    let options = RenderOptions {
-        encode: settings.encode.clone(),
-        frames: range.is_some().then(|| within.clone()),
-        reencode_all: render.reencode,
-        cache: (!render.no_cache).then_some(cache),
-        workers: render.workers,
-        encoder: render.encoder.unwrap_or_default(),
-        scale: settings.scale,
-        ..Default::default()
-    };
+    let (timeline, options) = load(&settings.args.render, &settings.encode, settings.scale)?;
+    let within = options.frames.clone().unwrap_or(0..timeline.frames);
     let stretch = before.and_then(|before| changed_stretch(before, &timeline, &within));
     // The stretch that changed first, so it can be looked at soonest.
     let mut changed_file = None;
@@ -342,7 +316,8 @@ fn render_once(settings: &Settings, before: Option<&Timeline>) -> Result<(Timeli
         duration: round(timeline.fps.frame_time(stats.frames).as_secs_f64()),
         changed: stretch.map(|stretch| [seconds(stretch.start), seconds(stretch.end)]),
         changed_output: changed_file,
-        seconds: round(started.elapsed().as_secs_f64()),
+        elapsed: round(started.elapsed().as_secs_f64()),
+        t: None,
     };
     Ok((timeline, event))
 }
@@ -351,33 +326,8 @@ fn render_once(settings: &Settings, before: Option<&Timeline>) -> Result<(Timeli
 pub fn watch_command(args: &WatchArgs, as_json: bool) -> Result<()> {
     let render = &args.render;
     let scale = scale_of(render, PREVIEW);
-    let encode = EncodeOptions {
-        codec: render.codec,
-        preset: render
-            .preset
-            .clone()
-            .or_else(|| (scale < 1.0).then(|| PREVIEW_PRESET.into())),
-        crf: render.crf,
-        keyframe_interval: render.keyint,
-        profile: render.profile,
-        width: render.width,
-        fps: render.fps,
-        ..Default::default()
-    };
-    let output = match &render.output {
-        Some(output) => output.clone(),
-        None => default_output(&render.project, render.variant.as_deref(), scale < 1.0),
-    };
-    let encode = match render.preset_for {
-        Some(preset) => preset.encode(&output, &encode).map_err(|message| {
-            let mut issue = dukcut_core::Issue::new("invalid_argument", "", message);
-            issue.hint = Some("name the output .mp4, or pass --codec to choose another".into());
-            Invalid::from(issue)
-        })?,
-        None => encode,
-    };
     // A format this build cannot write fails before anything is watched.
-    dukcut_engine::output_format(&output, &encode)?;
+    let (output, encode) = settings(render, scale)?;
     anyhow::ensure!(
         render.project.is_file(),
         "{} is not a file",
@@ -389,39 +339,58 @@ pub fn watch_command(args: &WatchArgs, as_json: bool) -> Result<()> {
         encode,
         scale,
     };
-    let mut files = watched(&render.project, None);
-    emit(
-        &WatchEvent::Watching {
-            project: render.project.clone(),
-            output,
-            scale,
-            files: files.len(),
-        },
-        as_json,
-    );
+    progress::pause(WAITING);
+    signals::catch();
+    let watched = watch(&settings, as_json);
+    signals::release();
+    watched
+}
+
+/// Watches and renders until a signal stops it (the error [`Cancelled`])
+/// or nothing reads what it prints any more.
+fn watch(settings: &Settings, as_json: bool) -> Result<()> {
+    let project = &settings.args.render.project;
+    let mut files = watched(project, None);
+    let watching = WatchEvent::Watching {
+        project: project.clone(),
+        output: settings.output.clone(),
+        scale: settings.scale,
+        files: files.len(),
+        t: None,
+    };
+    if !emit(&watching, as_json) {
+        return Ok(());
+    }
     let mut debounce = Debounce::default();
     let mut last: Option<Timeline> = None;
     loop {
+        if signals::caught().is_some() {
+            return Err(Cancelled.into());
+        }
         if debounce.observe(Instant::now(), states(&files)) {
             debounce.tried();
-            match render_once(&settings, last.as_ref()) {
+            let event = match render_once(settings, last.as_ref()) {
                 Ok((timeline, event)) => {
-                    files = watched(&render.project, Some(&timeline));
+                    files = watched(project, Some(&timeline));
                     debounce.settle(states(&files), Instant::now());
                     last = Some(timeline);
-                    emit(&event, as_json);
+                    event
                 }
+                Err(error) if error.is::<Cancelled>() => return Err(error),
                 Err(error) => {
-                    let event = match error.downcast::<Invalid>() {
-                        Ok(Invalid(issues)) => WatchEvent::Invalid { issues },
+                    // A file the project now names is watched too.
+                    files = watched(project, last.as_ref());
+                    match error.downcast::<Invalid>() {
+                        Ok(Invalid(issues)) => WatchEvent::Invalid { issues, t: None },
                         Err(error) => WatchEvent::Failed {
                             error: format!("{error:#}"),
+                            t: None,
                         },
-                    };
-                    // A file the project now names is watched too.
-                    files = watched(&render.project, last.as_ref());
-                    emit(&event, as_json);
+                    }
                 }
+            };
+            if !emit(&event, as_json) {
+                return Ok(());
             }
         }
         std::thread::sleep(POLL);
@@ -470,11 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_and_changed_names_keep_the_extension() {
-        assert_eq!(
-            partial(Path::new("out/v.preview.mp4")),
-            PathBuf::from("out/.v.preview.part.mp4")
-        );
+    fn the_changed_stretch_keeps_the_extension() {
         assert_eq!(
             changed_output(Path::new("out/v.preview.mp4")),
             PathBuf::from("out/v.preview.changed.mp4")

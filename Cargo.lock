@@ -426,6 +426,7 @@ dependencies = [
  "dukcut-core",
  "dukcut-engine",
  "dukcut-media",
+ "libc",
  "schemars",
  "serde",
  "serde_json",

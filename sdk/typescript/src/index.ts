@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { AnalyzeResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.ts";
+import type { Event, AnalyzeResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -230,6 +230,8 @@ export class DukcutError extends Error {
     message: string,
     /** What is wrong, when the input is at fault. */
     readonly issues: Issue[] = [],
+    /** Stopped by a signal (an `AbortSignal`, SIGINT or SIGTERM) rather than failed. */
+    readonly cancelled = false,
   ) {
     super(message);
     this.name = "DukcutError";
@@ -246,6 +248,28 @@ function variantFlag(variant: string | undefined): string[] {
 function rangeFlag(range: TimeRange | undefined): string[] {
   if (range === undefined) return [];
   return ["--range", Array.isArray(range) ? range.join(":") : range];
+}
+
+/** The flags of `render`, which `watch` takes too. */
+function renderFlags(output: string | null, options: RenderOptions): (string | number)[] {
+  return [
+    ...(output !== null ? ["-o", output] : []),
+    ...variantFlag(options.variant),
+    ...(options.for ? ["--for", options.for] : []),
+    ...rangeFlag(options.range),
+    ...(options.codec ? ["--codec", options.codec] : []),
+    ...(options.preset ? ["--preset", options.preset] : []),
+    ...(options.crf !== undefined ? ["--crf", options.crf] : []),
+    ...(options.keyint ? ["--keyint", options.keyint] : []),
+    ...(options.profile ? ["--profile", options.profile] : []),
+    ...(options.width ? ["--width", options.width] : []),
+    ...(options.fps ? ["--fps", options.fps] : []),
+    ...(options.reencode ? ["--reencode"] : []),
+    ...(options.noCache ? ["--no-cache"] : []),
+    ...(options.workers ? ["--workers", options.workers] : []),
+    ...(options.encoder ? ["--encoder", options.encoder] : []),
+    ...(options.scale !== undefined ? ["--scale", options.scale] : []),
+  ];
 }
 
 export interface FindOptions {
@@ -322,6 +346,10 @@ export interface RenderOptions {
   encoder?: Encoder;
   /** A preview: the same video at this fraction of its size (more than 0, at most 1), faster to make, into `<project>.preview.mp4` when `output` is null. `watch` takes 0.5 when it is left out. */
   scale?: number;
+  /** Called with every line of progress (`started`, `plan`, `stage`, `progress`, `note`) as the render goes. */
+  onProgress?: (event: Event) => void;
+  /** Aborting it stops the render (SIGTERM): pieces already encoded stay in the cache, no output is left, and the promise rejects with a `DukcutError` whose `cancelled` is true. */
+  signal?: AbortSignal;
 }
 
 export interface WatchOptions extends RenderOptions {
@@ -441,6 +469,24 @@ export interface CheckOptions {
 
 type Answer = Record<string, any>;
 
+/** What `watch` prints of its own, between the lines of its renders' progress. */
+const WATCH_EVENTS = new Set(["watching", "rendered", "invalid", "failed"]);
+
+/** The line that ends `--json --progress`: `done`, or `failed` or `cancelled` with the exit status (a `failed` of `watch` without one is a render that failed, and the watch goes on). */
+function isLast(event: Answer): boolean {
+  return event.event === "done" || ((event.event === "failed" || event.event === "cancelled") && "exit" in event);
+}
+
+/** The error of a command that did not end in `done`, from its last line. */
+function lastError(last: Answer | undefined, stderr: string, code: number | null, signal?: AbortSignal): DukcutError {
+  if (last?.event === "cancelled" || signal?.aborted) {
+    return new DukcutError(`cancelled by ${last?.signal ?? "SIGTERM"}`, [], true);
+  }
+  const issues: Issue[] = last?.issues ?? [];
+  const said = issues.map((issue) => issue.message).join("; ");
+  return new DukcutError(said || last?.error || stderr.trim() || `dukcut exited with ${code}`, issues);
+}
+
 /** Runs the `dukcut` command. */
 export class Dukcut {
   /** `bin` defaults to `$DUKCUT_BIN`, then to `dukcut` on the PATH. */
@@ -466,6 +512,67 @@ export class Dukcut {
         reject(new DukcutError(said || answer?.error || stderr.trim() || error?.message || "dukcut gave no answer", issues));
       });
     });
+  }
+
+  /**
+   * Runs any subcommand with `--json --progress`, calling `onEvent` with each
+   * line before the last, and returns the answer of the last, `done`.
+   * Aborting `signal` sends SIGTERM.
+   */
+  async stream(args: (string | number)[], onEvent: (event: Event) => void = () => {}, signal?: AbortSignal): Promise<Answer> {
+    if (signal?.aborted) throw new DukcutError("cancelled before it started", [], true);
+    const lines = this.lines(["--json", "--progress", ...args.map(String)], signal);
+    let last: Answer | undefined;
+    for await (const event of lines.events) {
+      if (isLast(event)) last = event;
+      else onEvent(event as Event);
+    }
+    const { code, stderr } = await lines.end;
+    if (last?.event === "done") {
+      const { event: _event, t: _t, ...answer } = last;
+      return answer;
+    }
+    throw lastError(last, stderr, code, signal);
+  }
+
+  /**
+   * Runs `dukcut` with `args`, its lines of JSON as they come (a line that is
+   * not JSON is skipped) and, once it has ended, its exit code and stderr.
+   * Aborting `signal`, or leaving the loop over `events` early, sends SIGTERM,
+   * which stops a render or a watch cleanly.
+   */
+  private lines(args: string[], signal?: AbortSignal): { events: AsyncGenerator<Answer>; end: Promise<{ code: number | null; stderr: string }> } {
+    const child = spawn(this.bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => (stderr += chunk));
+    const abort = () => child.kill("SIGTERM");
+    signal?.addEventListener("abort", abort, { once: true });
+    const end = new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+      child.on("error", (error) => reject(new DukcutError(error.message)));
+      child.on("close", (code) => {
+        signal?.removeEventListener("abort", abort);
+        resolve({ code, stderr });
+      });
+    });
+    // Awaited by whoever reads the lines; never left unhandled meanwhile.
+    end.catch(() => {});
+    async function* events(): AsyncGenerator<Answer> {
+      try {
+        for await (const line of createInterface({ input: child.stdout })) {
+          let event: Answer;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          yield event;
+        }
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      }
+    }
+    return { events: events(), end };
   }
 
   /** `run`, for a command whose answer is `T`. */
@@ -768,55 +875,30 @@ export class Dukcut {
 
   /** Renders to `output`; `null` writes `<project>.mp4` beside the project file (`<project>.<variant>.mp4` for a variant, `<project>.preview.mp4` with `scale` below 1). */
   render(project: string, output: string | null, options: RenderOptions = {}): Promise<RenderResult> {
-    const flags = [
-      ...(output !== null ? ["-o", output] : []),
-      ...variantFlag(options.variant),
-      ...(options.for ? ["--for", options.for] : []),
-      ...rangeFlag(options.range),
-      ...(options.codec ? ["--codec", options.codec] : []),
-      ...(options.preset ? ["--preset", options.preset] : []),
-      ...(options.crf !== undefined ? ["--crf", options.crf] : []),
-      ...(options.keyint ? ["--keyint", options.keyint] : []),
-      ...(options.profile ? ["--profile", options.profile] : []),
-      ...(options.width ? ["--width", options.width] : []),
-      ...(options.fps ? ["--fps", options.fps] : []),
-      ...(options.reencode ? ["--reencode"] : []),
-      ...(options.noCache ? ["--no-cache"] : []),
-      ...(options.workers ? ["--workers", options.workers] : []),
-      ...(options.encoder ? ["--encoder", options.encoder] : []),
-      ...(options.scale !== undefined ? ["--scale", options.scale] : []),
-    ];
-    return this.ask<RenderResult>(["render", project, ...flags]);
+    const flags = renderFlags(output, options);
+    const args = ["render", project, ...flags];
+    if (options.onProgress || options.signal) {
+      return this.stream(args, options.onProgress, options.signal) as Promise<RenderResult>;
+    }
+    return this.ask<RenderResult>(args);
   }
 
-  /** Renders the project, at half size unless `scale` says otherwise, and again each time it or a file it uses changes, yielding what happens: `watching`, then `rendered`, `invalid` or `failed` for each change. Stops when the loop over it ends, or `signal` aborts. */
-  async *watch(project: string, output: string | null, options: WatchOptions = {}, signal?: AbortSignal): AsyncGenerator<WatchEvent> {
-    const flags = [
-      ...(output !== null ? ["-o", output] : []),
-      ...variantFlag(options.variant),
-      ...(options.for ? ["--for", options.for] : []),
-      ...rangeFlag(options.range),
-      ...(options.codec ? ["--codec", options.codec] : []),
-      ...(options.preset ? ["--preset", options.preset] : []),
-      ...(options.crf !== undefined ? ["--crf", options.crf] : []),
-      ...(options.workers ? ["--workers", options.workers] : []),
-      ...(options.scale !== undefined ? ["--scale", options.scale] : []),
-      ...(options.changed ? ["--changed"] : []),
-    ];
-    const child = spawn(this.bin, ["--json", "watch", project, ...flags.map(String)], { stdio: ["ignore", "pipe", "pipe"], signal });
-    // An abort ends the loop below; any other failure is thrown after it.
-    let failure: Error | undefined;
-    child.on("error", (error) => {
-      if (error.name !== "AbortError") failure = error;
-    });
-    try {
-      for await (const line of createInterface({ input: child.stdout })) {
-        if (line.trim()) yield JSON.parse(line) as WatchEvent;
-      }
-    } finally {
-      child.kill();
+  /** Renders the project, at half size unless `scale` says otherwise, and again each time it or a file it uses changes, yielding what happens: `watching`, then `rendered`, `invalid` or `failed` for each change. With `onProgress`, each render's progress (`plan`, `stage`, `progress`, `note`) goes there as it renders. Stops when the loop over it ends, or `signal` (or `options.signal`) aborts; a render it was making is stopped cleanly, its finished pieces kept. */
+  async *watch(project: string, output: string | null, options: WatchOptions = {}, signal: AbortSignal | undefined = options.signal): AsyncGenerator<WatchEvent> {
+    const flags = [...renderFlags(output, options), ...(options.changed ? ["--changed"] : [])];
+    if (signal?.aborted) return;
+    const progress = options.onProgress ? ["--progress"] : [];
+    const lines = this.lines(["--json", ...progress, "watch", project, ...flags.map(String)], signal);
+    let last: Answer | undefined;
+    for await (const event of lines.events) {
+      if (WATCH_EVENTS.has(event.event) && !("exit" in event)) yield event as WatchEvent;
+      else if (isLast(event) || event.ok === false) last = event;
+      else options.onProgress?.(event as Event);
     }
-    if (failure) throw failure;
+    const { code, stderr } = await lines.end;
+    // Stopped as asked: the end of the loop, not a failure.
+    if (signal?.aborted || last?.event === "cancelled") return;
+    throw lastError(last, stderr, code, signal);
   }
 
   /** Renders a project as `render` does, without the cache, to a file that is thrown away, and measures where the time goes: decoding, drawing, encoding, sound, and each clip. Without a project, renders a standard one of generated footage, 10 seconds of 1080p at 30 fps. */

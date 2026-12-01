@@ -78,6 +78,15 @@ fn parse_ops(text: &str) -> Result<Vec<Op>, String> {
         Value::Array(list) => list,
         single => vec![single],
     };
+    // Some operations analyse footage (stabilize, follow, sync…) for a
+    // while: the stage of the progress names the operations.
+    let mut names: Vec<&str> = Vec::new();
+    for name in list.iter().filter_map(|op| op["op"].as_str()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    crate::progress::stage(&names.join(","));
     list.into_iter()
         .enumerate()
         .map(|(index, op)| {

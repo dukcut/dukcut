@@ -58,8 +58,14 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
         encoder: encoder.unwrap_or_default(),
         ..Default::default()
     };
-    let stats = dukcut_engine::render(&timeline, &output, &options)?;
-    if let Some(note) = &stats.encoder_note {
+    crate::progress::signals::catch();
+    let stats = dukcut_engine::render_with(&timeline, &output, &options, &crate::progress::Watcher);
+    crate::progress::signals::release();
+    let stats = stats?;
+    crate::progress::clear();
+    if let Some(note) = &stats.encoder_note
+        && !crate::progress::json()
+    {
         eprintln!("note: {note}");
     }
 

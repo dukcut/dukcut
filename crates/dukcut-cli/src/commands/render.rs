@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use dukcut_core::Timeline;
 use dukcut_engine::{EncodeOptions, RenderOptions};
 
 use crate::cli::RenderArgs;
@@ -41,59 +42,36 @@ pub(crate) const PREVIEW: f64 = 0.5;
 /// at while working, not delivered, so speed counts more than size.
 pub(crate) const PREVIEW_PRESET: &str = "ultrafast";
 
-/// `dukcut render`.
-pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
-    let RenderArgs {
-        project,
-        output,
-        variant,
-        preset_for,
-        range,
-        codec,
-        preset,
-        crf,
-        keyint,
-        profile,
-        width,
-        fps,
-        reencode,
-        no_cache,
-        workers,
-        encoder,
-        scale: _,
-        preview: _,
-    } = args;
-    let scale = scale_of(args, 1.0);
+/// What `render` and `watch` settle before reading the project: the file
+/// to write, its encoder settings (explicit flags first, then `--for`'s,
+/// then the encoder's defaults) and the scale. A format this build cannot
+/// write, or a hardware family with no encoder for the codec at all, is
+/// refused here; one that has but cannot start here fails in the render.
+pub(crate) fn settings(args: &RenderArgs, scale: f64) -> Result<(PathBuf, EncodeOptions)> {
     let encode = EncodeOptions {
-        codec: *codec,
-        preset: preset
-            .clone()
-            .or_else(|| (scale < 1.0).then(|| PREVIEW_PRESET.into())),
-        crf: *crf,
-        keyframe_interval: *keyint,
-        profile: *profile,
-        width: *width,
-        fps: *fps,
+        codec: args.codec,
+        preset: (args.preset.clone()).or_else(|| (scale < 1.0).then(|| PREVIEW_PRESET.into())),
+        crf: args.crf,
+        keyframe_interval: args.keyint,
+        profile: args.profile,
+        width: args.width,
+        fps: args.fps,
         ..Default::default()
     };
-    let output = &match output {
+    let output = match &args.output {
         Some(output) => output.clone(),
-        None => default_output(project, variant.as_deref(), scale < 1.0),
+        None => default_output(&args.project, args.variant.as_deref(), scale < 1.0),
     };
-    // Explicit flags first, then the preset, then the encoder's defaults.
-    let encode = match preset_for {
-        Some(preset) => preset.encode(output, &encode).map_err(|message| {
+    let encode = match args.preset_for {
+        Some(preset) => preset.encode(&output, &encode).map_err(|message| {
             let mut issue = dukcut_core::Issue::new("invalid_argument", "", message);
             issue.hint = Some("name the output .mp4, or pass --codec to choose another".into());
             Invalid::from(issue)
         })?,
         None => encode,
     };
-    // A format this build cannot write fails before the project is read.
-    let format = dukcut_engine::output_format(output, &encode)?;
-    // So does a hardware family that has no encoder for the codec at all;
-    // one that has but cannot start here fails in the render (exit 1).
-    if let Some(dukcut_engine::EncoderChoice::Hardware(hardware)) = encoder {
+    let format = dukcut_engine::output_format(&output, &encode)?;
+    if let Some(dukcut_engine::EncoderChoice::Hardware(hardware)) = args.encoder {
         let refused = match format {
             dukcut_engine::OutputFormat::Audio(_) => Some(format!(
                 "{} holds only sound; --encoder {hardware} encodes video",
@@ -113,29 +91,55 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
             return Err(Invalid::from(issue).into());
         }
     }
-    let mut timeline = load_variant(project, variant.as_deref())?;
-    // The project's own loudness wins over the preset's.
-    if let Some(preset) = preset_for {
+    Ok((output, encode))
+}
+
+/// The project's timeline as `args` asks for it, and how to render it:
+/// `--for`'s loudness unless the project sets its own, the frames of
+/// `--range` (all when it is not given), and the cache beside the project.
+pub(crate) fn load(
+    args: &RenderArgs,
+    encode: &EncodeOptions,
+    scale: f64,
+) -> Result<(Timeline, RenderOptions)> {
+    let mut timeline = load_variant(&args.project, args.variant.as_deref())?;
+    if let Some(preset) = args.preset_for {
         preset.apply(&mut timeline);
     }
-    let range = optional_range(&timeline, range)?;
-    let cache = project
-        .parent()
+    let range = optional_range(&timeline, &args.range)?;
+    let cache = (args.project.parent())
         .unwrap_or(Path::new(""))
         .join(".dukcut")
         .join("cache");
     let options = RenderOptions {
-        encode,
+        encode: encode.clone(),
         frames: range.map(|range| frames(&timeline, range)),
-        reencode_all: *reencode,
-        cache: (!no_cache).then_some(cache),
-        workers: *workers,
-        encoder: encoder.unwrap_or_default(),
+        reencode_all: args.reencode,
+        cache: (!args.no_cache).then_some(cache),
+        workers: args.workers,
+        encoder: args.encoder.unwrap_or_default(),
         scale,
         ..Default::default()
     };
-    let stats = dukcut_engine::render(&timeline, output, &options)?;
-    if let Some(note) = &stats.encoder_note {
+    Ok((timeline, options))
+}
+
+/// `dukcut render`.
+pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
+    let scale = scale_of(args, 1.0);
+    // A format this build cannot write fails before the project is read.
+    let (output, encode) = settings(args, scale)?;
+    let output = &output;
+    let (timeline, options) = load(args, &encode, scale)?;
+    crate::progress::signals::catch();
+    let stats = dukcut_engine::render_with(&timeline, output, &options, &crate::progress::Watcher);
+    crate::progress::signals::release();
+    let stats = stats?;
+    crate::progress::clear();
+    // With progress as JSON lines, the note went out as it was known.
+    if let Some(note) = &stats.encoder_note
+        && !crate::progress::json()
+    {
         eprintln!("note: {note}");
     }
     let seconds = timeline.fps.frame_time(stats.frames).as_secs_f64();

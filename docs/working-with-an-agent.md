@@ -28,7 +28,7 @@ my-channel/
 ├── STYLE.md           how you want your videos edited; holds for every video
 ├── media/             what every video shares: logo, music, intro, fonts, LUTs
 ├── references/        what you were shown and chose, and what you gave to resemble
-├── .gitignore         leaves out .dukcut/ (caches, history) and out/
+├── .gitignore         leaves out .dukcut/ (caches, history), out/ and renders beside a project
 └── videos/
     └── main/          one video
         ├── project.json   its timeline
@@ -81,7 +81,39 @@ questions come a few at a time:
 
 You can decline; the agent then picks defaults and writes them down as
 such. It writes the answers into `STYLE.md` as short rules, removes the
-status line and sets the video's `output` to match.
+status line and sets the video's `output` to match. Last, it offers to
+[keep the project in git](#keeping-versions-in-git).
+
+## Keeping versions in git
+
+At the end of the first session, if git is installed and the directory is
+not already in a repository, the agent asks whether you want the project
+kept in git: a version saved each time a piece of work is done, so any
+earlier state can be brought back. If git is not installed it does not
+bring it up. If you say yes, it asks what to keep, in plain words:
+
+| What you are asked about | Directory | Suggested |
+|---|---|---|
+| The edit of each video, your style and the notes | `project.json`, `STYLE.md`, `NOTES.md`, `AGENTS.md` | Always kept, not asked |
+| The options you were shown and chose, the examples you gave | `references/` | Kept |
+| Your logo, music, fonts, intro and outro | `media/` | Kept, unless large |
+| Your recordings and each video's own material | `videos/*/media/` | Left out |
+| The finished videos and stills | `out/` | Left out: made again from the edit |
+| dukcut's caches and undo history | `.dukcut/` | Always left out, not asked |
+
+Recordings are left out by default because git keeps every version of
+every file for good, and online hosts refuse files over 100 MB. If you
+want them in and Git LFS is installed, the agent keeps video and audio
+with LFS.
+
+The agent then runs `git init`, writes `.gitignore` to match, asks which
+name and email to sign with if git has none (set for this repository
+only), and makes a first commit. From then on it commits when a piece of
+work is done (a cut delivered, a round of corrections, the end of a
+session), with a short message saying what changed, and checks
+`git status` so that only what you chose goes in. It never adds a remote
+or pushes unless you ask. Your answer, yes or no, is written in
+`STYLE.md`, so you are not asked again.
 
 ## Options to choose from
 

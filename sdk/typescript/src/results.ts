@@ -34,6 +34,8 @@ export interface Answers {
   diff: DiffResult;
   frame: FrameResult;
   sheet: SheetResult;
+  options: OptionsResult;
+  choose: EditResult;
   check: CheckResult;
   render: RenderResult;
   watch: WatchEvent;
@@ -958,6 +960,30 @@ export interface SheetResult {
   cells: string[];
   width: number;
   height: number;
+}
+
+export interface OptionsResult {
+  ok: true;
+  /** The directory of the round. */
+  output: string;
+  /** The page that shows the options side by side. */
+  page: string;
+  /** One picture with every option, labelled. */
+  sheet: string;
+  /** `options.json`: what each option is, and later which was chosen. */
+  record: string;
+  options: OptionResult[];
+}
+
+/** One option of `options`. */
+export interface OptionResult {
+  /** Its letter: `a`, `b`, `c`… */
+  id: string;
+  label: string;
+  /** Its picture: the frame asked for, or the middle of the stretch. */
+  image: string;
+  /** Its clip, with `range`. */
+  video?: string;
 }
 
 export interface Finding {

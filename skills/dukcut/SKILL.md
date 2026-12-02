@@ -22,7 +22,8 @@ A directory made by `dukcut init` has an `AGENTS.md`, a `STYLE.md` and a
 what it says: it has you ask the user how they want their videos the first
 time, and write every decision of theirs down in English, whatever
 language you talk in, in `STYLE.md` (all videos) or the video's
-`NOTES.md` (that video). When the user starts from nothing
+`NOTES.md` (that video). Rounds of options the user chose from are kept
+in `references/`. When the user starts from nothing
 and will make more than a quick one-off, offer `dukcut init` (`dukcut init
 --video NAME` adds a video to a directory already set up).
 
@@ -239,6 +240,32 @@ If you can read images but not watch video, cover each move with
 watch it in motion. If you cannot hear, say so and use the `check` mix
 numbers for that sense. Still do not ask the user to check the layout, or
 any other part you could check.
+
+## Let the user choose by looking
+
+When a choice is about taste (a font, a color, a caption style, a look, a
+transition, how loud the music is), do not describe the options: show
+them. `dukcut options` renders the same moment once per option, on the
+user's own material, without changing the project.
+
+```sh
+dukcut options project.json -o references/caption-font --at 12.5 \
+  --title "Which font for the captions?" \
+  --try 'Inter={"op":"set_style","style":"captions","fields":{"font":"Inter Bold"}}' \
+  --try 'Serif={"op":"set_style","style":"captions","fields":{"font":"Lora Bold"}}' \
+  --try 'As it is=[]'
+dukcut choose project.json references/caption-font b   # the user said B
+```
+
+- `--at` for a frame; `--range START:END` (a few seconds) for anything
+  that moves or is heard: each option becomes a looping clip.
+- Two to four options, one thing per round, clearly different. Look at
+  `sheet.png` first; then give the user the path of `index.html`, or send
+  `sheet.png` where they cannot open a file.
+- `choose` applies the option as an edit (`undo` takes it back) and marks
+  it in the round's `options.json`. Keep the round: it is the record of
+  what was offered and picked. In a directory made by `dukcut init`,
+  rounds go in `references/` and the decision in `STYLE.md`.
 
 ## Markers and notes
 

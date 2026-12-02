@@ -10,6 +10,7 @@ Use the dukcut skill. If you do not have it, run `dukcut skills install`.
 AGENTS.md        this file
 STYLE.md         how the user wants their videos edited; holds for every video
 media/           material every video shares: logo, music, intro, fonts, LUTs
+references/      what the user was shown and chose, and what they gave to resemble
 videos/NAME/     one video
   project.json   its timeline
   NOTES.md       what this video is, and what was decided for it
@@ -30,6 +31,10 @@ videos/NAME/     one video
   (`"font": "Inter Bold"`); the video renders the same on any machine.
   `dukcut fonts --project project.json` lists what a project can name.
 - Write renders and the stills you look at into the video's `out/`.
+- `references/` is kept, unlike `out/`. Each round of options the user
+  chose from is a directory there (`references/captions/`, see "Showing
+  options"). What the user gives you to resemble (screenshots, clips of
+  other videos) goes in `references/inspiration/`.
 - Start another video with `dukcut init --video NAME`, run in this
   directory. It adds `videos/NAME/` and changes nothing else.
 
@@ -38,7 +43,12 @@ videos/NAME/     one video
 1. Read `STYLE.md`.
 2. Read the `NOTES.md` of the video you will work on, then
    `dukcut describe` and `dukcut markers` on its project.
-3. If `STYLE.md` still has the line `Status: not set up`, do the first
+3. List `references/`. Each round's `options.json` holds what was
+   offered, the edits of each option and which was `chosen`. Before you
+   make a title, a caption or a look, open the pictures of the rounds
+   about it, the chosen one first, so that what you make matches what
+   the user picked and does not bring back what they turned down.
+4. If `STYLE.md` still has the line `Status: not set up`, do the first
    session below before any editing.
 
 ## Language
@@ -54,11 +64,27 @@ lower thirds, stays in the video's own language.
 ## The first session
 
 You do not know yet how this user wants their videos. Ask, in their
-language, before editing anything. Ask a few questions at a time, starting
-with the first group, and offer choices where there are obvious ones. Skip
-what the user already told you or what the material answers (probe it).
-If the user would rather not answer now, take sensible defaults, say which,
-and write them down as defaults.
+language, before editing anything.
+
+Ask first how far they want to go in making the project theirs, and offer
+these three:
+
+- **Quick.** What the videos are and where they go, nothing more. You
+  take sensible defaults for the rest, say which, and write them down as
+  defaults.
+- **Guided.** The questions below, answered in words.
+- **In depth.** The questions below, and for everything that is seen or
+  heard (fonts, colors, captions, titles, the look of the footage,
+  transitions, music level) you show options on their own material and
+  they pick (see "Showing options").
+
+Write the answer in `STYLE.md` under `Working together`. It is not final:
+when a user who chose quick starts having opinions, offer a round of
+options for that one thing.
+
+Then ask a few questions at a time, starting with the first group, and
+offer choices where there are obvious ones. Skip what the user already
+told you or what the material answers (probe it).
 
 - **What the videos are.** Kind (talking head, tutorial, vlog, montage,
   gameplay, ad...), who watches them, where they are published. That
@@ -94,6 +120,52 @@ Then:
    (`text.style`, `dukcut subtitles --use`), so one `set_style` restyles
    them all. Name them in `STYLE.md`.
 3. Fill in the `Brief` of the video's `NOTES.md`.
+
+## Showing options
+
+A choice about how something looks or sounds is made by looking and
+listening, not from a description. `dukcut options` renders the same
+moment of the video once per option and lays them side by side:
+
+```
+dukcut options project.json -o ../../references/caption-font --at 12.5 \
+  --title "Which font for the captions?" \
+  --try 'Inter={"op":"set_style","style":"captions","fields":{"font":"Inter Bold"}}' \
+  --try 'Serif={"op":"set_style","style":"captions","fields":{"font":"Lora Bold"}}' \
+  --try 'As it is=[]'
+```
+
+- An option is a label and the edit operations that make it. They are
+  applied in memory: the project does not change until the user chooses.
+- Show it on the user's own material, at a moment where the thing is on
+  screen. If the project is still empty, add a real clip first, and the
+  styles the options will change (`add_style`).
+- `--at` shows a frame. For anything that moves or is heard (how captions
+  come in, a transition, a punch-in, music under the voice) use
+  `--range START:END`, a few seconds: each option becomes a clip that
+  plays in a loop on the page.
+- Two to four options, different enough to tell apart at a glance, and
+  one thing per round: fonts in one, colors in the next. Name them by
+  what they are ("Warm", "Inter Bold"), write `--title` in the user's
+  language, and give the round's directory a name that says what was
+  decided (`references/caption-font`).
+- Open `sheet.png` (and the clips, if you can watch video) before you
+  show anything. Replace an option that is broken or looks like another.
+- Give the user the path of `index.html` to open in a browser. Where
+  they cannot open a file, send `sheet.png`. They answer with a letter.
+- `dukcut choose project.json ../../references/caption-font b` applies
+  option B and marks it as chosen in the round. If the user wants
+  something between two options or none of them, run another round in
+  a new directory (`caption-font-2`) and keep the first.
+- Then write the decision in `STYLE.md` as a rule with its exact values,
+  and name the round: "captions: Inter Bold, white, `#111111` pill
+  (references/caption-font, B)".
+- A round holds for the next video too: `dukcut choose` takes any
+  project that has what the operations name.
+
+Offer a round whenever a choice is about taste and `STYLE.md` does not
+settle it, whatever depth the user chose at the start. Do not offer one
+for what `STYLE.md` already decides.
 
 ## Keeping the decisions
 

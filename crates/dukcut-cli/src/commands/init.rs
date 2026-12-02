@@ -43,6 +43,7 @@ pub fn init_command(dir: Option<&Path>, video: Option<&str>, as_json: bool) -> R
     put(root.join("STYLE.md"), STYLE)?;
     put(root.join(".gitignore"), GITIGNORE)?;
     make_dir(&root.join("media"))?;
+    make_dir(&root.join("references"))?;
     if let Some(name) = video {
         let dir = root.join("videos").join(name);
         // Written as JSON text, so a quote in the name stays a valid file.

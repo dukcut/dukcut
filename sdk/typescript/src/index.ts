@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.ts";
+import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.ts";
 import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
 
 export type * from "./results.ts";
@@ -899,6 +899,34 @@ export class Dukcut {
       ...rangeFlag(options.range),
     ];
     return this.ask<SheetResult>(["sheet", project, "-o", output, ...flags]);
+  }
+
+  /**
+   * Shows the same moment of a project once per option, for a person to choose between: each of `tries` is a label
+   * and the operations that make it, applied in memory. Writes into the directory `output` a picture of each (and,
+   * with `range`, a clip of that stretch), `sheet.png` with all of them, `index.html` to look at them side by side
+   * and `options.json`, which keeps what each option is. Give `at` or `range`.
+   */
+  options(
+    project: string,
+    output: string,
+    tries: { label: string; ops: Op | Op[] }[],
+    options: { at?: At; range?: TimeRange; title?: string; scale?: number; variant?: string } = {},
+  ): Promise<OptionsResult> {
+    const flags = [
+      ...(options.at !== undefined ? ["--at", options.at] : []),
+      ...rangeFlag(options.range),
+      ...(options.title !== undefined ? ["--title", options.title] : []),
+      ...(options.scale !== undefined ? ["--scale", options.scale] : []),
+      ...variantFlag(options.variant),
+      ...tries.flatMap((option) => ["--try", `${option.label}=${JSON.stringify([option.ops].flat())}`]),
+    ];
+    return this.ask<OptionsResult>(["options", project, "-o", output, ...flags]);
+  }
+
+  /** Applies an option (its letter or its label) of a round `options` wrote into `dir`, and marks it as the one chosen there. */
+  choose(project: string, dir: string, option: string, options: { dryRun?: boolean } = {}): Promise<EditResult> {
+    return this.ask<EditResult>(["choose", project, dir, option, ...(options.dryRun ? ["--dry-run"] : [])]);
   }
 
   /** Looks for likely mistakes: gaps, black pictures, flashes, soft footage, text that is small, brief, faint or near the edge, clipping, clicks, cuts inside words, music over speech. Findings the project's `check.ignore` names are left out. */

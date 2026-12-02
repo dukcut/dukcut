@@ -343,6 +343,15 @@ changes made to the file by hand, so `undo` works after those too.
 | `dukcut sheet PROJECT -o cuts.png --cuts` | The frame before and after every cut |
 | `dukcut sheet PROJECT -o marks.png --markers` | The frame at every marker, labelled `id TIME CLIP` |
 
+| `dukcut options PROJECT -o DIR --at 12.5 --try 'LABEL=OPS' --try …` | The same frame once per option (a label and the edit operations that make it, applied in memory; `[]` is the project as it is), for the user to choose: `DIR/a.png`, `b.png`…, `sheet.png` (all, labelled), `index.html` (side by side, for a browser), `options.json` (each option's operations, and `chosen`) |
+| `dukcut options PROJECT -o DIR --range 12:15 --try …` | The same with a clip of that stretch per option (`a.mp4`…, with sound, looping on the page): for what moves or is heard |
+| `dukcut choose PROJECT DIR b` | Applies option `b` (letter or label) as an edit and marks it chosen in `DIR/options.json` and the page. `--dry-run` |
+
+`options` options: `--title TEXT` (the page's heading, in the user's
+language), `--scale 0.5` (size of pictures and clips), `--variant NAME`.
+OPS may be a file. A bad option fails before anything is drawn. Open
+`sheet.png` yourself before showing the page.
+
 `sheet` options: `--count 12`, `--range START:END`, `--columns 4`,
 `--width 480` (of each frame). Use `--range` with `--count` to look closely
 at one stretch, such as an animation. `--markers` instead shows the frame at

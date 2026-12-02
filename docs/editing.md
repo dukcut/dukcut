@@ -28,6 +28,10 @@ dukcut sheet project.json -o sheet.png --count 12       # frames spread evenly
 dukcut sheet project.json -o cuts.png --cuts            # before/after each cut
 dukcut sheet project.json -o marks.png --markers        # one frame per marker
 
+# Choose: the same moment with different edits, side by side (working-with-an-agent.md)
+dukcut options project.json -o round --at 12.5 --try 'As it is=[]' --try 'Warm={"op":"set","clip":"c1","fields":{"grade.temperature":0.3}}'
+dukcut choose project.json round b
+
 # Lint: gaps, black pictures, flashes, soft footage, text that is too small,
 # brief, faint or near the edge, clipping, clicks, cuts inside words, music
 # over speech and more (see checking.md); also prints the loudness and

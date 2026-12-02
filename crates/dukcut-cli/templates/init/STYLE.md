@@ -56,7 +56,7 @@ Logo, intro, outro, music: the files in `media/` and when to use them.
 
 ## References
 
-Videos and channels to resemble.
+Videos and channels to resemble; what is in `references/`.
 
 - Not decided yet.
 
@@ -68,6 +68,8 @@ What the user does not want to see or hear.
 
 ## Working together
 
-When to show stills and wait, when to render, how to deliver.
+How far the user wanted to go in setting this up (quick, guided, in
+depth), when to show options or stills and wait, when to render, how to
+deliver.
 
 - Not decided yet.

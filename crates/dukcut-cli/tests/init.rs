@@ -47,7 +47,12 @@ fn lays_out_a_project_with_a_first_video() {
         ])
     );
     let root = dir.join("show");
-    for made in ["media", "videos/main/media", "videos/main/out"] {
+    for made in [
+        "media",
+        "references",
+        "videos/main/media",
+        "videos/main/out",
+    ] {
         assert!(root.join(made).is_dir(), "{made}");
     }
     assert!(

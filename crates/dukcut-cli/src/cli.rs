@@ -364,6 +364,29 @@ pub enum Command {
     },
     /// Render a contact sheet: many labelled frames in one PNG file.
     Sheet(SheetArgs),
+    /// Show the same moment of a project with different edits applied, for
+    /// the user to choose between: fonts, colors, a look, a layout.
+    ///
+    /// Each --try is an option: a label and the edit operations that make
+    /// it, applied to a copy in memory (the project is not changed). Into
+    /// the directory -o go a picture of each option (a.png, b.png…; with
+    /// --range also a clip of that stretch, a.mp4…), sheet.png with all of
+    /// them labelled, index.html to look at them side by side in a
+    /// browser, and options.json, which keeps what each option is.
+    /// `dukcut choose` applies the one the user picks.
+    Options(OptionsArgs),
+    /// Apply an option of a round `dukcut options` made, and mark it as
+    /// the one chosen in the round's options.json and page.
+    Choose {
+        project: PathBuf,
+        /// The directory `dukcut options` wrote.
+        dir: PathBuf,
+        /// The option: its letter (a, b…) or its label.
+        option: String,
+        /// Report what would change without saving or marking.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Look for likely mistakes: gaps, black pictures, flashes, soft
     /// footage, text that is too small, brief, faint or near the edge,
     /// clipping, silence, clicks, cuts inside words, music over speech.
@@ -851,6 +874,42 @@ pub struct SheetArgs {
     /// Width of each frame in the sheet.
     #[arg(long, default_value_t = 480)]
     pub width: u32,
+    /// Show the project's variant NAME (see docs/variants.md).
+    #[arg(long, value_name = "NAME")]
+    pub variant: Option<String>,
+}
+
+#[derive(Args)]
+pub struct OptionsArgs {
+    pub project: PathBuf,
+    /// The directory to write the round into; made when it is not there.
+    #[arg(short, long, value_name = "DIR")]
+    pub output: PathBuf,
+    /// Show this frame of each option: seconds, or a marker (@id).
+    #[arg(
+        long,
+        value_name = "TIME",
+        required_unless_present = "range",
+        conflicts_with = "range"
+    )]
+    pub at: Option<String>,
+    /// Show this stretch of each option as a clip, for what moves or is
+    /// heard: START:END, in seconds or markers.
+    #[arg(long, value_name = "START:END")]
+    pub range: Option<String>,
+    /// An option: its label, and one JSON edit operation, an array of
+    /// them, or a file that holds them. `Label=[]` is the project as it
+    /// is. Repeatable.
+    #[arg(long = "try", value_name = "LABEL=OPS", required = true)]
+    pub tries: Vec<String>,
+    /// What is being chosen, as the heading of the page, in the user's
+    /// language.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// The size of the pictures and clips, as a fraction of the video's
+    /// (more than 0, at most 1).
+    #[arg(long, value_name = "S", default_value_t = 0.5, value_parser = parse_scale)]
+    pub scale: f64,
     /// Show the project's variant NAME (see docs/variants.md).
     #[arg(long, value_name = "NAME")]
     pub variant: Option<String>,

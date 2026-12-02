@@ -116,6 +116,11 @@ test("a built project validates, renders and can be edited", async () => {
   expect(frame.frame).toBe(45);
   expect(existsSync(join(dir, "frame.png"))).toBe(true);
 
+  const round = await dukcut.options(path, join(dir, "round"), [{ label: "As it is", ops: [] }, { label: "Small", ops: { op: "set_output", fields: { width: 160, height: 90 } } }], { at: 1.5 });
+  expect(round.options.map((option) => option.id)).toEqual(["a", "b"]);
+  expect(existsSync(round.page)).toBe(true);
+  expect((await dukcut.choose(path, round.output, "small", { dryRun: true })).summary.width).toBe(160);
+
   const first = await dukcut.render(path, join(dir, "cards.mp4"));
   expect(first.frames).toBe(90);
   const probe = await dukcut.probe(join(dir, "cards.mp4"));

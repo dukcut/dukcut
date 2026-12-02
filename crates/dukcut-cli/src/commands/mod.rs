@@ -8,6 +8,7 @@ pub mod fetch;
 pub mod info;
 pub mod init;
 pub mod motion;
+pub mod options;
 pub mod relink;
 pub mod render;
 pub mod rhythm;

@@ -27,6 +27,7 @@ my-channel/
 ├── AGENTS.md          how the agent works here
 ├── STYLE.md           how you want your videos edited; holds for every video
 ├── media/             what every video shares: logo, music, intro, fonts, LUTs
+├── references/        what you were shown and chose, and what you gave to resemble
 ├── .gitignore         leaves out .dukcut/ (caches, history) and out/
 └── videos/
     └── main/          one video
@@ -54,8 +55,17 @@ names one or the directory has none.
 ## The first session
 
 `STYLE.md` starts with the line `Status: not set up`. While it is there,
-`AGENTS.md` tells the agent to ask you before editing anything, a few
-questions at a time:
+`AGENTS.md` tells the agent to ask you before editing anything. It asks
+first how far you want to go:
+
+| Depth | What happens |
+|---|---|
+| Quick | It asks what the videos are and where they go, and picks defaults for the rest |
+| Guided | The questions below, answered in words |
+| In depth | The questions below, and for everything seen or heard (fonts, colors, captions, titles, the look, transitions, music level) it shows you [options to choose from](#options-to-choose-from) on your own material |
+
+The depth is not final: ask for options on one thing at any time. The
+questions come a few at a time:
 
 | About | For example |
 |---|---|
@@ -72,6 +82,67 @@ questions at a time:
 You can decline; the agent then picks defaults and writes them down as
 such. It writes the answers into `STYLE.md` as short rules, removes the
 status line and sets the video's `output` to match.
+
+## Options to choose from
+
+A choice of taste is made by looking, not from a description. `dukcut
+options` renders the same moment of a video once per option, each a label
+and the [edit operations](editing.md#edit-operations) that make it, and
+lays them side by side. The project itself is not changed.
+
+```bash
+dukcut options project.json -o ../../references/caption-font --at 12.5 \
+  --title "Which font for the captions?" \
+  --try 'Inter={"op":"set_style","style":"captions","fields":{"font":"Inter Bold"}}' \
+  --try 'Serif={"op":"set_style","style":"captions","fields":{"font":"Lora Bold"}}' \
+  --try 'As it is=[]'
+```
+
+That writes a round into the directory:
+
+| File | What it is |
+|---|---|
+| `a.png`, `b.png`… | The frame at `--at` of each option, in the order given |
+| `a.mp4`, `b.mp4`… | With `--range START:END` instead of `--at`: that stretch of each option, with its sound. The picture is then the middle of the stretch |
+| `sheet.png` | Every option in one picture, labelled with its letter and label |
+| `index.html` | A page with the options side by side, clips playing in a loop; open it in a browser |
+| `options.json` | The title, the moment, each option's label and operations, and `chosen` |
+
+Every option is a real frame or clip of the video, drawn by the renderer,
+so what you pick is what the render will show. Use `--range` for anything
+that moves or is heard: how captions come in, a transition, a punch-in,
+the music under a voice.
+
+| Flag | |
+|---|---|
+| `--try 'LABEL=OPS'` | An option. OPS is one operation, an array, or a file that holds them; `[]` is the project as it is. Repeat it, up to 26 times |
+| `--at TIME` or `--range START:END` | The frame, or the stretch, to show: seconds or [markers](markers-and-notes.md). Each option reads a marker on its own timeline |
+| `--title TEXT` | The heading of the page. The page says nothing else in words, so it reads in any language |
+| `--scale S` | The size of pictures and clips as a fraction of the video's (default `0.5`) |
+| `--variant NAME` | Show a [variant](variants.md) of the project |
+
+An option whose operations fail, or leave the project invalid, is reported
+before anything is drawn. Clips are encoded through the render cache, so a
+second round over the same stretch is quick.
+
+You answer with a letter, and the agent applies it:
+
+```bash
+dukcut choose project.json ../../references/caption-font b
+```
+
+`choose` takes the option's letter or its label, applies its operations as
+`dukcut edit` does (all or nothing, undone by `dukcut undo`), and marks it
+in `options.json` and on the page. `--dry-run` reports the change without
+saving or marking. A round can be applied to another project that has what
+its operations name, which is how the second video gets the first one's
+choices.
+
+Rounds are kept in `references/`, which is not ignored by git. The agent
+lists it at the start of every session and opens the pictures of the
+rounds about what it is making, so it matches what you picked and does not
+bring back what you turned down. Screenshots and clips of videos you want
+yours to resemble go in `references/inspiration/`.
 
 ## Keeping decisions
 

@@ -73,6 +73,8 @@ pub fn schema() -> Schema {
         ("diff", generator.subschema_for::<Compared>()),
         ("frame", generator.subschema_for::<FrameAnswer>()),
         ("sheet", generator.subschema_for::<SheetAnswer>()),
+        ("options", generator.subschema_for::<OptionsAnswer>()),
+        ("choose", generator.subschema_for::<Edited>()),
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
         ("watch", generator.subschema_for::<WatchEvent>()),
@@ -1096,6 +1098,34 @@ pub struct SheetAnswer {
     pub cells: Vec<String>,
     pub width: u32,
     pub height: u32,
+}
+
+/// `dukcut options`.
+#[derive(Serialize, JsonSchema)]
+pub struct OptionsAnswer {
+    pub ok: Yes,
+    /// The directory of the round.
+    pub output: PathBuf,
+    /// The page that shows the options side by side.
+    pub page: PathBuf,
+    /// One picture with every option, labelled.
+    pub sheet: PathBuf,
+    /// `options.json`: what each option is, and later which was chosen.
+    pub record: PathBuf,
+    pub options: Vec<OptionAnswer>,
+}
+
+/// One option of `dukcut options`.
+#[derive(Serialize, JsonSchema)]
+pub struct OptionAnswer {
+    /// Its letter: `a`, `b`, `c`…
+    pub id: String,
+    pub label: String,
+    /// Its picture: the frame asked for, or the middle of the stretch.
+    pub image: PathBuf,
+    /// Its clip, with `--range`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<PathBuf>,
 }
 
 /// `dukcut check`.

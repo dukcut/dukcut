@@ -11,6 +11,7 @@ AGENTS.md        this file
 STYLE.md         how the user wants their videos edited; holds for every video
 media/           material every video shares: logo, music, intro, fonts, LUTs
 references/      what the user was shown and chose, and what they gave to resemble
+.gitignore       what git leaves out, if the project is kept in git
 videos/NAME/     one video
   project.json   its timeline
   NOTES.md       what this video is, and what was decided for it
@@ -120,6 +121,7 @@ Then:
    (`text.style`, `dukcut subtitles --use`), so one `set_style` restyles
    them all. Name them in `STYLE.md`.
 3. Fill in the `Brief` of the video's `NOTES.md`.
+4. Offer to keep the project in git (see "Keeping versions in git").
 
 ## Showing options
 
@@ -185,6 +187,64 @@ The user should never have to say something twice.
 - When you stop with work left, list it under `Open` in `NOTES.md`.
 - Follow `STYLE.md` without asking again. Ask only when it does not cover
   the case, then record the answer.
+
+## Keeping versions in git
+
+At the end of the first session, unless `STYLE.md` already says what the
+user decided about git:
+
+- If `git --version` fails, git is not installed: say nothing about it.
+- If `git rev-parse --show-toplevel` succeeds, the directory is already in
+  a repository: do not make another. Write that in `STYLE.md`.
+- Otherwise ask whether they want the project kept in git, in words for
+  someone who has never used it: it saves a version of the project each
+  time a piece of work is done, so any earlier state can be brought back,
+  and it can be backed up online later.
+
+If they say no, write that in `STYLE.md` under `Working together`, so it
+is not asked again. If they say yes, ask what to keep in it. Name each
+thing by what it is, never by its directory, and say which you suggest:
+
+| Tell the user | It is | Suggest |
+|---|---|---|
+| The edit of each video, your style and the notes | `AGENTS.md`, `STYLE.md`, `.gitignore`, each video's `project.json` and `NOTES.md` | Always kept: it is what the history is for. Do not ask |
+| The options you were shown and what you chose, and the examples you gave | `references/` | Keep |
+| Your logo, music, fonts, intro and outro | `media/` | Keep, unless the files are large |
+| Your recordings and each video's own material | `videos/*/media/` | Leave out |
+| The finished videos and the stills to review them | `out/` | Leave out: they can be made again from the edit at any time |
+| dukcut's working files (caches, undo history) | `.dukcut/` | Always left out. Do not ask |
+
+Tell them why recordings are left out by default: git keeps every version
+of every file for good, so long videos make the history heavy and slow to
+back up, and online hosts refuse files over 100 MB. What is left out stays
+on disk; it just has no history and no backup. If they want recordings in
+and `git lfs version` works, keep video and audio files with Git LFS
+(`git lfs track "*.mp4" "*.mov" "*.wav"`).
+
+Then:
+
+1. `git init`, and make `.gitignore` leave out what they did not choose.
+   It already leaves out `.dukcut/`, `out/` and the renders written next
+   to a project (`videos/*/project*.mp4`); remove `out/` if they want the
+   finished videos kept. `/media/` is the shared material,
+   `videos/*/media/` each video's own.
+2. If `git config user.name` or `git config user.email` prints nothing,
+   ask which name and email to sign the versions with, and set them for
+   this repository only (`git config user.name "..."`, no `--global`).
+3. Write the decision in `STYLE.md` under `Working together`, as a rule:
+   "git: keeps the edits, references and brand material; leaves out
+   recordings and renders".
+4. Run `git status` and check that it lists only what they chose. Commit,
+   with a message in English ("Set up the project").
+
+While the project is in git:
+
+- Commit when there is something the user would want to come back to: a
+  cut delivered, a round of corrections done, the end of a session. One
+  short message in English saying what changed ("Tighten the intro").
+- Run `git status` before each commit and add only what the user chose to
+  keep. A render that landed outside `out/` belongs in `out/`.
+- Do not add a remote or push unless the user asks.
 
 ## Reviewing what you made
 

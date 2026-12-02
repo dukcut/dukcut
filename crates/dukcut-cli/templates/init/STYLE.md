@@ -70,6 +70,6 @@ What the user does not want to see or hear.
 
 How far the user wanted to go in setting this up (quick, guided, in
 depth), when to show options or stills and wait, when to render, how to
-deliver.
+deliver, and whether the project is kept in git and what goes in it.
 
 - Not decided yet.

@@ -51,6 +51,16 @@ videos/NAME/     one video
 4. If `STYLE.md` still has the line `Status: not set up`, do the first
    session below before any editing.
 
+## Language
+
+Talk with the user in their language, but write in English whatever you
+keep for later: `STYLE.md`, every `NOTES.md`, what you add to this file,
+the names of styles, and the markers and clip notes you leave in a
+project. Translate the user's answers; keep their own words only where
+the wording itself is the point (a sign-off that must appear on screen as
+they wrote it). What the video shows and says, its captions, titles and
+lower thirds, stays in the video's own language.
+
 ## The first session
 
 You do not know yet how this user wants their videos. Ask, in their
@@ -100,8 +110,8 @@ told you or what the material answers (probe it).
 
 Then:
 
-1. Write the answers into `STYLE.md` under its headings, as short
-   concrete rules ("captions: word by word, white on a `#111111` pill,
+1. Write the answers into `STYLE.md` under its headings, in English, as
+   short concrete rules ("captions: word by word, white on a `#111111` pill,
    lower third of the screen"), with exact values where there are any.
    Delete the `Status: not set up` line.
 2. Set the video's `output` to match (`dukcut edit ... set_output`).

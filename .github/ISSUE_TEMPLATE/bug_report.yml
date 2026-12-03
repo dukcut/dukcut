@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a bug or unexpected rendering/CLI behavior
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A concise description of the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Minimal project JSON and the exact `dukcut` command(s) to reproduce.
+      placeholder: |
+        ```json
+        {"version": 1, "output": {"width": 1280, "height": 720, "fps": 30}, "tracks": []}
+        ```
+        ```bash
+        dukcut render project.json -o out.mp4
+        ```
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: dukcut version
+      description: Output of `dukcut --version` (or commit SHA if built from source).
+      placeholder: "dukcut 0.4.0"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, architecture, and whether you installed a release binary or built from source.
+      placeholder: "macOS 15 arm64 (release binary)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output / error message
+      description: Relevant terminal or `--json` output.
+      render: text

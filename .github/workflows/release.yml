@@ -407,8 +407,6 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install with install.sh
         env:
-          # Only needed while the repository is private.
-          GITHUB_TOKEN: ${{ github.token }}
           DUKCUT_INSTALL_DIR: ${{ runner.temp }}/bin
         run: |
           ./install.sh --version "$GITHUB_REF_NAME"

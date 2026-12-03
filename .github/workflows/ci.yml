@@ -16,10 +16,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
-# Lint and four parts of the tests run side by side, each on its own runner
-# (GitHub's runners for private repositories have two cores). Rust is the
-# runner image's stable, which comes with rustfmt and clippy: installing the
-# newest stable instead downloads it on every run while the image lags behind.
+# Lint and four parts of the tests run side by side, each on its own runner.
+# Rust is the runner image's stable, which comes with rustfmt and clippy:
+# installing the newest stable instead downloads it on every run while the
+# image lags behind.
 #
 # Each job restores the dependencies it built last time on main; PRs restore
 # main's caches but save none of their own, so their caches do not push others

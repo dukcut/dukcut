@@ -7,8 +7,7 @@ use anyhow::{Context, Result, bail};
 use crate::output::{self, Updated, Yes};
 
 /// The script `curl … | sh` runs to install dukcut, built in so an update
-/// needs nothing the first install did not (sh, curl, tar, a checksum tool),
-/// and takes the same token while the repository is private.
+/// needs nothing the first install did not (sh, curl, tar, a checksum tool).
 const INSTALL_SCRIPT: &str = include_str!("../../../../install.sh");
 
 /// Installs the latest release, or `tag`, where this dukcut is, unless that

@@ -19,14 +19,6 @@ release and `--dir` for another place:
 curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
 ```
 
-While the repository is private, both the script and the release need a
-GitHub token. With the GitHub CLI signed in:
-
-```bash
-gh api -H 'Accept: application/vnd.github.raw' repos/duke3fx/dukcut/contents/install.sh |
-  GITHUB_TOKEN=$(gh auth token) sh
-```
-
 The script picks the build for the system it runs on:
 
 | System | Needs | Archive |
@@ -59,9 +51,8 @@ dukcut update v0.1.0                        # another one, older too
 It downloads the build for this system, checks it and puts it in place of
 the `dukcut` that runs it, wherever that is. A render already running keeps
 the binary it started with. When the version asked for is already there, it
-says so and downloads nothing. While the repository is private it needs a
-token, as the install does: `GITHUB_TOKEN=$(gh auth token) dukcut update`.
-Running the install command again, with the same `--dir`, does the same.
+says so and downloads nothing. Running the install command again, with the
+same `--dir`, does the same.
 
 Projects' `.dukcut/cache` can stay: a release that encodes pieces
 differently does not reuse the old ones.

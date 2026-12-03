@@ -106,7 +106,8 @@ only takes when named. Running the workflow by hand from the Actions tab
 builds and checks without publishing. It builds with the `dist` profile,
 which is `release` without line tables or symbols.
 
-The released binaries are GPL, unlike the source: see [License](../README.md#license).
+See [License](../README.md#license) for the AGPL-3.0 and GPLv3 licensing of
+the source and released binaries.
 They are built without the `whisper` feature, so their `transcribe` only
 converts transcripts (`--import`); build from source with `--features
 whisper` for speech recognition.

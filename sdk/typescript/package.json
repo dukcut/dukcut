@@ -2,7 +2,16 @@
   "name": "dukcut",
   "version": "0.4.0",
   "description": "Build dukcut video projects in TypeScript and drive the dukcut command",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://github.com/duke3fx/dukcut",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/duke3fx/dukcut.git",
+    "directory": "sdk/typescript"
+  },
+  "bugs": {
+    "url": "https://github.com/duke3fx/dukcut/issues"
+  },
   "type": "module",
   "exports": "./src/index.ts",
   "types": "./src/index.ts",

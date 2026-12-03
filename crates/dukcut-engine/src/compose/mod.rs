@@ -109,10 +109,14 @@ pub struct Compositor<'a> {
 pub struct Spent {
     /// Opening, seeking and decoding sources, the compositions' included.
     pub decoding: Duration,
-    /// Drawing each clip of the timeline, its decoding included, by track
-    /// and clip. The frames of a transition count for both its clips, and
-    /// its time is shared between them.
+    /// Drawing each clip of the timeline, its decoding included and the
+    /// background under it not, by track and clip. The frames of a
+    /// transition count for both its clips, and its time is shared
+    /// between them.
     pub clips: Vec<Vec<ClipTime>>,
+    /// Filling the canvas with the background, on the frames where no
+    /// clip covered it first.
+    pub background: ClipTime,
 }
 
 /// How long drawing one clip took, and on how many frames it was drawn.
@@ -129,6 +133,7 @@ impl Spent {
             clips: (timeline.tracks.iter())
                 .map(|track| vec![ClipTime::default(); track.clips.len()])
                 .collect(),
+            background: ClipTime::default(),
         }
     }
 
@@ -297,6 +302,7 @@ impl<'a> Compositor<'a> {
     pub fn draw(&mut self, frame: i64, canvas: &mut Yuv420Mut<'_>) -> Result<()> {
         self.background
             .at(self.timeline.fps.frame_time(frame).as_secs_f64());
+        let before = self.background.filled();
         // Filling the canvas is wasted work when the first layer covers it all.
         let mut cleared = false;
         let mut surface = Surface {
@@ -305,6 +311,11 @@ impl<'a> Compositor<'a> {
         };
         self.draw_on(frame, &mut surface, &mut cleared, [0.0; 2])?;
         self.background.fill_first(canvas, &mut cleared);
+        let (time, fills) = self.background.filled();
+        if fills > before.1 {
+            self.spent.background.time += time.saturating_sub(before.0);
+            self.spent.background.frames += 1;
+        }
         Ok(())
     }
 
@@ -406,9 +417,10 @@ impl<'a> Compositor<'a> {
                     shift,
                     busy: None,
                 };
-                let started = Instant::now();
+                let (started, filled) = (Instant::now(), self.background.filled().0);
                 self.draw_clip(at, surface, cleared)?;
-                self.spent.drew(track_index, index, started.elapsed());
+                let took = self.background.since(started, filled);
+                self.spent.drew(track_index, index, took);
             }
             Some(Playing::Transition {
                 from,
@@ -434,7 +446,7 @@ impl<'a> Compositor<'a> {
                     busy: Some(from.0),
                     ..outgoing
                 };
-                let started = Instant::now();
+                let (started, filled) = (Instant::now(), self.background.filled().0);
                 self.draw_transition(
                     &entering.style,
                     entering.frames(),
@@ -444,7 +456,7 @@ impl<'a> Compositor<'a> {
                     surface,
                     cleared,
                 )?;
-                let half = started.elapsed() / 2;
+                let half = self.background.since(started, filled) / 2;
                 self.spent.drew(track_index, from.0, half);
                 self.spent.drew(track_index, to.0, half);
             }
@@ -561,6 +573,11 @@ impl Group<'_> {
 struct Background {
     color: [u8; 3],
     gradient: Option<Arc<Painted>>,
+    /// How long filling canvases with it has taken, in nanoseconds, and
+    /// how many times it was done: shared by its copies, the
+    /// compositions' among them, so the clip of a composition is not
+    /// blamed for it.
+    fills: Arc<[AtomicU64; 2]>,
 }
 
 /// A background gradient as written, the moment of the output frame being
@@ -587,7 +604,25 @@ impl Background {
                     pictures: Mutex::new(HashMap::new()),
                 })
             }),
+            fills: Arc::default(),
         }
+    }
+
+    /// How long filling canvases with the background has taken so far,
+    /// and how many times it was done.
+    fn filled(&self) -> (Duration, u64) {
+        let [nanos, count] = &*self.fills;
+        (
+            Duration::from_nanos(nanos.load(Ordering::Relaxed)),
+            count.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The time since `started`, but for what filling canvases with the
+    /// background took after it had taken `filled`.
+    fn since(&self, started: Instant, filled: Duration) -> Duration {
+        let filling = self.filled().0.saturating_sub(filled);
+        started.elapsed().saturating_sub(filling)
     }
 
     /// Shows the background as it is `seconds` into the output, for a
@@ -607,8 +642,18 @@ impl Background {
         }
     }
 
-    /// Fills the whole canvas with the background.
+    /// Fills the whole canvas with the background, and counts the time
+    /// it takes.
     fn fill(&self, canvas: &mut Yuv420Mut<'_>) {
+        let started = Instant::now();
+        self.paint(canvas);
+        let [nanos, count] = &*self.fills;
+        nanos.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Fills the whole canvas with the background.
+    fn paint(&self, canvas: &mut Yuv420Mut<'_>) {
         let Some(painted) = &self.gradient else {
             cpu::clear(canvas, self.color);
             return;

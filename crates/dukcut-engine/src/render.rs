@@ -104,10 +104,14 @@ pub struct Timings {
     /// Putting the file together from the pieces and the stretches copied
     /// from sources.
     pub assemble: Duration,
-    /// Drawing each clip of the timeline, its decoding included, by track
-    /// and clip. The frames of a transition count for both its clips, and
-    /// its time is shared between them.
+    /// Drawing each clip of the timeline, its decoding included and the
+    /// background under it not, by track and clip. The frames of a
+    /// transition count for both its clips, and its time is shared
+    /// between them.
     pub clips: Vec<Vec<ClipTime>>,
+    /// Filling the canvas with the background, on the frames where no
+    /// clip covered it first.
+    pub background: ClipTime,
 }
 
 impl Timings {
@@ -133,6 +137,7 @@ impl Timings {
         self.decode += spent.decoding;
         self.compose = self.compose.saturating_sub(spent.decoding);
         add_clips(&mut self.clips, &spent.clips);
+        add_time(&mut self.background, &spent.background);
     }
 
     fn add(&mut self, other: &Timings) {
@@ -143,16 +148,21 @@ impl Timings {
         self.audio += other.audio;
         self.assemble += other.assemble;
         add_clips(&mut self.clips, &other.clips);
+        add_time(&mut self.background, &other.background);
     }
 }
 
 fn add_clips(to: &mut [Vec<ClipTime>], from: &[Vec<ClipTime>]) {
     for (to, from) in to.iter_mut().zip(from) {
         for (to, from) in to.iter_mut().zip(from) {
-            to.time += from.time;
-            to.frames += from.frames;
+            add_time(to, from);
         }
     }
+}
+
+fn add_time(to: &mut ClipTime, from: &ClipTime) {
+    to.time += from.time;
+    to.frames += from.frames;
 }
 
 /// Draws output frame `frame` of `timeline` with `compositor` into the

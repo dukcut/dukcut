@@ -443,8 +443,12 @@ says: their drawing uses every core, and they have no `prepare` or
 The clips are those that took longest to draw, decoding their sources
 included: the time per frame they were drawn on, how many frames that
 was, and their part of all decoding and drawing. During a transition both
-clips are drawn, and its time is shared between them. `--json` lists every
-clip.
+clips are drawn, and its time is shared between them. The `background`
+row is filling the canvas under the clips, on the frames where none
+covers it first; no clip's time includes it. A gradient background that
+moves is drawn again on every frame, so its row can be the largest.
+`--json` lists every clip, and the background apart as `background`
+(`frames`, `seconds`, `share`; null when no frame showed it).
 
 Without a project, `bench` renders a standard one, the same work on every
 machine, so its numbers compare machines and versions of dukcut: 10

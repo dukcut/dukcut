@@ -589,12 +589,16 @@ prints frames per second, how many times realtime, the milliseconds per
 frame of each stage (`prepare`, `decode`, `compose`, `encode`, `audio`,
 `assemble`, added up over the workers, one per core) and the five clips
 that took longest to draw (decoding included; `--json` lists them all,
-with `share` from 0 to 1). Takes `--codec`, `--preset`, `--crf`,
+with `share` from 0 to 1). The background is a row of its own, filling
+the canvas under the clips (`background` in `--json`: `frames`,
+`seconds`, `share`, or null when no frame showed it), never part of a
+clip's time. Takes `--codec`, `--preset`, `--crf`,
 `--reencode`, `--workers` and `--encoder` as `render` does (`--encoder auto`
 measures what the hardware encoder gains). Use it when a render is
 slow: `decode` high means heavy sources (4K, HEVC, HDR), a clip far above
 the others is its effects (`blur`, `frames: flow`, `motion_blur`) or its
-source, and `encode` high calls for a faster `--preset`.
+source, `background` high is a gradient background that moves (drawn
+again on every frame), and `encode` high calls for a faster `--preset`.
 
 ## Generating
 

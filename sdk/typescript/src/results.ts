@@ -345,6 +345,8 @@ export interface BenchResult {
   stages: BenchStages;
   /** The clips drawn, the one that took longest first. */
   clips: BenchClip[];
+  /** Filling the canvas with the background where no clip covers it first; null when no frame showed it. */
+  background: BenchBackground | null;
 }
 
 /** Where a render's time went, in seconds added up over its workers. */
@@ -369,7 +371,17 @@ export interface BenchClip {
   track: string;
   /** Frames it was drawn on; a transition's count for both its clips. */
   frames: number;
-  /** Seconds drawing it took, decoding its source included; a transition's are shared between its two clips. */
+  /** Seconds drawing it took, decoding its source included and the background under it not; a transition's are shared between its two clips. */
+  seconds: number;
+  /** Its part of the time spent decoding and drawing, from 0 to 1. */
+  share: number;
+}
+
+/** How long filling the canvas with the background took. */
+export interface BenchBackground {
+  /** Frames it was drawn on. */
+  frames: number;
+  /** Seconds drawing it took, a gradient's included. */
   seconds: number;
   /** Its part of the time spent decoding and drawing, from 0 to 1. */
   share: number;

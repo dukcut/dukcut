@@ -434,6 +434,32 @@ fn lines_arrows_and_paths_are_drawn_where_they_are_placed() {
 }
 
 #[test]
+fn a_mask_can_grow_from_nothing() {
+    // White on black: an ellipse that grows from no size at all shows
+    // nothing at first, not even a dot; inverted, it hides nothing.
+    let dir = workspace("mask-reveal");
+    let timeline = load_with_assets(
+        &dir,
+        "",
+        r##"{"id": "v", "kind": "video", "clips": [
+            {"id": "grow", "shape": {"size": [1, 1], "color": "#ffffff"}, "start": 0, "duration": 1,
+             "mask": {"kind": "ellipse", "size": [{"t": 0, "v": [0, 0]}, {"t": 1, "v": [1, 1]}]}},
+            {"id": "hole", "shape": {"size": [1, 1], "color": "#ffffff"}, "start": 1, "duration": 1,
+             "mask": {"kind": "ellipse", "size": [0, 0], "invert": true}}]}"##,
+    );
+    let first = stills::frame(&timeline, 0, None).unwrap();
+    let brightest = (0..320)
+        .flat_map(|x| (0..180).map(move |y| (x, y)))
+        .map(|(x, y)| first.pixel(x, y)[0])
+        .max();
+    assert_eq!(brightest, Some(0));
+    let grown = stills::frame(&timeline, 15, None).unwrap();
+    assert!(grown.pixel(160, 90)[0] > 250);
+    let hole = stills::frame(&timeline, 30, None).unwrap();
+    assert!(hole.pixel(160, 90)[0] > 250);
+}
+
+#[test]
 fn a_mask_cuts_a_clip_to_a_shape() {
     let dir = workspace("masks");
     make_clip(&dir.join("a.mp4"), 30, 30, &options(), |_| 235, |_| 0.0);

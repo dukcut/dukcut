@@ -61,7 +61,14 @@ fn problems(clip: &Clip, (width, height): (f64, f64)) -> Option<Vec<(String, Str
         on(clip.effects.pixelate.values()),
         on(clip.effects.blur.values()),
     );
-    let sizes = mask.size.values();
+    // A region of no size, as one that grows from nothing starts, hides
+    // nothing to judge.
+    let sizes: Vec<[f64; 2]> = (mask.size.values().into_iter())
+        .filter(|[w, h]| *w > 0.0 && *h > 0.0)
+        .collect();
+    if sizes.is_empty() {
+        return None;
+    }
     // The region's shorter side at its smallest, in canvas heights.
     let side = sizes
         .iter()

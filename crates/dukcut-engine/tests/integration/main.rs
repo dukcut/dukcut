@@ -50,6 +50,7 @@ mod reframe;
 mod render;
 mod reverse;
 mod shake;
+mod shapes;
 mod sound;
 mod sound_effects;
 mod speakers;

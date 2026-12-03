@@ -67,7 +67,9 @@ fn a_moving_shape_streaks_by_the_shutter_and_is_sharp_where_it_rests() {
     let (a, b, light) = lit(&draw(&plain, 15), y, 20, 16);
     assert_eq!(b - a + 1, 40);
     for (timeline, streak) in [(&half, 45), (&whole, 50)] {
-        let (a2, b2, light2) = lit(&draw(timeline, 15), y, 20, 16);
+        // The streak fades out over the shutter's travel: at a whole frame
+        // its last pixel at each end is lit a twentieth of the time.
+        let (a2, b2, light2) = lit(&draw(timeline, 15), y, 8, 16);
         assert!(
             ((b2 - a2 + 1) as i64 - streak).abs() <= 1,
             "{a2}..{b2}, not {streak} long"

@@ -405,10 +405,10 @@ fn lines_paths_and_masks_resolve_and_are_validated() {
                     {"id": "bad", "shape": {"kind": "path", "size": [1, 1], "path": "M0 0 L 5"}, "start": 4, "duration": 1},
                     {"id": "unsized", "shape": {"kind": "path", "path": "M0 0h1v1z"}, "start": 5, "duration": 1},
                     {"id": "masks", "asset": "a", "start": 6, "duration": 1,
-                     "mask": {"size": [0, 1], "position": [9, 0], "radius": -1, "feather": 2, "path": "M0 0h1v1z"}},
+                     "mask": {"size": [-0.5, 1], "position": [9, 0], "radius": -1, "feather": 2, "path": "M0 0h1v1z"}},
                     {"id": "empty", "asset": "a", "start": 7, "duration": 1, "mask": {"kind": "path"}},
                     {"id": "keys", "asset": "a", "start": 9, "duration": 1,
-                     "mask": {"size": [{"t": 0, "v": [1, 1]}, {"t": 1, "v": [0, 0]}], "feather": []}},
+                     "mask": {"size": [{"t": 0, "v": [1, 1]}, {"t": 1, "v": [5, 5]}], "feather": []}},
                     {"id": "flat", "asset": "a", "start": 8, "duration": 1, "mask": {"kind": "path", "path": "M0 0h5"}}]}]"#,
     ));
     let at = |pointer: &str| ("invalid_value", format!("/tracks/0/clips/{pointer}"));
@@ -1948,6 +1948,53 @@ fn rejects_an_empty_project_and_unknown_fields() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("unknown field `frames`"), "{error}");
+}
+
+#[test]
+fn a_value_that_does_not_fit_is_pointed_at_with_a_hint() {
+    let read = |clip: &str| {
+        Project::read_json(&format!(
+            r#"{{"version": 1, "output": {{"width": 2, "height": 2, "fps": 30}},
+                "tracks": [{{"id": "v", "kind": "video", "clips": [{clip}]}}]}}"#
+        ))
+        .unwrap_err()
+    };
+    // Keyframes on a setting that takes one value.
+    let issue = read(
+        r#"{"id": "a", "shape": {"size": [{"t": 0, "v": [0, 0]}, {"t": 1, "v": [1, 1]}]}, "start": 0, "duration": 1}"#,
+    );
+    assert_eq!(
+        (issue.code, issue.path.as_str()),
+        ("invalid_json", "/tracks/0/clips/0/shape/size/0")
+    );
+    let hint = issue.hint.unwrap();
+    assert!(hint.contains("`size` cannot be animated"), "{hint}");
+    // A value that is neither one of the setting's nor keyframes.
+    let issue = read(r#"{"id": "a", "shape": {}, "start": 0, "duration": 1, "scale": [2, 1]}"#);
+    assert_eq!(issue.path, "/tracks/0/clips/0/scale");
+    assert!(
+        issue
+            .message
+            .starts_with("neither a value of this setting nor keyframes"),
+        "{}",
+        issue.message
+    );
+    assert!(
+        issue
+            .hint
+            .unwrap()
+            .starts_with("`scale` takes one value, or keyframes")
+    );
+    // A field that does not exist is named in the path; trailing text is
+    // refused as `parse` refuses it.
+    let issue = read(r#"{"id": "a", "shape": {}, "start": 0, "duration": 1, "anchor": [0, 0]}"#);
+    assert_eq!(
+        (issue.path.as_str(), issue.hint),
+        ("/tracks/0/clips/0/anchor", None)
+    );
+    let valid = r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30}}"#;
+    assert!(Project::read_json(valid).is_ok());
+    assert!(Project::read_json(&format!("{valid} {{}}")).is_err());
 }
 
 #[test]

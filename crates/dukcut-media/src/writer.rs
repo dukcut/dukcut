@@ -392,9 +392,11 @@ impl VideoSettings {
             }
             (VideoCodec::Gif, _) => anyhow::bail!("GIF is written by GifWriter"),
         }
-        if let Some(threads) = self.options.threads {
-            settings.set("threads", &threads.to_string());
-        }
+        // FFmpeg's own default is a single thread, which made ProRes and
+        // VP9 encode several times slower than they can; 0 lets the encoder
+        // use every core.
+        let threads = self.options.threads.unwrap_or(0);
+        settings.set("threads", &threads.to_string());
         encoder
             .open_with(settings)
             .with_context(|| format!("could not start the {} encoder", self.encoder))

@@ -246,7 +246,8 @@ fn unsafe_area(timeline: &Timeline, clip: &Clip, insets: [f32; 4]) -> Option<Fin
     ))
 }
 
-/// Media drawn much larger than its source: `grown` is how much the
+/// Media drawn much larger than its source, and text and shapes scaled
+/// well past the size they are drawn at: `grown` is how much the
 /// compositions around it enlarge it.
 pub(super) fn enlarged(
     timeline: &Timeline,
@@ -287,6 +288,22 @@ pub(super) fn enlarged(
                     (nested.timeline.width, nested.timeline.height)
                 }
                 Source::Composition(_) => canvas,
+                // Drawn at their size for the canvas, then enlarged.
+                Source::Text { .. } | Source::Shape(_) => {
+                    let largest = clip.scale.swept().into_iter().fold(0.0, f64::max)
+                        * shaken(clip, canvas).scale;
+                    let at = (seconds(shown.start), seconds(shown.end));
+                    resampled(
+                        clip,
+                        &track.id,
+                        largest * grown,
+                        grown,
+                        prefix,
+                        at,
+                        findings,
+                    );
+                    continue;
+                }
                 _ => continue,
             };
             let largest =
@@ -348,6 +365,47 @@ pub(super) fn enlarged(
             }
         }
     }
+}
+
+/// A text or shape clip shown `enlarged` times larger than the size it is
+/// drawn at, the compositions around it (`grown`) included: it is drawn
+/// once for the canvas and resampled, so past [`UPSCALED`] it looks soft.
+fn resampled(
+    clip: &Clip,
+    track: &str,
+    enlarged: f64,
+    grown: f64,
+    prefix: &str,
+    (start, end): (f64, f64),
+    findings: &mut Vec<Finding>,
+) {
+    if enlarged * UPSCALED <= 1.0 {
+        return;
+    }
+    let kind = match clip.source {
+        Source::Text { .. } => "text",
+        _ => "shape",
+    };
+    let hint = match grown == 1.0 {
+        true => format!(
+            "give it a larger `size` and a `scale` of {:.2} or less",
+            (100.0 / UPSCALED).floor() / 100.0
+        ),
+        false => "make it larger inside the composition, and scale the composition less".into(),
+    };
+    findings.push(
+        Finding::new(
+            CheckRule::Upscaled,
+            start,
+            end,
+            format!(
+                "{kind} {} is drawn {enlarged:.2}× larger than its size at scale 1, so it looks soft",
+                clip.id
+            ),
+            hint,
+        )
+        .about(format!("{prefix}{}", clip.id), track),
+    );
 }
 
 /// Reports clips of a source whose file asks to be turned in a way

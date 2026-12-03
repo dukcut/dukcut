@@ -165,6 +165,53 @@ fn upscaled_reports_media_drawn_larger_than_its_source() {
 }
 
 #[test]
+fn upscaled_reports_text_and_shapes_scaled_past_their_size() {
+    // Text and shapes are drawn at their size and then resampled, so a
+    // large scale softens them as it does media; a pop past 1 does not.
+    let dir = workspace("check-upscaled-drawn");
+    let timeline = project(
+        &dir,
+        "",
+        "",
+        r##"{"id": "v1", "kind": "video", "clips": [
+            {"id": "title", "text": {"content": "Hi", "size": 0.1}, "start": 0, "duration": 1, "scale": [{"t": 0, "v": 1}, {"t": 1, "v": 3}]},
+            {"id": "pop", "text": {"content": "Hi", "size": 0.1}, "start": 1, "duration": 1, "scale": 1.2},
+            {"id": "star", "shape": {"kind": "star", "size": [0.1, 0.1], "color": "#ffffff"}, "start": 2, "duration": 1, "scale": 5},
+            {"id": "blurred", "text": {"content": "Hi", "size": 0.1}, "start": 3, "duration": 1, "scale": 3, "effects": {"blur": 0.02}},
+            {"id": "zoomed", "composition": "group", "start": 4, "duration": 1, "scale": 2}]}"##,
+        r##", "compositions": {"group": {"tracks": [{"id": "g1", "kind": "video", "clips": [
+               {"id": "inner", "text": {"content": "Hi", "size": 0.1}, "start": 0, "duration": 1}]}]}}"##,
+    );
+    let findings = found(&timeline, &quick(&["upscaled"]));
+    assert_eq!(
+        summary(&findings),
+        [
+            ("upscaled", "title".into(), 0.0, 1.0),
+            ("upscaled", "star".into(), 2.0, 3.0),
+            ("upscaled", "zoomed/inner".into(), 4.0, 5.0),
+        ]
+    );
+    assert!(
+        findings[0]
+            .message
+            .contains("text title is drawn 3.00× larger than its size"),
+        "{}",
+        findings[0].message
+    );
+    assert!(
+        findings[0].hint.contains("a `scale` of 1.51 or less"),
+        "{}",
+        findings[0].hint
+    );
+    assert!(findings[1].message.starts_with("shape star is drawn 5.00×"));
+    assert!(
+        findings[2].hint.contains("scale the composition less"),
+        "{}",
+        findings[2].hint
+    );
+}
+
+#[test]
 fn short_clip_reports_flashes_and_slivers_but_not_shapes() {
     let dir = workspace("check-short");
     png(&dir, "a.png", 320, 180, [90, 120, 150]);

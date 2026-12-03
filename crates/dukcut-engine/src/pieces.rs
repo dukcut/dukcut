@@ -25,7 +25,12 @@ use crate::plan::CopySegment;
 /// Bump when encoded pieces from older versions must not be reused.
 /// 2: sources are converted from their own colour space (pieces from 1 may
 /// show RGB and BT.601 sources with the wrong matrix).
-const FORMAT: u32 = 2;
+/// 3: pictures blend the pixels they partly cover at their edges (pieces
+/// from 2 show them snapped to whole pixels).
+/// 4: shapes are drawn at their exact size, and pictures one pixel wide or
+/// tall show their chroma (pieces from 3 show shapes rounded up to even
+/// sizes and thin ones without their color).
+const FORMAT: u32 = 4;
 /// Longest piece, in seconds. Shorter pieces mean finer reuse and more
 /// parallelism, at the cost of a keyframe at the start of each.
 const PIECE_SECONDS: f64 = 2.0;
@@ -832,15 +837,16 @@ mod tests {
     #[test]
     fn eased_keyframes_keep_the_keys_they_had() {
         // Recorded before eases other than linear, in, out, in_out and hold
-        // existed: pieces rendered then are still found.
+        // existed: pieces rendered then are still found. Recorded again
+        // whenever `FORMAT` changes, which changes every key.
         let found = keys(
             r#", "opacity": [{"t": 0, "v": 0, "ease": "in"}, {"t": 1, "v": 1, "ease": "hold"}, {"t": 2, "v": 0.5, "ease": "out"}, {"t": 3, "v": 1}], "position": [{"t": 0, "v": [-1, 0], "ease": "in_out"}, {"t": 4, "v": [0, 0.2]}], "scale": [{"t": 0, "v": 0.5}, {"t": 4, "v": 1, "ease": "linear"}]"#,
         );
         assert_eq!(
             found,
             [
-                "492f73dbb435aa08da96a281b93eacdb",
-                "24577e5332c3ef27198630e7ba0396c7"
+                "34abb85e6e4fe8b73f4ebf1d84726a49",
+                "84dc1e21a6d20152610dbdd28d3799aa"
             ]
         );
         // The same move with another ease is another picture.
@@ -1491,7 +1497,8 @@ mod tests {
     #[test]
     fn fixed_gradients_and_curves_keep_their_keys() {
         // Keys made before gradients and curves could be animated: a fixed
-        // one, written the long way, must keep them.
+        // one, written the long way, must keep them. Recorded again
+        // whenever `FORMAT` changes, which changes every key.
         let background = |background: &str| {
             let json = format!(
                 r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": {background}}},
@@ -1520,10 +1527,10 @@ mod tests {
         assert_eq!(
             found,
             [
-                "8655b24c16bbe19ec948af570d83af93",
-                "adf49b92027b248872186f44f2966a0a",
-                "753f1c10c143fbe9eea9cd15aa8db2ce",
-                "318be6893527ad75af8ef1c59b66d12c",
+                "f2d8953a240d6e7354da00656f192c23",
+                "3a649d2b9667dfe0c0abd408f1219989",
+                "00123809a646651ce2601a9f8e546ad6",
+                "fbc3d50586ab46f8946c4fe09d776484",
             ]
         );
     }

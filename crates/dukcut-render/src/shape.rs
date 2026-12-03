@@ -44,6 +44,18 @@ fn share(depth: f32) -> f32 {
     (depth + 0.5).clamp(0.0, 1.0)
 }
 
+/// The length of the sprite that holds a shape `size` pixels long from
+/// `start` along one axis: even, for its chroma.
+pub fn room(size: f32, start: f32) -> u32 {
+    ((start + size).ceil().max(1.0) as u32).div_ceil(2) * 2
+}
+
+/// Where a shape `size` pixels long starts to be in the middle of the
+/// sprite that holds it.
+pub fn middle(size: f32) -> f32 {
+    (room(size, 0.0) as f32 - size) / 2.0
+}
+
 /// Like [`rasterize`], with a border `outline.1` pixels wide in the color
 /// `outline.0` drawn inside the shape's edge, so the shape keeps its size.
 /// The border follows rounded corners and ellipses at a constant width.
@@ -54,10 +66,11 @@ pub fn rasterize_outlined(
     radius: f32,
     color: [u8; 3],
     outline: ([u8; 3], f32),
+    start: [f32; 2],
 ) -> Sprite {
-    let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
-    let (w, h) = (even(width), even(height));
-    let radius = radius.clamp(0.0, w.min(h) as f32 / 2.0);
+    let [x, y] = start;
+    let (w, h) = (room(width, x), room(height, y));
+    let radius = radius.clamp(0.0, width.min(height) / 2.0);
     let (fill, line) = (
         rgb_to_yuv709(color).map(f32::from),
         rgb_to_yuv709(outline.0).map(f32::from),
@@ -68,11 +81,11 @@ pub fn rasterize_outlined(
         for column in 0..w {
             let inside = depth(
                 kind,
-                w as f32,
-                h as f32,
+                width,
+                height,
                 radius,
-                column as f32 + 0.5,
-                row as f32 + 0.5,
+                column as f32 + 0.5 - x,
+                row as f32 + 0.5 - y,
             );
             alpha.push((share(inside) * 255.0).round() as u8);
             let filled = share(inside - outline.1);
@@ -82,12 +95,21 @@ pub fn rasterize_outlined(
     Sprite::from_colors(w, h, &colors, alpha, line)
 }
 
-/// A `width`×`height` pixel shape in one R'G'B' color. `radius` rounds the
-/// corners of a rectangle. Sizes are rounded up to even numbers.
-pub fn rasterize(kind: Kind, width: f32, height: f32, radius: f32, color: [u8; 3]) -> Sprite {
-    let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
-    let (w, h) = (even(width), even(height));
-    Sprite::solid(w, h, color, mask(kind, w, h, radius))
+/// A `width`×`height` pixel shape in one R'G'B' color, exactly that size,
+/// from `start` (across and down) in a sprite as large as [`room`] says.
+/// `radius` rounds the corners of a rectangle.
+pub fn rasterize(
+    kind: Kind,
+    width: f32,
+    height: f32,
+    radius: f32,
+    color: [u8; 3],
+    start: [f32; 2],
+) -> Sprite {
+    let [x, y] = start;
+    let (w, h) = (room(width, x), room(height, y));
+    let depths = box_depths(kind, w, h, [x, y, width, height], radius);
+    Sprite::solid(w, h, color, coverage(&depths, 0.0, false))
 }
 
 /// The opacity of each pixel of a `width`×`height` shape, row by row, from
@@ -610,14 +632,90 @@ mod tests {
 
     #[test]
     fn a_rectangle_is_opaque_everywhere_and_rounding_cuts_its_corners() {
-        let plain = rasterize(Kind::Rect, 40.0, 20.0, 0.0, [255, 0, 0]);
+        let plain = rasterize(Kind::Rect, 40.0, 20.0, 0.0, [255, 0, 0], [0.0; 2]);
         assert_eq!((plain.width, plain.height), (40, 20));
         assert!((0..20).all(|y| (0..40).all(|x| plain.alpha_at(x, y) == 255)));
 
-        let rounded = rasterize(Kind::Rect, 40.0, 20.0, 8.0, [255, 0, 0]);
+        let rounded = rasterize(Kind::Rect, 40.0, 20.0, 8.0, [255, 0, 0], [0.0; 2]);
         assert_eq!(rounded.alpha_at(0, 0), 0);
         assert_eq!(rounded.alpha_at(20, 0), 255);
         assert_eq!(rounded.alpha_at(20, 10), 255);
+    }
+
+    #[test]
+    fn a_shape_keeps_its_size_from_where_it_starts_in_its_sprite() {
+        // 3 px wide from the second pixel of a sprite 4 wide: one clear
+        // column, the shape's edges on whole pixels.
+        let bar = rasterize(Kind::Rect, 3.0, 10.0, 0.0, [255, 0, 0], [1.0, 0.0]);
+        assert_eq!((bar.width, bar.height), (4, 10));
+        let row = |sprite: &Sprite| {
+            (0..sprite.width)
+                .map(|x| sprite.alpha_at(x, 5))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(row(&bar), [0, 255, 255, 255]);
+        // From the first, the sprite has room for it all the same.
+        assert_eq!((room(3.0, 0.0), room(2.0, 1.0), room(2.0, 0.0)), (4, 4, 2));
+        // In the middle, it takes half of the pixels at both ends.
+        assert_eq!(middle(3.0), 0.5);
+        let centered = rasterize(Kind::Rect, 3.0, 10.0, 0.0, [255, 0, 0], [0.5, 0.0]);
+        assert_eq!(row(&centered), [128, 255, 255, 128]);
+        // A fraction of a pixel wide is that much of one.
+        let hair = rasterize(Kind::Rect, 0.5, 10.0, 0.0, [255, 0, 0], [1.0, 0.0]);
+        assert_eq!(row(&hair), [0, 128]);
+        // Outlined, the same.
+        let outlined = rasterize_outlined(
+            Kind::Rect,
+            5.0,
+            10.0,
+            0.0,
+            [255, 0, 0],
+            ([0, 0, 255], 1.0),
+            [1.0, 0.0],
+        );
+        assert_eq!(row(&outlined), [0, 255, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_line_thinner_than_two_pixels_keeps_its_color() {
+        // Red bars 2 px and 1 px wide drawn on whole pixels of a blue
+        // canvas: red luma where they are, and the chroma of the pixels
+        // they share it with red as far as they cover them.
+        let (red, blue) = (rgb_to_yuv709([255, 0, 0]), rgb_to_yuv709([0, 0, 255]));
+        let mut planes = [
+            vec![blue[0]; 32 * 8],
+            vec![blue[1]; 16 * 4],
+            vec![blue[2]; 16 * 4],
+        ];
+        // The 1 px bar from the second pixel of its sprite: at 21.
+        for (width, start, x) in [(2.0, 0.0, 10.0), (1.0, 1.0, 20.0)] {
+            let bar = rasterize(Kind::Rect, width, 4.0, 0.0, [255, 0, 0], [start, 0.0]);
+            let rect = crate::cpu::Rect {
+                x,
+                y: 2.0,
+                width: bar.width as f32,
+                height: 4.0,
+            };
+            let [y, u, v] = &mut planes;
+            let mut canvas = crate::cpu::Yuv420Mut {
+                width: 32,
+                height: 8,
+                planes: [y, u, v],
+                strides: [32, 16, 16],
+            };
+            crate::cpu::draw(&mut canvas, &bar.layer(), rect, 1.0);
+        }
+        let luma = |x: usize| planes[0][4 * 32 + x];
+        let cr = |x: usize| planes[2][2 * 16 + x];
+        assert_eq!(
+            (luma(9), luma(10), luma(11), luma(12)),
+            (blue[0], red[0], red[0], blue[0])
+        );
+        assert_eq!((cr(4), cr(5), cr(6)), (blue[2], red[2], blue[2]));
+        assert_eq!((luma(20), luma(21), luma(22)), (blue[0], red[0], blue[0]));
+        let halfway = (red[2] as i32 + blue[2] as i32) / 2;
+        assert!((cr(10) as i32 - halfway).abs() <= 1, "{}", cr(10));
+        assert_eq!((cr(9), cr(11)), (blue[2], blue[2]));
     }
 
     #[test]
@@ -625,8 +723,15 @@ mod tests {
         let line = rgb_to_yuv709([255, 0, 0]);
         let fill = rgb_to_yuv709([0, 0, 255]);
         for kind in [Kind::Rect, Kind::Ellipse] {
-            let sprite =
-                rasterize_outlined(kind, 60.0, 40.0, 10.0, [0, 0, 255], ([255, 0, 0], 4.0));
+            let sprite = rasterize_outlined(
+                kind,
+                60.0,
+                40.0,
+                10.0,
+                [0, 0, 255],
+                ([255, 0, 0], 4.0),
+                [0.0; 2],
+            );
             assert_eq!(
                 (sprite.width, sprite.height),
                 (60, 40),
@@ -659,6 +764,7 @@ mod tests {
             10.0,
             [0, 0, 255],
             ([255, 0, 0], 4.0),
+            [0.0; 2],
         );
         assert_eq!(rounded.alpha_at(0, 0), 0);
         let luma = |x: u32, y: u32| rounded.layer().planes[0][(y * 60 + x) as usize];
@@ -811,7 +917,7 @@ mod tests {
 
     #[test]
     fn an_ellipse_fills_its_middle_and_leaves_the_corners_clear() {
-        let disc = rasterize(Kind::Ellipse, 60.0, 30.0, 0.0, [0, 255, 0]);
+        let disc = rasterize(Kind::Ellipse, 60.0, 30.0, 0.0, [0, 255, 0], [0.0; 2]);
         assert_eq!(disc.alpha_at(30, 15), 255);
         assert_eq!(disc.alpha_at(0, 0), 0);
         assert_eq!(disc.alpha_at(59, 29), 0);

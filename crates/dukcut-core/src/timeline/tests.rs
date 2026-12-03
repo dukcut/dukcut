@@ -405,10 +405,10 @@ fn lines_paths_and_masks_resolve_and_are_validated() {
                     {"id": "bad", "shape": {"kind": "path", "size": [1, 1], "path": "M0 0 L 5"}, "start": 4, "duration": 1},
                     {"id": "unsized", "shape": {"kind": "path", "path": "M0 0h1v1z"}, "start": 5, "duration": 1},
                     {"id": "masks", "asset": "a", "start": 6, "duration": 1,
-                     "mask": {"size": [0, 1], "position": [9, 0], "radius": -1, "feather": 2, "path": "M0 0h1v1z"}},
+                     "mask": {"size": [-0.5, 1], "position": [9, 0], "radius": -1, "feather": 2, "path": "M0 0h1v1z"}},
                     {"id": "empty", "asset": "a", "start": 7, "duration": 1, "mask": {"kind": "path"}},
                     {"id": "keys", "asset": "a", "start": 9, "duration": 1,
-                     "mask": {"size": [{"t": 0, "v": [1, 1]}, {"t": 1, "v": [0, 0]}], "feather": []}},
+                     "mask": {"size": [{"t": 0, "v": [1, 1]}, {"t": 1, "v": [5, 5]}], "feather": []}},
                     {"id": "flat", "asset": "a", "start": 8, "duration": 1, "mask": {"kind": "path", "path": "M0 0h5"}}]}]"#,
     ));
     let at = |pointer: &str| ("invalid_value", format!("/tracks/0/clips/{pointer}"));

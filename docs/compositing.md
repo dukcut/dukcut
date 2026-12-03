@@ -15,7 +15,7 @@ with an adjustment clip, or hide a face or a licence plate.
 | Field | Meaning |
 |---|---|
 | `mask.kind` | `rect` (default), `ellipse` or `path` |
-| `mask.size` | Width and height as fractions of the clip's picture, default `[1, 1]`. Can be animated |
+| `mask.size` | Width and height as fractions of the clip's picture, from 0 to 4, default `[1, 1]`. Can be animated: a reveal can grow from `[0, 0]`, which shows nothing |
 | `mask.position` | Center offset from the picture's center: `[1, 1]` is its bottom-right corner. Can be animated |
 | `mask.radius` | Corner rounding of a `rect`, as a fraction of the picture's height. Can be animated |
 | `mask.feather` | Width of a soft edge, as a fraction of the picture's height. Sharp when `0`. Can be animated |

@@ -65,7 +65,7 @@ fn mask_at(mask: &Mask, local: f64, width: u32, height: u32) -> MaskAt {
         .size
         .at(local)
         .unwrap_or([1.0; 2])
-        .map(|v| if v > 0.0 { v.min(4.0) } else { 1e-9 });
+        .map(|v| v.clamp(0.0, 4.0));
     let position = mask
         .position
         .at(local)
@@ -86,6 +86,11 @@ fn mask_at(mask: &Mask, local: f64, width: u32, height: u32) -> MaskAt {
 /// How opaque `mask` leaves each pixel of a picture, row by row.
 fn mask_plane(mask: &Mask, &(width, height, values): &MaskAt) -> Vec<u8> {
     let [x, y, bw, bh, radius, feather] = values.map(f32::from_bits);
+    // No size, as a reveal starts: nothing shows (all of it, inverted).
+    if bw <= 0.0 || bh <= 0.0 {
+        let hidden = if mask.invert { 255 } else { 0 };
+        return vec![hidden; width as usize * height as usize];
+    }
     let boxed = (bw, bh);
     let around = |(w, h): (f32, f32)| [x + (bw - w) / 2.0, y + (bh - h) / 2.0, w, h];
     let depths = match mask.kind {

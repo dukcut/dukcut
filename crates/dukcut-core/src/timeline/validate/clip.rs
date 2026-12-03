@@ -538,8 +538,8 @@ pub(in crate::timeline) fn mask_issues(clip: &project::Clip, at: ClipAt) -> Vec<
         (
             "size",
             mask.size.problem(),
-            pairs(mask.size.values(), |v| v > 0.0 && v <= 4.0),
-            "above 0 and at most 4 on each side",
+            pairs(mask.size.values(), |v| (0.0..=4.0).contains(&v)),
+            "between 0 and 4 on each side",
         ),
         (
             "position",

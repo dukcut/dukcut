@@ -19,21 +19,142 @@ use super::clip::{ClipAt, centered};
 use super::mask::{contained, mapped, outlines};
 use crate::listen::Hearing;
 
+/// Up to this scale a text, shape or visualizer clip is drawn for the canvas
+/// as it is, and enlarged where it is placed: a pop that overshoots its size
+/// by a few percent is not drawn again for so little.
+pub(crate) const SHARP: f32 = 1.1;
+
+/// The most pixels a sprite drawn for an enlarged canvas may have, in
+/// canvases: twice the canvas each way. Drawn for a canvas `r` times
+/// larger, a sprite is shown between `1/√2` and `1` times its size, so one
+/// this large shows over two canvases of itself, at least half of it off
+/// the canvas; at 1080p it is 8.3 million pixels, about 20 MB, drawn in
+/// tens of milliseconds each time it is drawn for another canvas.
+const BUDGET: f32 = 4.0;
+
+/// How many times a clip shown at most `scale` times its size has the
+/// canvas its sprite is drawn for enlarged by √2: none up to [`SHARP`],
+/// and above it the fewest that make it at least `scale` times larger, so
+/// that placing the sprite shrinks it rather than enlarging it, and by no
+/// more than √2, which bilinear sampling does without losing detail.
+pub(crate) fn steps(scale: f32) -> i32 {
+    match scale > SHARP {
+        // A hair under a whole step, so a scale of exactly 2 takes 2.
+        true => (2.0 * scale.log2() - 1e-4).ceil().clamp(1.0, 64.0) as i32,
+        false => 0,
+    }
+}
+
+/// √2 to the power of `steps`: how many times larger the canvas a sprite
+/// is drawn for is.
+pub(crate) fn enlargement(steps: i32) -> f32 {
+    let whole = 2f32.powi(steps / 2);
+    match steps % 2 {
+        0 => whole,
+        _ => whole * std::f32::consts::SQRT_2,
+    }
+}
+
 impl Compositor<'_> {
-    /// Makes sure the sprite of the text or shape clip `at` for a canvas of
-    /// `size`, `local` seconds into it, is the one it shows now: drawn
-    /// again only while its color or gradient moves, or its words change.
+    /// The canvas the sprite of the clip `at` is drawn for on a canvas of
+    /// `size`, where it is shown at most `scale` times its size: the
+    /// canvas enlarged [`steps`] times by √2, or fewer while the sprite
+    /// would have more pixels than [`BUDGET`] canvases. Its lengths are
+    /// fractions of the canvas, so they all grow with it: font size,
+    /// outline, radius, the effects' lengths. Where it is placed on the
+    /// real canvas comes from the same canvas, made smaller again (see
+    /// `clip::draw_sprite`).
+    pub(super) fn sprite_canvas(
+        &mut self,
+        at: ClipAt<'_>,
+        scale: f32,
+        size: (u32, u32),
+    ) -> Result<(u32, u32)> {
+        let mut steps = steps(scale);
+        if steps == 0 {
+            return Ok(size);
+        }
+        let extent = match self.extents.entry((at.track, at.index, size.0, size.1)) {
+            Entry::Occupied(slot) => *slot.get(),
+            Entry::Vacant(slot) => *slot.insert(
+                extent(at.clip, size, self.timeline.fps)
+                    .with_context(|| format!("clip {}", at.clip.id))?,
+            ),
+        };
+        // Each step doubles its pixels.
+        let budget = BUDGET * size.0 as f32 * size.1 as f32;
+        while steps > 0 && extent.max(1.0) * 2f32.powi(steps) > budget {
+            steps -= 1;
+        }
+        let by = enlargement(steps);
+        Ok((
+            (size.0 as f32 * by).round() as u32,
+            (size.1 as f32 * by).round() as u32,
+        ))
+    }
+}
+
+/// How many pixels the sprite of the text, shape or visualizer clip `clip`
+/// has when drawn for a canvas of `size`, about: drawn for a canvas `r`
+/// times larger it has `r²` times as many, a few more or less at its edges.
+fn extent(clip: &Clip, size: (u32, u32), fps: FrameRate) -> Result<f32> {
+    let [width, height] = match &clip.source {
+        Source::Text {
+            text,
+            font,
+            word_fonts,
+        } => {
+            let fonts = Fonts::of(font, word_fonts);
+            let picture = text_picture(text, [255; 3], &fonts, size, fps)?;
+            [picture.width as f32, picture.height as f32]
+        }
+        Source::Shape(shape) => match shape.kind {
+            ShapeKind::Line | ShapeKind::Arrow => {
+                let (_, (width, height)) = line_box(shape, size);
+                [width as f32, height as f32]
+            }
+            _ => box_size(shape, size),
+        },
+        Source::Visualizer(visualizer) => {
+            let [width, height] = visualizer.look.size;
+            [
+                (width * size.0 as f64) as f32,
+                (height * size.1 as f64) as f32,
+            ]
+        }
+        _ => unreachable!(),
+    };
+    Ok(width * height)
+}
+
+impl Compositor<'_> {
+    /// Makes sure the sprite of the text, shape or visualizer clip `at` on
+    /// a canvas of `size`, `local` seconds into it, is the one it shows
+    /// now, drawn for `canvas` (see [`Compositor::sprite_canvas`]): drawn
+    /// again only while its color or gradient moves, its words change, or
+    /// it is drawn for another canvas.
     pub(super) fn refresh_sprite(
         &mut self,
         at: ClipAt<'_>,
         local: f64,
         size: (u32, u32),
+        canvas: (u32, u32),
     ) -> Result<()> {
         let (clip, fps) = (at.clip, self.timeline.fps);
         let key = (at.track, at.index, size.0, size.1);
+        // Laid out again for another canvas.
+        if self
+            .sprites
+            .get(&key)
+            .is_some_and(|(drawn, _)| drawn.5 != canvas)
+        {
+            self.captions.remove(&key);
+            self.units.remove(&key);
+            self.widest.remove(&key);
+        }
         if let Source::Visualizer(visualizer) = &clip.source {
             return self
-                .refresh_visualizer(at, visualizer, local, size)
+                .refresh_visualizer(key, at, visualizer, local, canvas)
                 .with_context(|| format!("clip {}", clip.id));
         }
         let color = match &clip.source {
@@ -67,7 +188,7 @@ impl Compositor<'_> {
                     text,
                     font.as_ref().and_then(dukcut_core::Font::face),
                     color,
-                    size,
+                    canvas,
                 )
                 .with_context(|| format!("clip {}", clip.id))?,
             _ => None,
@@ -78,6 +199,7 @@ impl Compositor<'_> {
             fill,
             shown,
             moving.as_ref().map(|(poses, _)| poses.clone()),
+            canvas,
         );
         if let Entry::Occupied(slot) = self.sprites.entry(key)
             && slot.get().0 == drawn
@@ -106,7 +228,7 @@ impl Compositor<'_> {
                         caption_for(
                             text,
                             &fonts,
-                            size,
+                            canvas,
                             text.number
                                 .as_ref()
                                 .map(|number| number.at(local))
@@ -120,7 +242,7 @@ impl Compositor<'_> {
                     let widest = match self.widest.entry(key) {
                         Entry::Occupied(slot) => *slot.get(),
                         Entry::Vacant(slot) => *slot.insert(
-                            widest_caption(text, &fonts, size)
+                            widest_caption(text, &fonts, canvas)
                                 .with_context(|| format!("clip {}", clip.id))?
                                 .width,
                         ),
@@ -141,7 +263,7 @@ impl Compositor<'_> {
                     content,
                     color,
                     font.as_ref().and_then(dukcut_core::Font::face),
-                    size,
+                    canvas,
                 )
                 .with_context(|| format!("clip {}", clip.id))?;
                 // A number that changes width grows from the edge its
@@ -153,7 +275,7 @@ impl Compositor<'_> {
                             widest_text(
                                 text,
                                 font.as_ref().and_then(dukcut_core::Font::face),
-                                size,
+                                canvas,
                             )
                             .with_context(|| format!("clip {}", clip.id))?
                             .width,
@@ -169,8 +291,8 @@ impl Compositor<'_> {
                 sprite
             }
             Source::Shape(shape) => {
-                let start = box_start(clip, shape, size);
-                shape_sprite(shape, color, drawn.2.as_ref(), size, start)
+                let start = box_start(clip, shape, canvas);
+                shape_sprite(shape, color, drawn.2.as_ref(), canvas, start)
             }
             _ => unreachable!(),
         };
@@ -180,17 +302,17 @@ impl Compositor<'_> {
 }
 
 impl Compositor<'_> {
-    /// Makes sure the sprite of the visualizer clip `at` for a canvas of
-    /// `size`, `local` seconds into it, shows the sound at its frame:
+    /// Makes sure the sprite of the visualizer clip `at` in `key`, drawn
+    /// for `canvas`, `local` seconds into it, shows the sound at its frame:
     /// drawn again whenever its bars or its color change.
     fn refresh_visualizer(
         &mut self,
+        key: super::Slot,
         at: ClipAt<'_>,
         visualizer: &Visualizer,
         local: f64,
-        size: (u32, u32),
+        canvas: (u32, u32),
     ) -> Result<()> {
-        let key = (at.track, at.index, size.0, size.1);
         let look = &visualizer.look;
         let color = look.color.at(local).map_or([255; 3], |color| color.0);
         let fill = look
@@ -203,14 +325,15 @@ impl Compositor<'_> {
         };
         let (values, played) =
             crate::listen::values(hearing, visualizer, at.clip, at.frame, self.timeline.fps)?;
-        let drawn = (color, None, fill, None, None);
+        let drawn = (color, None, fill, None, None, canvas);
         let heard = (values, played);
         if self.sprites.get(&key).is_some_and(|(was, _)| *was == drawn)
             && self.heard.get(&key) == Some(&heard)
         {
             return Ok(());
         }
-        let sprite = crate::listen::sprite(look, &heard.0, heard.1, color, drawn.2.as_ref(), size);
+        let sprite =
+            crate::listen::sprite(look, &heard.0, heard.1, color, drawn.2.as_ref(), canvas);
         self.sprites.insert(key, (drawn, sprite));
         self.heard.insert(key, heard);
         Ok(())

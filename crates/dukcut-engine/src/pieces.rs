@@ -425,6 +425,16 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
             write!(filters, " smear {} {}", flow::VERSION, flow::SMEAR_VERSION)?;
         }
     }
+    // Text, shapes and visualizers shown past `compose::SHARP` times their
+    // size have been drawn for a larger canvas since this was written;
+    // only written for the pieces where they are, so others keep their keys.
+    if matches!(
+        clip.source,
+        Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_)
+    ) && crate::compose::drawn_larger(clip, fps, frame..end)
+    {
+        filters.push_str(" drawn at its scale");
+    }
     // What is beneath a blended clip is in the key before it.
     if clip.blend != BlendMode::Normal {
         filters.push_str(&format!(" blend {}", clip.blend.name()));
@@ -1142,6 +1152,38 @@ mod tests {
         let base = adjusted(r#"{"saturation": 0}"#, "#ff0000");
         assert_ne!(base, adjusted(r#"{"saturation": 0.5}"#, "#ff0000"));
         assert_ne!(base, adjusted(r#"{"saturation": 0}"#, "#00ff00"));
+    }
+
+    #[test]
+    fn text_and_shapes_shown_larger_are_keyed_where_they_are() {
+        let key = |clip: &str, frame: i64, end: i64| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "a", "start": 0, "duration": 4, {clip}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            describe(timeline.fps, &timeline.tracks[0].clips[0], frame, end).unwrap()
+        };
+        let larger = " drawn at its scale";
+        let shape = r#""shape": {"size": [0.1, 0.1]}"#;
+        // Up to a tenth past its size: drawn, and keyed, as before.
+        assert!(!key(shape, 0, 60).contains(larger));
+        assert!(!key(&format!(r#"{shape}, "scale": 1.1"#), 0, 60).contains(larger));
+        assert!(key(&format!(r#"{shape}, "scale": 2"#), 0, 60).contains(larger));
+        assert!(key(r#""text": {"content": "Hi"}, "scale": 2"#, 0, 60).contains(larger));
+        // Growing past it in the second piece only.
+        let growing = format!(r#"{shape}, "scale": [{{"t": 2, "v": 1}}, {{"t": 4, "v": 3}}]"#);
+        assert!(!key(&growing, 0, 60).contains(larger));
+        assert!(key(&growing, 60, 120).contains(larger));
+        // At 1 on the piece's last frame, but larger while its shutter is
+        // open.
+        let jump = format!(r#"{shape}, "scale": [{{"t": 1, "v": 1}}, {{"t": 1.04, "v": 3}}]"#);
+        assert!(!key(&jump, 0, 31).contains(larger));
+        let blurred = format!(r#"{jump}, "motion_blur": {{}}"#);
+        assert!(key(&blurred, 0, 31).contains(larger));
     }
 
     #[test]

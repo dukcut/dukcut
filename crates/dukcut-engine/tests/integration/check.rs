@@ -165,9 +165,10 @@ fn upscaled_reports_media_drawn_larger_than_its_source() {
 }
 
 #[test]
-fn upscaled_reports_text_and_shapes_scaled_past_their_size() {
-    // Text and shapes are drawn at their size and then resampled, so a
-    // large scale softens them as it does media; a pop past 1 does not.
+fn upscaled_reports_text_and_shapes_only_in_compositions_scaled_up() {
+    // Text and shapes are drawn for the scale they are shown at, so a
+    // large scale of their own leaves them sharp; but a composition is
+    // drawn at the size of the canvas and enlarged with what it holds.
     let dir = workspace("check-upscaled-drawn");
     let timeline = project(
         &dir,
@@ -178,36 +179,41 @@ fn upscaled_reports_text_and_shapes_scaled_past_their_size() {
             {"id": "pop", "text": {"content": "Hi", "size": 0.1}, "start": 1, "duration": 1, "scale": 1.2},
             {"id": "star", "shape": {"kind": "star", "size": [0.1, 0.1], "color": "#ffffff"}, "start": 2, "duration": 1, "scale": 5},
             {"id": "blurred", "text": {"content": "Hi", "size": 0.1}, "start": 3, "duration": 1, "scale": 3, "effects": {"blur": 0.02}},
-            {"id": "zoomed", "composition": "group", "start": 4, "duration": 1, "scale": 2}]}"##,
+            {"id": "zoomed", "composition": "group", "start": 4, "duration": 1, "scale": 2},
+            {"id": "grown", "composition": "large", "start": 5, "duration": 1, "scale": 2}]}"##,
         r##", "compositions": {"group": {"tracks": [{"id": "g1", "kind": "video", "clips": [
-               {"id": "inner", "text": {"content": "Hi", "size": 0.1}, "start": 0, "duration": 1}]}]}}"##,
+               {"id": "inner", "text": {"content": "Hi", "size": 0.1}, "start": 0, "duration": 1}]}]},
+             "large": {"tracks": [{"id": "g2", "kind": "video", "clips": [
+               {"id": "star3", "shape": {"kind": "star", "size": [0.1, 0.1]}, "start": 0, "duration": 1, "scale": 3}]}]}}"##,
     );
     let findings = found(&timeline, &quick(&["upscaled"]));
     assert_eq!(
         summary(&findings),
         [
-            ("upscaled", "title".into(), 0.0, 1.0),
-            ("upscaled", "star".into(), 2.0, 3.0),
             ("upscaled", "zoomed/inner".into(), 4.0, 5.0),
+            // Sharp at its own scale of 3, enlarged twice with the
+            // composition's canvas.
+            ("upscaled", "grown/star3".into(), 5.0, 6.0),
         ]
     );
     assert!(
         findings[0]
             .message
-            .contains("text title is drawn 3.00× larger than its size"),
+            .contains("text inner is enlarged 2.00× with the composition it is in"),
         "{}",
         findings[0].message
     );
     assert!(
-        findings[0].hint.contains("a `scale` of 1.51 or less"),
+        findings[0].hint.contains("scale the composition less"),
         "{}",
         findings[0].hint
     );
-    assert!(findings[1].message.starts_with("shape star is drawn 5.00×"));
     assert!(
-        findings[2].hint.contains("scale the composition less"),
+        findings[1]
+            .message
+            .starts_with("shape star3 is enlarged 2.00×"),
         "{}",
-        findings[2].hint
+        findings[1].message
     );
 }
 

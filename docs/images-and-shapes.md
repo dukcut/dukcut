@@ -88,7 +88,8 @@ is one file is an error.
 
 A shape is one color or a gradient: a band behind a caption, a full-canvas
 card, a dot, a badge. Like text it is centered on `position` and takes `scale`, `opacity`,
-fades and animation. A clip has exactly one of `asset`, `text`, `shape`,
+fades and animation, and is drawn for the size it is shown at, so it stays
+sharp scaled up. A clip has exactly one of `asset`, `text`, `shape`,
 `visualizer`, `composition` and `adjustment`.
 The border is drawn inside the shape's edge, so it does not change the
 shape's size, and follows rounded corners and ellipses.

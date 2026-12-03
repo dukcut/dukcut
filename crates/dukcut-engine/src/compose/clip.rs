@@ -9,10 +9,12 @@ use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, shape};
 use std::borrow::Cow;
+use std::ops::Range;
 
 use super::blur::{Sample, Sweep};
 use super::mask::{cut, mask_for};
 use super::region::mosaic_origin;
+use super::sprite::SHARP;
 use super::{Background, Compositor, Group, Scratch, Slot, Surface, UNDER, own_colors};
 use crate::interpolate;
 
@@ -264,8 +266,8 @@ impl<'a> Compositor<'a> {
         drawn.with_context(|| format!("clip {}", clip.id))
     }
 
-    /// Draws a text or shape clip: its sprite, masked and with its color
-    /// correction and effects.
+    /// Draws a text, shape or visualizer clip: its sprite, masked and with
+    /// its color correction and effects.
     fn draw_sprite(
         &mut self,
         at: ClipAt<'a>,
@@ -275,7 +277,10 @@ impl<'a> Compositor<'a> {
     ) -> Result<()> {
         let (clip, local, slot) = (at.clip, placing.local, placing.slot);
         let size = (slot.2, slot.3);
-        self.refresh_sprite(at, local, size)?;
+        // Drawn for a canvas as much larger as it is shown, so that it is
+        // not enlarged where it is placed.
+        let canvas = self.sprite_canvas(at, placing.largest(), size)?;
+        self.refresh_sprite(at, local, size, canvas)?;
         let sprite = &self.sprites[&slot].1;
         let anchor = self.anchors.get(&slot).copied().unwrap_or(0.0);
         self.background.fill_first(surface.picture, cleared);
@@ -296,9 +301,9 @@ impl<'a> Compositor<'a> {
                 &mut scratch.masked,
             ));
         }
-        // Sprites are drawn at the canvas's own scale.
+        // Sprites are drawn at the scale of the canvas they are drawn for.
         let curves = curves_at(clip, local);
-        let mut look = look_at(clip, &curves, local, placing.fps, size.1 as f32);
+        let mut look = look_at(clip, &curves, local, placing.fps, canvas.1 as f32);
         let picture = (sprite.width, sprite.height);
         look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, picture);
         let mut grown = 0;
@@ -306,14 +311,39 @@ impl<'a> Compositor<'a> {
             grown = look::apply(&layer, &look, &mut scratch.looked);
             layer = scratch.looked.layer();
         }
+        // Placed on that canvas, then brought back to this one.
         let rect_at = |scale: f32, position: [f32; 2]| {
-            let rect = super::sprite::placed(clip, sprite, anchor, scale, position, size);
-            widened(rect, (sprite.width, sprite.height), grown)
+            let rect = super::sprite::placed(clip, sprite, anchor, scale, position, canvas);
+            widened(
+                onto(rect, canvas, size),
+                (sprite.width, sprite.height),
+                grown,
+            )
         };
         let samples = placing.samples(rect_at);
         placing.paint(surface, &layer, rect_at, samples, easel!(scratch));
         Ok(())
     }
+}
+
+/// The largest a clip at `scale` is shown during its frame, when the
+/// shutter of its motion blur `sweep`s it along.
+fn largest(scale: f32, sweep: Option<&Sweep>) -> f32 {
+    sweep.map_or(scale, |sweep| sweep.largest().max(scale))
+}
+
+/// Whether the text, shape or visualizer clip `clip`, of a timeline at
+/// `fps`, is shown more than [`SHARP`] times its size during any of
+/// `frames`, so that its sprite is drawn for a larger canvas then.
+pub(crate) fn drawn_larger(clip: &Clip, fps: FrameRate, frames: Range<i64>) -> bool {
+    // Any canvas: only where a shake moves the clip depends on its size.
+    let size = (1, 1);
+    frames.into_iter().any(|frame| {
+        let local = clip.local_seconds(frame, fps);
+        let scale = Sample::of(clip.pose_at(local, size)).scale;
+        let sweep = Sweep::of(clip, local, fps.frame_time(1).as_secs_f64(), size);
+        largest(scale, sweep.as_ref()) > SHARP
+    })
 }
 
 /// How one clip's layer goes onto the canvas.
@@ -637,6 +667,12 @@ pub(super) struct Placing<'c> {
 }
 
 impl Placing<'_> {
+    /// The largest the clip is shown during its frame: at the frame's
+    /// time, and while the shutter of its motion blur is open.
+    pub(super) fn largest(&self) -> f32 {
+        largest(self.scale, self.sweep.as_ref())
+    }
+
     /// The moments of the exposure to draw the clip's picture at, placed
     /// over `rect_at` for a scale and position: `None` to draw it once, as
     /// it is at the frame's time.
@@ -980,6 +1016,20 @@ fn center_at(center: &Animated<[f64; 2]>, local: f64) -> [f32; 2] {
         .at(local)
         .unwrap_or([0.0, 0.0])
         .map(|v| v.clamp(-1.0, 1.0) as f32)
+}
+
+/// `rect` on a canvas of size `from`, at the same place on one of size `to`.
+fn onto(rect: Rect, from: (u32, u32), to: (u32, u32)) -> Rect {
+    if from == to {
+        return rect;
+    }
+    let (x, y) = (to.0 as f32 / from.0 as f32, to.1 as f32 / from.1 as f32);
+    Rect {
+        x: rect.x * x,
+        y: rect.y * y,
+        width: rect.width * x,
+        height: rect.height * y,
+    }
 }
 
 /// `rect`, where a `size` picture is drawn, widened on every side to fit

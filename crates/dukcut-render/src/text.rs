@@ -1,6 +1,5 @@
 //! Turns text into a picture layer with an alpha mask.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Result;
@@ -672,30 +671,43 @@ pub(crate) fn dilate(coverage: &[u8], w: usize, h: usize, radius: f32) -> Vec<u8
     let widths: Vec<usize> = (-reach..=reach)
         .map(|dy| (radius * radius - (dy * dy) as f32).max(0.0).sqrt().round() as usize)
         .collect();
-    let mut rows: HashMap<usize, Vec<u8>> = HashMap::new();
-    for &half in &widths {
-        rows.entry(half).or_insert_with(|| {
-            let mut out = vec![0u8; w * h];
-            for y in 0..h {
-                let row = &coverage[y * w..][..w];
-                for (x, slot) in out[y * w..][..w].iter_mut().enumerate() {
-                    let window = &row[x.saturating_sub(half)..(x + half + 1).min(w)];
-                    *slot = window.iter().copied().max().unwrap_or(0);
+    // The coverage with each pixel the strongest `half` pixels either side,
+    // for each `half` in turn, each from the one before: the strongest of a
+    // pixel and its two neighbours there. Each goes into the rows `dy` away
+    // whose part of the disc is as wide as soon as it is made, so that its
+    // cost grows with the radius rather than with its square.
+    let mut wide = coverage.to_vec();
+    let mut next = vec![0u8; w * h];
+    let mut out = vec![0u8; w * h];
+    for half in 0..=widths.iter().copied().max().unwrap_or(0) {
+        if half > 0 && w > 0 {
+            for (from, to) in wide.chunks_exact(w).zip(next.chunks_exact_mut(w)) {
+                to[0] = from[0].max(from[1.min(w - 1)]);
+                to[w - 1] = from[w - 1].max(from[w.saturating_sub(2)]);
+                if w > 2 {
+                    for (slot, ((&a, &b), &c)) in to[1..w - 1]
+                        .iter_mut()
+                        .zip(from.iter().zip(&from[1..]).zip(&from[2..]))
+                    {
+                        *slot = a.max(b).max(c);
+                    }
                 }
             }
-            out
-        });
-    }
-    let mut out = vec![0u8; w * h];
-    for y in 0..h {
-        for (dy, half) in (-reach..=reach).zip(&widths) {
-            let from = y as isize + dy;
-            if !(0..h as isize).contains(&from) {
-                continue;
-            }
-            let source = &rows[half][from as usize * w..][..w];
-            for (slot, &value) in out[y * w..][..w].iter_mut().zip(source) {
-                *slot = (*slot).max(value);
+            std::mem::swap(&mut wide, &mut next);
+        }
+        for (dy, _) in (-reach..=reach)
+            .zip(&widths)
+            .filter(|&(_, &width)| width == half)
+        {
+            for y in 0..h {
+                let from = y as isize + dy;
+                if !(0..h as isize).contains(&from) {
+                    continue;
+                }
+                let source = &wide[from as usize * w..][..w];
+                for (slot, &value) in out[y * w..][..w].iter_mut().zip(source) {
+                    *slot = (*slot).max(value);
+                }
             }
         }
     }
@@ -717,6 +729,46 @@ mod outline_tests {
         // The corner of the bounding square is outside the disc.
         assert_eq!(disc[15 * w + 15], 0);
         assert_eq!(disc[10 * w + 16], 0);
+    }
+
+    #[test]
+    fn dilating_takes_the_strongest_coverage_within_each_row_of_the_disc() {
+        // Against each pixel's window of each row of the disc, cut at the
+        // edges, on a pattern with no two pixels alike nearby.
+        for (w, h, radius) in [
+            (23, 17, 4.6_f32),
+            (9, 30, 1.0),
+            (1, 5, 2.0),
+            (6, 2, 7.3),
+            (40, 1, 0.4),
+        ] {
+            let coverage: Vec<u8> = (0..w * h)
+                .map(|i| ((i * 2_654_435_761usize) >> 7) as u8)
+                .collect();
+            let reach = radius.ceil() as isize;
+            let mut expected = vec![0u8; w * h];
+            for y in 0..h as isize {
+                for x in 0..w as isize {
+                    for dy in -reach..=reach {
+                        let half =
+                            (radius * radius - (dy * dy) as f32).max(0.0).sqrt().round() as isize;
+                        for dx in -half..=half {
+                            let (sx, sy) = (x + dx, y + dy);
+                            if (0..w as isize).contains(&sx) && (0..h as isize).contains(&sy) {
+                                let at = (y as usize) * w + x as usize;
+                                expected[at] =
+                                    expected[at].max(coverage[sy as usize * w + sx as usize]);
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                dilate(&coverage, w, h, radius),
+                expected,
+                "{w}x{h} by {radius}"
+            );
+        }
     }
 }
 

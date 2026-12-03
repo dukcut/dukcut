@@ -35,9 +35,10 @@ use clip::{Blending, ClipAt};
 use mask::MaskAt;
 use transition::Spare;
 
+pub(crate) use clip::drawn_larger;
 pub(crate) use clip::{crop_rect, placement};
 pub use mixer::Mixer;
-pub(crate) use sprite::{Fonts, gradient_at, sprite_rect, text_picture};
+pub(crate) use sprite::{Fonts, enlargement, gradient_at, sprite_rect, steps, text_picture};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
@@ -46,13 +47,15 @@ type Reading = (PathBuf, Option<FrameRate>);
 
 /// What a text or shape sprite was drawn for: its color, how far the
 /// words of a caption had got, a shape's gradient, the text with its
-/// number as it was, and its units where they were while they moved.
+/// number as it was, its units where they were while they moved, and the
+/// canvas it was drawn for (see [`Compositor::sprite_canvas`]).
 type Drawn = (
     [u8; 3],
     Option<WordsAt>,
     Option<gradient::Gradient>,
     Option<String>,
     Option<Vec<reveal::Pose>>,
+    (u32, u32),
 );
 
 /// A rounded-corner mask, with the picture width and height and the radius
@@ -78,9 +81,12 @@ pub struct Compositor<'a> {
     /// The planes a `zoom`, `whip` or `spin` makes, before they go onto
     /// the canvas.
     moved: [Vec<u8>; 3],
-    /// Rendered text and shapes, by track, clip and canvas size, each
-    /// with the color it was drawn in.
+    /// Rendered text, shapes and visualizers, by track, clip and canvas
+    /// size, each with what it was drawn for.
     sprites: HashMap<Slot, (Drawn, text::Sprite)>,
+    /// How many pixels their sprites have when drawn for the canvas as it
+    /// is, for those drawn for a larger one, by track, clip and canvas size.
+    extents: HashMap<Slot, f32>,
     /// Text clips with words, laid out, by track, clip and canvas size.
     captions: HashMap<Slot, caption::Caption>,
     /// Text clips with `animate` split into the units that move, by track,
@@ -265,6 +271,7 @@ impl<'a> Compositor<'a> {
             spare_cover: Spare::default(),
             moved: Default::default(),
             sprites: HashMap::new(),
+            extents: HashMap::new(),
             captions: HashMap::new(),
             units: HashMap::new(),
             widest: HashMap::new(),

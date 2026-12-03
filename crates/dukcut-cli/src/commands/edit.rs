@@ -107,8 +107,7 @@ pub fn apply_ops(
 ) -> Result<()> {
     let before_text =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let before = Project::parse(&before_text)
-        .map_err(|error| Invalid::from(Issue::new("invalid_json", "", error.to_string())))?;
+    let before = Project::read_json(&before_text).map_err(Invalid::from)?;
     let mut after = before.clone();
     let mut notes = notes.to_vec();
     let context = Media::new(path);
@@ -177,8 +176,7 @@ pub fn apply_ops(
 pub fn save_ops(path: &Path, ops: &[Op], dry_run: bool) -> Result<Vec<String>> {
     let before_text =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let before = Project::parse(&before_text)
-        .map_err(|error| Invalid::from(Issue::new("invalid_json", "", error.to_string())))?;
+    let before = Project::read_json(&before_text).map_err(Invalid::from)?;
     let mut after = before.clone();
     let mut notes = Vec::new();
     let context = Media::new(path);

@@ -56,7 +56,7 @@ pub fn read(path: &Path) -> Result<Project, Vec<Issue>> {
             format!("cannot read {}: {error}", path.display()),
         )]
     })?;
-    Project::parse(&text).map_err(|error| vec![Issue::new("invalid_json", "", error.to_string())])
+    Project::read_json(&text).map_err(|issue| vec![issue])
 }
 
 /// Validates `project` against the media it refers to. `path` is where the

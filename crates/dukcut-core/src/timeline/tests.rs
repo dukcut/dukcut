@@ -1951,6 +1951,53 @@ fn rejects_an_empty_project_and_unknown_fields() {
 }
 
 #[test]
+fn a_value_that_does_not_fit_is_pointed_at_with_a_hint() {
+    let read = |clip: &str| {
+        Project::read_json(&format!(
+            r#"{{"version": 1, "output": {{"width": 2, "height": 2, "fps": 30}},
+                "tracks": [{{"id": "v", "kind": "video", "clips": [{clip}]}}]}}"#
+        ))
+        .unwrap_err()
+    };
+    // Keyframes on a setting that takes one value.
+    let issue = read(
+        r#"{"id": "a", "shape": {"size": [{"t": 0, "v": [0, 0]}, {"t": 1, "v": [1, 1]}]}, "start": 0, "duration": 1}"#,
+    );
+    assert_eq!(
+        (issue.code, issue.path.as_str()),
+        ("invalid_json", "/tracks/0/clips/0/shape/size/0")
+    );
+    let hint = issue.hint.unwrap();
+    assert!(hint.contains("`size` cannot be animated"), "{hint}");
+    // A value that is neither one of the setting's nor keyframes.
+    let issue = read(r#"{"id": "a", "shape": {}, "start": 0, "duration": 1, "scale": [2, 1]}"#);
+    assert_eq!(issue.path, "/tracks/0/clips/0/scale");
+    assert!(
+        issue
+            .message
+            .starts_with("neither a value of this setting nor keyframes"),
+        "{}",
+        issue.message
+    );
+    assert!(
+        issue
+            .hint
+            .unwrap()
+            .starts_with("`scale` takes one value, or keyframes")
+    );
+    // A field that does not exist is named in the path; trailing text is
+    // refused as `parse` refuses it.
+    let issue = read(r#"{"id": "a", "shape": {}, "start": 0, "duration": 1, "anchor": [0, 0]}"#);
+    assert_eq!(
+        (issue.path.as_str(), issue.hint),
+        ("/tracks/0/clips/0/anchor", None)
+    );
+    let valid = r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30}}"#;
+    assert!(Project::read_json(valid).is_ok());
+    assert!(Project::read_json(&format!("{valid} {{}}")).is_err());
+}
+
+#[test]
 fn a_shake_is_checked_kept_where_it_moves_and_added_to_the_pose() {
     let timeline = check(
         r#"[{"id": "v1", "kind": "video", "clips": [

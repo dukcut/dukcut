@@ -213,6 +213,63 @@ impl Project {
         serde_json::from_str(json)
     }
 
+    /// Like [`Self::parse`], with what is wrong as an `invalid_json`
+    /// issue: the JSON pointer of the value that does not fit, and a hint
+    /// for the usual mistakes.
+    pub fn read_json(json: &str) -> Result<Self, crate::Issue> {
+        let mut deserializer = serde_json::Deserializer::from_str(json);
+        let error = match serde_path_to_error::deserialize(&mut deserializer) {
+            Ok(project) => {
+                // Anything after the project, as `parse` refuses.
+                return deserializer
+                    .end()
+                    .map(|()| project)
+                    .map_err(|error| crate::Issue::new("invalid_json", "", error.to_string()));
+            }
+            Err(error) => error,
+        };
+        let mut path = String::new();
+        // The last field named on the way, for messages.
+        let mut field = None;
+        for segment in error.path().iter() {
+            match segment {
+                serde_path_to_error::Segment::Seq { index } => path.push_str(&format!("/{index}")),
+                serde_path_to_error::Segment::Map { key }
+                | serde_path_to_error::Segment::Enum { variant: key } => {
+                    path.push('/');
+                    path.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                    field = Some(key.as_str());
+                }
+                serde_path_to_error::Segment::Unknown => {}
+            }
+        }
+        // serde's words for a value that fits no form of an `Animated`.
+        let unfit = "data did not match any variant of untagged enum Animated";
+        let message = error.inner().to_string();
+        let animated = message.contains(unfit);
+        let message = message.replace(unfit, "neither a value of this setting nor keyframes");
+        let issue = crate::Issue::new("invalid_json", path.clone(), message.clone());
+        let named = field.map_or("this field".to_string(), |field| format!("`{field}`"));
+        let keyframes = r#"[{"t": 0, "v": …}, {"t": 1, "v": …}]"#;
+        let hint = if animated {
+            Some(format!(
+                "{named} takes one value, or keyframes {keyframes} whose `v` are such values"
+            ))
+        } else if message.starts_with("invalid type: map")
+            || message.starts_with("invalid type: sequence")
+        {
+            Some(format!(
+                "if these are keyframes, {named} cannot be animated: give it one value (docs/animation.md lists the settings that can)"
+            ))
+        } else {
+            None
+        };
+        Err(match hint {
+            Some(hint) => issue.hint(hint),
+            None => issue,
+        })
+    }
+
     /// The canonical text of the project file.
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("projects always serialize") + "\n"

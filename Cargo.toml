@@ -18,9 +18,10 @@ anyhow = "1"
 # Lists of frame ranges often hold a single range, on purpose.
 single_range_in_vec_init = "allow"
 
+# ThinLTO optimizes across codegen units in parallel; leaving codegen-units at
+# Cargo's default avoids serializing large serde/schemars crates onto one core.
 [profile.release]
 lto = "thin"
-codegen-units = 1
 debug = "line-tables-only"
 
 # What the release workflow ships: no line tables and no symbols, about a

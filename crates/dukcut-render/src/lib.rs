@@ -1,5 +1,5 @@
-//! Compositing. Phase 0: one YUV 4:2:0 layer over a solid background, on the
-//! GPU ([`Compositor`]) or on the CPU ([`cpu`]).
+//! Compositing on the CPU ([`cpu`]), plus the early Phase 0 GPU path behind
+//! the `gpu` feature.
 
 pub mod caption;
 pub mod cpu;
@@ -14,6 +14,7 @@ pub mod shape;
 pub mod text;
 pub mod visualizer;
 
+#[cfg(feature = "gpu")]
 use anyhow::{Context, Result};
 
 /// A borrowed 8-bit planar YUV 4:2:0 picture. Strides may exceed the width.
@@ -46,6 +47,7 @@ impl Default for Placement {
     }
 }
 
+#[cfg(feature = "gpu")]
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
@@ -53,12 +55,14 @@ struct Params {
     style: [f32; 4],
 }
 
+#[cfg(feature = "gpu")]
 struct Source {
     size: (u32, u32),
     planes: [wgpu::Texture; 3],
     bind_group: wgpu::BindGroup,
 }
 
+#[cfg(feature = "gpu")]
 pub struct Compositor {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -77,8 +81,10 @@ pub struct Compositor {
     pub background: [f64; 4],
 }
 
+#[cfg(feature = "gpu")]
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+#[cfg(feature = "gpu")]
 impl Compositor {
     pub fn new(width: u32, height: u32) -> Result<Self> {
         let instance = wgpu::Instance::default();
@@ -382,7 +388,7 @@ impl Compositor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu"))]
 mod tests {
     use super::*;
 

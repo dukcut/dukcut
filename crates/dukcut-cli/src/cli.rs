@@ -949,8 +949,11 @@ pub struct CheckArgs {
 #[derive(Args)]
 pub struct RenderArgs {
     pub project: PathBuf,
-    /// The file to write; by default `<project>.mp4` beside the project
-    /// file, or `<project>.<variant>.mp4` with --variant.
+    /// The file or directory to write; by default `<project>.mp4` beside
+    /// the project file, or `<project>.<variant>.mp4` with --variant. A
+    /// directory receives `<name>[.<variant>][.preview].<ext>` (using the
+    /// video's folder name for `project.json`), and missing directories are
+    /// created.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Render the project's variant NAME (see docs/variants.md).

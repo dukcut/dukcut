@@ -147,7 +147,9 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    `output.loudness` (e.g. `-14`) and `duck` the music under the voice;
    clean up a voice with `audio` (denoise, highpass, gate, compressor) on
    its clip or track (see `references/recipes.md`).
-6. **Render.** `dukcut render project.json -o out.mp4`. A later render after
+6. **Render.** `dukcut render project.json -o out.mp4` (or pass a directory
+   such as `-o renders/` or `-o out/`; missing folders are created and a
+   `project.json` in `videos/NAME/` is named `NAME.mp4`). A later render after
    a small edit only encodes what changed. A long one (minutes): run
    `dukcut --json --progress render … > render.log &` in the background and
    read its last line now and then (`progress` with `fraction` and `eta`

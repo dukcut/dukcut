@@ -7,6 +7,7 @@ edit is fast.
 
 ```bash
 dukcut render project.json -o out.mp4                            # the whole video
+dukcut render videos/main/project.json -o renders/               # into a directory (renders/main.mp4)
 dukcut render project.json -o part.mp4 --range 2.5:10            # a stretch
 dukcut render project.json -o hook.mp4 --range @start:@hook_end  # between two markers
 dukcut render project.json -o out.mov --codec prores             # for an editor
@@ -17,6 +18,16 @@ dukcut render project.json -o draft.mp4 --encoder auto           # the GPU's enc
 dukcut render project.json --preview                             # half size, fast: project.preview.mp4
 dukcut watch project.json                                        # a preview again after every change
 ```
+
+`-o` takes either a file path or a directory path (an existing directory, a
+path ending in `/`, or a path with no file extension). Missing directories
+are created automatically. Given a directory, `render` (and `watch`) writes
+`<name>[.<variant>][.preview].<ext>` inside it — using the video's folder
+name when the project file is `project.json` (so `videos/main/project.json`
+writes `renders/main.mp4`, and `videos/episode-2/project.json` writes
+`renders/episode-2.mp4`) — with `.mov` for `--codec prores`, `.webm` for
+`vp9`, `.gif` for `gif`, and `.mp4` otherwise. Without `-o`, it writes
+`<project>.mp4` beside the project file.
 
 ## Output formats
 

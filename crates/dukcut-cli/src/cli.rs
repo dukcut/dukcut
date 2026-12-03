@@ -479,9 +479,7 @@ pub enum Command {
     /// Replace this dukcut with the latest release, or another one.
     ///
     /// Downloads the build for this system, checks it and puts it where
-    /// this dukcut is, unless that version is already there. While the
-    /// repository is private it needs a token: GITHUB_TOKEN=$(gh auth
-    /// token) dukcut update.
+    /// this dukcut is, unless that version is already there.
     Update {
         /// A release tag such as v0.2.0, the latest release by default.
         tag: Option<String>,

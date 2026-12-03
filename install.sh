@@ -12,8 +12,8 @@
 # is already the release asked for. `dukcut update` runs this script, built
 # into the binary, with --dir set to where that dukcut is.
 #
-# While the repository is private, pass a GitHub token that can read it:
-#   GITHUB_TOKEN=$(gh auth token) sh install.sh
+# Optional: pass GITHUB_TOKEN (or GH_TOKEN) to fetch via the GitHub API
+# instead of direct release URLs (for example to avoid rate limits).
 set -eu
 
 repo=duke3fx/dukcut
@@ -132,10 +132,10 @@ if [ -z "$token" ]; then
   esac
   for file in "$archive.tar.gz" "$archive.tar.gz.sha256"; do
     curl -fsSL --retry 3 -o "$work/$file" "$base/$file" ||
-      fail "could not download $base/$file (no such release? a private repository needs GITHUB_TOKEN)"
+      fail "could not download $base/$file (no such release?)"
   done
 else
-  # Private repository: find the assets through the API, then fetch each one.
+  # Authenticated download: find the assets through the API, then fetch each one.
   api=https://api.github.com/repos/$repo
   case $version in
     latest) release_url=$api/releases/latest ;;

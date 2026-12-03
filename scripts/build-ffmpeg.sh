@@ -13,7 +13,8 @@
 # encoders dukcut writes (libx264, ProRes, GIF, AAC, FLAC, PCM) plus the
 # hardware encoders that need no library: VideoToolbox on macOS, and on Linux
 # NVENC, whose headers (nv-codec-headers, MIT) load NVIDIA's driver at run
-# time. x264 is GPL, so a binary linking it is distributed under the GPL.
+# time. FFmpeg is configured with --enable-gpl --enable-version3 (GPLv3) and
+# x264 is GPLv2+, compatible with dukcut's AGPL-3.0 license.
 set -eu
 
 FFMPEG_VERSION=8.1.3
@@ -89,7 +90,7 @@ tar -xJf "$work/ffmpeg.tar.xz" -C "$work"
     --pkg-config-flags=--static \
     --enable-static --disable-shared --enable-pic \
     --disable-autodetect --enable-zlib \
-    --enable-gpl --enable-libx264 \
+    --enable-gpl --enable-version3 --enable-libx264 \
     --disable-encoders --enable-encoder="$encoders" \
     --disable-hwaccels \
     --disable-protocols --enable-protocol=file \
@@ -112,12 +113,17 @@ tar -xJf "$work/ffmpeg.tar.xz" -C "$work"
 # What a binary distribution has to carry along: the licenses and the sources.
 licenses="$prefix/share/licenses"
 mkdir -p "$licenses"
-cp "$work/ffmpeg-$FFMPEG_VERSION/COPYING.GPLv2" "$licenses/FFmpeg-COPYING.GPLv2"
+cp "$work/ffmpeg-$FFMPEG_VERSION/COPYING.GPLv3" "$licenses/FFmpeg-COPYING.GPLv3"
 cp "$work/ffmpeg-$FFMPEG_VERSION/LICENSE.md" "$licenses/FFmpeg-LICENSE.md"
 cp "$work/x264/COPYING" "$licenses/x264-COPYING"
 cat >"$licenses/README" <<EOF
-dukcut links these libraries statically. Both are licensed under the GNU GPL
-version 2 or later, so this binary is distributed under the same terms.
+dukcut is licensed under the GNU Affero General Public License v3.0
+(see dukcut-LICENSE).
+
+This binary statically links FFmpeg (built under the GNU GPL version 3, see
+FFmpeg-COPYING.GPLv3 and FFmpeg-LICENSE.md) and x264 (GNU GPL version 2 or
+later, see x264-COPYING), and is distributed under the GNU AGPLv3 and GNU
+GPLv3 terms.
 
 FFmpeg $FFMPEG_VERSION  https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz
 x264 $X264_COMMIT  https://code.videolan.org/videolan/x264/-/tree/$X264_COMMIT

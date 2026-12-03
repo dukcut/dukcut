@@ -25,7 +25,9 @@ use crate::plan::CopySegment;
 /// Bump when encoded pieces from older versions must not be reused.
 /// 2: sources are converted from their own colour space (pieces from 1 may
 /// show RGB and BT.601 sources with the wrong matrix).
-const FORMAT: u32 = 2;
+/// 3: pictures blend the pixels they partly cover at their edges (pieces
+/// from 2 show them snapped to whole pixels).
+const FORMAT: u32 = 3;
 /// Longest piece, in seconds. Shorter pieces mean finer reuse and more
 /// parallelism, at the cost of a keyframe at the start of each.
 const PIECE_SECONDS: f64 = 2.0;
@@ -832,15 +834,16 @@ mod tests {
     #[test]
     fn eased_keyframes_keep_the_keys_they_had() {
         // Recorded before eases other than linear, in, out, in_out and hold
-        // existed: pieces rendered then are still found.
+        // existed: pieces rendered then are still found. Recorded again
+        // whenever `FORMAT` changes, which changes every key.
         let found = keys(
             r#", "opacity": [{"t": 0, "v": 0, "ease": "in"}, {"t": 1, "v": 1, "ease": "hold"}, {"t": 2, "v": 0.5, "ease": "out"}, {"t": 3, "v": 1}], "position": [{"t": 0, "v": [-1, 0], "ease": "in_out"}, {"t": 4, "v": [0, 0.2]}], "scale": [{"t": 0, "v": 0.5}, {"t": 4, "v": 1, "ease": "linear"}]"#,
         );
         assert_eq!(
             found,
             [
-                "492f73dbb435aa08da96a281b93eacdb",
-                "24577e5332c3ef27198630e7ba0396c7"
+                "56b3173bdb8520d2a19c4fbdfaa03187",
+                "8ee2899d4ec52fc64818a1cf0d96fb8f"
             ]
         );
         // The same move with another ease is another picture.
@@ -1491,7 +1494,8 @@ mod tests {
     #[test]
     fn fixed_gradients_and_curves_keep_their_keys() {
         // Keys made before gradients and curves could be animated: a fixed
-        // one, written the long way, must keep them.
+        // one, written the long way, must keep them. Recorded again
+        // whenever `FORMAT` changes, which changes every key.
         let background = |background: &str| {
             let json = format!(
                 r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30, "background": {background}}},
@@ -1520,10 +1524,10 @@ mod tests {
         assert_eq!(
             found,
             [
-                "8655b24c16bbe19ec948af570d83af93",
-                "adf49b92027b248872186f44f2966a0a",
-                "753f1c10c143fbe9eea9cd15aa8db2ce",
-                "318be6893527ad75af8ef1c59b66d12c",
+                "5c8fde3708e7a221763f9835e0d77dd5",
+                "33d01eb2a124e07959ecc73481163679",
+                "5d62ff808b04ca312cff8c9b70f57cc9",
+                "8691bbc73125b5257bb4dfffa8294e71",
             ]
         );
     }

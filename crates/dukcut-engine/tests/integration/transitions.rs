@@ -119,6 +119,29 @@ fn each_kind_goes_from_one_picture_to_the_other() {
 }
 
 #[test]
+fn pushed_pictures_meet_without_a_seam() {
+    // Both pictures move by even pixels, so where they meet falls between
+    // two chroma samples too: no sample is shared with the black below.
+    let dir = workspace("transition-seam");
+    let push = red_to_blue(&dir, "[1, 1]", r#""kind": "push""#);
+    for frame in 45..=75 {
+        let picture = stills::frame(&push, frame, None).unwrap();
+        for x in 0..320 {
+            let found = picture.pixel(x, 90);
+            assert!(
+                [RED, BLUE]
+                    .iter()
+                    .any(|colour| found
+                        .iter()
+                        .zip(colour)
+                        .all(|(&f, &c)| (f as i32 - c).abs() <= 4)),
+                "frame {frame} at x {x}: {found:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn each_clip_keeps_its_own_look_and_animation_in_a_transition() {
     let dir = workspace("transition-look");
     // The incoming clip is half transparent, and its opacity animation

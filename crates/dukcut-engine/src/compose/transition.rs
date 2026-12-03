@@ -81,14 +81,16 @@ impl<'a> Compositor<'a> {
                 unreachable!("drawn as a move")
             }
             Transition::Slide { direction, .. } | Transition::Push { direction, .. } => {
-                // Whole pixels, so pushed pictures meet without a seam.
+                // Even pixels, so pushed pictures meet without a seam in
+                // chroma too, whose samples are two pixels wide: an edge
+                // between two of them would be blended with what is below.
                 let (unit, extent) = match direction {
                     Direction::Left => ([-1.0, 0.0], size.0),
                     Direction::Right => ([1.0, 0.0], size.0),
                     Direction::Up => ([0.0, -1.0], size.1),
                     Direction::Down => ([0.0, 1.0], size.1),
                 };
-                let moved = (progress * extent).round();
+                let moved = (progress * extent / 2.0).round() * 2.0;
                 let at =
                     |distance: f32| [shift[0] + unit[0] * distance, shift[1] + unit[1] * distance];
                 let pushed = matches!(style, Transition::Push { .. });

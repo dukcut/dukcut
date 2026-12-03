@@ -108,6 +108,9 @@ fn round_u8(v: f32) -> u8 {
 
 /// Draws `layer` stretched over `rect` (bilinear filtering), blended over what
 /// the canvas already holds with `opacity` and the layer's own alpha, if any.
+/// Pixels at the edges of `rect` that it only partly covers are blended by
+/// how much of them it covers, so a picture moves smoothly by fractions of
+/// a pixel.
 pub fn draw(dst: &mut Yuv420Mut<'_>, layer: &Yuv420<'_>, rect: Rect, opacity: f32) {
     let alpha = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
     if alpha == 0 {
@@ -351,15 +354,26 @@ struct RowScratch {
     mask: Vec<u8>,
 }
 
+/// `value` blended over `old` by `weight`, of 256.
+#[inline]
+fn over(old: u8, value: u8, weight: u16) -> u8 {
+    // Weights add up to 256, so the sum stays below 2¹⁶.
+    ((value as u16 * weight + old as u16 * (256 - weight) + 128) >> 8) as u8
+}
+
 fn draw_plane(dst: Plane<'_>, src: Source<'_>, mask: Option<Source<'_>>, rect: Rect, alpha: u32) {
-    if src.width < 2 || src.height < 2 || rect.width < 1.0 || rect.height < 1.0 {
+    if src.width < 2 || src.height < 2 || !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
     let (w, h) = (dst.width as f32, dst.height as f32);
-    let x0 = rect.x.round().clamp(0.0, w) as usize;
-    let x1 = (rect.x + rect.width).round().clamp(0.0, w) as usize;
-    let y0 = rect.y.round().clamp(0.0, h) as usize;
-    let y1 = (rect.y + rect.height).round().clamp(0.0, h) as usize;
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    // Every pixel the rect touches. Those at its edges may be only partly
+    // covered: they are blended by how much is, so that the picture moves
+    // smoothly by fractions of a pixel.
+    let x0 = rect.x.floor().clamp(0.0, w) as usize;
+    let x1 = right.ceil().clamp(0.0, w) as usize;
+    let y0 = rect.y.floor().clamp(0.0, h) as usize;
+    let y1 = bottom.ceil().clamp(0.0, h) as usize;
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -392,6 +406,23 @@ fn draw_plane(dst: Plane<'_>, src: Source<'_>, mask: Option<Source<'_>>, rect: R
 
     let xs = Filter::new(&taps(x0, x1, rect.x, rect.width, src.width));
     let ys = taps(y0, y1, rect.y, rect.height, src.height);
+    // How much of pixel `at` along an axis the rect covers from `start` to `end`.
+    let covered = |at: usize, start: f32, end: f32| {
+        (end.min(at as f32 + 1.0) - start.max(at as f32)).clamp(0.0, 1.0)
+    };
+    let ends = [covered(x0, rect.x, right), covered(x1 - 1, rect.x, right)];
+    // The weights, of 256, a row covered `share` down is drawn with: in
+    // the middle, and at the first and last pixels. Whole pixels have
+    // `alpha` itself.
+    let weights = |share: f32| {
+        let weight = |share: f32| (alpha as f32 * share).round() as u16;
+        (weight(share), ends.map(|end| weight(share * end)))
+    };
+    let (first, inner, last) = (
+        weights(covered(y0, rect.y, bottom)),
+        weights(1.0),
+        weights(covered(y1 - 1, rect.y, bottom)),
+    );
     // The two source rows a destination row blends, for the picture and its mask.
     fn pair<'a>(plane: &Source<'a>, row: usize) -> (&'a [u8], &'a [u8]) {
         (
@@ -414,25 +445,47 @@ fn draw_plane(dst: Plane<'_>, src: Source<'_>, mask: Option<Source<'_>>, rect: R
                 value,
                 mask: shown,
             } = scratch;
+            let (middle, sides) = match row {
+                0 => first,
+                _ if y0 + row + 1 == y1 => last,
+                _ => inner,
+            };
+            // The whole row is drawn with the middle's weight, then its
+            // first and last pixels again from what they held, when theirs
+            // differs. A row of one pixel has it at both ends, alike.
+            let old = [out[0], out[n - 1]];
+            let again = sides != [middle; 2];
             match &mask {
-                None if alpha == 256 => xs.fill(upper, lower, wy, blended, out),
+                None if middle == 256 => {
+                    xs.fill(upper, lower, wy, blended, out);
+                    if again {
+                        let first = over(old[0], out[0], sides[0]);
+                        let last = over(old[1], out[n - 1], sides[1]);
+                        (out[0], out[n - 1]) = (first, last);
+                    }
+                }
                 None => {
                     let value = xs.row(upper, lower, wy, blended, value);
-                    // Weights add up to 256, so the sum stays below 2¹⁶.
-                    let (a, b) = (alpha as u16, 256 - alpha as u16);
                     for (out, &v) in out.iter_mut().zip(value) {
-                        *out = ((v as u16 * a + *out as u16 * b + 128) >> 8) as u8;
+                        *out = over(*out, v, middle);
+                    }
+                    if again {
+                        out[0] = over(old[0], value[0], sides[0]);
+                        out[n - 1] = over(old[1], value[n - 1], sides[1]);
                     }
                 }
                 Some(mask) => {
                     let value = xs.row(upper, lower, wy, blended, value);
                     let (top, bottom) = pair(mask, sy as usize);
                     let shown = xs.row(top, bottom, wy, blended, shown);
-                    let alpha = alpha as u16;
+                    // At most 256; at 256 this is `v` itself.
+                    let weigh = |m: u8, weight: u16| (m as u16 * weight + 127) / 255;
                     for ((out, &v), &m) in out.iter_mut().zip(value).zip(shown) {
-                        // At most 256; at 256 this is `v` itself.
-                        let a = (m as u16 * alpha + 127) / 255;
-                        *out = ((v as u16 * a + *out as u16 * (256 - a) + 128) >> 8) as u8;
+                        *out = over(*out, v, weigh(m, middle));
+                    }
+                    if again {
+                        out[0] = over(old[0], value[0], weigh(shown[0], sides[0]));
+                        out[n - 1] = over(old[1], value[n - 1], weigh(shown[n - 1], sides[1]));
                     }
                 }
             }
@@ -1731,6 +1784,102 @@ mod tests {
             0.5,
         );
         assert_eq!((canvas.luma(2, 8), canvas.luma(13, 8)), (150, 100));
+    }
+
+    #[test]
+    fn a_picture_between_pixels_covers_its_edge_pixels_in_part() {
+        // An 8×8 square drawn a quarter of a pixel further right each
+        // time: its edge pixels take the share of them it covers, whether
+        // it is opaque, faded or has an alpha plane.
+        let (luma, chroma) = solid(8, 8, 216, 200);
+        let opaque = [255u8; 64];
+        // The left edge pixel at each step.
+        let cases = [
+            (None, 1.0, [216, 166, 116, 66, 16]),
+            (None, 0.5, [116, 91, 66, 41, 16]),
+            (Some(&opaque[..]), 1.0, [216, 166, 116, 66, 16]),
+        ];
+        for (alpha, opacity, left) in cases {
+            let layer = Yuv420 {
+                width: 8,
+                height: 8,
+                planes: [&luma, &chroma, &chroma],
+                strides: [8, 4, 4],
+                alpha: alpha.map(|plane| (plane, 8)),
+            };
+            for step in 0..5 {
+                let mut canvas = Canvas::new(32, 16, [16, 128, 128]);
+                let x = 8.0 + step as f32 / 4.0;
+                let rect = Rect {
+                    x,
+                    y: 4.0,
+                    width: 8.0,
+                    height: 8.0,
+                };
+                draw(&mut canvas.target(), &layer, rect, opacity);
+                let edges = (canvas.luma(8, 6), canvas.luma(16, 6));
+                // The right edge gains what the left one loses.
+                let right = left[4 - step];
+                assert_eq!(edges, (left[step], right), "{alpha:?} {opacity} at {x}");
+                assert_eq!(canvas.luma(12, 6), left[0], "the middle is whole");
+            }
+        }
+
+        // Half a pixel lower, the top and bottom rows are half covered,
+        // and the chroma rows they share with rows beyond take their part.
+        let layer = Yuv420 {
+            width: 8,
+            height: 8,
+            planes: [&luma, &chroma, &chroma],
+            strides: [8, 4, 4],
+            alpha: None,
+        };
+        let mut canvas = Canvas::new(32, 16, [16, 128, 128]);
+        let rect = Rect {
+            x: 8.0,
+            y: 4.5,
+            width: 8.0,
+            height: 8.0,
+        };
+        draw(&mut canvas.target(), &layer, rect, 1.0);
+        let column = |y: u32| canvas.luma(10, y);
+        assert_eq!((column(3), column(4), column(5)), (16, 116, 216));
+        assert_eq!((column(11), column(12), column(13)), (216, 116, 16));
+        let cb = |y: usize| canvas.planes[1][y * 16 + 5];
+        // Chroma rows 2 to 6 hold rows 4 to 13: the first is covered three
+        // quarters, the last one quarter.
+        assert_eq!(
+            (cb(1), cb(2), cb(3), cb(6), cb(7)),
+            (128, 182, 200, 146, 128)
+        );
+    }
+
+    #[test]
+    fn a_picture_narrower_than_a_pixel_is_drawn_in_every_plane() {
+        // Half a pixel wide, on a whole one: half of it in luma, and a
+        // quarter of the two columns a chroma sample holds.
+        let (luma, chroma) = solid(4, 4, 216, 200);
+        let layer = Yuv420 {
+            width: 4,
+            height: 4,
+            planes: [&luma, &chroma, &chroma],
+            strides: [4, 2, 2],
+            alpha: None,
+        };
+        let mut canvas = Canvas::new(16, 16, [16, 128, 128]);
+        let rect = Rect {
+            x: 8.0,
+            y: 4.0,
+            width: 0.5,
+            height: 4.0,
+        };
+        draw(&mut canvas.target(), &layer, rect, 1.0);
+        assert_eq!(
+            (canvas.luma(7, 5), canvas.luma(8, 5), canvas.luma(9, 5)),
+            (16, 116, 16)
+        );
+        let cb = |x: usize| canvas.planes[1][2 * 8 + x];
+        assert_eq!((cb(3), cb(4), cb(5)), (128, 146, 128));
     }
 
     #[test]

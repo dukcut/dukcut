@@ -152,10 +152,10 @@ fn background_runs(timeline: &Timeline, frame: i64, end: i64) -> String {
     format!(" background shows {}", runs.join(" "))
 }
 
-/// The part of [`frame_key`] that `clip`, of a timeline at `fps`, adds at
-/// frame `frame` of that timeline.
-pub(crate) fn clip_key(fps: FrameRate, clip: &Clip, frame: i64) -> Result<String> {
-    Ok(hash(&describe(fps, clip, frame, frame + 1)?))
+/// The part of [`frame_key`] that `clip`, of `timeline`, adds at frame
+/// `frame` of that timeline.
+pub(crate) fn clip_key(timeline: &Timeline, clip: &Clip, frame: i64) -> Result<String> {
+    Ok(hash(&describe(timeline, clip, frame, frame + 1)?))
 }
 
 /// Everything that determines the pictures of a piece from `frame` to
@@ -175,7 +175,7 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
             continue;
         }
         out.push_str(&blend);
-        out.push_str(&describe(timeline.fps, clip, frame, end)?);
+        out.push_str(&describe(timeline, clip, frame, end)?);
         out.push_str(&heard(timeline, clip)?);
         // Only written for a clip with one, so other keys stay valid.
         if let Some(matte) = &clip.matte {
@@ -191,7 +191,7 @@ fn on_screen(timeline: &Timeline, frame: i64, end: i64) -> Result<String> {
             for (blend, clip) in playing(&timeline.tracks[matte.track], frame) {
                 if clip.changes_picture() {
                     out.push_str(&blend);
-                    out.push_str(&describe(timeline.fps, clip, frame, end)?);
+                    out.push_str(&describe(timeline, clip, frame, end)?);
                     out.push_str(&heard(timeline, clip)?);
                 }
             }
@@ -213,9 +213,10 @@ fn heard(timeline: &Timeline, clip: &Clip) -> Result<String> {
     })
 }
 
-/// What `clip` (of a timeline at `fps`) shows from `frame` to `end` of
-/// that timeline, apart from how it blends with a clip it moves into.
-fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String> {
+/// What `clip` (of `timeline`) shows from `frame` to `end` of that
+/// timeline, apart from how it blends with a clip it moves into.
+fn describe(timeline: &Timeline, clip: &Clip, frame: i64, end: i64) -> Result<String> {
+    let fps = timeline.fps;
     let what = match &clip.source {
         Source::Media(media) => {
             // Only written when it is not 1, so older keys stay valid.
@@ -425,14 +426,12 @@ fn describe(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Result<String>
             write!(filters, " smear {} {}", flow::VERSION, flow::SMEAR_VERSION)?;
         }
     }
-    // Text, shapes and visualizers shown past `compose::SHARP` times their
-    // size have been drawn for a larger canvas since this was written;
-    // only written for the pieces where they are, so others keep their keys.
-    if matches!(
-        clip.source,
-        Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_)
-    ) && crate::compose::drawn_larger(clip, fps, frame..end)
-    {
+    // Text, shapes, visualizers and compositions shown past
+    // `compose::SHARP` times the size they are drawn at have been drawn for
+    // a larger canvas since this was written; only written for the pieces
+    // where they are, so others keep their keys.
+    let size = (timeline.width, timeline.height);
+    if crate::compose::drawn_larger(clip, fps, frame..end, size) {
         filters.push_str(" drawn at its scale");
     }
     // What is beneath a blended clip is in the key before it.
@@ -1165,7 +1164,7 @@ mod tests {
             let project = dukcut_core::Project::parse(&json).unwrap();
             let timeline =
                 dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
-            describe(timeline.fps, &timeline.tracks[0].clips[0], frame, end).unwrap()
+            describe(&timeline, &timeline.tracks[0].clips[0], frame, end).unwrap()
         };
         let larger = " drawn at its scale";
         let shape = r#""shape": {"size": [0.1, 0.1]}"#;
@@ -1187,6 +1186,36 @@ mod tests {
     }
 
     #[test]
+    fn compositions_shown_larger_are_keyed_where_they_are() {
+        let key = |fields: &str, frame: i64, end: i64| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+                    "compositions": {{"card": {{"tracks": [{{"id": "c", "kind": "video", "clips": [
+                        {{"id": "s", "shape": {{"size": [0.1, 0.1]}}, "start": 0, "duration": 4}}]}}]}}}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "a", "composition": "card", "start": 0, "duration": 4{fields}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            describe(&timeline, &timeline.tracks[0].clips[0], frame, end).unwrap()
+        };
+        let larger = " drawn at its scale";
+        // Up to a tenth past its size: drawn, and keyed, as before.
+        assert!(!key("", 0, 60).contains(larger));
+        assert!(!key(r#", "scale": 1.1, "rotation": 30"#, 0, 60).contains(larger));
+        // Half of it enlarged twice is shown at its size.
+        let half = r#", "crop": [0.25, 0.25, 0.5, 0.5]"#;
+        assert!(!key(&format!(r#"{half}, "scale": 0.5"#), 0, 60).contains(larger));
+        assert!(key(half, 0, 60).contains(larger));
+        assert!(key(r#", "scale": 2"#, 0, 60).contains(larger));
+        // Growing past it in the second piece only.
+        let growing = r#", "scale": [{"t": 2, "v": 1}, {"t": 4, "v": 3}]"#;
+        assert!(!key(growing, 0, 60).contains(larger));
+        assert!(key(growing, 60, 120).contains(larger));
+    }
+
+    #[test]
     fn a_mosaic_and_a_blur_worked_out_on_a_region_are_keyed() {
         let key = |fields: &str| {
             let json = format!(
@@ -1197,7 +1226,7 @@ mod tests {
             let project = dukcut_core::Project::parse(&json).unwrap();
             let timeline =
                 dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
-            describe(timeline.fps, &timeline.tracks[0].clips[0], 0, 1).unwrap()
+            describe(&timeline, &timeline.tracks[0].clips[0], 0, 1).unwrap()
         };
         let mask = r#", "mask": {"size": [0.3, 0.3]}"#;
         let region = " blurred within its mask";
@@ -1221,7 +1250,7 @@ mod tests {
             let project = dukcut_core::Project::parse(&json).unwrap();
             let timeline =
                 dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
-            describe(timeline.fps, &timeline.tracks[0].clips[0], frame, frame + 1).unwrap()
+            describe(&timeline, &timeline.tracks[0].clips[0], frame, frame + 1).unwrap()
         };
         // Made before grain and glitch, and with them off: unchanged.
         let blurred = key(r#"{"blur": 0.01}"#, 0);

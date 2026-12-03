@@ -38,7 +38,9 @@ use transition::Spare;
 pub(crate) use clip::drawn_larger;
 pub(crate) use clip::{crop_rect, placement};
 pub use mixer::Mixer;
-pub(crate) use sprite::{Fonts, enlargement, gradient_at, sprite_rect, steps, text_picture};
+pub(crate) use sprite::{
+    BUDGET, Fonts, enlargement, gradient_at, sprite_rect, steps, steps_within, text_picture,
+};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
@@ -107,6 +109,10 @@ pub struct Compositor<'a> {
     /// The fraction of their own size sources are read at: below 1 for a
     /// timeline scaled down from a larger one (see `crate::preview`).
     source_scale: f64,
+    /// How many times the pixels of the canvas it draws on a picture drawn
+    /// for a larger one may have: [`sprite::BUDGET`], less inside a
+    /// composition drawn for a larger canvas, which used up part of it.
+    budget: f32,
     spent: Spent,
 }
 
@@ -281,6 +287,7 @@ impl<'a> Compositor<'a> {
             scratch: Scratch::default(),
             decoder_threads: 0,
             source_scale: 1.0,
+            budget: sprite::BUDGET,
             spent: Spent::of(timeline),
         }
     }
@@ -695,6 +702,50 @@ impl Background {
                 canvas.planes[p][row * to..row * to + w]
                     .copy_from_slice(&layer.planes[p][row * from..row * from + w]);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compositions_in_one_drawn_larger_are_drawn_within_what_it_leaves() {
+        // One composition at scale 1.5 playing one at 2 playing one at 2:
+        // the outer is shown larger than √2 times its size, so it is drawn
+        // on a canvas twice as large, four canvases of pixels, all of the
+        // budget; those inside are drawn on canvases no larger, though
+        // shown larger still.
+        let json = r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+            "compositions": {
+                "dot": {"tracks": [{"id": "d", "kind": "video", "clips": [
+                    {"id": "s", "shape": {"size": [0.1, 0.1]}, "start": 0, "duration": 1}]}]},
+                "middle": {"tracks": [{"id": "m", "kind": "video", "clips": [
+                    {"id": "b", "composition": "dot", "start": 0, "duration": 1, "scale": 2}]}]},
+                "outer": {"tracks": [{"id": "o", "kind": "video", "clips": [
+                    {"id": "a", "composition": "middle", "start": 0, "duration": 1, "scale": 2}]}]}},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "c", "composition": "outer", "start": 0, "duration": 1, "scale": 1.5}]}]}"#;
+        let project = dukcut_core::Project::parse(json).unwrap();
+        let timeline =
+            dukcut_core::resolve(&project, std::path::Path::new("."), &mut |_| unreachable!())
+                .unwrap();
+        let mut compositor = Compositor::new(&timeline);
+        let [mut y, mut u, mut v] = [320 * 180, 160 * 90, 160 * 90].map(|size| vec![0; size]);
+        let mut canvas = Yuv420Mut {
+            width: 320,
+            height: 180,
+            planes: [&mut y, &mut u, &mut v],
+            strides: [320, 160, 160],
+        };
+        compositor.draw(0, &mut canvas).unwrap();
+        let outer = &compositor.groups[&(0, 0)];
+        let middle = &outer.compositor.groups[&(0, 0)];
+        let inner = &middle.compositor.groups[&(0, 0)];
+        for group in [outer, middle, inner] {
+            assert_eq!(group.picture[0].len(), 640 * 360);
+            assert_eq!(group.compositor.budget, 1.0);
         }
     }
 }

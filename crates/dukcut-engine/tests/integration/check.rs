@@ -165,10 +165,12 @@ fn upscaled_reports_media_drawn_larger_than_its_source() {
 }
 
 #[test]
-fn upscaled_reports_text_and_shapes_only_in_compositions_scaled_up() {
+fn upscaled_reports_text_and_shapes_only_in_compositions_scaled_past_their_budget() {
     // Text and shapes are drawn for the scale they are shown at, so a
-    // large scale of their own leaves them sharp; but a composition is
-    // drawn at the size of the canvas and enlarged with what it holds.
+    // large scale of their own leaves them sharp, and so is a composition,
+    // but on a canvas at most twice the output's each way: what it holds
+    // is enlarged past that, and a composition inside one only has what
+    // the outer one leaves.
     let dir = workspace("check-upscaled-drawn");
     let timeline = project(
         &dir,
@@ -179,42 +181,43 @@ fn upscaled_reports_text_and_shapes_only_in_compositions_scaled_up() {
             {"id": "pop", "text": {"content": "Hi", "size": 0.1}, "start": 1, "duration": 1, "scale": 1.2},
             {"id": "star", "shape": {"kind": "star", "size": [0.1, 0.1], "color": "#ffffff"}, "start": 2, "duration": 1, "scale": 5},
             {"id": "blurred", "text": {"content": "Hi", "size": 0.1}, "start": 3, "duration": 1, "scale": 3, "effects": {"blur": 0.02}},
-            {"id": "zoomed", "composition": "group", "start": 4, "duration": 1, "scale": 2},
-            {"id": "grown", "composition": "large", "start": 5, "duration": 1, "scale": 2}]}"##,
+            {"id": "zoomed", "composition": "group", "start": 4, "duration": 1, "scale": 3},
+            {"id": "grown", "composition": "large", "start": 5, "duration": 1, "scale": 2},
+            {"id": "far", "composition": "group", "start": 6, "duration": 1, "scale": 4},
+            {"id": "pair", "composition": "outer", "start": 7, "duration": 1, "scale": 1.5},
+            {"id": "deep", "composition": "outer", "start": 8, "duration": 1, "scale": 2}]}"##,
         r##", "compositions": {"group": {"tracks": [{"id": "g1", "kind": "video", "clips": [
                {"id": "inner", "text": {"content": "Hi", "size": 0.1}, "start": 0, "duration": 1}]}]},
              "large": {"tracks": [{"id": "g2", "kind": "video", "clips": [
-               {"id": "star3", "shape": {"kind": "star", "size": [0.1, 0.1]}, "start": 0, "duration": 1, "scale": 3}]}]}}"##,
+               {"id": "star3", "shape": {"kind": "star", "size": [0.1, 0.1]}, "start": 0, "duration": 1, "scale": 3}]}]},
+             "outer": {"tracks": [{"id": "g3", "kind": "video", "clips": [
+               {"id": "twice", "composition": "group", "start": 0, "duration": 1, "scale": 2}]}]}}"##,
     );
     let findings = found(&timeline, &quick(&["upscaled"]));
     assert_eq!(
         summary(&findings),
         [
-            ("upscaled", "zoomed/inner".into(), 4.0, 5.0),
-            // Sharp at its own scale of 3, enlarged twice with the
-            // composition's canvas.
-            ("upscaled", "grown/star3".into(), 5.0, 6.0),
+            // Drawn on a canvas twice as large, and enlarged twice more.
+            ("upscaled", "far/inner".into(), 6.0, 7.0),
+            // Shown 4 times larger too: the outer composition drawn twice
+            // as large leaves the inner one nothing.
+            ("upscaled", "deep/twice/inner".into(), 8.0, 9.0),
         ]
     );
-    assert!(
-        findings[0]
-            .message
-            .contains("text inner is enlarged 2.00× with the composition it is in"),
-        "{}",
-        findings[0].message
-    );
-    assert!(
-        findings[0].hint.contains("scale the composition less"),
-        "{}",
-        findings[0].hint
-    );
-    assert!(
-        findings[1]
-            .message
-            .starts_with("shape star3 is enlarged 2.00×"),
-        "{}",
-        findings[1].message
-    );
+    for finding in &findings {
+        assert!(
+            finding
+                .message
+                .contains("text inner is enlarged 2.00× with the composition it is in"),
+            "{}",
+            finding.message
+        );
+        assert!(
+            finding.hint.contains("scale the composition less"),
+            "{}",
+            finding.hint
+        );
+    }
 }
 
 #[test]

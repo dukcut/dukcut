@@ -12,7 +12,9 @@ use dukcut_render::text::Sprite;
 use super::limits::{SAFE_MARGIN, TITLE_SAFE, UPSCALED, VERTICAL_BOTTOM, VERTICAL_TOP};
 use super::scope::Shown;
 use super::{CheckOptions, Finding, number};
-use crate::compose::{Fonts, enlargement, placement, sprite_rect, steps, text_picture};
+use crate::compose::{
+    BUDGET, Fonts, enlargement, placement, sprite_rect, steps, steps_within, text_picture,
+};
 
 /// Text too close to an edge, past it, or outside the safe area. Returns
 /// each text with its letters drawn, for the rules that look at the
@@ -246,15 +248,38 @@ fn unsafe_area(timeline: &Timeline, clip: &Clip, insets: [f32; 4]) -> Option<Fin
     ))
 }
 
+/// How much the compositions around a clip enlarge it.
+#[derive(Clone, Copy)]
+pub(super) struct Grown {
+    /// How many times larger than their pixels they show what they hold:
+    /// what media in them must be sharper for.
+    by: f64,
+    /// How many times larger they show what they draw, each drawn for a
+    /// canvas as much larger as it is shown within the budget it has:
+    /// what text and shapes in them are enlarged by.
+    after: f64,
+    /// The budget they leave what they hold, in canvases.
+    budget: f32,
+}
+
+impl Grown {
+    /// A clip in no composition.
+    pub(super) const NONE: Grown = Grown {
+        by: 1.0,
+        after: 1.0,
+        budget: BUDGET,
+    };
+}
+
 /// Media drawn much larger than its source, and text and shapes in
-/// compositions that enlarge them: `grown` is how much the compositions
-/// around it enlarge it.
+/// compositions that enlarge them past what they can be drawn larger for:
+/// `grown` is how much the compositions around it enlarge it.
 pub(super) fn enlarged(
     timeline: &Timeline,
     offset: i64,
     within: Range<i64>,
     prefix: &str,
-    grown: f64,
+    grown: Grown,
     findings: &mut Vec<Finding>,
 ) {
     let canvas = (timeline.width, timeline.height);
@@ -289,17 +314,19 @@ pub(super) fn enlarged(
                 }
                 Source::Composition(_) => canvas,
                 // Drawn for a canvas as much larger as they are shown,
-                // so enlarged by at most `SHARP` themselves; but the
-                // canvas of a composition is drawn at its size and
-                // enlarged with it. (Capped by its budget, that canvas
-                // leaves them enlarged past `UPSCALED` only when shown
-                // over 4.5 times the canvas's area, mostly off it.)
+                // so enlarged by at most `SHARP` themselves, and so is the
+                // canvas of a composition, but within its budget, past
+                // which what it holds is enlarged with it. (Capped by
+                // theirs, sprites are left enlarged past `UPSCALED` only
+                // when shown over 4.5 times the canvas's area, mostly off
+                // it.)
                 Source::Text { .. } | Source::Shape(_) => {
                     let largest = (clip.scale.swept().into_iter().fold(0.0, f64::max)
                         * shaken(clip, canvas).scale) as f32;
                     let drawn = (largest / enlargement(steps(largest))).max(1.0);
                     let at = (seconds(shown.start), seconds(shown.end));
-                    resampled(clip, &track.id, drawn as f64 * grown, prefix, at, findings);
+                    let enlarged = drawn as f64 * grown.after;
+                    resampled(clip, &track.id, enlarged, prefix, at, findings);
                     continue;
                 }
                 _ => continue,
@@ -310,30 +337,40 @@ pub(super) fn enlarged(
                 Some(crop) => crop.swept(),
                 None => vec![[0.0, 0.0, 1.0, 1.0]],
             };
-            // Source pixels per output pixel, at the worst moment.
-            let density = crops
+            // Source pixels per canvas pixel, and per output pixel, at the
+            // worst moment.
+            let own = crops
                 .iter()
                 .map(|crop| {
                     let (_, _, w, h) = crate::compose::crop_rect(Some(*crop), source.0, source.1);
                     let rect = placement(clip.fit, largest as f32, [0.0, 0.0], (w, h), canvas);
                     (w as f64 / rect.width as f64).min(h as f64 / rect.height as f64)
                 })
-                .fold(f64::INFINITY, f64::min)
-                / grown;
+                .fold(f64::INFINITY, f64::min);
+            let density = own / grown.by;
             match &clip.source {
                 Source::Composition(nested) => {
+                    // Drawn for a canvas as much larger as it is shown,
+                    // within the budget left (see `compose::clip`).
+                    let shown_by = 1.0 / own.max(1e-9);
+                    let steps = steps_within(shown_by as f32, grown.budget);
+                    let inside = Grown {
+                        by: 1.0 / density.max(1e-9),
+                        after: grown.after * shown_by / enlargement(steps) as f64,
+                        budget: grown.budget / 2f32.powi(steps),
+                    };
                     let start = offset + clip.start_frame - nested.first;
                     enlarged(
                         &nested.timeline,
                         start,
                         shown,
                         &format!("{prefix}{}/", clip.id),
-                        1.0 / density.max(1e-9),
+                        inside,
                         findings,
                     );
                 }
                 _ if density < UPSCALED => {
-                    let fixed = clip.crop.is_none() && grown == 1.0;
+                    let fixed = clip.crop.is_none() && grown.by == 1.0;
                     findings.push(
                         Finding::new(
                             CheckRule::Upscaled,
@@ -366,8 +403,9 @@ pub(super) fn enlarged(
 }
 
 /// A text or shape clip shown `enlarged` times larger than it is drawn,
-/// mostly by the compositions around it, whose canvas is drawn at their
-/// size and enlarged with them: past [`UPSCALED`] it looks soft.
+/// mostly by the compositions around it, whose canvas could not be drawn
+/// as large as they are shown within its budget: past [`UPSCALED`] it
+/// looks soft.
 fn resampled(
     clip: &Clip,
     track: &str,

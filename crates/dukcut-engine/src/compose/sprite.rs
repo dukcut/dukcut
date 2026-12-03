@@ -29,8 +29,11 @@ pub(crate) const SHARP: f32 = 1.1;
 /// larger, a sprite is shown between `1/√2` and `1` times its size, so one
 /// this large shows over two canvases of itself, at least half of it off
 /// the canvas; at 1080p it is 8.3 million pixels, about 20 MB, drawn in
-/// tens of milliseconds each time it is drawn for another canvas.
-const BUDGET: f32 = 4.0;
+/// tens of milliseconds each time it is drawn for another canvas. A
+/// composition drawn for a larger canvas takes its pixels from the same
+/// budget, and leaves what is left to what it holds (see
+/// `clip::draw_composition`).
+pub(crate) const BUDGET: f32 = 4.0;
 
 /// How many times a clip shown at most `scale` times its size has the
 /// canvas its sprite is drawn for enlarged by √2: none up to [`SHARP`],
@@ -55,11 +58,23 @@ pub(crate) fn enlargement(steps: i32) -> f32 {
     }
 }
 
+/// [`steps`] for a picture as large as its canvas shown at most `scale`
+/// times its size, or fewer while it would have more pixels than `budget`
+/// canvases: each step doubles them.
+pub(crate) fn steps_within(scale: f32, budget: f32) -> i32 {
+    let mut steps = steps(scale);
+    while steps > 0 && 2f32.powi(steps) > budget {
+        steps -= 1;
+    }
+    steps
+}
+
 impl Compositor<'_> {
     /// The canvas the sprite of the clip `at` is drawn for on a canvas of
     /// `size`, where it is shown at most `scale` times its size: the
     /// canvas enlarged [`steps`] times by √2, or fewer while the sprite
-    /// would have more pixels than [`BUDGET`] canvases. Its lengths are
+    /// would have more pixels than the compositor's budget, [`BUDGET`]
+    /// canvases unless a composition drawn larger took some. Its lengths are
     /// fractions of the canvas, so they all grow with it: font size,
     /// outline, radius, the effects' lengths. Where it is placed on the
     /// real canvas comes from the same canvas, made smaller again (see
@@ -82,7 +97,7 @@ impl Compositor<'_> {
             ),
         };
         // Each step doubles its pixels.
-        let budget = BUDGET * size.0 as f32 * size.1 as f32;
+        let budget = self.budget * size.0 as f32 * size.1 as f32;
         while steps > 0 && extent.max(1.0) * 2f32.powi(steps) > budget {
             steps -= 1;
         }

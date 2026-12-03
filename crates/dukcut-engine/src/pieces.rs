@@ -27,7 +27,10 @@ use crate::plan::CopySegment;
 /// show RGB and BT.601 sources with the wrong matrix).
 /// 3: pictures blend the pixels they partly cover at their edges (pieces
 /// from 2 show them snapped to whole pixels).
-const FORMAT: u32 = 3;
+/// 4: shapes are drawn at their exact size, and pictures one pixel wide or
+/// tall show their chroma (pieces from 3 show shapes rounded up to even
+/// sizes and thin ones without their color).
+const FORMAT: u32 = 4;
 /// Longest piece, in seconds. Shorter pieces mean finer reuse and more
 /// parallelism, at the cost of a keyframe at the start of each.
 const PIECE_SECONDS: f64 = 2.0;
@@ -842,8 +845,8 @@ mod tests {
         assert_eq!(
             found,
             [
-                "56b3173bdb8520d2a19c4fbdfaa03187",
-                "8ee2899d4ec52fc64818a1cf0d96fb8f"
+                "34abb85e6e4fe8b73f4ebf1d84726a49",
+                "84dc1e21a6d20152610dbdd28d3799aa"
             ]
         );
         // The same move with another ease is another picture.
@@ -1524,10 +1527,10 @@ mod tests {
         assert_eq!(
             found,
             [
-                "5c8fde3708e7a221763f9835e0d77dd5",
-                "33d01eb2a124e07959ecc73481163679",
-                "5d62ff808b04ca312cff8c9b70f57cc9",
-                "8691bbc73125b5257bb4dfffa8294e71",
+                "f2d8953a240d6e7354da00656f192c23",
+                "3a649d2b9667dfe0c0abd408f1219989",
+                "00123809a646651ce2601a9f8e546ad6",
+                "fbc3d50586ab46f8946c4fe09d776484",
             ]
         );
     }

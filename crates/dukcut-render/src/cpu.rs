@@ -361,8 +361,21 @@ fn over(old: u8, value: u8, weight: u16) -> u8 {
     ((value as u16 * weight + old as u16 * (256 - weight) + 128) >> 8) as u8
 }
 
+/// `plane` with its column or row doubled where it has only one, rows
+/// unpadded: bilinear filtering blends two samples along each axis, and
+/// two alike give that one back.
+fn doubled(plane: &Source<'_>) -> Vec<u8> {
+    let (width, height) = (plane.width.max(2), plane.height.max(2));
+    (0..height)
+        .flat_map(|y| {
+            let row = &plane.data[y.min(plane.height - 1) * plane.stride..][..plane.width];
+            (0..width).map(move |x| row[x.min(plane.width - 1)])
+        })
+        .collect()
+}
+
 fn draw_plane(dst: Plane<'_>, src: Source<'_>, mask: Option<Source<'_>>, rect: Rect, alpha: u32) {
-    if src.width < 2 || src.height < 2 || !(rect.width > 0.0 && rect.height > 0.0) {
+    if src.width == 0 || src.height == 0 || !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
     let (w, h) = (dst.width as f32, dst.height as f32);
@@ -404,6 +417,25 @@ fn draw_plane(dst: Plane<'_>, src: Source<'_>, mask: Option<Source<'_>>, rect: R
         return;
     }
 
+    // A plane one sample across or down, like the chroma of a picture two
+    // pixels wide, is drawn as two samples alike, so it shows as the
+    // others do.
+    let (doubled_src, doubled_mask);
+    let (src, mask) = match src.width < 2 || src.height < 2 {
+        false => (src, mask),
+        true => {
+            doubled_src = doubled(&src);
+            doubled_mask = mask.as_ref().map(doubled);
+            let (width, height) = (src.width.max(2), src.height.max(2));
+            let source = |data| Source {
+                data,
+                stride: width,
+                width,
+                height,
+            };
+            (source(&doubled_src), doubled_mask.as_deref().map(source))
+        }
+    };
     let xs = Filter::new(&taps(x0, x1, rect.x, rect.width, src.width));
     let ys = taps(y0, y1, rect.y, rect.height, src.height);
     // How much of pixel `at` along an axis the rect covers from `start` to `end`.
@@ -1880,6 +1912,51 @@ mod tests {
         );
         let cb = |x: usize| canvas.planes[1][2 * 8 + x];
         assert_eq!((cb(3), cb(4), cb(5)), (128, 146, 128));
+    }
+
+    #[test]
+    fn a_picture_one_pixel_across_is_drawn_in_every_plane() {
+        // One pixel stretched over a box, and a column one pixel wide with
+        // an alpha plane, whose chroma is one sample too.
+        let mut canvas = Canvas::new(16, 16, [16, 128, 128]);
+        let dot = Yuv420 {
+            width: 1,
+            height: 1,
+            planes: [&[200], &[90], &[160]],
+            strides: [1, 1, 1],
+            alpha: None,
+        };
+        let rect = Rect {
+            x: 2.0,
+            y: 2.0,
+            width: 4.0,
+            height: 4.0,
+        };
+        draw(&mut canvas.target(), &dot, rect, 1.0);
+        assert_eq!(canvas.luma(3, 3), 200);
+        assert_eq!(
+            (canvas.planes[1][8 + 1], canvas.planes[2][8 + 1]),
+            (90, 160)
+        );
+        let (luma, chroma) = (vec![200u8; 8], vec![90u8; 4]);
+        let alpha = vec![255u8; 8];
+        let column = Yuv420 {
+            width: 1,
+            height: 8,
+            planes: [&luma, &chroma, &chroma],
+            strides: [1, 1, 1],
+            alpha: Some((&alpha, 1)),
+        };
+        let rect = Rect {
+            x: 10.0,
+            y: 4.0,
+            width: 1.0,
+            height: 8.0,
+        };
+        draw(&mut canvas.target(), &column, rect, 1.0);
+        assert_eq!((canvas.luma(9, 6), canvas.luma(10, 6)), (16, 200));
+        // Its chroma pixel holds it and the pixel beside it: halfway.
+        assert_eq!(canvas.planes[1][3 * 8 + 5], 109);
     }
 
     #[test]

@@ -168,7 +168,10 @@ impl Compositor<'_> {
                 }
                 sprite
             }
-            Source::Shape(shape) => shape_sprite(shape, color, drawn.2.as_ref(), size),
+            Source::Shape(shape) => {
+                let start = box_start(clip, shape, size);
+                shape_sprite(shape, color, drawn.2.as_ref(), size, start)
+            }
             _ => unreachable!(),
         };
         self.sprites.insert(key, (drawn, sprite));
@@ -342,7 +345,9 @@ fn widest_caption(text: &Text, fonts: &Fonts<'_>, canvas: (u32, u32)) -> Result<
 /// Where the sprite of a text or shape clip lands on a canvas of the given
 /// size: as [`sprite_rect`] has it, but moved sideways by `anchor` pixels
 /// (at scale 1), and a line is where its points are and `position` moves
-/// it from there.
+/// it from there. A rect or an ellipse is moved by however far its box
+/// sits off the middle of its sprite (see [`box_start`]), so that the box
+/// is centered on `position`.
 pub(super) fn placed(
     clip: &Clip,
     sprite: &text::Sprite,
@@ -353,19 +358,65 @@ pub(super) fn placed(
 ) -> Rect {
     let mut rect = sprite_rect(sprite, scale, position, canvas);
     rect.x += anchor * scale;
-    if let Source::Shape(shape) = &clip.source
-        && is_stroke(shape)
-    {
-        let (corner, drawn) = line_box(shape, canvas);
-        rect.x += corner[0] + (drawn.0 as f32 - canvas.0 as f32) / 2.0;
-        rect.y += corner[1] + (drawn.1 as f32 - canvas.1 as f32) / 2.0;
+    let Source::Shape(shape) = &clip.source else {
+        return rect;
+    };
+    match shape.kind {
+        ShapeKind::Line | ShapeKind::Arrow => {
+            let (corner, drawn) = line_box(shape, canvas);
+            rect.x += corner[0] + (drawn.0 as f32 - canvas.0 as f32) / 2.0;
+            rect.y += corner[1] + (drawn.1 as f32 - canvas.1 as f32) / 2.0;
+        }
+        ShapeKind::Rect | ShapeKind::Ellipse => {
+            let (size, start) = (box_size(shape, canvas), box_start(clip, shape, canvas));
+            let off = [0, 1]
+                .map(|i| shape::room(size[i], start[i]) as f32 / 2.0 - start[i] - size[i] / 2.0);
+            rect.x += off[0] * scale;
+            rect.y += off[1] * scale;
+        }
+        ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Path => {}
     }
     rect
 }
 
-/// Whether a shape is a stroke through its points rather than a filled box.
-fn is_stroke(shape: &Shape) -> bool {
-    matches!(shape.kind, ShapeKind::Line | ShapeKind::Arrow)
+/// Where the box of a rect or an ellipse starts in its sprite, across and
+/// down, for a canvas of the given size (see [`shape::room`]).
+///
+/// On a whole pixel, so that edges that fall on whole pixels of the canvas
+/// stay sharp: where the clip stays put, the one that puts its sprite on
+/// an even pixel so that its chroma lines up with the canvas's, and
+/// otherwise the one nearest the middle. A clip that is ever turned (by
+/// `rotation` or its shake) has its box in the middle, so that it turns
+/// about its own middle.
+fn box_start(clip: &Clip, shape: &Shape, canvas: (u32, u32)) -> [f32; 2] {
+    let size = box_size(shape, canvas);
+    let turns = clip.rotation.fixed() != Some(0.0)
+        || clip
+            .shake
+            .as_ref()
+            .is_some_and(|shake| shake.rotation.fixed() != Some(0.0));
+    if turns {
+        return size.map(shape::middle);
+    }
+    let rest = clip.position.fixed().filter(|_| clip.shake.is_none());
+    let length = [canvas.0 as f32, canvas.1 as f32];
+    [0, 1].map(|i| match rest {
+        // Where its left or top edge falls at scale 1.
+        Some(position) => {
+            let edge = (1.0 + position[i] as f32) * length[i] / 2.0 - size[i] / 2.0;
+            edge.round().rem_euclid(2.0)
+        }
+        None => shape::middle(size[i]).round(),
+    })
+}
+
+/// The width and height of a rect or an ellipse on a canvas of the given
+/// size, in pixels.
+fn box_size(shape: &Shape, canvas: (u32, u32)) -> [f32; 2] {
+    [
+        (shape.size[0] * canvas.0 as f64) as f32,
+        (shape.size[1] * canvas.1 as f64) as f32,
+    ]
 }
 
 /// The points of a line or an arrow in canvas pixels, and its thickness.
@@ -380,14 +431,15 @@ fn line_points(shape: &Shape, canvas: (u32, u32)) -> (Vec<[f32; 2]>, f32) {
 }
 
 /// The part of the canvas that the sprite of a line or an arrow covers at
-/// scale 1 with no `position`: its top-left corner, on a whole pixel, and
-/// its width and height, both even.
+/// scale 1 with no `position`: its top-left corner, on an even pixel so
+/// that its chroma lines up with the canvas's, and its width and height,
+/// both even.
 fn line_box(shape: &Shape, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
     let (points, thickness) = line_points(shape, canvas);
     let margin = shape::margin(thickness, shape.kind == ShapeKind::Arrow) + 1.0;
     let low = |i: usize| points.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
     let high = |i: usize| points.iter().map(|p| p[i]).fold(f32::MIN, f32::max);
-    let corner = [0, 1].map(|i| (low(i) - margin).floor());
+    let corner = [0, 1].map(|i| ((low(i) - margin) / 2.0).floor() * 2.0);
     let side = |i: usize| ((high(i) + margin - corner[i]).ceil().max(2.0) as u32).div_ceil(2) * 2;
     (corner, (side(0), side(1)))
 }
@@ -426,19 +478,20 @@ pub(crate) fn gradient_at(gradient: &Gradient, local: f64) -> gradient::Gradient
 }
 
 /// Renders a shape clip in `color`, or `fill` when it has a gradient, for
-/// a canvas of the given size.
+/// a canvas of the given size: exactly its size, in a sprite of even size.
+/// A rect or an ellipse starts at `start` in it (see [`box_start`]); the
+/// other shapes are in its middle.
 fn shape_sprite(
     shape: &Shape,
     color: [u8; 3],
     fill: Option<&gradient::Gradient>,
     canvas: (u32, u32),
+    start: [f32; 2],
 ) -> text::Sprite {
-    let width = (shape.size[0] * canvas.0 as f64) as f32;
-    let height = (shape.size[1] * canvas.1 as f64) as f32;
+    let [width, height] = box_size(shape, canvas);
     let radius = (shape.radius * canvas.1 as f64) as f32;
     let border = (shape.outline * canvas.1 as f64) as f32;
     let outline = (shape.outline > 0.0).then_some((shape.outline_color.0, border));
-    let even = |pixels: f32| (pixels.ceil().max(2.0) as u32).div_ceil(2) * 2;
     let painted = |w: u32, h: u32, depths: &[f32]| match fill {
         Some(fill) => shape::gradient_sprite(w, h, depths, fill, outline),
         None => shape::sprite(w, h, depths, color, outline),
@@ -459,15 +512,16 @@ fn shape_sprite(
         ShapeKind::Path => {
             let (contours, view) = outlines(shape.path.as_deref(), shape.view);
             let (w, h) = contained(view, width, height);
-            let (w, h) = (even(w), even(h));
+            let [x, y] = [w, h].map(shape::middle);
+            let (sw, sh) = (shape::room(w, x), shape::room(h, y));
             let depths = shape::polygon_depths(
-                w,
-                h,
-                &mapped(&contours, view, [0.0, 0.0, w as f32, h as f32]),
+                sw,
+                sh,
+                &mapped(&contours, view, [x, y, w, h]),
                 shape.fill_rule == FillRule::Evenodd,
                 border + 1.0,
             );
-            return painted(w, h, &depths);
+            return painted(sw, sh, &depths);
         }
         ShapeKind::Polygon | ShapeKind::Star => {
             let inner = (shape.kind == ShapeKind::Star).then(|| shape.inner_ratio() as f32);
@@ -477,11 +531,11 @@ fn shape_sprite(
             let view = [low(0), low(1), high(0) - low(0), high(1) - low(1)];
             // As large as fits, regular, in the middle of a box of even size.
             let by = (width / view[2]).min(height / view[3]);
-            let (w, h) = (even(view[2] * by), even(view[3] * by));
-            let offset = [
-                (w as f32 - view[2] * by) / 2.0,
-                (h as f32 - view[3] * by) / 2.0,
-            ];
+            let offset = [view[2] * by, view[3] * by].map(shape::middle);
+            let (w, h) = (
+                shape::room(view[2] * by, offset[0]),
+                shape::room(view[3] * by, offset[1]),
+            );
             let placed: Vec<[f32; 2]> = corners
                 .iter()
                 .map(|c| [0, 1].map(|i| offset[i] + (c[i] - view[i]) * by))
@@ -497,13 +551,16 @@ fn shape_sprite(
         }
     };
     if let Some(fill) = fill {
-        let (w, h) = (even(width), even(height));
-        let depths = shape::box_depths(kind, w, h, [0.0, 0.0, w as f32, h as f32], radius);
+        let [x, y] = start;
+        let (w, h) = (shape::room(width, x), shape::room(height, y));
+        let depths = shape::box_depths(kind, w, h, [x, y, width, height], radius);
         return shape::gradient_sprite(w, h, &depths, fill, outline);
     }
     match outline {
-        Some(outline) => shape::rasterize_outlined(kind, width, height, radius, color, outline),
-        None => shape::rasterize(kind, width, height, radius, color),
+        Some(outline) => {
+            shape::rasterize_outlined(kind, width, height, radius, color, outline, start)
+        }
+        None => shape::rasterize(kind, width, height, radius, color, start),
     }
 }
 

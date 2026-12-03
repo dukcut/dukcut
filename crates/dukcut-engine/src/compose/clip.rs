@@ -257,7 +257,8 @@ impl<'a> Compositor<'a> {
             })
         });
         let untouched = placing.untouched(nested);
-        let steps = match untouched {
+        // A variant is drawn at its own size unless asked to be sharp.
+        let steps = match untouched || (nested.fitted && !nested.sharp) {
             true => 0,
             false => steps_within(placing.shown_larger(size), self.budget),
         };
@@ -362,6 +363,7 @@ pub(crate) fn drawn_larger(
     size: (u32, u32),
 ) -> bool {
     let composition = match &clip.source {
+        Source::Composition(nested) if nested.fitted && !nested.sharp => return false,
         Source::Composition(nested) => Some(composition_canvas(nested, size)),
         Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) => None,
         Source::Media(_) | Source::Adjustment => return false,

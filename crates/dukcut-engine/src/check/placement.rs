@@ -260,6 +260,9 @@ pub(super) struct Grown {
     after: f64,
     /// The budget they leave what they hold, in canvases.
     budget: f32,
+    /// Whether one is a variant drawn at the project's size and enlarged
+    /// by its fit, as it is without `DUKCUT_SHARP_VARIANTS=1`.
+    variant: bool,
 }
 
 impl Grown {
@@ -268,6 +271,7 @@ impl Grown {
         by: 1.0,
         after: 1.0,
         budget: BUDGET,
+        variant: false,
     };
 }
 
@@ -326,7 +330,8 @@ pub(super) fn enlarged(
                     let drawn = (largest / enlargement(steps(largest))).max(1.0);
                     let at = (seconds(shown.start), seconds(shown.end));
                     let enlarged = drawn as f64 * grown.after;
-                    resampled(clip, &track.id, enlarged, prefix, at, findings);
+                    let variant = grown.variant;
+                    resampled(clip, &track.id, enlarged, variant, prefix, at, findings);
                     continue;
                 }
                 _ => continue,
@@ -353,11 +358,16 @@ pub(super) fn enlarged(
                     // Drawn for a canvas as much larger as it is shown,
                     // within the budget left (see `compose::clip`).
                     let shown_by = 1.0 / own.max(1e-9);
-                    let steps = steps_within(shown_by as f32, grown.budget);
+                    let soft_variant = nested.fitted && !nested.sharp;
+                    let steps = match soft_variant {
+                        true => 0,
+                        false => steps_within(shown_by as f32, grown.budget),
+                    };
                     let inside = Grown {
                         by: 1.0 / density.max(1e-9),
                         after: grown.after * shown_by / enlargement(steps) as f64,
                         budget: grown.budget / 2f32.powi(steps),
+                        variant: grown.variant || soft_variant,
                     };
                     let start = offset + clip.start_frame - nested.first;
                     enlarged(
@@ -410,6 +420,7 @@ fn resampled(
     clip: &Clip,
     track: &str,
     enlarged: f64,
+    variant: bool,
     prefix: &str,
     (start, end): (f64, f64),
     findings: &mut Vec<Finding>,
@@ -421,16 +432,26 @@ fn resampled(
         Source::Text { .. } => "text",
         _ => "shape",
     };
+    let (by, hint) = match variant {
+        true => (
+            "the variant's fit",
+            "render the variant with DUKCUT_SHARP_VARIANTS=1 to draw it at the size it is shown at, or overlay its track",
+        ),
+        false => (
+            "the composition it is in",
+            "make it larger inside the composition, and scale the composition less",
+        ),
+    };
     findings.push(
         Finding::new(
             CheckRule::Upscaled,
             start,
             end,
             format!(
-                "{kind} {} is enlarged {enlarged:.2}× with the composition it is in, so it looks soft",
+                "{kind} {} is enlarged {enlarged:.2}× with {by}, so it looks soft",
                 clip.id
             ),
-            "make it larger inside the composition, and scale the composition less",
+            hint,
         )
         .about(format!("{prefix}{}", clip.id), track),
     );

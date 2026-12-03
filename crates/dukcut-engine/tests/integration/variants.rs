@@ -234,3 +234,62 @@ fn check_for_a_preset_reports_its_limits() {
         ["preset_duration"]
     );
 }
+
+#[test]
+fn a_variant_is_drawn_sharp_only_when_asked() {
+    // A disc on a 16:9 canvas in a 9:16 variant, which enlarges the
+    // project 1.78 times: by default the project is drawn at its own size
+    // and enlarged, its edge soft, and check says so; asked to be sharp,
+    // it is drawn for the size it is shown at.
+    let dir = workspace("variant-sharp");
+    let path = dir.join("project.json");
+    std::fs::write(
+        &path,
+        r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 10},
+            "tracks": [{"id": "v", "kind": "video", "clips": [{"id": "disc", "start": 0, "duration": 1,
+                "shape": {"kind": "ellipse", "size": [0.25, 0.4], "color": "#ffffff"}}]}],
+            "variants": {"tall": {"width": 180, "height": 320}}}"##,
+    )
+    .unwrap();
+    let soft = variant(&path, "tall");
+    let mut sharp = soft.clone();
+    for clip in &mut sharp.tracks[0].clips {
+        if let dukcut_core::Source::Composition(nested) = &mut clip.source {
+            assert!(nested.fitted && !nested.sharp);
+            nested.sharp = true;
+        }
+    }
+    // Pixels neither black nor white: the width of the disc's edge.
+    let edge = |timeline: &Timeline| {
+        let picture = stills::frame(timeline, 5, None).unwrap();
+        (0..180)
+            .flat_map(|x| (0..320).map(move |y| (x, y)))
+            .filter(|&(x, y)| (30..=225).contains(&picture.pixel(x, y)[1]))
+            .count()
+    };
+    let (soft_edge, sharp_edge) = (edge(&soft), edge(&sharp));
+    assert!(
+        sharp_edge * 3 < soft_edge * 2,
+        "{sharp_edge} edge pixels sharp, {soft_edge} soft"
+    );
+    let upscaled = |timeline: &Timeline| {
+        let options = dukcut_engine::check::CheckOptions {
+            only: Some(vec![dukcut_core::project::CheckRule::Upscaled]),
+            pictures: false,
+            audio: false,
+            ..Default::default()
+        };
+        dukcut_engine::check::inspect(timeline, &options)
+            .unwrap()
+            .findings
+    };
+    let (found, none) = (upscaled(&soft), upscaled(&sharp));
+    assert_eq!((found.len(), none.len()), (1, 0));
+    assert!(
+        found[0].message.contains("with the variant's fit")
+            && found[0].hint.contains("DUKCUT_SHARP_VARIANTS=1"),
+        "{}: {}",
+        found[0].message,
+        found[0].hint
+    );
+}

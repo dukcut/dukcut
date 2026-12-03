@@ -502,7 +502,7 @@ video output is refused, naming those. It is encoded in one pass.
 |---|---|
 | `--codec C` | `h264`, `hevc`, `prores`, `vp9`, `av1` or `gif` |
 | `--for P` | Settings for a platform: `youtube`, `shorts`, `tiktok`, `reels`, `x` |
-| `--variant V` | Render the project's variant `V` |
+| `--variant V` | Render the project's variant `V`; with `DUKCUT_SHARP_VARIANTS=1` its fitted picture is drawn for the size it is shown at (sharp text and graphics, about 3× slower), else at the project's size and enlarged |
 | `--preset veryfast` | `ultrafast` … `veryslow`: slower is smaller at the same quality |
 | `--crf N` | Quality on the codec's scale, lower is better; default 23 (h264), 28 (hevc), 33 (vp9), 35 (av1) |
 | `--profile hq` | ProRes only: `proxy`, `lt`, `standard`, `hq`, `4444`; a transparent project is always `4444` |

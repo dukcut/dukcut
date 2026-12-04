@@ -34,6 +34,20 @@ with the latest release later. Other versions, supported systems and the
 agent skill are in [Installation](docs/installation.md); for systems without
 a build, see [Building from source](docs/building.md).
 
+### TypeScript SDK
+
+To build projects in code and drive `dukcut` from Node.js (>= 18) or Bun
+(requires the `dukcut` binary above):
+
+```bash
+npm install dukcut
+# or
+bun add dukcut
+```
+
+See [TypeScript SDK](docs/templates-and-sdk.md#typescript-sdk) and
+[`sdk/typescript`](sdk/typescript) for usage and examples.
+
 ## Quick start
 
 ```json

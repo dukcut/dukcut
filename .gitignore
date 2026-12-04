@@ -1,3 +1,4 @@
 /target
 .dukcut/
 node_modules/
+sdk/typescript/dist/

@@ -34,6 +34,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: shellcheck install.sh skills/install.sh scripts/*.sh
+      - name: Check Cargo.toml and SDK versions match
+        run: |
+          cargo_ver=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          sdk_ver=$(node -p "require('./sdk/typescript/package.json').version")
+          if [ "$cargo_ver" != "$sdk_ver" ]; then
+            echo "::error::Cargo.toml version ($cargo_ver) does not match sdk/typescript/package.json ($sdk_ver)"
+            exit 1
+          fi
       - run: cargo fmt --all --check
 
       - name: Hash the root manifest
@@ -174,6 +182,10 @@ jobs:
         run: scripts/smoke-test.sh target/debug/dukcut
       - uses: oven-sh/setup-bun@v2
         if: matrix.binary
+      - uses: actions/setup-node@v4
+        if: matrix.binary
+        with:
+          node-version: "22"
       - name: TypeScript SDK
         if: matrix.binary
         working-directory: sdk/typescript
@@ -181,5 +193,7 @@ jobs:
           DUKCUT_BIN: ${{ github.workspace }}/target/debug/dukcut
         run: |
           bun install --frozen-lockfile
+          bun run build
           bun run typecheck
           bun test
+          node --test test/node.mjs

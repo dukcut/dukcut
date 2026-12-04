@@ -7,7 +7,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Dukcut, DukcutError, project } from "../src/index.ts";
+import { Dukcut, DukcutError, project } from "../src/index.js";
 
 const bin = process.env.DUKCUT_BIN ?? join(import.meta.dirname, "../../../target/release/dukcut");
 const dukcut = new Dukcut(bin);
@@ -402,4 +402,55 @@ test("aborting a render stops it and leaves no output", async () => {
   expect(existsSync(join(dir, "long.preview.mp4"))).toBe(false);
   // Neither left a hidden file behind.
   expect(readdirSync(dir).filter((name) => name.includes(".part"))).toEqual([]);
+});
+
+test("builder helpers cover styles, metadata, check, mattes, url assets, diff and templates", async () => {
+  const build = project({ width: 320, height: 180, fps: 30 })
+    .asset("remote", { url: "https://example.com/clip.mp4", sha256: "0".repeat(64) })
+    .style("headline", { size: 0.1, color: "#ffffff" })
+    .fonts("fonts")
+    .metadata({ title: "Demo", artist: "dukcut" })
+    .check({ ignore: ["jump_cut"] });
+  build.track("mask_track").shape({ kind: "ellipse", size: [0.5, 0.5], color: "#ffffff" }, { id: "m1", duration: 1 });
+  build.track("v", "video", { language: "en" }).shape({ size: [1, 1], color: "#ff0000" }, { id: "card", duration: 1, matte: { track: "mask_track" } });
+  build.track("t").text("Hi", { id: "txt", style: "headline", duration: 1, matte: { track: "mask_track", invert: true } });
+
+  expect(build.project.assets.remote).toEqual({ url: "https://example.com/clip.mp4", sha256: "0".repeat(64) });
+  expect(build.project.styles).toEqual({ headline: { size: 0.1, color: "#ffffff" } });
+  expect(build.project.fonts).toEqual(["fonts"]);
+  expect(build.project.metadata).toEqual({ title: "Demo", artist: "dukcut" });
+  expect(build.project.check).toEqual({ ignore: ["jump_cut"] });
+  expect(build.project.tracks[1]!.language).toBe("en");
+  expect(build.project.tracks[1]!.clips[0]!.matte).toEqual({ track: "mask_track" });
+  expect(build.project.tracks[2]!.clips[0]!.matte).toEqual({ track: "mask_track", invert: true });
+
+  // Diff and template wrappers.
+  const a = await cards().save(join(dir, "diff-a.json"));
+  const bBuild = cards();
+  bBuild.project.output.width = 160;
+  const b = await bBuild.save(join(dir, "diff-b.json"));
+  const diff = await dukcut.diff(a, b);
+  expect(diff.changes.some((line) => line.includes("160"))).toBe(true);
+
+  const tpl = join(dir, "tpl.json");
+  await writeFile(
+    tpl,
+    JSON.stringify({
+      $vars: { label: { description: "Text" }, seconds: { default: 1 } },
+      version: 1,
+      output: { width: 320, height: 180, fps: 30 },
+      tracks: [{ id: "v", kind: "video", clips: [{ id: "c1", start: 0, duration: "{{seconds}}", text: { content: "{{label}}" } }] }],
+    }),
+  );
+  const vars = await dukcut.templateVars(tpl);
+  expect(vars.variables.map((v) => v.name)).toEqual(["label", "seconds"]);
+  const made = await dukcut.template(tpl, { set: { label: "42", seconds: 2 } });
+  expect(made.projects[0]!.summary.frames).toBe(60);
+  expect(made.projects[0]!.project!.tracks[0]!.clips[0]!.text!.content).toBe("42");
+
+  const initDir = join(dir, "init-test");
+  const inited = await dukcut.init(initDir, { video: "intro" });
+  expect(inited.ok).toBe(true);
+  expect(inited.video).toBe("intro");
+  expect(existsSync(join(initDir, "videos/intro/project.json"))).toBe(true);
 });

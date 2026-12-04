@@ -1038,7 +1038,7 @@ export class Dukcut {
     return this.ask<TemplateListResult>(["template", file, "--list"]);
   }
 
-  /** Renders to `output`; `null` writes `<project>.mp4` beside the project file (`<project>.<variant>.mp4` for a variant, `<project>.preview.mp4` with `scale` below 1). */
+  /** Renders to `output` (a file path or a directory, creating missing folders); `null` writes `<project>.mp4` beside the project file (`<project>.<variant>.mp4` for a variant, `<project>.preview.mp4` with `scale` below 1). */
   render(project: string, output: string | null, options: RenderOptions = {}): Promise<RenderResult> {
     const flags = renderFlags(output, options);
     const args = ["render", project, ...flags];

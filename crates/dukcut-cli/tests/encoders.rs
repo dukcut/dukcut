@@ -183,3 +183,61 @@ fn a_preview_has_its_own_file_and_watch_renders_each_change_and_outlives_mistake
         .collect();
     assert!(names.is_empty(), "{names:?}");
 }
+
+#[test]
+fn render_creates_missing_directories_and_accepts_directory_output_paths() {
+    let dir = workspace("render-output-paths");
+    let main_dir = dir.join("videos/main");
+    let ep2_dir = dir.join("videos/episode-2");
+    std::fs::create_dir_all(&main_dir).unwrap();
+    std::fs::create_dir_all(&ep2_dir).unwrap();
+    std::fs::write(main_dir.join("project.json"), halves("#0000ff")).unwrap();
+    std::fs::write(ep2_dir.join("project.json"), halves("#00ff00")).unwrap();
+
+    // Directory path with trailing slash, created automatically; project.json
+    // is named after its video folder.
+    let rendered = common::ok(
+        &dir,
+        &["render", "videos/main/project.json", "-o", "renders/"],
+    );
+    assert_eq!(rendered["output"], "renders/main.mp4");
+    assert!(dir.join("renders/main.mp4").is_file());
+
+    // Existing directory path without trailing slash: second video gets its
+    // own file name and does not overwrite main.mp4.
+    let rendered = common::ok(
+        &dir,
+        &["render", "videos/episode-2/project.json", "-o", "renders"],
+    );
+    assert_eq!(rendered["output"], "renders/episode-2.mp4");
+    assert!(dir.join("renders/episode-2.mp4").is_file());
+    assert!(dir.join("renders/main.mp4").is_file());
+
+    // Running from inside a video's folder still names project.json after the
+    // video directory.
+    let rendered = common::ok(
+        &ep2_dir,
+        &["render", "project.json", "-o", "../../renders", "--preview"],
+    );
+    assert_eq!(rendered["output"], "../../renders/episode-2.preview.mp4");
+    assert!(dir.join("renders/episode-2.preview.mp4").is_file());
+
+    // Nested file path whose parent directories do not exist yet.
+    let rendered = common::ok(
+        &dir,
+        &[
+            "render",
+            "videos/main/project.json",
+            "-o",
+            "exports/final/cut.mp4",
+        ],
+    );
+    assert_eq!(rendered["output"], "exports/final/cut.mp4");
+    assert!(dir.join("exports/final/cut.mp4").is_file());
+
+    // An invalid project must not create the requested output directory.
+    std::fs::write(dir.join("bad.json"), "{\"version\": 1}").unwrap();
+    let (code, _) = run(&dir, &["render", "bad.json", "-o", "never-created/out.mp4"]);
+    assert_eq!(code, 2);
+    assert!(!dir.join("never-created").exists());
+}

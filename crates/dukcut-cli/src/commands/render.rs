@@ -4,26 +4,110 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use dukcut_core::Timeline;
-use dukcut_engine::{EncodeOptions, RenderOptions};
+use dukcut_engine::{EncodeOptions, RenderOptions, VideoCodec};
 
 use crate::cli::RenderArgs;
 use crate::common::{Invalid, frames, load_variant, optional_range, round};
 use crate::output::{self, Rendered, Yes};
 
-/// Where a render goes when no file is named: `<project>.mp4` beside the
-/// project file, `<project>.<variant>.mp4` for a variant, so a variant
-/// never writes over the main render, and `.preview` before `.mp4` for a
-/// preview, which never writes over the real one.
-pub(crate) fn default_output(project: &Path, variant: Option<&str>, preview: bool) -> PathBuf {
-    let stem = project
+/// Default container extension when no file name is given, from `--codec`.
+fn default_extension(codec: Option<VideoCodec>) -> &'static str {
+    match codec {
+        Some(VideoCodec::ProRes) => "mov",
+        Some(VideoCodec::Vp9) => "webm",
+        Some(VideoCodec::Gif) => "gif",
+        None | Some(VideoCodec::H264 | VideoCodec::Hevc | VideoCodec::Av1) => "mp4",
+    }
+}
+
+/// The name of the folder holding `project`, for naming a `project.json`
+/// rendered into a directory (e.g. `videos/main/project.json` -> `main`).
+fn parent_dir_name(project: &Path) -> Option<String> {
+    let parent = project.parent()?;
+    if let Some(name) = parent.file_name() {
+        return Some(name.to_string_lossy().into_owned());
+    }
+    let dir = if parent.as_os_str().is_empty() {
+        std::env::current_dir().ok()?
+    } else {
+        std::fs::canonicalize(parent).ok()?
+    };
+    dir.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
+/// The file name for a render when none is named: `<stem>.<ext>`,
+/// `<stem>.<variant>.<ext>` for a variant so it never writes over the main
+/// render, and `.preview` before `.<ext>` for a preview so it never writes
+/// over the real one. When writing into a directory (`into_dir`), a project
+/// named `project.json` takes its folder's name so videos in `videos/NAME/`
+/// do not overwrite each other in a shared folder such as `renders/`.
+fn default_filename(
+    project: &Path,
+    variant: Option<&str>,
+    preview: bool,
+    codec: Option<VideoCodec>,
+    into_dir: bool,
+) -> String {
+    let raw_stem = project
         .file_stem()
         .map_or("video".into(), |stem| stem.to_string_lossy().into_owned());
+    let stem = if into_dir && raw_stem == "project" {
+        parent_dir_name(project).unwrap_or(raw_stem)
+    } else {
+        raw_stem
+    };
     let name = match variant {
         Some(variant) => format!("{stem}.{variant}"),
         None => stem,
     };
     let preview = if preview { ".preview" } else { "" };
-    project.with_file_name(format!("{name}{preview}.mp4"))
+    let extension = default_extension(codec);
+    format!("{name}{preview}.{extension}")
+}
+
+/// Whether `-o` names a directory rather than a file: an existing
+/// directory, a path ending with a separator (`renders/`), or a path that
+/// does not exist yet and has no file extension (`renders`).
+fn is_output_dir(path: &Path) -> bool {
+    if path.is_dir() {
+        return true;
+    }
+    let raw = path.as_os_str().to_string_lossy();
+    if raw.ends_with('/') || (cfg!(windows) && raw.ends_with('\\')) {
+        return true;
+    }
+    std::fs::symlink_metadata(path).is_err() && path.extension().is_none()
+}
+
+/// Resolves the file to write from `args.output` (file path, directory path
+/// or omitted).
+pub(crate) fn resolve_output(args: &RenderArgs, scale: f64) -> Result<PathBuf> {
+    let preview = scale < 1.0;
+    match &args.output {
+        None => Ok(args.project.with_file_name(default_filename(
+            &args.project,
+            args.variant.as_deref(),
+            preview,
+            args.codec,
+            false,
+        ))),
+        Some(output) if output.as_os_str().is_empty() => {
+            let mut issue =
+                dukcut_core::Issue::new("invalid_argument", "", "output path cannot be empty");
+            issue.hint =
+                Some("pass a file path such as out.mp4 or a directory such as renders/".into());
+            Err(Invalid::from(issue).into())
+        }
+        Some(output) if is_output_dir(output) => Ok(output.join(default_filename(
+            &args.project,
+            args.variant.as_deref(),
+            preview,
+            args.codec,
+            true,
+        ))),
+        Some(output) => Ok(output.clone()),
+    }
 }
 
 /// The scale `--scale` and `--preview` ask for, `default` when neither does.
@@ -58,10 +142,7 @@ pub(crate) fn settings(args: &RenderArgs, scale: f64) -> Result<(PathBuf, Encode
         fps: args.fps,
         ..Default::default()
     };
-    let output = match &args.output {
-        Some(output) => output.clone(),
-        None => default_output(&args.project, args.variant.as_deref(), scale < 1.0),
-    };
+    let output = resolve_output(args, scale)?;
     let encode = match args.preset_for {
         Some(preset) => preset.encode(&output, &encode).map_err(|message| {
             let mut issue = dukcut_core::Issue::new("invalid_argument", "", message);
@@ -196,4 +277,97 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(project: &str, output: Option<&str>) -> RenderArgs {
+        RenderArgs {
+            project: PathBuf::from(project),
+            output: output.map(PathBuf::from),
+            variant: None,
+            preset_for: None,
+            range: None,
+            codec: None,
+            preset: None,
+            crf: None,
+            keyint: None,
+            profile: None,
+            width: None,
+            fps: None,
+            reencode: false,
+            no_cache: false,
+            workers: None,
+            encoder: None,
+            scale: None,
+            preview: false,
+        }
+    }
+
+    #[test]
+    fn default_output_stays_beside_project() {
+        let a = args("videos/main/project.json", None);
+        assert_eq!(
+            resolve_output(&a, 1.0).unwrap(),
+            PathBuf::from("videos/main/project.mp4")
+        );
+        assert_eq!(
+            resolve_output(&a, 0.5).unwrap(),
+            PathBuf::from("videos/main/project.preview.mp4")
+        );
+        let mut v = args("videos/main/project.json", None);
+        v.variant = Some("vertical".into());
+        assert_eq!(
+            resolve_output(&v, 1.0).unwrap(),
+            PathBuf::from("videos/main/project.vertical.mp4")
+        );
+    }
+
+    #[test]
+    fn directory_output_names_project_json_after_its_video_folder() {
+        let trailing = args("videos/episode-2/project.json", Some("renders/"));
+        assert_eq!(
+            resolve_output(&trailing, 1.0).unwrap(),
+            PathBuf::from("renders/episode-2.mp4")
+        );
+        let no_ext = args("videos/episode-2/project.json", Some("../../renders"));
+        assert_eq!(
+            resolve_output(&no_ext, 1.0).unwrap(),
+            PathBuf::from("../../renders/episode-2.mp4")
+        );
+        let mut variant_preview = args("videos/episode-2/project.json", Some("renders/"));
+        variant_preview.variant = Some("vertical".into());
+        assert_eq!(
+            resolve_output(&variant_preview, 0.5).unwrap(),
+            PathBuf::from("renders/episode-2.vertical.preview.mp4")
+        );
+        let mut prores = args("videos/episode-2/project.json", Some("renders/"));
+        prores.codec = Some(VideoCodec::ProRes);
+        assert_eq!(
+            resolve_output(&prores, 1.0).unwrap(),
+            PathBuf::from("renders/episode-2.mov")
+        );
+        let named = args("clips/trailer.json", Some("renders/"));
+        assert_eq!(
+            resolve_output(&named, 1.0).unwrap(),
+            PathBuf::from("renders/trailer.mp4")
+        );
+    }
+
+    #[test]
+    fn explicit_file_path_is_kept_verbatim() {
+        let a = args("videos/main/project.json", Some("renders/final/cut.mp4"));
+        assert_eq!(
+            resolve_output(&a, 1.0).unwrap(),
+            PathBuf::from("renders/final/cut.mp4")
+        );
+    }
+
+    #[test]
+    fn empty_output_path_is_rejected() {
+        let a = args("videos/main/project.json", Some(""));
+        assert!(resolve_output(&a, 1.0).is_err());
+    }
 }

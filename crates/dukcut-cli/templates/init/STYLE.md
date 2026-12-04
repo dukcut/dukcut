@@ -69,7 +69,9 @@ What the user does not want to see or hear.
 ## Working together
 
 How far the user wanted to go in setting this up (quick, guided, in
-depth), when to show options or stills and wait, when to render, how to
-deliver, and whether the project is kept in git and what goes in it.
+depth), where renders are saved (each video's `out/`, or a shared folder
+such as `renders/`), when to show options or stills and wait, when to
+render, how to deliver, and whether the project is kept in git and what
+goes in it.
 
 - Not decided yet.

@@ -28,13 +28,14 @@ my-channel/
 ├── STYLE.md           how you want your videos edited; holds for every video
 ├── media/             what every video shares: logo, music, intro, fonts, LUTs
 ├── references/        what you were shown and chose, and what you gave to resemble
-├── .gitignore         leaves out .dukcut/ (caches, history), out/ and renders beside a project
+├── renders/           finished renders, if you chose a shared folder at the root
+├── .gitignore         leaves out .dukcut/ (caches, history), out/, renders/ and renders beside a project
 └── videos/
     └── main/          one video
         ├── project.json   its timeline
         ├── NOTES.md       what this video is, and what was decided for it
         ├── media/         its own material
-        └── out/           renders and stills
+        └── out/           stills, and renders when kept inside each video
 ```
 
 The layout is the same for one video and for many: a second video is a
@@ -60,7 +61,7 @@ first how far you want to go:
 
 | Depth | What happens |
 |---|---|
-| Quick | It asks what the videos are and where they go, and picks defaults for the rest |
+| Quick | It asks what the videos are, where they go and where to save renders, and picks defaults for the rest |
 | Guided | The questions below, answered in words |
 | In depth | The questions below, and for everything seen or heard (fonts, colors, captions, titles, the look, transitions, music level) it shows you [options to choose from](#options-to-choose-from) on your own material |
 
@@ -77,6 +78,7 @@ questions come a few at a time:
 | Sound | Music, how loud under the voice, loudness target |
 | Brand material | Logo, intro, outro, music files |
 | References | Videos to resemble, things never to do |
+| Where renders go | Inside each video's `out/`, or in a shared folder at the project root such as `renders/` (asked even in Quick mode) |
 | Working together | Approve step by step, or get a finished cut and correct it. Either way the agent reviews the pictures and the sound itself when the model can |
 
 You can decline; the agent then picks defaults and writes them down as
@@ -98,7 +100,7 @@ bring it up. If you say yes, it asks what to keep, in plain words:
 | The options you were shown and chose, the examples you gave | `references/` | Kept |
 | Your logo, music, fonts, intro and outro | `media/` | Kept, unless large |
 | Your recordings and each video's own material | `videos/*/media/` | Left out |
-| The finished videos and stills | `out/` | Left out: made again from the edit |
+| The finished videos and stills | `out/` and `renders/` (or your chosen renders folder) | Left out: made again from the edit |
 | dukcut's caches and undo history | `.dukcut/` | Always left out, not asked |
 
 Recordings are left out by default because git keeps every version of

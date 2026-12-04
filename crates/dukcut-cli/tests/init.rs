@@ -63,6 +63,13 @@ fn lays_out_a_project_with_a_first_video() {
     );
     let notes = fs::read_to_string(root.join("videos/main/NOTES.md")).unwrap();
     assert!(notes.starts_with("# main\n"));
+    let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("Where to save renders"));
+    assert!(agents.contains("renders/"));
+    let style = fs::read_to_string(root.join("STYLE.md")).unwrap();
+    assert!(style.contains("where renders are saved"));
+    let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
+    assert!(gitignore.contains("/renders/"));
     // The starting project is one dukcut takes.
     ok(&dir, &["validate", "show/videos/main/project.json"]);
 }

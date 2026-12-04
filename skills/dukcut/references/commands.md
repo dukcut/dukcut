@@ -467,11 +467,17 @@ it has left; no line for 10 s means it died (look at the run log). Stop it
 with SIGTERM (`kill PID`): finished pieces stay cached, no output is left,
 and the next render picks up from the cache.
 
-Without `-o`, `render` writes `<project>.mp4` beside the project file, or
-`<project>.<variant>.mp4` with `--variant`, with `.preview` before `.mp4`
-for a preview. `render`, `frame`, `sheet`,
-`check`, `describe`, `markers` and `validate` take `--variant NAME`; an
-unknown name is an `unknown_variant` error listing the names.
+`-o` takes either a file path or a directory path (existing directory,
+trailing `/`, or no file extension), creating missing directories
+automatically. Into a directory it writes
+`<name>[.<variant>][.preview].<ext>` — using the video's folder name when
+the project file is `project.json` (`videos/main/project.json` ->
+`renders/main.mp4`), with `.mov` for `--codec prores`, `.webm` for `vp9`,
+`.gif` for `gif`, and `.mp4` otherwise. Without `-o`, `render` writes
+`<project>.mp4` beside the project file, or `<project>.<variant>.mp4` with
+`--variant`, with `.preview` before `.mp4` for a preview. `render`, `frame`,
+`sheet`, `check`, `describe`, `markers` and `validate` take `--variant NAME`;
+an unknown name is an `unknown_variant` error listing the names.
 
 `--for PRESET` (`youtube`: crf 18, AAC 384k; `shorts`, `tiktok`, `reels`,
 `x`: crf 20, AAC 192k; all H.264 in `.mp4`/`.mov`/`.m4v`, -14 LUFS) fills in

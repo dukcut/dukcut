@@ -2,6 +2,7 @@
 .dukcut/
 # Renders and stills.
 out/
+/renders/
 # Renders written next to a project: `dukcut render` without -o, previews,
 # `dukcut watch`.
 /videos/*/project*.mp4

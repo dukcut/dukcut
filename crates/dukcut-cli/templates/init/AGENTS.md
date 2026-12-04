@@ -11,12 +11,13 @@ AGENTS.md        this file
 STYLE.md         how the user wants their videos edited; holds for every video
 media/           material every video shares: logo, music, intro, fonts, LUTs
 references/      what the user was shown and chose, and what they gave to resemble
+renders/         finished renders, if the user chose a shared folder at the root
 .gitignore       what git leaves out, if the project is kept in git
 videos/NAME/     one video
   project.json   its timeline
   NOTES.md       what this video is, and what was decided for it
   media/         its own material
-  out/           renders and stills
+  out/           stills, and renders when kept inside each video
 ```
 
 - A project's asset paths are relative to its `project.json`: this video's
@@ -31,8 +32,13 @@ videos/NAME/     one video
   `"fonts": ["../../media/fonts"]` in a project, then name them by family
   (`"font": "Inter Bold"`); the video renders the same on any machine.
   `dukcut fonts --project project.json` lists what a project can name.
-- Write renders and the stills you look at into the video's `out/`.
-- `references/` is kept, unlike `out/`. Each round of options the user
+- Write renders where `STYLE.md` says: either inside each video's `out/`,
+  or in a shared folder at the project root such as `renders/` (or another
+  path the user chose). Pass that folder to `dukcut render` (`-o out/` or
+  `-o ../../renders/`): given a directory, `render` creates it if missing
+  and names the file after the video (`main.mp4`, `main.preview.mp4`).
+  Working stills you look at (`frame`, `sheet`) go in the video's `out/`.
+- `references/` is kept, unlike `out/` and `renders/`. Each round of options the user
   chose from is a directory there (`references/captions/`, see "Showing
   options"). What the user gives you to resemble (screenshots, clips of
   other videos) goes in `references/inspiration/`.
@@ -70,9 +76,9 @@ language, before editing anything.
 Ask first how far they want to go in making the project theirs, and offer
 these three:
 
-- **Quick.** What the videos are and where they go, nothing more. You
-  take sensible defaults for the rest, say which, and write them down as
-  defaults.
+- **Quick.** What the videos are, where they go and where to save renders,
+  nothing more. You take sensible defaults for the rest, say which, and
+  write them down as defaults.
 - **Guided.** The questions below, answered in words.
 - **In depth.** The questions below, and for everything that is seen or
   heard (fonts, colors, captions, titles, the look of the footage,
@@ -105,6 +111,10 @@ told you or what the material answers (probe it).
   and put them in `media/`.
 - **References.** Videos or channels they want theirs to resemble, and
   things never to do.
+- **Where to save renders.** Inside each video's own folder
+  (`videos/NAME/out/`), or in one shared folder at the project root (such
+  as `renders/`, or another folder they prefer). Ask this even in **Quick**
+  mode.
 - **How to work together.** Show stills and wait for a yes at each step,
   or deliver a finished cut and take corrections? Either way, review the
   pictures and the sound yourself first (see below).
@@ -113,15 +123,20 @@ Then:
 
 1. Write the answers into `STYLE.md` under its headings, in English, as
    short concrete rules ("captions: word by word, white on a `#111111` pill,
-   lower third of the screen"), with exact values where there are any.
-   Delete the `Status: not set up` line.
-2. Set the video's `output` to match (`dukcut edit ... set_output`).
+   lower third of the screen"; "renders: in `renders/` at the project
+   root"), with exact values where there are any. Delete the
+   `Status: not set up` line.
+2. If they chose a shared renders folder (such as `renders/`), create it
+   at the project root (and list it in `.gitignore` if its name is not
+   `renders/`). From then on, pass that path to `dukcut render` (`-o
+   ../../renders/` from a video's folder, or `-o renders/` from the root).
+3. Set the video's `output` to match (`dukcut edit ... set_output`).
    Define the text looks (captions, titles, lower thirds) as `styles` in
    the project (`add_style`) and have every text clip use one
    (`text.style`, `dukcut subtitles --use`), so one `set_style` restyles
    them all. Name them in `STYLE.md`.
-3. Fill in the `Brief` of the video's `NOTES.md`.
-4. Offer to keep the project in git (see "Keeping versions in git").
+4. Fill in the `Brief` of the video's `NOTES.md`.
+5. Offer to keep the project in git (see "Keeping versions in git").
 
 ## Showing options
 
@@ -211,7 +226,7 @@ thing by what it is, never by its directory, and say which you suggest:
 | The options you were shown and what you chose, and the examples you gave | `references/` | Keep |
 | Your logo, music, fonts, intro and outro | `media/` | Keep, unless the files are large |
 | Your recordings and each video's own material | `videos/*/media/` | Leave out |
-| The finished videos and the stills to review them | `out/` | Leave out: they can be made again from the edit at any time |
+| The finished videos and the stills to review them | `out/` and `renders/` (or the chosen renders folder) | Leave out: they can be made again from the edit at any time |
 | dukcut's working files (caches, undo history) | `.dukcut/` | Always left out. Do not ask |
 
 Tell them why recordings are left out by default: git keeps every version
@@ -224,9 +239,10 @@ and `git lfs version` works, keep video and audio files with Git LFS
 Then:
 
 1. `git init`, and make `.gitignore` leave out what they did not choose.
-   It already leaves out `.dukcut/`, `out/` and the renders written next
-   to a project (`videos/*/project*.mp4`); remove `out/` if they want the
-   finished videos kept. `/media/` is the shared material,
+   It already leaves out `.dukcut/`, `out/`, `/renders/` and the renders
+   written next to a project (`videos/*/project*.mp4`); add their renders
+   folder if it has another name, or remove `out/` and `/renders/` if they
+   want the finished videos kept. `/media/` is the shared material,
    `videos/*/media/` each video's own.
 2. If `git config user.name` or `git config user.email` prints nothing,
    ask which name and email to sign the versions with, and set them for
@@ -243,7 +259,8 @@ While the project is in git:
   cut delivered, a round of corrections done, the end of a session. One
   short message in English saying what changed ("Tighten the intro").
 - Run `git status` before each commit and add only what the user chose to
-  keep. A render that landed outside `out/` belongs in `out/`.
+  keep. A render that landed outside the chosen renders folder belongs in
+  it.
 - Do not add a remote or push unless the user asks.
 
 ## Reviewing what you made

@@ -54,7 +54,11 @@ clip per row, each starting where the last one ended), use the SDK.
 [`sdk/typescript`](../sdk/typescript) has the types of the project format and
 of the answers, a builder, and a wrapper that runs `dukcut --json` and
 returns its answers.
-It has no dependencies and runs under Bun or Node.
+It has no runtime dependencies and runs under Node.js (>= 18) or Bun.
+
+```sh
+npm install dukcut   # or: bun add dukcut
+```
 
 ```ts
 import { Dukcut, project } from "dukcut";
@@ -111,8 +115,8 @@ const beats = await dukcut.beats(path, "song", { what: "bars" });
 await dukcut.edit(path, [{ op: "mark_beats", clip: "song" }, { op: "snap", track: "v", of: "song" }]);
 ```
 
-`cd sdk/typescript && bun install && bun test` runs its tests against
-`target/release/dukcut`.
+`cd sdk/typescript && bun install && bun run build && bun test && npm run test:node`
+builds the package and runs its Bun and Node.js tests against `target/release/dukcut`.
 
 <!-- nav -->
 

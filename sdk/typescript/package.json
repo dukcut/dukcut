@@ -6,19 +6,46 @@
   "homepage": "https://github.com/duke3fx/dukcut",
   "repository": {
     "type": "git",
-    "url": "https://github.com/duke3fx/dukcut.git",
+    "url": "git+https://github.com/duke3fx/dukcut.git",
     "directory": "sdk/typescript"
   },
   "bugs": {
     "url": "https://github.com/duke3fx/dukcut/issues"
   },
+  "keywords": [
+    "dukcut",
+    "video",
+    "video-editing",
+    "programmatic-video",
+    "ffmpeg",
+    "rendering",
+    "typescript"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "type": "module",
-  "exports": "./src/index.ts",
-  "types": "./src/index.ts",
-  "files": ["src"],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
+    "build": "node -e \"import('node:fs').then(f => f.rmSync('dist', { recursive: true, force: true }))\" && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "test:node": "node --test test/node.mjs",
+    "prepack": "node -e \"import('node:fs').then(f => { if (f.existsSync('../../LICENSE')) f.copyFileSync('../../LICENSE', 'LICENSE'); })\" && tsc -p tsconfig.build.json",
+    "postpack": "node -e \"import('node:fs').then(f => f.rmSync('LICENSE', { force: true }))\"",
+    "prepublishOnly": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

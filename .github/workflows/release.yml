@@ -412,3 +412,40 @@ jobs:
           ./install.sh --version "$GITHUB_REF_NAME"
           "$DUKCUT_INSTALL_DIR/dukcut" --version
           file "$DUKCUT_INSTALL_DIR/dukcut"
+
+  publish-npm:
+    name: Publish TypeScript SDK to npm
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      # Node 24 ships npm >= 11.5.1, which supports npm Trusted Publishing
+      # (OIDC) without an NPM_TOKEN secret. Do not set registry-url or
+      # NODE_AUTH_TOKEN here so npm uses OIDC directly.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check SDK version matches tag
+        working-directory: sdk/typescript
+        run: |
+          sdk_ver=$(node -p "require('./package.json').version")
+          if [ "v$sdk_ver" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match sdk/typescript/package.json version $sdk_ver"
+            exit 1
+          fi
+      - name: Build and verify SDK
+        working-directory: sdk/typescript
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bun run typecheck
+      - name: Publish to npm
+        working-directory: sdk/typescript
+        run: |
+          case $GITHUB_REF_NAME in *-*) tag="--tag next" ;; *) tag="" ;; esac
+          npm publish --provenance --access public $tag

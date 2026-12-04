@@ -79,13 +79,15 @@ The TypeScript SDK's tests need a built binary:
 
 ```bash
 cd sdk/typescript && bun install --frozen-lockfile
+bun run build && bun run typecheck
 DUKCUT_BIN=$PWD/../../target/debug/dukcut bun test
+DUKCUT_BIN=$PWD/../../target/debug/dukcut node --test test/node.mjs
 ```
 
 ## Releases
 
-Set the new `version` in `Cargo.toml` (`[workspace.package]`), merge it to
-`main`, then tag that commit:
+Set the new `version` in `Cargo.toml` (`[workspace.package]`) and in
+`sdk/typescript/package.json`, merge it to `main`, then tag that commit:
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0
@@ -102,9 +104,11 @@ publishes the release with the four archives and their checksums, and installs
 it with `install.sh` on each kind of runner as a last check. If any build or
 check fails, nothing is published.
 A tag with a suffix (`v0.2.0-rc.1`) makes a prerelease, which `install.sh`
-only takes when named. Running the workflow by hand from the Actions tab
-builds and checks without publishing. It builds with the `dist` profile,
-which is `release` without line tables or symbols.
+only takes when named (and npm publishes under the `next` dist-tag). The
+`publish-npm` job publishes `sdk/typescript` via npm Trusted Publishing (OIDC)
+with provenance, using no stored `NPM_TOKEN`. Running the workflow by hand from
+the Actions tab builds and checks without publishing. It builds with the `dist`
+profile, which is `release` without line tables or symbols.
 
 See [License](../README.md#license) for the AGPL-3.0 and GPLv3 licensing of
 the source and released binaries.

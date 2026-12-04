@@ -8,11 +8,11 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, EditResult, FindResult, Finding, FrameResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.ts";
-import type { At, BeatPick, Clip, Color, Composition, Duck, Issue, Marker, Op, Output, Placement, Project, Shape, Summary, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.ts";
+import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, TemplateListResult, TemplateResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
+import type { Asset, At, BeatPick, CheckSettings, Clip, Color, Composition, Duck, Issue, Marker, Metadata, Op, Output, Placement, Project, Shape, Summary, TextStyle, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.js";
 
-export type * from "./results.ts";
-export type * from "./types.ts";
+export type * from "./results.js";
+export type * from "./types.js";
 
 /** When a clip plays. Without `start` it follows the last clip on its track. */
 export interface Timing {
@@ -21,14 +21,16 @@ export interface Timing {
 }
 
 export class TrackBuilder {
+  private readonly track: Track;
+  /** Makes up an id no clip of the project has yet. */
+  private readonly freshId: () => string;
   /** Where the next clip goes when a gap was asked for. */
   private cursor: number | undefined;
 
-  constructor(
-    private readonly track: Track,
-    /** Makes up an id no clip of the project has yet. */
-    private readonly freshId: () => string,
-  ) {}
+  constructor(track: Track, freshId: () => string) {
+    this.track = track;
+    this.freshId = freshId;
+  }
 
   /** Where the last clip on the track ends, in seconds. */
   get end(): number {
@@ -45,33 +47,33 @@ export class TrackBuilder {
   }
 
   /** Plays part of an asset. */
-  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "audio" | "chroma_key">): this {
+  media(asset: string, options: Timing & Placement & Pick<Clip, "in" | "speed" | "pitch" | "frames" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "loop" | "audio" | "chroma_key" | "luma_key" | "matte">): this {
     return this.clip({ asset, ...options });
   }
 
   /** Text: `content`, or `""` with `words` to show the words themselves (a caption whose `words` carry times). */
-  text(content: string, options: Timing & Placement & Omit<Text, "content">): this {
-    const { id, start, duration, scale, position, opacity, rotation, shake, motion_blur, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, note, ...style } = options;
+  text(content: string, options: Timing & Placement & Pick<Clip, "matte"> & Omit<Text, "content">): this {
+    const { id, start, duration, scale, position, opacity, rotation, shake, motion_blur, mask, matte, shadow, grade, effects, fade_in, fade_out, transition, blend, note, ...style } = options;
     const text = content === "" && style.words?.length ? style : { content, ...style };
-    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, shake, motion_blur, mask, shadow, grade, effects, fade_in, fade_out, transition, blend, note, text }));
+    return this.clip(defined({ id, start, duration, scale, position, opacity, rotation, shake, motion_blur, mask, matte, shadow, grade, effects, fade_in, fade_out, transition, blend, note, text }));
   }
 
-  shape(shape: Shape, options: Timing & Placement): this {
+  shape(shape: Shape, options: Timing & Placement & Pick<Clip, "matte">): this {
     return this.clip({ shape, ...options });
   }
 
   /** Bars, a waveform or a level that follow the sound: the mix, or `source` one track or clip. */
-  visualizer(visualizer: Visualizer, options: Timing & Placement): this {
+  visualizer(visualizer: Visualizer, options: Timing & Placement & Pick<Clip, "matte">): this {
     return this.clip({ visualizer, ...options });
   }
 
   /** Plays a composition as one unit; `params` sets the words it shows. */
-  composition(composition: string, options: Timing & Placement & Pick<Clip, "params" | "in" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "audio" | "chroma_key">): this {
+  composition(composition: string, options: Timing & Placement & Pick<Clip, "params" | "in" | "crop" | "fit" | "radius" | "gain_db" | "mute" | "audio" | "chroma_key" | "luma_key" | "matte">): this {
     return this.clip({ composition, ...options });
   }
 
   /** An adjustment clip: its `scale`, `position`, `rotation`, `shake`, `grade` and `effects` change what the tracks beneath it show, inside its `mask`, mixed by its `opacity` and fades; `motion_blur` blurs the motion it gives them. */
-  adjustment(options: Timing & Pick<Placement, "id" | "scale" | "position" | "rotation" | "shake" | "motion_blur" | "opacity" | "mask" | "grade" | "effects" | "fade_in" | "fade_out" | "transition">): this {
+  adjustment(options: Timing & Pick<Placement, "id" | "scale" | "position" | "rotation" | "shake" | "motion_blur" | "opacity" | "mask" | "grade" | "effects" | "fade_in" | "fade_out" | "transition" | "note">): this {
     return this.clip({ adjustment: {}, ...options });
   }
 
@@ -110,14 +112,20 @@ function defined<T extends object>(value: T): T {
 }
 
 export class CompositionBuilder {
+  private readonly composition: Composition;
+  private readonly trackIn: (id: string, kind: TrackKind, options?: { audio?: TrackAudio; language?: string }) => TrackBuilder;
+
   constructor(
-    private readonly composition: Composition,
-    private readonly trackIn: (id: string, kind: TrackKind, audio?: TrackAudio) => TrackBuilder,
-  ) {}
+    composition: Composition,
+    trackIn: (id: string, kind: TrackKind, options?: { audio?: TrackAudio; language?: string }) => TrackBuilder,
+  ) {
+    this.composition = composition;
+    this.trackIn = trackIn;
+  }
 
   /** Adds a track above the composition's existing ones, or returns the one with this id. Ids are unique across the project. `audio` processes its summed sound. */
-  track(id: string, kind: TrackKind = "video", options: { audio?: TrackAudio } = {}): TrackBuilder {
-    return this.trackIn(id, kind, options.audio);
+  track(id: string, kind: TrackKind = "video", options: { audio?: TrackAudio; language?: string } = {}): TrackBuilder {
+    return this.trackIn(id, kind, options);
   }
 
   /** Marks a moment (or with `duration`, a stretch) of the composition's own timeline. */
@@ -140,9 +148,11 @@ export class ProjectBuilder {
     this.project = { version: 1, output, assets: {}, tracks: [] };
   }
 
-  /** Registers a media file. `path`, and `transcript` (what `dukcut transcribe` wrote for it), are relative to where the project is saved. */
-  asset(id: string, path: string, options: { transcript?: string } = {}): this {
-    this.project.assets[id] = options.transcript ? { path, transcript: options.transcript } : { path };
+  /** Registers a media file (or URL asset). `path` and `transcript` are relative to where the project is saved. */
+  asset(id: string, path: string, options?: Omit<Asset, "path">): this;
+  asset(id: string, asset: Asset): this;
+  asset(id: string, pathOrAsset: string | Asset, options: Omit<Asset, "path"> = {}): this {
+    this.project.assets[id] = typeof pathOrAsset === "string" ? defined({ path: pathOrAsset, ...options }) : defined({ ...pathOrAsset });
     return this;
   }
 
@@ -151,8 +161,8 @@ export class ProjectBuilder {
    * `duck` lowers it while other tracks play; `audio` processes its summed
    * sound (filters, EQ, gate, compressor).
    */
-  track(id: string, kind: TrackKind = "video", options: { duck?: Duck; audio?: TrackAudio } = {}): TrackBuilder {
-    const builder = this.trackIn(this.project.tracks, id, kind, options.audio);
+  track(id: string, kind: TrackKind = "video", options: { duck?: Duck; audio?: TrackAudio; language?: string } = {}): TrackBuilder {
+    const builder = this.trackIn(this.project.tracks, id, kind, options);
     const track = this.project.tracks.find((existing) => existing.id === id);
     if (track && options.duck) track.duck = options.duck;
     return builder;
@@ -167,7 +177,31 @@ export class ProjectBuilder {
     const compositions = (this.project.compositions ??= {});
     const composition = (compositions[id] ??= { tracks: [] });
     if (params) composition.params = { ...composition.params, ...params };
-    return new CompositionBuilder(composition, (track, kind, audio) => this.trackIn(composition.tracks, track, kind, audio));
+    return new CompositionBuilder(composition, (track, kind, options) => this.trackIn(composition.tracks, track, kind, options));
+  }
+
+  /** Defines (or replaces) a reusable text style under `id`, used by text clips with `style: id`. */
+  style(id: string, style: TextStyle): this {
+    (this.project.styles ??= {})[id] = style;
+    return this;
+  }
+
+  /** Adds font folders or files (relative to the project file) to search for fonts named by family. */
+  fonts(...paths: string[]): this {
+    (this.project.fonts ??= []).push(...paths);
+    return this;
+  }
+
+  /** Sets container metadata tags written into the rendered file. */
+  metadata(metadata: Metadata): this {
+    this.project.metadata = { ...this.project.metadata, ...metadata };
+    return this;
+  }
+
+  /** Sets how `dukcut check` treats the project (e.g. findings to ignore). */
+  check(settings: CheckSettings): this {
+    this.project.check = settings;
+    return this;
   }
 
   /**
@@ -192,13 +226,14 @@ export class ProjectBuilder {
     return this;
   }
 
-  private trackIn(tracks: Track[], id: string, kind: TrackKind, audio?: TrackAudio): TrackBuilder {
+  private trackIn(tracks: Track[], id: string, kind: TrackKind, options: { audio?: TrackAudio; language?: string } = {}): TrackBuilder {
     let track = tracks.find((existing) => existing.id === id);
     if (!track) {
       track = { id, kind, clips: [] };
       tracks.push(track);
     }
-    if (audio) track.audio = audio;
+    if (options.audio) track.audio = options.audio;
+    if (options.language) track.language = options.language;
     return new TrackBuilder(track, () => {
       const all = [...this.project.tracks, ...Object.values(this.project.compositions ?? {}).flatMap((each) => each.tracks)];
       const taken = new Set(all.flatMap((each) => each.clips.map((clip) => clip.id)));
@@ -226,15 +261,16 @@ export function project(output: Output): ProjectBuilder {
 
 /** The command refused the project or the edit, or could not run. */
 export class DukcutError extends Error {
-  constructor(
-    message: string,
-    /** What is wrong, when the input is at fault. */
-    readonly issues: Issue[] = [],
-    /** Stopped by a signal (an `AbortSignal`, SIGINT or SIGTERM) rather than failed. */
-    readonly cancelled = false,
-  ) {
+  /** What is wrong, when the input is at fault. */
+  readonly issues: Issue[];
+  /** Stopped by a signal (an `AbortSignal`, SIGINT or SIGTERM) rather than failed. */
+  readonly cancelled: boolean;
+
+  constructor(message: string, issues: Issue[] = [], cancelled = false) {
     super(message);
     this.name = "DukcutError";
+    this.issues = issues;
+    this.cancelled = cancelled;
   }
 }
 
@@ -269,6 +305,7 @@ function renderFlags(output: string | null, options: RenderOptions): (string | n
     ...(options.workers ? ["--workers", options.workers] : []),
     ...(options.encoder ? ["--encoder", options.encoder] : []),
     ...(options.scale !== undefined ? ["--scale", options.scale] : []),
+    ...(options.preview ? ["--preview"] : []),
   ];
 }
 
@@ -346,6 +383,8 @@ export interface RenderOptions {
   encoder?: Encoder;
   /** A preview: the same video at this fraction of its size (more than 0, at most 1), faster to make, into `<project>.preview.mp4` when `output` is null. `watch` takes 0.5 when it is left out. */
   scale?: number;
+  /** A preview at half size (`--scale 0.5`). Cannot be combined with `scale`. */
+  preview?: boolean;
   /** Called with every line of progress (`started`, `plan`, `stage`, `progress`, `note`) as the render goes. */
   onProgress?: (event: Event) => void;
   /** Aborting it stops the render (SIGTERM): pieces already encoded stay in the cache, no output is left, and the promise rejects with a `DukcutError` whose `cancelled` is true. */
@@ -444,11 +483,19 @@ export interface SubtitlesExportOptions {
 }
 
 export interface AnalyzeOptions {
+  /** Audio below this level, in dB relative to full scale, is silence. */
+  silenceDb?: number;
+  /** Shortest silence to report, in seconds. */
+  minSilence?: number;
+  /** How different consecutive frames must be to count as a new shot (0–1). */
+  sceneThreshold?: number;
   noSilence?: boolean;
   noScenes?: boolean;
   noLoudness?: boolean;
   /** Skip the tempo, beats and onsets. */
   noBeats?: boolean;
+  /** List every beat and accent, not only the first ones. */
+  all?: boolean;
 }
 
 export interface CheckOptions {
@@ -465,6 +512,8 @@ export interface CheckOptions {
   noPictures?: boolean;
   /** Skip mixing the sound. */
   noAudio?: boolean;
+  /** List every finding without summing up repeated ones on a track. */
+  all?: boolean;
 }
 
 type Answer = Record<string, any>;
@@ -489,8 +538,12 @@ function lastError(last: Answer | undefined, stderr: string, code: number | null
 
 /** Runs the `dukcut` command. */
 export class Dukcut {
+  private readonly bin: string;
+
   /** `bin` defaults to `$DUKCUT_BIN`, then to `dukcut` on the PATH. */
-  constructor(private readonly bin: string = process.env.DUKCUT_BIN ?? "dukcut") {}
+  constructor(bin: string = process.env.DUKCUT_BIN ?? "dukcut") {
+    this.bin = bin;
+  }
 
   /** Runs any subcommand with `--json` and returns its answer. */
   run(args: (string | number)[]): Promise<Answer> {
@@ -580,6 +633,15 @@ export class Dukcut {
     return (await this.run(args)) as T;
   }
 
+  /** Lays out a directory to edit videos in with a coding agent. */
+  init(dir?: string, options: { video?: string } = {}): Promise<InitResult> {
+    const flags = [
+      ...(dir !== undefined ? [dir] : []),
+      ...(options.video ? ["--video", options.video] : []),
+    ];
+    return this.ask<InitResult>(["init", ...flags]);
+  }
+
   probe(file: string, options: { fps?: number | string } = {}): Promise<ProbeResult> {
     const flags = options.fps === undefined ? [] : ["--fps", options.fps];
     return this.ask<ProbeResult>(["probe", file, ...flags]);
@@ -588,10 +650,14 @@ export class Dukcut {
   /** Silences, shot changes, loudness and rhythm (tempo, beats, bars, onsets) of a media file. */
   analyze(file: string, options: AnalyzeOptions = {}): Promise<AnalyzeResult> {
     const flags = [
+      ...(options.silenceDb !== undefined ? ["--silence-db", options.silenceDb] : []),
+      ...(options.minSilence !== undefined ? ["--min-silence", options.minSilence] : []),
+      ...(options.sceneThreshold !== undefined ? ["--scene-threshold", options.sceneThreshold] : []),
       ...(options.noSilence ? ["--no-silence"] : []),
       ...(options.noScenes ? ["--no-scenes"] : []),
       ...(options.noLoudness ? ["--no-loudness"] : []),
       ...(options.noBeats ? ["--no-beats"] : []),
+      ...(options.all ? ["--all"] : []),
     ];
     return this.ask<AnalyzeResult>(["analyze", file, ...flags]);
   }
@@ -884,18 +950,29 @@ export class Dukcut {
     return this.ask<HistoryResult>(["redo", project]);
   }
 
+  /** Lists what changed between two versions of a project, optionally writing a before/after PNG. */
+  diff(oldProject: string, newProject: string, options: { image?: string } = {}): Promise<DiffResult> {
+    return this.ask<DiffResult>(["diff", oldProject, newProject, ...(options.image ? ["--image", options.image] : [])]);
+  }
+
   /** Renders the frame at `at` (seconds, or a marker such as `"@hook_end"`) to a PNG file. */
   frame(project: string, at: At, output: string, options: { width?: number; variant?: string } = {}): Promise<FrameResult> {
     return this.ask<FrameResult>(["frame", project, "--at", at, "-o", output, ...(options.width ? ["--width", options.width] : []), ...variantFlag(options.variant)]);
   }
 
   /** Renders a contact sheet: many labelled frames in one PNG file; with `markers`, one at each marker, labelled with its id. */
-  sheet(project: string, output: string, options: { count?: number; cuts?: boolean; markers?: boolean; range?: TimeRange; variant?: string } = {}): Promise<SheetResult> {
+  sheet(
+    project: string,
+    output: string,
+    options: { count?: number; cuts?: boolean; markers?: boolean; columns?: number; width?: number; range?: TimeRange; variant?: string } = {},
+  ): Promise<SheetResult> {
     const flags = [
       ...variantFlag(options.variant),
       ...(options.count ? ["--count", options.count] : []),
       ...(options.cuts ? ["--cuts"] : []),
       ...(options.markers ? ["--markers"] : []),
+      ...(options.columns ? ["--columns", options.columns] : []),
+      ...(options.width ? ["--width", options.width] : []),
       ...rangeFlag(options.range),
     ];
     return this.ask<SheetResult>(["sheet", project, "-o", output, ...flags]);
@@ -937,10 +1014,28 @@ export class Dukcut {
       ...(options.skip?.length ? ["--skip", options.skip.join(",")] : []),
       ...(options.noPictures ? ["--no-pictures"] : []),
       ...(options.noAudio ? ["--no-audio"] : []),
+      ...(options.all ? ["--all"] : []),
       ...variantFlag(options.variant),
       ...(options.for ? ["--for", options.for] : []),
     ];
     return (await this.ask<CheckResult>(["check", project, ...flags])).findings;
+  }
+
+  /** Makes one or more projects from a template file by filling in its `{{placeholders}}`. */
+  template(file: string, options: { vars?: string; set?: Record<string, unknown>; output?: string } = {}): Promise<TemplateResult> {
+    const flags = [
+      ...(options.vars ? ["--vars", options.vars] : []),
+      ...Object.entries(options.set ?? {})
+        .filter(([, value]) => value !== undefined)
+        .flatMap(([name, value]) => ["--set", `${name}=${JSON.stringify(value)}`]),
+      ...(options.output ? ["-o", options.output] : []),
+    ];
+    return this.ask<TemplateResult>(["template", file, ...flags]);
+  }
+
+  /** Lists the variables a template file declares in `$vars`. */
+  templateVars(file: string): Promise<TemplateListResult> {
+    return this.ask<TemplateListResult>(["template", file, "--list"]);
   }
 
   /** Renders to `output`; `null` writes `<project>.mp4` beside the project file (`<project>.<variant>.mp4` for a variant, `<project>.preview.mp4` with `scale` below 1). */

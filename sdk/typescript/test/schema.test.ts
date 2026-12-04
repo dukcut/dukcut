@@ -123,7 +123,14 @@ function fromSchema(root: Schema, node: Schema, name = "schema"): Shape {
 
 // ---- TypeScript side ----
 
-const program = ts.createProgram([typesFile, resultsFile], { strict: true, noEmit: true, skipLibCheck: true, types: [] });
+const program = ts.createProgram([typesFile, resultsFile], {
+  strict: true,
+  noEmit: true,
+  skipLibCheck: true,
+  module: ts.ModuleKind.NodeNext,
+  moduleResolution: ts.ModuleResolutionKind.NodeNext,
+  types: [],
+});
 const checker = program.getTypeChecker();
 
 function declared(name: string, file = typesFile): ts.Type {

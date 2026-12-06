@@ -1,7 +1,7 @@
 // What each command prints with `--json`. `dukcut schema --answers` prints
 // the authoritative version, keyed by command as `Answers` is.
 
-import type { BeatPick, Issue, Project, Rhythm, Summary } from "./types.ts";
+import type { BeatPick, Issue, Project, Rhythm, Summary } from "./types.js";
 
 /** Every answer, by the command (and flag) that gives it, as `dukcut schema --answers` lists them. */
 export interface Answers {

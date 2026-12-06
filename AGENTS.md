@@ -28,8 +28,9 @@ shellcheck install.sh skills/install.sh scripts/*.sh
 
 # TypeScript SDK (needs a built binary; defaults to target/release/dukcut)
 cd sdk/typescript && bun install --frozen-lockfile
+bun run build && bun run typecheck
 DUKCUT_BIN=$PWD/../../target/debug/dukcut bun test
-bun run typecheck
+DUKCUT_BIN=$PWD/../../target/debug/dukcut node --test test/node.mjs
 
 cargo run --release -p dukcut-render --example bench  # compositor benchmark
 ```

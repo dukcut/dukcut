@@ -28,12 +28,11 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
             image: manylinux_2_28_x86_64
-            packages: nasm clang zlib-devel
+            arch: x86_64
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
             image: manylinux_2_28_aarch64
-            # nasm is only for x86 assembly.
-            packages: clang zlib-devel
+            arch: aarch64
     env:
       ARCHIVE: dukcut-${{ matrix.target }}
     steps:
@@ -49,17 +48,49 @@ jobs:
             exit 1
           fi
 
-      - name: Install build tools
-        run: dnf install -y ${{ matrix.packages }}
-
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Hash build inputs
+        id: hash
+        run: |
+          echo "manifest=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-8)" >>"$GITHUB_OUTPUT"
+          echo "ffmpeg=$(sha256sum scripts/build-ffmpeg.sh | cut -c1-8)" >>"$GITHUB_OUTPUT"
 
       - name: Cache FFmpeg
         id: ffmpeg
         uses: actions/cache@v6
         with:
           path: /opt/ffmpeg
-          key: ffmpeg-${{ matrix.image }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+          key: ffmpeg-${{ matrix.image }}-${{ steps.hash.outputs.ffmpeg }}
+
+      - uses: Swatinem/rust-cache@v2
+        id: rust-cache
+        with:
+          key: dist-${{ matrix.target }}-${{ steps.hash.outputs.manifest }}-${{ steps.hash.outputs.ffmpeg }}
+
+      # nasm is only needed to build FFmpeg on x86_64, clang only when
+      # ffmpeg-sys-next's build script runs again (not in the Rust cache).
+      # manylinux_2_28 already ships zlib-devel, so on a warm build dnf does
+      # not run at all.
+      - name: Install build tools
+        if: steps.ffmpeg.outputs.cache-hit != 'true' || steps.rust-cache.outputs.cache-hit != 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+          FFMPEG_HIT: ${{ steps.ffmpeg.outputs.cache-hit }}
+          RUST_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: |
+          pkgs=""
+          if [ "$FFMPEG_HIT" != true ]; then
+            [ "$ARCH" = x86_64 ] && pkgs="$pkgs nasm"
+            rpm -q zlib-devel >/dev/null 2>&1 || pkgs="$pkgs zlib-devel"
+          fi
+          if [ "$RUST_HIT" != true ]; then
+            pkgs="$pkgs clang"
+          fi
+          if [ -n "$pkgs" ]; then
+            dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs $pkgs
+          fi
+
       - name: Build FFmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         run: scripts/build-ffmpeg.sh /opt/ffmpeg
@@ -116,19 +147,18 @@ jobs:
 
   macos:
     name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    # Both architectures build on Apple silicon: x86_64 cross-compiles there
+    # several times faster than on macos-15-intel and avoids its queue, then
+    # macos-verify runs it on a real Intel runner.
+    runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: aarch64-apple-darwin
-            runner: macos-15
             arch: arm64
-            brew: pkgconf
           - target: x86_64-apple-darwin
-            runner: macos-15-intel
             arch: x86_64
-            brew: pkgconf nasm
     env:
       ARCHIVE: dukcut-${{ matrix.target }}
       # The oldest macOS the binary runs on. FFmpeg, x264 and rustc all
@@ -148,14 +178,68 @@ jobs:
             exit 1
           fi
 
-      - name: Install build tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Hash build inputs
+        id: hash
         run: |
-          brew install ${{ matrix.brew }}
+          echo "manifest=$(grep -v '^version = ' Cargo.toml | shasum -a 256 | cut -c1-8)" >>"$GITHUB_OUTPUT"
+          echo "ffmpeg=$(shasum -a 256 scripts/build-ffmpeg.sh | cut -c1-8)" >>"$GITHUB_OUTPUT"
           echo "FFMPEG_PREFIX=$HOME/ffmpeg" >>"$GITHUB_ENV"
           xcodebuild -version
-          echo "SDK $(xcrun --show-sdk-version) at $(xcrun --show-sdk-path)"
+          sdk=$(xcrun --show-sdk-path)
+          echo "SDK $(xcrun --show-sdk-version) at $sdk"
+          echo "SDKROOT=$sdk" >>"$GITHUB_ENV"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: ~/ffmpeg
+          key: ffmpeg-${{ matrix.target }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.hash.outputs.ffmpeg }}
+
+      - uses: Swatinem/rust-cache@v2
+        id: rust-cache
+        with:
+          key: dist-${{ matrix.target }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.hash.outputs.manifest }}-${{ steps.hash.outputs.ffmpeg }}
+
+      - name: Install build tools
+        if: steps.ffmpeg.outputs.cache-hit != 'true' || steps.rust-cache.outputs.cache-hit != 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+          FFMPEG_HIT: ${{ steps.ffmpeg.outputs.cache-hit }}
+        run: |
+          pkgs=""
+          command -v pkg-config >/dev/null 2>&1 || pkgs="$pkgs pkgconf"
+          if [ "$FFMPEG_HIT" != true ] && [ "$ARCH" = x86_64 ]; then
+            command -v nasm >/dev/null 2>&1 || pkgs="$pkgs nasm"
+          fi
+          if [ -n "$pkgs" ]; then
+            brew install $pkgs
+          fi
+
+      - name: Build FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: scripts/build-ffmpeg.sh "$FFMPEG_PREFIX"
+
+      - name: Check FFmpeg's architecture and deployment target
+        run: |
+          archs=$(for a in "$FFMPEG_PREFIX"/lib/*.a; do lipo -archs "$a"; done | sort -u)
+          echo "architecture of the archives: $archs"
+          if [ "$archs" != "${{ matrix.arch }}" ]; then
+            echo "::error::FFmpeg or x264 archives were not all built for ${{ matrix.arch }}"
+            exit 1
+          fi
+          found=$(otool -l "$FFMPEG_PREFIX"/lib/*.a | awk '$1 == "minos" { print $2 }' | sort -u)
+          echo "minimum macOS of the objects: $found"
+          if [ "$found" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+            echo "::error::FFmpeg or x264 objects were not all built for macOS $MACOSX_DEPLOYMENT_TARGET"
+            exit 1
+          fi
 
       # For a static build, ffmpeg-sys-next's build script links a fixed list
       # of frameworks, some of which nothing uses and QTKit, which recent
@@ -164,17 +248,17 @@ jobs:
       # empty stand-in so the link can find it, and is then dropped the same way.
       - name: Set up linking
         run: |
-          sdk=$(xcrun --show-sdk-path)
           stubs=$RUNNER_TEMP/framework-stubs
           mkdir -p "$stubs"
           : >"$RUNNER_TEMP/stubbed-frameworks"
           for f in AudioToolbox AVFoundation CoreFoundation CoreGraphics CoreMedia \
             CoreServices CoreVideo Foundation QuartzCore Security VideoToolbox \
             AppKit OpenCL OpenGL QTKit VideoDecodeAcceleration; do
-            if [ ! -d "$sdk/System/Library/Frameworks/$f.framework" ]; then
+            if [ ! -d "$SDKROOT/System/Library/Frameworks/$f.framework" ]; then
               echo "$f.framework is not in the SDK; linking an empty stand-in"
               mkdir -p "$stubs/$f.framework"
-              clang -dynamiclib -x c /dev/null -o "$stubs/$f.framework/$f" \
+              clang -arch "${{ matrix.arch }}" -dynamiclib -x c /dev/null \
+                -o "$stubs/$f.framework/$f" \
                 -install_name "/System/Library/Frameworks/$f.framework/Versions/A/$f"
               echo "$f" >>"$RUNNER_TEMP/stubbed-frameworks"
             fi
@@ -184,34 +268,24 @@ jobs:
           # links without the C compiler's default libraries, so it is named.
           runtime=$(clang -print-resource-dir)/lib/darwin/libclang_rt.osx.a
           [ -f "$runtime" ]
-          echo "RUSTFLAGS=-C link-arg=-F$stubs -C link-arg=-Wl,-dead_strip_dylibs -C link-arg=$runtime" >>"$GITHUB_ENV"
-
-      - name: Cache FFmpeg
-        id: ffmpeg
-        uses: actions/cache@v6
-        with:
-          path: ~/ffmpeg
-          key: ffmpeg-${{ matrix.target }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
-      - name: Build FFmpeg
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
-        run: scripts/build-ffmpeg.sh "$FFMPEG_PREFIX"
-      - name: Check FFmpeg's deployment target
-        run: |
-          found=$(otool -l "$FFMPEG_PREFIX"/lib/*.a | awk '$1 == "minos" { print $2 }' | sort -u)
-          echo "minimum macOS of the objects: $found"
-          if [ "$found" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
-            echo "::error::FFmpeg or x264 objects were not all built for macOS $MACOSX_DEPLOYMENT_TARGET"
-            exit 1
-          fi
+          echo "FRAMEWORK_STUBS=$stubs" >>"$GITHUB_ENV"
+          echo "CLANG_RT=$runtime" >>"$GITHUB_ENV"
 
       - name: Build dukcut
         run: |
+          # Link args go to dukcut only via cargo rustc, not RUSTFLAGS, so
+          # cached dependency crates stay valid across Xcode path changes.
           PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig" \
-            cargo build --profile dist --locked -p dukcut-cli --features static-ffmpeg
+          PKG_CONFIG_ALLOW_CROSS=1 \
+            cargo rustc --profile dist --locked -p dukcut-cli --bin dukcut \
+              --features static-ffmpeg --target "${{ matrix.target }}" -- \
+              -C "link-arg=-F$FRAMEWORK_STUBS" \
+              -C link-arg=-Wl,-dead_strip_dylibs \
+              -C "link-arg=$CLANG_RT"
 
       - name: Check what the binary needs
         run: |
-          bin=target/dist/dukcut
+          bin="target/${{ matrix.target }}/dist/dukcut"
           file "$bin"
           archs=$(lipo -archs "$bin")
           [ "$archs" = "${{ matrix.arch }}" ] || { echo "::error::built for $archs"; exit 1; }
@@ -233,21 +307,11 @@ jobs:
           codesign -dv "$bin" 2>&1 || true
 
       - name: Smoke test
-        run: scripts/smoke-test.sh target/dist/dukcut
-      - name: Text with the system font
-        run: |
-          cd "$RUNNER_TEMP"
-          cat >text.json <<'EOF'
-          {"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
-           "tracks": [{"id": "v", "kind": "video", "clips": [
-             {"id": "t", "start": 0, "duration": 1, "text": {"content": "Hello"}}]}]}
-          EOF
-          "$GITHUB_WORKSPACE/target/dist/dukcut" render text.json -o text.mp4
-          "$GITHUB_WORKSPACE/target/dist/dukcut" frame text.json --at 0.5 -o text.png
-          [ -s text.png ]
+        if: matrix.arch == 'arm64'
+        run: scripts/smoke-test.sh "target/${{ matrix.target }}/dist/dukcut"
 
       - name: Package
-        run: scripts/package.sh target/dist/dukcut "$FFMPEG_PREFIX" "$ARCHIVE"
+        run: scripts/package.sh "target/${{ matrix.target }}/dist/dukcut" "$FFMPEG_PREFIX" "$ARCHIVE"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARCHIVE }}
@@ -284,6 +348,17 @@ jobs:
           tar -xzf "$ARCHIVE.tar.gz"
           cd ..
           sh scripts/smoke-test.sh "dist/$ARCHIVE/dukcut"
+      - name: Text with the system font
+        run: |
+          cd "$RUNNER_TEMP"
+          cat >text.json <<'EOF'
+          {"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+           "tracks": [{"id": "v", "kind": "video", "clips": [
+             {"id": "t", "start": 0, "duration": 1, "text": {"content": "Hello"}}]}]}
+          EOF
+          "$GITHUB_WORKSPACE/dist/$ARCHIVE/dukcut" render text.json -o text.mp4
+          "$GITHUB_WORKSPACE/dist/$ARCHIVE/dukcut" frame text.json --at 0.5 -o text.png
+          [ -s text.png ]
 
   publish:
     name: Publish release
@@ -327,15 +402,50 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-26-intel]
     steps:
       - uses: actions/checkout@v7
       - name: Install with install.sh
         env:
-          # Only needed while the repository is private.
-          GITHUB_TOKEN: ${{ github.token }}
           DUKCUT_INSTALL_DIR: ${{ runner.temp }}/bin
         run: |
           ./install.sh --version "$GITHUB_REF_NAME"
           "$DUKCUT_INSTALL_DIR/dukcut" --version
           file "$DUKCUT_INSTALL_DIR/dukcut"
+
+  publish-npm:
+    name: Publish TypeScript SDK to npm
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      # Node 24 ships npm >= 11.5.1, which supports npm Trusted Publishing
+      # (OIDC) without an NPM_TOKEN secret. Do not set registry-url or
+      # NODE_AUTH_TOKEN here so npm uses OIDC directly.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check SDK version matches tag
+        working-directory: sdk/typescript
+        run: |
+          sdk_ver=$(node -p "require('./package.json').version")
+          if [ "v$sdk_ver" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match sdk/typescript/package.json version $sdk_ver"
+            exit 1
+          fi
+      - name: Build and verify SDK
+        working-directory: sdk/typescript
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bun run typecheck
+      - name: Publish to npm
+        working-directory: sdk/typescript
+        run: |
+          case $GITHUB_REF_NAME in *-*) tag="--tag next" ;; *) tag="" ;; esac
+          npm publish --provenance --access public $tag

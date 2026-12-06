@@ -79,13 +79,15 @@ The TypeScript SDK's tests need a built binary:
 
 ```bash
 cd sdk/typescript && bun install --frozen-lockfile
+bun run build && bun run typecheck
 DUKCUT_BIN=$PWD/../../target/debug/dukcut bun test
+DUKCUT_BIN=$PWD/../../target/debug/dukcut node --test test/node.mjs
 ```
 
 ## Releases
 
-Set the new `version` in `Cargo.toml` (`[workspace.package]`), merge it to
-`main`, then tag that commit:
+Set the new `version` in `Cargo.toml` (`[workspace.package]`) and in
+`sdk/typescript/package.json`, merge it to `main`, then tag that commit:
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0
@@ -94,18 +96,22 @@ git tag v0.1.0 && git push origin v0.1.0
 The [Release workflow](../.github/workflows/release.yml) builds dukcut against
 static FFmpeg and x264 for each system in the [table of supported systems](installation.md#install): on
 Linux in a glibc 2.28 (manylinux_2_28) container, on GitHub's x86_64 and arm64
-runners; on macOS on an Apple silicon and an Intel runner, for macOS 11
-(`MACOSX_DEPLOYMENT_TARGET=11.0`), checking that the binary links nothing
-outside macOS itself. It renders a test project with each binary on several
-distributions and macOS versions, then publishes the release with the four
-archives and their checksums, and installs it with `install.sh` on each kind
-of runner as a last check. If any build or check fails, nothing is published.
+runners; on macOS on Apple silicon (`macos-15`, cross-compiling x86_64), for
+macOS 11 (`MACOSX_DEPLOYMENT_TARGET=11.0`), checking that the binary links
+nothing outside macOS itself. It renders a test project with each binary on
+several distributions and native Apple silicon and Intel macOS runners, then
+publishes the release with the four archives and their checksums, and installs
+it with `install.sh` on each kind of runner as a last check. If any build or
+check fails, nothing is published.
 A tag with a suffix (`v0.2.0-rc.1`) makes a prerelease, which `install.sh`
-only takes when named. Running the workflow by hand from the Actions tab
-builds and checks without publishing. It builds with the `dist` profile,
-which is `release` without line tables or symbols.
+only takes when named (and npm publishes under the `next` dist-tag). The
+`publish-npm` job publishes `sdk/typescript` via npm Trusted Publishing (OIDC)
+with provenance, using no stored `NPM_TOKEN`. Running the workflow by hand from
+the Actions tab builds and checks without publishing. It builds with the `dist`
+profile, which is `release` without line tables or symbols.
 
-The released binaries are GPL, unlike the source: see [License](../README.md#license).
+See [License](../README.md#license) for the AGPL-3.0 and GPLv3 licensing of
+the source and released binaries.
 They are built without the `whisper` feature, so their `transcribe` only
 converts transcripts (`--import`); build from source with `--features
 whisper` for speech recognition.

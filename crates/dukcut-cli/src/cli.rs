@@ -479,9 +479,7 @@ pub enum Command {
     /// Replace this dukcut with the latest release, or another one.
     ///
     /// Downloads the build for this system, checks it and puts it where
-    /// this dukcut is, unless that version is already there. While the
-    /// repository is private it needs a token: GITHUB_TOKEN=$(gh auth
-    /// token) dukcut update.
+    /// this dukcut is, unless that version is already there.
     Update {
         /// A release tag such as v0.2.0, the latest release by default.
         tag: Option<String>,
@@ -951,8 +949,11 @@ pub struct CheckArgs {
 #[derive(Args)]
 pub struct RenderArgs {
     pub project: PathBuf,
-    /// The file to write; by default `<project>.mp4` beside the project
-    /// file, or `<project>.<variant>.mp4` with --variant.
+    /// The file or directory to write; by default `<project>.mp4` beside
+    /// the project file, or `<project>.<variant>.mp4` with --variant. A
+    /// directory receives `<name>[.<variant>][.preview].<ext>` (using the
+    /// video's folder name for `project.json`), and missing directories are
+    /// created.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Render the project's variant NAME (see docs/variants.md).

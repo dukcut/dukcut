@@ -9,22 +9,14 @@ your coding agent knows how to drive it.
 On Linux or macOS:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
 ```
 
 That puts the latest release in `~/.local/bin`. Pass `--version` for another
 release and `--dir` for another place:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
-```
-
-While the repository is private, both the script and the release need a
-GitHub token. With the GitHub CLI signed in:
-
-```bash
-gh api -H 'Accept: application/vnd.github.raw' repos/duke3fx/dukcut/contents/install.sh |
-  GITHUB_TOKEN=$(gh auth token) sh
+curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
 ```
 
 The script picks the build for the system it runs on:
@@ -59,9 +51,8 @@ dukcut update v0.1.0                        # another one, older too
 It downloads the build for this system, checks it and puts it in place of
 the `dukcut` that runs it, wherever that is. A render already running keeps
 the binary it started with. When the version asked for is already there, it
-says so and downloads nothing. While the repository is private it needs a
-token, as the install does: `GITHUB_TOKEN=$(gh auth token) dukcut update`.
-Running the install command again, with the same `--dir`, does the same.
+says so and downloads nothing. Running the install command again, with the
+same `--dir`, does the same.
 
 Projects' `.dukcut/cache` can stay: a release that encodes pieces
 differently does not reuse the old ones.
@@ -73,7 +64,7 @@ with, so update it too, with the new `dukcut`:
 dukcut update && dukcut skills update
 ```
 
-One added with `npx skills add duke3fx/dukcut` is updated by running that
+One added with `npx skills add dukcut/dukcut` is updated by running that
 again.
 
 `dukcut update` replaces a build from source with a release, which has no
@@ -109,7 +100,7 @@ version's. Both list each copy and whether it was `installed`, was already
 
 Any other agent that follows the Agent Skills format works by copying the
 `skills/dukcut` folder into its skills directory, or with
-`npx skills add duke3fx/dukcut`. The skill needs `dukcut` on the `PATH`.
+`npx skills add dukcut/dukcut`. The skill needs `dukcut` on the `PATH`.
 
 To work on the skill in a checkout, `skills/install.sh --link` links those
 places to it instead, so an edit shows at once; it takes the same agents and

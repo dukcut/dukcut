@@ -1,0 +1,75 @@
+# dukcut
+
+TypeScript SDK for [dukcut](https://github.com/dukcut/dukcut): build video
+projects in code with full types for the project format, edit operations and
+JSON answers, and drive the `dukcut` CLI from Node.js (>= 18) or Bun with zero
+runtime dependencies.
+
+## Prerequisites
+
+The SDK runs the `dukcut` binary under the hood. Install it first:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
+```
+
+By default, `new Dukcut()` looks for `$DUKCUT_BIN` and then `dukcut` on your
+`PATH`, or you can pass a path explicitly: `new Dukcut("/path/to/dukcut")`.
+
+## Install
+
+```bash
+npm install dukcut
+# or
+bun add dukcut
+```
+
+## Quick start
+
+```ts
+import { Dukcut, project } from "dukcut";
+
+const build = project({ width: 1280, height: 720, fps: 30, background: "#101018" })
+  .asset("talk", "media/talk.mp4")
+  .style("caption", { size: 0.08, outline: 0.08 });
+
+const video = build.track("v");
+const titles = build.track("titles");
+
+for (const [index, line] of ["First", "Second", "Third"].entries()) {
+  video.media("talk", { in: index * 5, duration: 2 }); // follows the previous clip
+  titles.text(line, {
+    style: "caption",
+    start: index * 2 + 0.2,
+    duration: 1.6,
+    position: [0, 0.7],
+    fade_in: 0.2,
+  });
+}
+
+const dukcut = new Dukcut();
+const path = await build.save("project.json");
+
+await dukcut.validate(path); // throws DukcutError with .issues
+await dukcut.edit(path, { op: "trim", clip: "c1", tail: 0.5, ripple: true });
+
+const stop = new AbortController();
+await dukcut.render(path, "out.mp4", {
+  onProgress: (event) => {
+    if (event.event === "progress") {
+      console.log(event.stage, event.fraction, event.eta);
+    }
+  },
+  signal: stop.signal,
+});
+```
+
+## Documentation
+
+- [TypeScript SDK & Templates](https://github.com/dukcut/dukcut/blob/main/docs/templates-and-sdk.md)
+- [Project format](https://github.com/dukcut/dukcut/blob/main/docs/project-format.md)
+- [Commands & JSON answers](https://github.com/dukcut/dukcut/blob/main/docs/commands.md)
+
+## License
+
+AGPL-3.0-only — see [LICENSE](https://github.com/dukcut/dukcut/blob/main/LICENSE).

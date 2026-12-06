@@ -8,13 +8,12 @@ everything in it.
 ## 1. Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
 dukcut --version
 ```
 
-That puts `dukcut` in `~/.local/bin`. While the repository is private the
-script needs a GitHub token; [Installation](installation.md) shows how, and
-lists the systems there are builds for.
+That puts `dukcut` in `~/.local/bin`; [Installation](installation.md) lists
+the systems there are builds for and how to update.
 
 ## 2. Write a project
 

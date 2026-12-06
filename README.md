@@ -26,22 +26,27 @@ mistakes without rendering it.
 On Linux or macOS:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
 ```
 
-That puts the latest release in `~/.local/bin`. While the repository is
-private, the script and the release need a GitHub token. With the GitHub
-CLI signed in:
+That puts the latest release in `~/.local/bin`. `dukcut update` replaces it
+with the latest release later. Other versions, supported systems and the
+agent skill are in [Installation](docs/installation.md); for systems without
+a build, see [Building from source](docs/building.md).
+
+### TypeScript SDK
+
+To build projects in code and drive `dukcut` from Node.js (>= 18) or Bun
+(requires the `dukcut` binary above):
 
 ```bash
-gh api -H 'Accept: application/vnd.github.raw' repos/duke3fx/dukcut/contents/install.sh |
-  GITHUB_TOKEN=$(gh auth token) sh
+npm install dukcut
+# or
+bun add dukcut
 ```
 
-`dukcut update` replaces it with the latest release later. Other versions,
-supported systems and the agent skill are in
-[Installation](docs/installation.md); for systems without a build, see
-[Building from source](docs/building.md).
+See [TypeScript SDK](docs/templates-and-sdk.md#typescript-sdk) and
+[`sdk/typescript`](sdk/typescript) for usage and examples.
 
 ## Quick start
 
@@ -108,6 +113,7 @@ dukcut render project.json -o out.mp4
 - [Commands](docs/commands.md): every command, `--json` answers and exit codes
 
 **Contributing**
+- [Contributing](CONTRIBUTING.md): how to contribute, run checks and open a pull request
 - [Building from source](docs/building.md): build, run the checks, make a release
 
 ## Agent skill
@@ -129,8 +135,15 @@ More options are in [Installation](docs/installation.md#agent-skill).
 
 ## License
 
-The source code is under the MIT license: see [LICENSE](LICENSE).
+dukcut is open source under the **GNU Affero General Public License v3.0
+(AGPL-3.0)**: see [LICENSE](LICENSE). You can freely use, modify and fork it
+under those terms; derivative works and networked services that modify or
+incorporate dukcut must share their source code under AGPL-3.0.
 
-The released binaries link FFmpeg and x264 statically, which are GPL, so they
-are distributed under the GPL. The archive's `licenses` folder holds dukcut's
-own license, FFmpeg's and x264's, and says which sources they were built from.
+For commercial or proprietary use without AGPL-3.0 obligations, a commercial
+license is available — contact Diego Sanchez (`diegodev18.contact@gmail.com`).
+
+The released binaries statically link FFmpeg (GPLv3) and x264 (GPLv2+), so
+they are distributed under the AGPLv3 and GPLv3 terms. Each release archive's
+`licenses` folder holds dukcut's license, FFmpeg's and x264's licenses, and
+the exact sources they were built from.

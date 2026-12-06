@@ -1,8 +1,10 @@
 [package]
 name = "dukcut-engine"
+description = "Rendering, compositing, audio mixing, and linting engine for dukcut"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [lints]
 workspace = true
@@ -16,7 +18,7 @@ whisper = ["dep:whisper-rs"]
 anyhow.workspace = true
 dukcut-core.workspace = true
 dukcut-media.workspace = true
-dukcut-render.workspace = true
+dukcut-render = { workspace = true, default-features = false }
 png = "0.18"
 rayon = "1"
 schemars = "1"

@@ -302,7 +302,7 @@ fn progress_comes_as_json_lines_and_changes_nothing_rendered() {
         (&"failed".into(), &2.into())
     );
     assert!(!failed["issues"].as_array().unwrap().is_empty(), "{failed}");
-    let (code, lines) = events(&dir, &["render", "p.json", "-o", "nowhere/x.mp4"]);
+    let (code, lines) = events(&dir, &["render", "p.json", "-o", "p.json/x.mp4"]);
     assert_eq!(code, 1);
     let failed = lines.last().unwrap();
     assert_eq!(

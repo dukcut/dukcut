@@ -354,6 +354,12 @@ fn render_into(
     let hardware = chosen.as_ref().and_then(|chosen| chosen.hardware);
     let encoder = chosen.as_ref().map(|chosen| chosen.encoder);
     let encoder_note = chosen.and_then(|chosen| chosen.note);
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
     if let Some(note) = &encoder_note {
         watch.note(note);
     }

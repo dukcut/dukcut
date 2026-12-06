@@ -1213,6 +1213,29 @@ mod tests {
         let growing = r#", "scale": [{"t": 2, "v": 1}, {"t": 4, "v": 3}]"#;
         assert!(!key(growing, 0, 60).contains(larger));
         assert!(key(growing, 60, 120).contains(larger));
+        // A fitted variant is keyed larger only when asked to be sharp.
+        let project = dukcut_core::Project::parse(
+            r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+                "tracks": [{"id": "v", "kind": "video", "clips": [
+                    {"id": "s", "shape": {"size": [0.1, 0.1]}, "start": 0, "duration": 2}]}],
+                "variants": {"tall": {"width": 180, "height": 320}}}"#,
+        )
+        .unwrap();
+        let timeline =
+            dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+        let variant = &project.variants["tall"];
+        let soft = dukcut_core::timeline::variant::fit(timeline.clone(), variant, false);
+        let sharp = dukcut_core::timeline::variant::fit(timeline, variant, true);
+        assert!(
+            !describe(&soft, &soft.tracks[0].clips[0], 0, 60)
+                .unwrap()
+                .contains(larger)
+        );
+        assert!(
+            describe(&sharp, &sharp.tracks[0].clips[0], 0, 60)
+                .unwrap()
+                .contains(larger)
+        );
     }
 
     #[test]

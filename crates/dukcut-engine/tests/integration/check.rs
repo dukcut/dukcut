@@ -185,13 +185,16 @@ fn upscaled_reports_text_and_shapes_only_in_compositions_scaled_past_their_budge
             {"id": "grown", "composition": "large", "start": 5, "duration": 1, "scale": 2},
             {"id": "far", "composition": "group", "start": 6, "duration": 1, "scale": 4},
             {"id": "pair", "composition": "outer", "start": 7, "duration": 1, "scale": 1.5},
-            {"id": "deep", "composition": "outer", "start": 8, "duration": 1, "scale": 2}]}"##,
+            {"id": "deep", "composition": "outer", "start": 8, "duration": 1, "scale": 2},
+            {"id": "shrunk_in_far", "composition": "small", "start": 9, "duration": 1, "scale": 4}]}"##,
         r##", "compositions": {"group": {"tracks": [{"id": "g1", "kind": "video", "clips": [
                {"id": "inner", "text": {"content": "Hi", "size": 0.1}, "start": 0, "duration": 1}]}]},
              "large": {"tracks": [{"id": "g2", "kind": "video", "clips": [
                {"id": "star3", "shape": {"kind": "star", "size": [0.1, 0.1]}, "start": 0, "duration": 1, "scale": 3}]}]},
              "outer": {"tracks": [{"id": "g3", "kind": "video", "clips": [
-               {"id": "twice", "composition": "group", "start": 0, "duration": 1, "scale": 2}]}]}}"##,
+               {"id": "twice", "composition": "group", "start": 0, "duration": 1, "scale": 2}]}]},
+             "small": {"tracks": [{"id": "g4", "kind": "video", "clips": [
+               {"id": "half", "composition": "group", "start": 0, "duration": 1, "scale": 0.5}]}]}}"##,
     );
     let findings = found(&timeline, &quick(&["upscaled"]));
     assert_eq!(
@@ -202,6 +205,9 @@ fn upscaled_reports_text_and_shapes_only_in_compositions_scaled_past_their_budge
             // Shown 4 times larger too: the outer composition drawn twice
             // as large leaves the inner one nothing.
             ("upscaled", "deep/twice/inner".into(), 8.0, 9.0),
+            // Shrinking an inner composition does not undo the outer
+            // canvas's 2× enlargement.
+            ("upscaled", "shrunk_in_far/half/inner".into(), 9.0, 10.0),
         ]
     );
     for finding in &findings {

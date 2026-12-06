@@ -327,9 +327,8 @@ pub fn picture(gradient: &Gradient, width: u32, height: u32) -> Sprite {
     let spans = Spans::of(gradient);
     let mut luma = vec![0u8; w * h];
     let (mut cb, mut cr) = (vec![0u8; cw * ch], vec![0u8; cw * ch]);
-    let pair = |(pair, (lumas, (cbs, crs))): (usize, Rows<'_>)| {
-        let mut places = vec![0f32; 2 * w];
-        let mut colors = vec![[0f32; 3]; 2 * w];
+    let pair = |(places, colors): &mut (Vec<f32>, Vec<[f32; 3]>),
+                (pair, (lumas, (cbs, crs))): (usize, Rows<'_>)| {
         for (half, (places, colors)) in places.chunks_mut(w).zip(colors.chunks_mut(w)).enumerate() {
             along.row((2 * pair + half) as u32, places);
             let mut span = 0;
@@ -364,17 +363,23 @@ pub fn picture(gradient: &Gradient, width: u32, height: u32) -> Sprite {
             };
         }
     };
+    let scratch = || (vec![0f32; 2 * w], vec![[0f32; 3]; 2 * w]);
     let rows = luma
         .chunks_mut(2 * w)
         .zip(cb.chunks_mut(cw.max(1)).zip(cr.chunks_mut(cw.max(1))));
     match w * h < 1 << 15 || cw == 0 {
-        true => rows.take(ch).enumerate().for_each(pair),
+        true => {
+            let mut buf = scratch();
+            rows.take(ch)
+                .enumerate()
+                .for_each(|row| pair(&mut buf, row));
+        }
         false => luma
             .par_chunks_mut(2 * w)
             .zip(cb.par_chunks_mut(cw).zip(cr.par_chunks_mut(cw)))
             .take(ch)
             .enumerate()
-            .for_each(pair),
+            .for_each_init(scratch, pair),
     }
     Sprite::from_planes(width, height, [luma, cb, cr], vec![255; w * h])
 }

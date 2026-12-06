@@ -292,4 +292,39 @@ fn a_variant_is_drawn_sharp_only_when_asked() {
         found[0].message,
         found[0].hint
     );
+
+    // An inner composition scaled down inside a cover variant is still
+    // enlarged by the variant's fit; a contain variant that shrinks the
+    // project does not blame the variant's fit for an inner composition's
+    // own scale.
+    let nested_path = dir.join("nested.json");
+    std::fs::write(
+        &nested_path,
+        r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 10},
+            "compositions": {"card": {"tracks": [{"id": "c", "kind": "video", "clips": [
+                {"id": "dot", "start": 0, "duration": 1, "shape": {"size": [0.2, 0.2]}}]}]}},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "small", "composition": "card", "start": 0, "duration": 1, "scale": 0.8},
+                {"id": "huge", "composition": "card", "start": 1, "duration": 1, "scale": 6}]}],
+            "variants": {
+                "cover": {"width": 180, "height": 320},
+                "contain": {"width": 180, "height": 320, "fit": "contain"}}}"##,
+    )
+    .unwrap();
+    let cover = upscaled(&variant(&nested_path, "cover"));
+    assert_eq!(cover.len(), 2, "{cover:?}");
+    assert!(
+        cover[0].message.contains("1.78× with the variant's fit"),
+        "{}",
+        cover[0].message
+    );
+    let contain = upscaled(&variant(&nested_path, "contain"));
+    assert_eq!(contain.len(), 1, "{contain:?}");
+    assert!(
+        contain[0].message.contains("with the composition it is in")
+            && !contain[0].hint.contains("DUKCUT_SHARP_VARIANTS"),
+        "{}: {}",
+        contain[0].message,
+        contain[0].hint
+    );
 }

@@ -44,6 +44,6 @@ DUKCUT_BIN=$PWD/../../target/debug/dukcut bun test
 - Keep PRs focused on one change and include tests covering the new behavior or bug fix.
 - AI-assisted contributions are welcome, provided you have reviewed, understood, and tested every change yourself.
 
-## Licensing
+## Licensing and CLA
 
-dukcut is dual-licensed under **GNU AGPL-3.0** ([LICENSE](LICENSE)) and a commercial license. By submitting a pull request, you agree that your contribution is licensed under AGPL-3.0 and may also be distributed under dukcut's commercial license.
+dukcut is dual-licensed under **GNU AGPL-3.0** ([LICENSE](LICENSE)) and a commercial license. Before a pull request can be merged, contributors must sign our [Contributor License Agreement](CLA.md) (CLA). When you open your first pull request, an automated check will prompt you to confirm acceptance with a comment.

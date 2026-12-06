@@ -39,7 +39,7 @@ Examples of unacceptable behavior include:
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the project maintainer at `diegosanchez.dev018@gmail.com`. All
+reported to the project maintainer at `diegodev18.contact@gmail.com`. All
 complaints will be reviewed and investigated promptly and fairly.
 
 Project maintainers have the right and responsibility to remove, edit, or reject

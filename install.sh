@@ -2,8 +2,8 @@
 # Installs a dukcut release on Linux (x86_64, arm64; glibc 2.28 or newer) or
 # macOS 11 or newer (Apple silicon, Intel).
 #
-#   curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh -s -- --version v0.1.0
+#   curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh -s -- --version v0.1.0
 #
 #   --version TAG   or DUKCUT_VERSION: a release tag, the latest release by default
 #   --dir DIR       or DUKCUT_INSTALL_DIR: where to put dukcut, ~/.local/bin by default
@@ -16,7 +16,7 @@
 # instead of direct release URLs (for example to avoid rate limits).
 set -eu
 
-repo=duke3fx/dukcut
+repo=dukcut/dukcut
 version=${DUKCUT_VERSION:-latest}
 dir=${DUKCUT_INSTALL_DIR:-$HOME/.local/bin}
 token=${GITHUB_TOKEN:-${GH_TOKEN:-}}

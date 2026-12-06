@@ -1,6 +1,6 @@
 # dukcut
 
-TypeScript SDK for [dukcut](https://github.com/duke3fx/dukcut): build video
+TypeScript SDK for [dukcut](https://github.com/dukcut/dukcut): build video
 projects in code with full types for the project format, edit operations and
 JSON answers, and drive the `dukcut` CLI from Node.js (>= 18) or Bun with zero
 runtime dependencies.
@@ -10,7 +10,7 @@ runtime dependencies.
 The SDK runs the `dukcut` binary under the hood. Install it first:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
 ```
 
 By default, `new Dukcut()` looks for `$DUKCUT_BIN` and then `dukcut` on your
@@ -66,10 +66,10 @@ await dukcut.render(path, "out.mp4", {
 
 ## Documentation
 
-- [TypeScript SDK & Templates](https://github.com/duke3fx/dukcut/blob/main/docs/templates-and-sdk.md)
-- [Project format](https://github.com/duke3fx/dukcut/blob/main/docs/project-format.md)
-- [Commands & JSON answers](https://github.com/duke3fx/dukcut/blob/main/docs/commands.md)
+- [TypeScript SDK & Templates](https://github.com/dukcut/dukcut/blob/main/docs/templates-and-sdk.md)
+- [Project format](https://github.com/dukcut/dukcut/blob/main/docs/project-format.md)
+- [Commands & JSON answers](https://github.com/dukcut/dukcut/blob/main/docs/commands.md)
 
 ## License
 
-AGPL-3.0-only — see [LICENSE](https://github.com/duke3fx/dukcut/blob/main/LICENSE).
+AGPL-3.0-only — see [LICENSE](https://github.com/dukcut/dukcut/blob/main/LICENSE).

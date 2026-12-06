@@ -1,6 +1,6 @@
 # Video project
 
-This directory is a video project edited with [dukcut](https://github.com/duke3fx/dukcut):
+This directory is a video project edited with [dukcut](https://github.com/dukcut/dukcut):
 you, a coding agent, do the editing for the user with the `dukcut` command.
 Use the dukcut skill. If you do not have it, run `dukcut skills install`.
 

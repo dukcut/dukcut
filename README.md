@@ -26,7 +26,7 @@ mistakes without rendering it.
 On Linux or macOS:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
 ```
 
 That puts the latest release in `~/.local/bin`. `dukcut update` replaces it
@@ -141,7 +141,7 @@ under those terms; derivative works and networked services that modify or
 incorporate dukcut must share their source code under AGPL-3.0.
 
 For commercial or proprietary use without AGPL-3.0 obligations, a commercial
-license is available — contact Diego Sanchez (`diegosanchez.dev018@gmail.com`).
+license is available — contact Diego Sanchez (`diegodev18.contact@gmail.com`).
 
 The released binaries statically link FFmpeg (GPLv3) and x264 (GPLv2+), so
 they are distributed under the AGPLv3 and GPLv3 terms. Each release archive's

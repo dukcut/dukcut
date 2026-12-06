@@ -7,7 +7,7 @@ Please **do not** report security vulnerabilities through public GitHub issues.
 Instead, report them privately using one of these channels:
 
 1. **GitHub Private Vulnerability Reporting** (preferred): open a private advisory from the repository's **Security** tab (`Security → Advisories → Report a vulnerability`).
-2. **Email:** send details to `diegosanchez.dev018@gmail.com`.
+2. **Email:** send details to `diegodev18.contact@gmail.com`.
 
 Please include:
 - A description of the vulnerability and its impact.

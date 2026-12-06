@@ -8,7 +8,7 @@ everything in it.
 ## 1. Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/duke3fx/dukcut/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
 dukcut --version
 ```
 

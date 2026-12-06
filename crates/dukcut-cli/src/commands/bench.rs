@@ -9,9 +9,10 @@ use dukcut_engine::{EncodeOptions, OutputFormat, RenderOptions, VideoCodec, benc
 
 use crate::cli::BenchArgs;
 use crate::common::{frames, load, optional_range, round};
-use crate::output::{self, Benched, BenchedClip, Stages, Yes};
+use crate::output::{self, Benched, BenchedBackground, BenchedClip, Stages, Yes};
 
-/// Clips listed without `--json`, the costliest first.
+/// Clips, and the background, listed without `--json`, the costliest
+/// first.
 const CLIPS_SHOWN: usize = 5;
 
 /// `dukcut bench`.
@@ -74,6 +75,7 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let timings = &stats.timings;
     let drawing = (timings.decode + timings.compose).as_secs_f64();
+    let share = |time: Duration| round(time.as_secs_f64() / drawing.max(f64::MIN_POSITIVE));
     let mut clips: Vec<BenchedClip> = (timeline.tracks.iter().zip(&timings.clips))
         .flat_map(|(track, times)| track.clips.iter().zip(times).map(move |pair| (track, pair)))
         // Sound alone is not drawn, only passed by.
@@ -83,10 +85,15 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
             track: track.id.clone(),
             frames: time.frames,
             seconds: round(time.time.as_secs_f64()),
-            share: round(time.time.as_secs_f64() / drawing.max(f64::MIN_POSITIVE)),
+            share: share(time.time),
         })
         .collect();
     clips.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
+    let background = (timings.background.frames > 0).then(|| BenchedBackground {
+        frames: timings.background.frames,
+        seconds: round(timings.background.time.as_secs_f64()),
+        share: share(timings.background.time),
+    });
     let answer = Benched {
         ok: Yes,
         project: project.clone(),
@@ -115,6 +122,7 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
             assemble: round(timings.assemble.as_secs_f64()),
         },
         clips,
+        background,
     };
     if as_json {
         output::print(&answer);
@@ -176,11 +184,25 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
             100.0 * time.as_secs_f64() / total.as_secs_f64().max(f64::MIN_POSITIVE)
         );
     }
-    if answer.clips.is_empty() {
+    // The background among the clips, where its time puts it.
+    let mut rows: Vec<(String, f64, i64, f64)> = (answer.clips.iter())
+        .map(|clip| {
+            let name = format!("{} ({})", clip.id, clip.track);
+            (name, clip.seconds, clip.frames, clip.share)
+        })
+        .chain(
+            answer
+                .background
+                .as_ref()
+                .map(|it| ("background".to_string(), it.seconds, it.frames, it.share)),
+        )
+        .collect();
+    if rows.is_empty() {
         return Ok(());
     }
-    let width = (answer.clips.iter().take(CLIPS_SHOWN))
-        .map(|clip| clip.id.len() + clip.track.len() + 3)
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let width = (rows.iter().take(CLIPS_SHOWN))
+        .map(|row| row.0.len())
         .max()
         .unwrap_or(0)
         .max(5);
@@ -188,17 +210,15 @@ pub fn bench_command(args: &BenchArgs, as_json: bool) -> Result<()> {
         "  {:<width$}{:>9}{:>8}{:>7}",
         "clip", "ms/frame", "frames", "share"
     );
-    for clip in answer.clips.iter().take(CLIPS_SHOWN) {
+    for (name, seconds, frames, share) in rows.iter().take(CLIPS_SHOWN) {
         println!(
-            "  {:<width$}{:>9.2}{:>8}{:>6.0}%",
-            format!("{} ({})", clip.id, clip.track),
-            1000.0 * clip.seconds / clip.frames as f64,
-            clip.frames,
-            100.0 * clip.share
+            "  {name:<width$}{:>9.2}{frames:>8}{:>6.0}%",
+            1000.0 * seconds / *frames as f64,
+            100.0 * share
         );
     }
-    if answer.clips.len() > CLIPS_SHOWN {
-        println!("  … and {} more", answer.clips.len() - CLIPS_SHOWN);
+    if rows.len() > CLIPS_SHOWN {
+        println!("  … and {} more", rows.len() - CLIPS_SHOWN);
     }
     Ok(())
 }

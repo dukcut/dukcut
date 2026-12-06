@@ -273,7 +273,7 @@ fn draw(
                 let (shown, _) = &readable[*index];
                 // The text itself, and which of its colors are judged: what
                 // is measured on the picture.
-                let text = pieces::clip_key(timeline.fps, shown.clip, frame - shown.offset)?;
+                let text = pieces::clip_key(timeline, shown.clip, frame - shown.offset)?;
                 let key = format!("contrast {picture} {text} {roles:?}");
                 let known = match memo.get(&key) {
                     Some(Measure::Contrasts(Some(bits))) if bits.len() == roles.len() => {

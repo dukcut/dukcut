@@ -1,12 +1,15 @@
 //! Letter spacing, a shadow under text and tabular digits: text without
 //! them is drawn as it always was, a style can carry them and a clip
 //! override one, a counting number keeps the rest of its text still, and a
-//! shadow does not count toward the text's distance from the edge.
+//! shadow does not count toward the text's distance from the edge. Text
+//! scaled up is as sharp as text written that large.
 
 use crate::common;
 
 use std::path::{Path, PathBuf};
 
+use common::picture::beside;
+use common::project::load_with_compositions;
 use common::{has_font, workspace};
 use dukcut_core::project::CheckRule;
 use dukcut_engine::check::{CheckOptions, inspect};
@@ -133,4 +136,43 @@ fn a_counter_keeps_its_word_still_and_a_shadow_is_not_an_edge() {
     };
     assert_eq!(findings(""), 0);
     assert_eq!(findings(r#", "shadow": {"offset": [1, 1], "blur": 1}"#), 0);
+}
+
+#[test]
+fn text_scaled_up_is_as_sharp_as_text_written_that_large() {
+    if !has_font() {
+        return;
+    }
+    // On the left at their size, on the right a third of it scaled 3:
+    // plain text, and a counting number grown from its left edge with an
+    // outline, which is placed by how wide it gets.
+    let dir = workspace("typography-scaled-up");
+    let clip = |id: &str, text: &str, size: f64, position: [f64; 2], scale: f64| {
+        format!(
+            r##"{{"id": "{id}", "kind": "video", "clips": [{{"id": "{id}_c", "start": 0, "duration": 1,
+                "text": {{"size": {size}, {text}}}, "position": [{}, {}], "scale": {scale}}}]}}"##,
+            position[0], position[1]
+        )
+    };
+    let plain = r#""content": "Ag""#;
+    let number = r##""content": "{#}", "align": "left", "outline": 0.1, "outline_color": "#ff0000",
+        "number": {"value": [{"t": 0, "v": 0}, {"t": 1, "v": 100}]}"##;
+    let tracks = [
+        clip("plain", plain, 0.3, [-0.5, -0.5], 1.0),
+        clip("plain_up", plain, 0.1, [0.5, -0.5], 3.0),
+        clip("number", number, 0.3, [-0.5, 0.5], 1.0),
+        clip("number_up", number, 0.1, [0.5, 0.5], 3.0),
+    ];
+    let timeline = load_with_compositions(&dir, "", &tracks.join(","));
+    // Halfway, at 50: as wide as two of the three digits it gets to.
+    let image = stills::frame(&timeline, 15, None).unwrap();
+    for (name, rows) in [("plain", 0..90), ("number", 90..180)] {
+        let (written, scaled, apart) = beside(&image, 0..160, rows, 160);
+        // Enlarged 3 times, its edges were 4 to 5 times as wide. Laid out
+        // at another size, its letters may fall half a pixel apart.
+        assert!(
+            scaled * 10 < written * 16 && apart < 4.0,
+            "{name}: {scaled} partly covered pixels scaled, {written} written that large, {apart} apart"
+        );
+    }
 }

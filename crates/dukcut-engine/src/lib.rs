@@ -232,12 +232,22 @@ pub fn load(path: &Path) -> Result<Timeline, Vec<Issue>> {
 /// [`dukcut_core::timeline::variant`]): the project changed by the
 /// variant's operations, with the media at hand for those that need it,
 /// resolved, and fitted into the variant's canvas.
+///
+/// A fit that enlarges the project draws it at its own size and enlarges
+/// it, unless [`SHARP_VARIANTS`] is set to `1`: then it is drawn for the
+/// size it is shown at, so its text and shapes stay sharp, at several
+/// times the cost (see [`dukcut_core::timeline::Nested::sharp`]).
 pub fn resolve_variant(project: &Project, path: &Path, name: &str) -> Result<Timeline, Vec<Issue>> {
     use dukcut_core::timeline::variant;
     let changed = variant::project(project, name, &edits::Media::new(path))?;
     let timeline = resolve(&changed, path).map_err(|issues| variant::own_issues(name, issues))?;
-    Ok(variant::fit(timeline, &project.variants[name]))
+    let sharp = std::env::var(SHARP_VARIANTS).is_ok_and(|value| value == "1");
+    Ok(variant::fit(timeline, &project.variants[name], sharp))
 }
+
+/// The environment variable that, set to `1`, draws variants sharp (see
+/// [`resolve_variant`]): for a final render, where drafts stay fast.
+pub const SHARP_VARIANTS: &str = "DUKCUT_SHARP_VARIANTS";
 
 /// Like [`load`], for the variant `name` when there is one.
 pub fn load_variant(path: &Path, name: Option<&str>) -> Result<Timeline, Vec<Issue>> {

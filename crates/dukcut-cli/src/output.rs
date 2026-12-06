@@ -1374,6 +1374,9 @@ pub struct Benched {
     pub stages: Stages,
     /// The clips drawn, the one that took longest first.
     pub clips: Vec<BenchedClip>,
+    /// Filling the canvas with the background where no clip covers it
+    /// first; null when no frame showed it.
+    pub background: Option<BenchedBackground>,
 }
 
 /// Where a render's time went, in seconds added up over its workers.
@@ -1400,8 +1403,20 @@ pub struct BenchedClip {
     pub track: String,
     /// Frames it was drawn on; a transition's count for both its clips.
     pub frames: i64,
-    /// Seconds drawing it took, decoding its source included; a
-    /// transition's are shared between its two clips.
+    /// Seconds drawing it took, decoding its source included and the
+    /// background under it not; a transition's are shared between its
+    /// two clips.
+    pub seconds: f64,
+    /// Its part of the time spent decoding and drawing, from 0 to 1.
+    pub share: f64,
+}
+
+/// How long filling the canvas with the background took.
+#[derive(Serialize, JsonSchema)]
+pub struct BenchedBackground {
+    /// Frames it was drawn on.
+    pub frames: i64,
+    /// Seconds drawing it took, a gradient's included.
     pub seconds: f64,
     /// Its part of the time spent decoding and drawing, from 0 to 1.
     pub share: f64,

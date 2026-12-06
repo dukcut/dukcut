@@ -1115,6 +1115,11 @@ dukcut check project.json --variant vertical --for tiktok      # captions under 
 dukcut render project.json --variant vertical --for tiktok     # project.vertical.mp4
 ```
 
+`cover` enlarges the project 1.78 times, so text and graphics that are not
+overlaid come out a little soft (`check` reports `upscaled`). For the final
+render, `DUKCUT_SHARP_VARIANTS=1 dukcut render ...` draws them for the size
+they are shown at: sharp, about three times slower. Drafts don't need it.
+
 A fixed `focus` crops the speaker as soon as they move. To follow them
 (a 16:9 interview into a 9:16 short), let `reframe` write the focus as
 keys, shot by shot, then check the shots it lists:

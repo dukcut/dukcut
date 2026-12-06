@@ -85,11 +85,9 @@ impl Gradient {
     /// the gradient, row by row.
     pub fn positions(&self, width: u32, height: u32) -> Vec<f32> {
         let along = self.along(width, height);
-        let mut out = Vec::with_capacity((width * height) as usize);
-        for row in 0..height {
-            for column in 0..width {
-                out.push(along.at(column, row));
-            }
+        let mut out = vec![0.0; (width * height) as usize];
+        for (row, out) in out.chunks_mut(width.max(1) as usize).enumerate() {
+            along.row(row as u32, out);
         }
         out
     }
@@ -158,10 +156,11 @@ enum Along {
 }
 
 impl Along {
-    /// Where the middle of the pixel in `column` and `row` lies.
-    #[inline]
-    fn at(&self, column: u32, row: u32) -> f32 {
-        let (x, y) = (column as f32 + 0.5, row as f32 + 0.5);
+    /// Where the middle of each pixel of `row` lies, into `out`, one value
+    /// per column. What depends on the row alone is worked out once.
+    fn row(&self, row: u32, out: &mut [f32]) {
+        let y = row as f32 + 0.5;
+        let columns = out.iter_mut().enumerate().map(|(x, t)| (x as f32 + 0.5, t));
         match *self {
             Along::Linear {
                 w,
@@ -169,17 +168,25 @@ impl Along {
                 dx,
                 dy,
                 length,
-            } => ((x - w / 2.0) * dx + (y - h / 2.0) * dy) / length + 0.5,
+            } => {
+                let down = (y - h / 2.0) * dy;
+                for (x, t) in columns {
+                    *t = ((x - w / 2.0) * dx + down) / length + 0.5;
+                }
+            }
             Along::Radial {
                 w,
                 h,
                 center,
                 radius,
             } => {
-                let distance = (x / w - center[0]).hypot(y / h - center[1]);
-                match radius > 0.0 {
-                    true => distance / radius,
-                    false => 1.0,
+                let down = y / h - center[1];
+                for (x, t) in columns {
+                    let distance = (x / w - center[0]).hypot(down);
+                    *t = match radius > 0.0 {
+                        true => distance / radius,
+                        false => 1.0,
+                    };
                 }
             }
         }
@@ -215,52 +222,164 @@ pub fn rgb_to_yuv709(rgb: [f32; 3]) -> [f32; 3] {
     [16.0 + 219.0 * y, 128.0 + 224.0 * cb, 128.0 + 224.0 * cr]
 }
 
+/// How far a color worked out by [`Spans::near`] may be from the one
+/// [`Spans::exact`] gives, in 8-bit levels: many times the rounding errors
+/// of either, which stay below a thousandth of a level.
+const SLACK: f32 = 1.0 / 256.0;
+
+/// A gradient drawn opaque over black, worked out once for a whole
+/// picture. Over black a color is premultiplied, and in premultiplied
+/// R'G'B' it goes in a straight line from one stop to the next, as does its
+/// Y'CbCr: a table with one line for each span between two stops gives the
+/// color anywhere along the gradient.
+struct Spans<'g> {
+    gradient: &'g Gradient,
+    /// Where the first stop and the last lie, and the colors before the
+    /// one and after the other, exactly.
+    bounds: [f32; 2],
+    ends: [[f32; 3]; 2],
+    /// For each stop but the last: where its span starts and ends, the
+    /// color at its start and how much it changes per unit along.
+    lines: Vec<([f32; 2], [f32; 3], [f32; 3])>,
+}
+
+impl<'g> Spans<'g> {
+    fn of(gradient: &'g Gradient) -> Self {
+        let over_black =
+            |stop: &Stop| rgb_to_yuv709(stop.color.map(|c| f32::from(c) * stop.opacity));
+        let stops = &gradient.stops;
+        let black = rgb_to_yuv709([0.0; 3]);
+        Spans {
+            gradient,
+            bounds: [stops.first(), stops.last()].map(|stop| stop.map_or(f32::INFINITY, |s| s.at)),
+            ends: [stops.first(), stops.last()].map(|stop| stop.map_or(black, over_black)),
+            lines: (stops.windows(2))
+                .map(|pair| {
+                    let (from, to) = (over_black(&pair[0]), over_black(&pair[1]));
+                    let span = pair[1].at - pair[0].at;
+                    let slope = [0, 1, 2].map(|c| (to[c] - from[c]) / span);
+                    ([pair[0].at, pair[1].at], from, slope)
+                })
+                .collect(),
+        }
+    }
+
+    /// The Y'CbCr color at `t`, within [`SLACK`] of [`Self::exact`].
+    /// `span` is the one the last `t` was in: from one pixel of a row to
+    /// the next, `t` seldom passes a stop, and the stops need no search.
+    #[inline]
+    fn near(&self, t: f32, span: &mut usize) -> [f32; 3] {
+        if t <= self.bounds[0] {
+            return self.ends[0];
+        }
+        if t >= self.bounds[1] {
+            return self.ends[1];
+        }
+        let [from, to] = self.lines[*span].0;
+        if !(from <= t && t < to) {
+            *span = self.gradient.stops.partition_point(|stop| stop.at <= t) - 1;
+        }
+        let ([from, _], start, slope) = &self.lines[*span];
+        let along = t - from;
+        [0, 1, 2].map(|c| start[c] + slope[c] * along)
+    }
+
+    /// The Y'CbCr color at `t` as [`Gradient::at`] gives it.
+    fn exact(&self, t: f32) -> [f32; 3] {
+        let (rgb, opacity) = self.gradient.at(t);
+        rgb_to_yuv709(rgb.map(|c| c * opacity))
+    }
+}
+
+/// `value` rounded to 8 bits as `round()` and `clamp(0.0, 255.0)` round
+/// it, when it may be off by up to [`SLACK`]: `None` when it lies that
+/// close to halfway between two levels, and only the exact value can tell.
+#[inline]
+fn level(value: f32) -> Option<u8> {
+    let up = value + 0.5;
+    let whole = up as i32;
+    let off = up - whole as f32;
+    (SLACK..=1.0 - SLACK)
+        .contains(&off)
+        .then_some(whole.clamp(0, 255) as u8)
+}
+
+/// `value` rounded to 8 bits exactly as before there were [`Spans`].
+fn exact_level(value: f32) -> u8 {
+    value.round().clamp(0.0, 255.0) as u8
+}
+
 /// Two rows of luma and the row of each chroma plane they share.
 type Rows<'a> = (&'a mut [u8], (&'a mut [u8], &'a mut [u8]));
 
 /// The gradient over a whole `width`×`height` picture (both even), opaque:
 /// stops that are not are drawn over black. For a background, drawn again
 /// on every frame where it moves: two rows at a time, straight into the
-/// planes, the pairs side by side on a large picture. Each pixel is worked
-/// out exactly as [`Sprite::from_colors_dithered`] would from
-/// [`Gradient::paint`], so the picture is the same either way.
+/// planes, the pairs side by side on a large picture. Each pixel is the
+/// one [`Sprite::from_colors_dithered`] would make from [`Gradient::paint`],
+/// so the picture is the same either way, but its color comes from
+/// [`Spans`]: only where that one is too close to halfway between two
+/// levels to round it surely is the color worked out the slow way.
 pub fn picture(gradient: &Gradient, width: u32, height: u32) -> Sprite {
     let (w, h) = (width as usize, height as usize);
     let (cw, ch) = (w / 2, h / 2);
     let along = gradient.along(width, height);
+    let spans = Spans::of(gradient);
     let mut luma = vec![0u8; w * h];
     let (mut cb, mut cr) = (vec![0u8; cw * ch], vec![0u8; cw * ch]);
-    let pair = |(pair, (lumas, (cbs, crs))): (usize, Rows<'_>)| {
-        let mut colors = vec![[0f32; 3]; 2 * w];
-        for (at, color) in colors.iter_mut().enumerate() {
-            let (column, row) = ((at % w) as u32, (2 * pair + at / w) as u32);
-            let (rgb, opacity) = gradient.at(along.at(column, row));
-            *color = rgb_to_yuv709(rgb.map(|c| c * opacity));
-            lumas[at] = (color[0] + dither(column, row)).round().clamp(0.0, 255.0) as u8;
+    let pair = |(places, colors): &mut (Vec<f32>, Vec<[f32; 3]>),
+                (pair, (lumas, (cbs, crs))): (usize, Rows<'_>)| {
+        for (half, (places, colors)) in places.chunks_mut(w).zip(colors.chunks_mut(w)).enumerate() {
+            along.row((2 * pair + half) as u32, places);
+            let mut span = 0;
+            for (color, &t) in colors.iter_mut().zip(places.iter()) {
+                *color = spans.near(t, &mut span);
+            }
         }
-        for c in 0..cw {
+        for (half, lumas) in lumas.chunks_mut(w).enumerate() {
+            let row = (2 * pair + half) as u32;
+            let offsets: [f32; 8] = std::array::from_fn(|x| dither(x as u32, row));
+            for (x, luma) in lumas.iter_mut().enumerate() {
+                let (at, offset) = (half * w + x, offsets[x % 8]);
+                *luma = level(colors[at][0] + offset)
+                    .unwrap_or_else(|| exact_level(spans.exact(places[at])[0] + offset));
+            }
+        }
+        let offsets: [f32; 8] = std::array::from_fn(|c| dither(pair as u32, c as u32));
+        for (c, (cb, cr)) in cbs.iter_mut().zip(crs.iter_mut()).enumerate() {
             let block = [2 * c, 2 * c + 1, w + 2 * c, w + 2 * c + 1];
             // As the sprite mixes a block of pixels all fully opaque.
-            let mean = |channel: usize| {
-                let sum: f32 = block.iter().map(|&at| colors[at][channel] * 255.0).sum();
-                let value = sum / 1020.0 + dither(pair as u32, c as u32);
-                value.round().clamp(0.0, 255.0) as u8
+            let mean = |four: [[f32; 3]; 4], channel: usize| {
+                let sum: f32 = four.iter().map(|color| color[channel] * 255.0).sum();
+                sum / 1020.0 + offsets[c % 8]
             };
-            cbs[c] = mean(1);
-            crs[c] = mean(2);
+            let near = block.map(|at| colors[at]);
+            (*cb, *cr) = match (level(mean(near, 1)), level(mean(near, 2))) {
+                (Some(cb), Some(cr)) => (cb, cr),
+                _ => {
+                    let exact = block.map(|at| spans.exact(places[at]));
+                    (exact_level(mean(exact, 1)), exact_level(mean(exact, 2)))
+                }
+            };
         }
     };
+    let scratch = || (vec![0f32; 2 * w], vec![[0f32; 3]; 2 * w]);
     let rows = luma
         .chunks_mut(2 * w)
         .zip(cb.chunks_mut(cw.max(1)).zip(cr.chunks_mut(cw.max(1))));
     match w * h < 1 << 15 || cw == 0 {
-        true => rows.take(ch).enumerate().for_each(pair),
+        true => {
+            let mut buf = scratch();
+            rows.take(ch)
+                .enumerate()
+                .for_each(|row| pair(&mut buf, row));
+        }
         false => luma
             .par_chunks_mut(2 * w)
             .zip(cb.par_chunks_mut(cw).zip(cr.par_chunks_mut(cw)))
             .take(ch)
             .enumerate()
-            .for_each(pair),
+            .for_each_init(scratch, pair),
     }
     Sprite::from_planes(width, height, [luma, cb, cr], vec![255; w * h])
 }
@@ -289,6 +408,18 @@ mod tests {
 
     fn near(a: f32, b: f32, tolerance: f32) -> bool {
         (a - b).abs() <= tolerance
+    }
+
+    /// How a background was drawn before it was drawn row by row: the
+    /// exact color of each pixel, dithered by the sprite.
+    fn slow(g: &Gradient, width: u32, height: u32) -> Sprite {
+        let colors: Vec<[f32; 3]> = g
+            .paint(width, height)
+            .into_iter()
+            .map(|(color, opacity)| rgb_to_yuv709(color.map(|c| c * opacity)))
+            .collect();
+        let alpha = vec![255; colors.len()];
+        Sprite::from_colors_dithered(width, height, &colors, alpha, [16.0, 128.0, 128.0])
     }
 
     #[test]
@@ -411,16 +542,6 @@ mod tests {
 
     #[test]
     fn a_picture_is_the_sprite_its_paint_makes() {
-        // How a background was drawn before it was drawn row by row.
-        let slow = |g: &Gradient, width: u32, height: u32| {
-            let colors: Vec<[f32; 3]> = g
-                .paint(width, height)
-                .into_iter()
-                .map(|(color, opacity)| rgb_to_yuv709(color.map(|c| c * opacity)))
-                .collect();
-            let alpha = vec![255; colors.len()];
-            Sprite::from_colors_dithered(width, height, &colors, alpha, [16.0, 128.0, 128.0])
-        };
         let stop = |at: f32, color: [u8; 3], opacity: f32| Stop { at, color, opacity };
         let stops = vec![
             stop(0.1, [250, 20, 90], 1.0),
@@ -455,6 +576,65 @@ mod tests {
             let (fast, slow) = (picture(&g, width, height), slow(&g, width, height));
             assert_eq!(fast.layer().planes, slow.layer().planes, "{kind:?}");
             assert_eq!(fast.layer().alpha, slow.layer().alpha);
+        }
+    }
+
+    #[test]
+    fn the_table_of_spans_draws_the_exact_colors() {
+        let stop = |at: f32, color: [u8; 3], opacity: f32| Stop { at, color, opacity };
+        let many = vec![
+            stop(0.0, [15, 16, 41], 1.0),
+            stop(0.25, [255, 61, 127], 0.4),
+            // A hard edge, then a span a hundredth of a pixel wide.
+            stop(0.25, [0, 200, 90], 1.0),
+            stop(0.5, [255, 255, 0], 1.0),
+            stop(0.5001, [20, 40, 250], 1.0),
+            stop(0.8, [255, 255, 255], 0.0),
+            stop(1.0, [12, 59, 94], 0.7),
+        ];
+        let from_clear = vec![stop(0.2, [255; 3], 0.0), stop(0.9, [12, 59, 94], 1.0)];
+        // A level the table's color rounds to is the exact one's, and it
+        // leaves the exact color to decide only close to halfway.
+        for step in 0..100_000 {
+            let value = step as f32 * 0.00271 - 5.0;
+            match level(value) {
+                Some(got) => assert_eq!(got, exact_level(value), "{value}"),
+                None => {
+                    assert!(value < 0.5 || (value + 0.5 - (value + 0.5).round()).abs() <= SLACK)
+                }
+            }
+        }
+        for stops in [many, from_clear] {
+            let linear = Gradient {
+                kind: Kind::Linear { angle: 135.0 },
+                stops,
+            };
+            let radial = Gradient {
+                kind: Kind::Radial {
+                    center: [0.3, 0.6],
+                    radius: Some(0.6),
+                },
+                ..linear.clone()
+            };
+            // Along the gradient and past its ends, in order and in leaps,
+            // the table is far closer to the exact color than it needs to be.
+            let spans = Spans::of(&linear);
+            let mut span = 0;
+            for step in (0..=7000).chain((0..=7000).map(|step| step * 4919 % 7001)) {
+                let t = step as f32 / 5000.0 - 0.2;
+                let (got, exact) = (spans.near(t, &mut span), spans.exact(t));
+                for c in 0..3 {
+                    assert!(
+                        near(got[c], exact[c], SLACK / 8.0),
+                        "{t}: {got:?} {exact:?}"
+                    );
+                }
+            }
+            // Every pixel is the one the exact color makes.
+            for g in [&linear, &radial] {
+                let (fast, slow) = (picture(g, 320, 180), slow(g, 320, 180));
+                assert_eq!(fast.layer().planes, slow.layer().planes, "{:?}", g.kind);
+            }
         }
     }
 

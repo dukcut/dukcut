@@ -12,7 +12,9 @@ use dukcut_render::text::Sprite;
 use super::limits::{SAFE_MARGIN, TITLE_SAFE, UPSCALED, VERTICAL_BOTTOM, VERTICAL_TOP};
 use super::scope::Shown;
 use super::{CheckOptions, Finding, number};
-use crate::compose::{Fonts, placement, sprite_rect, text_picture};
+use crate::compose::{
+    BUDGET, Fonts, enlargement, placement, sprite_rect, steps, steps_within, text_picture,
+};
 
 /// Text too close to an edge, past it, or outside the safe area. Returns
 /// each text with its letters drawn, for the rules that look at the
@@ -246,15 +248,47 @@ fn unsafe_area(timeline: &Timeline, clip: &Clip, insets: [f32; 4]) -> Option<Fin
     ))
 }
 
-/// Media drawn much larger than its source, and text and shapes scaled
-/// well past the size they are drawn at: `grown` is how much the
-/// compositions around it enlarge it.
+/// How much the compositions around a clip enlarge it.
+#[derive(Clone, Copy)]
+pub(super) struct Grown {
+    /// How many times larger than their pixels they show what they hold:
+    /// what media in them must be sharper for.
+    by: f64,
+    /// How many times larger they show what they draw, each drawn for a
+    /// canvas as much larger as it is shown within the budget it has:
+    /// what text and shapes in them are enlarged by.
+    after: f64,
+    /// The most any outer composition's canvas is enlarged by once painted:
+    /// an inner composition drawn smaller into it cannot recover pixels
+    /// that canvas already lost.
+    worst: f64,
+    /// The budget they leave what they hold, in canvases.
+    budget: f32,
+    /// Whether one is a variant drawn at the project's size and enlarged
+    /// by its fit, as it is without `DUKCUT_SHARP_VARIANTS=1`.
+    variant: bool,
+}
+
+impl Grown {
+    /// A clip in no composition.
+    pub(super) const NONE: Grown = Grown {
+        by: 1.0,
+        after: 1.0,
+        worst: 1.0,
+        budget: BUDGET,
+        variant: false,
+    };
+}
+
+/// Media drawn much larger than its source, and text and shapes in
+/// compositions that enlarge them past what they can be drawn larger for:
+/// `grown` is how much the compositions around it enlarge it.
 pub(super) fn enlarged(
     timeline: &Timeline,
     offset: i64,
     within: Range<i64>,
     prefix: &str,
-    grown: f64,
+    grown: Grown,
     findings: &mut Vec<Finding>,
 ) {
     let canvas = (timeline.width, timeline.height);
@@ -288,20 +322,21 @@ pub(super) fn enlarged(
                     (nested.timeline.width, nested.timeline.height)
                 }
                 Source::Composition(_) => canvas,
-                // Drawn at their size for the canvas, then enlarged.
+                // Drawn for a canvas as much larger as they are shown,
+                // so enlarged by at most `SHARP` themselves, and so is the
+                // canvas of a composition, but within its budget, past
+                // which what it holds is enlarged with it. (Capped by
+                // theirs, sprites are left enlarged past `UPSCALED` only
+                // when shown over 4.5 times the canvas's area, mostly off
+                // it.)
                 Source::Text { .. } | Source::Shape(_) => {
-                    let largest = clip.scale.swept().into_iter().fold(0.0, f64::max)
-                        * shaken(clip, canvas).scale;
+                    let largest = (clip.scale.swept().into_iter().fold(0.0, f64::max)
+                        * shaken(clip, canvas).scale) as f32;
+                    let drawn = (largest / enlargement(steps(largest))).max(1.0);
                     let at = (seconds(shown.start), seconds(shown.end));
-                    resampled(
-                        clip,
-                        &track.id,
-                        largest * grown,
-                        grown,
-                        prefix,
-                        at,
-                        findings,
-                    );
+                    let enlarged = (drawn as f64 * grown.after).max(grown.worst);
+                    let variant = grown.variant;
+                    resampled(clip, &track.id, enlarged, variant, prefix, at, findings);
                     continue;
                 }
                 _ => continue,
@@ -312,30 +347,49 @@ pub(super) fn enlarged(
                 Some(crop) => crop.swept(),
                 None => vec![[0.0, 0.0, 1.0, 1.0]],
             };
-            // Source pixels per output pixel, at the worst moment.
-            let density = crops
+            // Source pixels per canvas pixel, and per output pixel, at the
+            // worst moment.
+            let own = crops
                 .iter()
                 .map(|crop| {
                     let (_, _, w, h) = crate::compose::crop_rect(Some(*crop), source.0, source.1);
                     let rect = placement(clip.fit, largest as f32, [0.0, 0.0], (w, h), canvas);
                     (w as f64 / rect.width as f64).min(h as f64 / rect.height as f64)
                 })
-                .fold(f64::INFINITY, f64::min)
-                / grown;
+                .fold(f64::INFINITY, f64::min);
+            let density = own / grown.by;
             match &clip.source {
                 Source::Composition(nested) => {
+                    // Drawn for a canvas as much larger as it is shown,
+                    // within the budget left (see `compose::clip`).
+                    let shown_by = 1.0 / own.max(1e-9);
+                    let soft_variant = nested.fitted
+                        && !nested.sharp
+                        && steps_within(shown_by as f32, grown.budget) > 0;
+                    let steps = match soft_variant {
+                        true => 0,
+                        false => steps_within(shown_by as f32, grown.budget),
+                    };
+                    let after = grown.after * shown_by / enlargement(steps) as f64;
+                    let inside = Grown {
+                        by: 1.0 / density.max(1e-9),
+                        after,
+                        worst: grown.worst.max(after),
+                        budget: grown.budget / 2f32.powi(steps),
+                        variant: grown.variant || soft_variant,
+                    };
                     let start = offset + clip.start_frame - nested.first;
                     enlarged(
                         &nested.timeline,
                         start,
                         shown,
                         &format!("{prefix}{}/", clip.id),
-                        1.0 / density.max(1e-9),
+                        inside,
                         findings,
                     );
                 }
                 _ if density < UPSCALED => {
-                    let fixed = clip.crop.is_none() && grown == 1.0;
+                    let fixed = clip.crop.is_none() && grown.by == 1.0;
                     findings.push(
                         Finding::new(
                             CheckRule::Upscaled,
@@ -367,14 +421,15 @@ pub(super) fn enlarged(
     }
 }
 
-/// A text or shape clip shown `enlarged` times larger than the size it is
-/// drawn at, the compositions around it (`grown`) included: it is drawn
-/// once for the canvas and resampled, so past [`UPSCALED`] it looks soft.
+/// A text or shape clip shown `enlarged` times larger than it is drawn,
+/// mostly by the compositions around it, whose canvas could not be drawn
+/// as large as they are shown within its budget: past [`UPSCALED`] it
+/// looks soft.
 fn resampled(
     clip: &Clip,
     track: &str,
     enlarged: f64,
-    grown: f64,
+    variant: bool,
     prefix: &str,
     (start, end): (f64, f64),
     findings: &mut Vec<Finding>,
@@ -386,12 +441,15 @@ fn resampled(
         Source::Text { .. } => "text",
         _ => "shape",
     };
-    let hint = match grown == 1.0 {
-        true => format!(
-            "give it a larger `size` and a `scale` of {:.2} or less",
-            (100.0 / UPSCALED).floor() / 100.0
+    let (by, hint) = match variant {
+        true => (
+            "the variant's fit",
+            "render the variant with DUKCUT_SHARP_VARIANTS=1 to draw it at the size it is shown at, or overlay its track",
         ),
-        false => "make it larger inside the composition, and scale the composition less".into(),
+        false => (
+            "the composition it is in",
+            "make it larger inside the composition, and scale the composition less",
+        ),
     };
     findings.push(
         Finding::new(
@@ -399,7 +457,7 @@ fn resampled(
             start,
             end,
             format!(
-                "{kind} {} is drawn {enlarged:.2}× larger than its size at scale 1, so it looks soft",
+                "{kind} {} is enlarged {enlarged:.2}× with {by}, so it looks soft",
                 clip.id
             ),
             hint,

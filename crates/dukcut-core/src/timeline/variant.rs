@@ -185,7 +185,10 @@ pub fn own_issues(name: &str, issues: Vec<Issue>) -> Vec<Issue> {
 /// `overlay` drawn over it at the variant's size. Every track of
 /// `timeline` stays, above that one, for its sound; those that are not
 /// overlaid show nothing there.
-pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
+///
+/// `sharp` draws the project for the size the fit shows it at (see
+/// [`Nested::sharp`]).
+pub fn fit(timeline: Timeline, variant: &Variant, sharp: bool) -> Timeline {
     let overlaid = |track: &Track| variant.overlay.contains(&track.id);
     // The picture: the project's own tracks, those drawn on top left empty.
     let mut picture = timeline.clone();
@@ -250,6 +253,7 @@ pub fn fit(timeline: Timeline, variant: &Variant) -> Timeline {
             picture: true,
             audio: false,
             fitted: true,
+            sharp,
         }),
         crop: None,
         fit,

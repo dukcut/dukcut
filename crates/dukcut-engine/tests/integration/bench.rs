@@ -80,3 +80,32 @@ fn a_render_in_one_pass_times_its_stages_too() {
     );
     assert_eq!(drawn(&timeline, &stats)[2], ("box".to_string(), 240));
 }
+
+#[test]
+fn the_background_is_timed_apart_from_the_clip_drawn_over_it() {
+    // A background gradient that moves is drawn again on every frame, by
+    // the first clip drawn: here a dot, which used to be blamed for it.
+    let dir = workspace("bench_background");
+    let project = dir.join("project.json");
+    std::fs::write(
+        &project,
+        r##"{"version": 1, "output": {"width": 640, "height": 360, "fps": 10,
+            "background": {"angle": [{"t": 0, "v": 0}, {"t": 1, "v": 90}],
+                "stops": ["#0f1029", "#2a1a5e", "#0c3b5e"]}},
+            "tracks": [{"id": "d", "kind": "video", "clips": [
+                {"id": "dot", "shape": {"size": [0.01, 0.01]}, "start": 0, "duration": 1}]}]}"##,
+    )
+    .unwrap();
+    let timeline = dukcut_engine::load(&project).unwrap();
+    let render = RenderOptions {
+        encode: options(),
+        ..Default::default()
+    };
+    let stats = dukcut_engine::render(&timeline, &dir.join("out.mp4"), &render).unwrap();
+    let timings = &stats.timings;
+    let (dot, background) = (timings.clips[0][0], timings.background);
+    assert_eq!((dot.frames, background.frames), (10, 10));
+    // A whole 640×360 picture a frame against a dot a few pixels wide.
+    assert!(dot.time < background.time, "{dot:?} {background:?}");
+    assert!(dot.time + background.time <= timings.decode + timings.compose);
+}

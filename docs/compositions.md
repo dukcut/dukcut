@@ -55,6 +55,17 @@ through. Clips inside with a `blend` mode and adjustment clips inside see
 only the composition's own clips, never what is under it. On an `audio`
 track the clip only contributes the composition's sound.
 
+Shown larger than the output, by its `scale` or a `crop` (or a variant's
+fit, with `DUKCUT_SHARP_VARIANTS=1`: see [Variants](variants.md)), a
+composition is drawn on a canvas as much larger, in steps of √2 and at
+most twice the output's size each way, so the text and shapes inside are
+drawn, and its media read, for the size they are shown at: a push on a
+composition stays sharp up to a `scale` of about 3, past which what it
+holds is enlarged with it (`dukcut check` reports that as `upscaled`). A
+composition inside it shares that canvas, and is enlarged with it once the
+outer one has used it up. Drawn larger, everything inside costs up to four
+times as many pixels.
+
 ## Rules
 
 Rules: clip and track ids are unique across the project and all its

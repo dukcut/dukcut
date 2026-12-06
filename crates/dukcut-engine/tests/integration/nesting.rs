@@ -1,12 +1,15 @@
 //! End-to-end checks of compositions: clips that play a timeline of their
-//! own as one unit.
+//! own as one unit, drawn for the size they are shown at.
 
 use crate::common;
 
 use std::path::Path;
 
+use common::picture::beside;
+use common::project::load_with_compositions;
 use common::{media::make_source, options, workspace};
 use dukcut_core::edit::{Op, apply};
+use dukcut_engine::image::Image;
 use dukcut_engine::mix::Master;
 use dukcut_engine::{RenderOptions, stills};
 
@@ -342,4 +345,119 @@ fn a_composition_takes_a_mask_and_plays_svg_assets() {
     // The SVG inside a composition is drawn like one on the timeline.
     check("the svg", 40, (160, 90), [0, 0, 255]);
     check("around the svg", 40, (40, 20), GREEN);
+}
+
+#[test]
+fn text_in_a_composition_scaled_up_is_about_as_sharp_as_text_written_that_large() {
+    if !common::has_font() {
+        return;
+    }
+    // On the left "Ag" written at 0.3; on the right at 0.1 in a
+    // composition at scale 3, and below in one at scale 2 inside one at
+    // 1.5. Each is drawn on a canvas twice as large, as much as its budget
+    // allows, the inner one within what the outer leaves, and enlarged 1.5
+    // times more, so its edges are 2 to 2.5 times as wide; enlarged 3
+    // times, they were 4 times as wide and 7 levels apart.
+    let dir = workspace("nesting-scaled-up");
+    let compositions = r#""card": {"tracks": [{"id": "c", "kind": "video", "clips": [
+            {"id": "ag", "text": {"content": "Ag", "size": 0.1, "font": "DejaVu Sans Bold"}, "start": 0, "duration": 1}]}]},
+        "pair": {"tracks": [{"id": "p", "kind": "video", "clips": [
+            {"id": "inner", "composition": "card", "start": 0, "duration": 1, "scale": 2}]}]}"#;
+    let clip = |id: &str, what: &str, position: [f64; 2]| {
+        format!(
+            r#"{{"id": "{id}", "kind": "video", "clips": [{{"id": "{id}_c", "start": 0, "duration": 1,
+                {what}, "position": [{}, {}]}}]}}"#,
+            position[0], position[1]
+        )
+    };
+    let written = r#""text": {"content": "Ag", "size": 0.3, "font": "DejaVu Sans Bold"}"#;
+    let tracks = [
+        clip("written", written, [-0.5, -0.5]),
+        clip(
+            "zoomed",
+            r#""composition": "card", "scale": 3"#,
+            [0.5, -0.5],
+        ),
+        clip("written_too", written, [-0.5, 0.5]),
+        clip(
+            "nested",
+            r#""composition": "pair", "scale": 1.5"#,
+            [0.5, 0.5],
+        ),
+    ];
+    let timeline = load_with_compositions(&dir, compositions, &tracks.join(","));
+    let image = stills::frame(&timeline, 0, None).unwrap();
+    for (name, rows) in [("zoomed", 0..90), ("nested", 90..180)] {
+        let (written, scaled, apart) = beside(&image, 0..160, rows, 160);
+        assert!(
+            scaled * 10 < written * 30 && apart < 5.0,
+            "{name}: {scaled} partly covered pixels scaled, {written} written that large, {apart} apart"
+        );
+    }
+}
+
+#[test]
+fn a_composition_up_to_a_tenth_past_its_size_is_drawn_as_before() {
+    // Compositions shown at their size or smaller, at most 10% past it
+    // (by scale, crop or both, a composition inside one included), are
+    // drawn on a canvas of the output's size, as before they could be
+    // drawn larger: the hash of this frame was recorded then.
+    if !common::has_font() {
+        return;
+    }
+    let dir = workspace("nesting-as-before");
+    let mut picture = Image::new(64, 36, [200, 60, 30]);
+    picture.outline([4.0, 4.0, 60.0, 32.0], 3, [255, 255, 255]);
+    picture.save_png(&dir.join("p.png")).unwrap();
+    let compositions = r##""card": {"tracks": [
+            {"id": "k1", "kind": "video", "clips": [
+                {"id": "box", "shape": {"size": [0.4, 0.3], "radius": 0.03, "outline": 0.01, "outline_color": "#ffff00",
+                 "gradient": {"stops": ["#ff0000", "#0000ff"]}}, "start": 0, "duration": 1, "rotation": 8}]},
+            {"id": "k2", "kind": "video", "clips": [
+                {"id": "pic", "asset": "p", "start": 0, "duration": 1, "scale": 0.3, "position": [-0.5, 0.4]}]},
+            {"id": "k3", "kind": "video", "clips": [
+                {"id": "word", "text": {"content": "Ag", "size": 0.12, "font": "DejaVu Sans Bold"}, "start": 0, "duration": 1}]}]},
+        "frame": {"tracks": [{"id": "f", "kind": "video", "clips": [
+            {"id": "held", "composition": "card", "start": 0, "duration": 1, "scale": 1.05, "rotation": -4}]}]}"##;
+    let clip = |id: &str, what: &str, fields: &str| {
+        format!(
+            r#"{{"id": "{id}", "kind": "video", "clips": [{{"id": "{id}_c", "start": 0, "duration": 1,
+                "composition": "{what}"{fields}}}]}}"#
+        )
+    };
+    let tracks = [
+        clip(
+            "pop",
+            "card",
+            r#", "scale": 1.1, "position": [-0.5, -0.5], "rotation": 10"#,
+        ),
+        clip(
+            "half",
+            "card",
+            r#", "scale": 0.5, "position": [0.5, 0.5], "opacity": 0.8"#,
+        ),
+        clip(
+            "cropped",
+            "card",
+            r#", "crop": [0.05, 0.05, 0.95, 0.95], "scale": 1.04, "position": [0.5, -0.5]"#,
+        ),
+        clip(
+            "moving",
+            "frame",
+            r#", "scale": 1.05, "position": [{"t": 0, "v": [-0.5, 0.5]}, {"t": 1, "v": [-0.2, 0.5]}],
+                "motion_blur": {}"#,
+        ),
+    ];
+    let timeline = project(
+        &dir,
+        r#""p": {"path": "p.png"}"#,
+        compositions,
+        &tracks.join(","),
+    );
+    let image = stills::frame(&timeline, 10, None).unwrap();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in &image.pixels {
+        hash = (hash ^ byte as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    assert_eq!(hash, 0x250e_ae5a_fb6f_42b6, "{hash:#x}");
 }

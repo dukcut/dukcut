@@ -238,7 +238,14 @@ pub fn inspect(timeline: &Timeline, options: &CheckOptions) -> Result<Report> {
     let readable = placement::text_edges(timeline, &texts, options, &mut findings)?;
     text::readability(timeline, &texts, options, &mut findings);
     if options.wants(CheckRule::Upscaled) {
-        placement::enlarged(timeline, 0, frames.clone(), "", 1.0, &mut findings);
+        placement::enlarged(
+            timeline,
+            0,
+            frames.clone(),
+            "",
+            placement::Grown::NONE,
+            &mut findings,
+        );
     }
     if options.wants(CheckRule::IgnoredRotation) {
         placement::ignored_rotation(timeline, frames.clone(), &mut findings);

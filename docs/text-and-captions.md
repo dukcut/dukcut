@@ -33,7 +33,8 @@ ones on short-form video.
 | `text.animate` | How its letters, words or lines come in and go out, one after another: `{"in": "typewriter"}`; see [Animating text](#animating-text) |
 
 Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
-and animation like any other clip. `dukcut subtitles project.json subs.srt`
+and animation like any other clip. It is drawn for the size it is shown at,
+so text scaled up stays as sharp as text written that large. `dukcut subtitles project.json subs.srt`
 turns an `.srt` file into one text clip per subtitle on its own track;
 without a file it makes them from the transcripts of the project's assets,
 where the clips play them (see [Transcripts](transcripts.md)). With

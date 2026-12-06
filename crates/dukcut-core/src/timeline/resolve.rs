@@ -755,6 +755,7 @@ fn nested_source(
         picture: has_picture && kind == TrackKind::Video,
         audio: has_sound && !clip.mute,
         fitted: false,
+        sharp: false,
         timeline: Box::new(nested),
     }))
 }

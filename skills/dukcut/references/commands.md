@@ -375,7 +375,7 @@ redraws the frames it changed, with the same findings.
 | `gap` | warning | No clip shows a picture | any frame | Extend a clip or `cut` the range |
 | `black` | warning | The picture is black (dips and pictures fading in/out excluded) | luma ≤ 22, sampled once a second | Check `in`, or trim |
 | `short_clip` | warning | Footage seen for a flash, or a sliver of gap between two pieces of footage on an upper track | under 5 frames | `remove_clip` with `ripple`, or lengthen |
-| `upscaled` | warning | Media drawn larger than its source (crop, fit, largest scale, compositions); text and shapes scaled past their size (drawn at it, then enlarged); not SVGs, blurred or pixelated clips | under 0.66 source px per output px (text or shape `scale` above 1.51) | Larger source or less `scale`; text and shapes: larger `size` |
+| `upscaled` | warning | Media drawn larger than its source (crop, fit, largest scale, compositions); text and shapes in a composition scaled up past what it is drawn larger for (text, shapes and compositions are drawn at the scale they are shown at, a composition on at most twice the output each way, shared with compositions inside it); not SVGs, blurred or pixelated clips | under 0.66 source px per output px (composition `scale` above 3.03, or nested scales multiplying past it, for text and shapes) | Larger source or less `scale`; text and shapes: larger `size` inside the composition, less `scale` on it |
 | `ignored_rotation` | warning | Media whose file asks for a turn other than a quarter turn or mirror; drawn as stored | any clip of it | `rotation` on the clip, or an upright copy (`ffmpeg -i in.mp4 out.mp4`) |
 | `variable_frame_rate` | info | Media recorded at a variable frame rate; frames repeated or skipped to fit the output's rate (not freeze frames) | any clip of it | Usually fine; for exact cadence a constant-rate copy (`ffmpeg -i in.mp4 -fps_mode cfr -r 30 out.mp4`) |
 | `undecodable_alpha` | warning | Media with transparency this build cannot decode (VP8/VP9 alpha without libvpx), drawn opaque: black where clear | any clip of it | A ProRes 4444 copy: `ffmpeg -c:v libvpx-vp9 -i in.webm -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le out.mov` |
@@ -508,7 +508,7 @@ video output is refused, naming those. It is encoded in one pass.
 |---|---|
 | `--codec C` | `h264`, `hevc`, `prores`, `vp9`, `av1` or `gif` |
 | `--for P` | Settings for a platform: `youtube`, `shorts`, `tiktok`, `reels`, `x` |
-| `--variant V` | Render the project's variant `V` |
+| `--variant V` | Render the project's variant `V`; with `DUKCUT_SHARP_VARIANTS=1` its fitted picture is drawn for the size it is shown at (sharp text and graphics, about 3× slower), else at the project's size and enlarged |
 | `--preset veryfast` | `ultrafast` … `veryslow`: slower is smaller at the same quality |
 | `--crf N` | Quality on the codec's scale, lower is better; default 23 (h264), 28 (hevc), 33 (vp9), 35 (av1) |
 | `--profile hq` | ProRes only: `proxy`, `lt`, `standard`, `hq`, `4444`; a transparent project is always `4444` |
@@ -595,12 +595,16 @@ prints frames per second, how many times realtime, the milliseconds per
 frame of each stage (`prepare`, `decode`, `compose`, `encode`, `audio`,
 `assemble`, added up over the workers, one per core) and the five clips
 that took longest to draw (decoding included; `--json` lists them all,
-with `share` from 0 to 1). Takes `--codec`, `--preset`, `--crf`,
+with `share` from 0 to 1). The background is a row of its own, filling
+the canvas under the clips (`background` in `--json`: `frames`,
+`seconds`, `share`, or null when no frame showed it), never part of a
+clip's time. Takes `--codec`, `--preset`, `--crf`,
 `--reencode`, `--workers` and `--encoder` as `render` does (`--encoder auto`
 measures what the hardware encoder gains). Use it when a render is
 slow: `decode` high means heavy sources (4K, HEVC, HDR), a clip far above
 the others is its effects (`blur`, `frames: flow`, `motion_blur`) or its
-source, and `encode` high calls for a faster `--preset`.
+source, `background` high is a gradient background that moves (drawn
+again on every frame), and `encode` high calls for a faster `--preset`.
 
 ## Generating
 

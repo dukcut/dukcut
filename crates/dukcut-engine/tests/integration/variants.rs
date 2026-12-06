@@ -234,3 +234,97 @@ fn check_for_a_preset_reports_its_limits() {
         ["preset_duration"]
     );
 }
+
+#[test]
+fn a_variant_is_drawn_sharp_only_when_asked() {
+    // A disc on a 16:9 canvas in a 9:16 variant, which enlarges the
+    // project 1.78 times: by default the project is drawn at its own size
+    // and enlarged, its edge soft, and check says so; asked to be sharp,
+    // it is drawn for the size it is shown at.
+    let dir = workspace("variant-sharp");
+    let path = dir.join("project.json");
+    std::fs::write(
+        &path,
+        r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 10},
+            "tracks": [{"id": "v", "kind": "video", "clips": [{"id": "disc", "start": 0, "duration": 1,
+                "shape": {"kind": "ellipse", "size": [0.25, 0.4], "color": "#ffffff"}}]}],
+            "variants": {"tall": {"width": 180, "height": 320}}}"##,
+    )
+    .unwrap();
+    let soft = variant(&path, "tall");
+    let mut sharp = soft.clone();
+    for clip in &mut sharp.tracks[0].clips {
+        if let dukcut_core::Source::Composition(nested) = &mut clip.source {
+            assert!(nested.fitted && !nested.sharp);
+            nested.sharp = true;
+        }
+    }
+    // Pixels neither black nor white: the width of the disc's edge.
+    let edge = |timeline: &Timeline| {
+        let picture = stills::frame(timeline, 5, None).unwrap();
+        (0..180)
+            .flat_map(|x| (0..320).map(move |y| (x, y)))
+            .filter(|&(x, y)| (30..=225).contains(&picture.pixel(x, y)[1]))
+            .count()
+    };
+    let (soft_edge, sharp_edge) = (edge(&soft), edge(&sharp));
+    assert!(
+        sharp_edge * 3 < soft_edge * 2,
+        "{sharp_edge} edge pixels sharp, {soft_edge} soft"
+    );
+    let upscaled = |timeline: &Timeline| {
+        let options = dukcut_engine::check::CheckOptions {
+            only: Some(vec![dukcut_core::project::CheckRule::Upscaled]),
+            pictures: false,
+            audio: false,
+            ..Default::default()
+        };
+        dukcut_engine::check::inspect(timeline, &options)
+            .unwrap()
+            .findings
+    };
+    let (found, none) = (upscaled(&soft), upscaled(&sharp));
+    assert_eq!((found.len(), none.len()), (1, 0));
+    assert!(
+        found[0].message.contains("with the variant's fit")
+            && found[0].hint.contains("DUKCUT_SHARP_VARIANTS=1"),
+        "{}: {}",
+        found[0].message,
+        found[0].hint
+    );
+
+    // An inner composition scaled down inside a cover variant is still
+    // enlarged by the variant's fit; a contain variant that shrinks the
+    // project does not blame the variant's fit for an inner composition's
+    // own scale.
+    let nested_path = dir.join("nested.json");
+    std::fs::write(
+        &nested_path,
+        r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 10},
+            "compositions": {"card": {"tracks": [{"id": "c", "kind": "video", "clips": [
+                {"id": "dot", "start": 0, "duration": 1, "shape": {"size": [0.2, 0.2]}}]}]}},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "small", "composition": "card", "start": 0, "duration": 1, "scale": 0.8},
+                {"id": "huge", "composition": "card", "start": 1, "duration": 1, "scale": 6}]}],
+            "variants": {
+                "cover": {"width": 180, "height": 320},
+                "contain": {"width": 180, "height": 320, "fit": "contain"}}}"##,
+    )
+    .unwrap();
+    let cover = upscaled(&variant(&nested_path, "cover"));
+    assert_eq!(cover.len(), 2, "{cover:?}");
+    assert!(
+        cover[0].message.contains("1.78× with the variant's fit"),
+        "{}",
+        cover[0].message
+    );
+    let contain = upscaled(&variant(&nested_path, "contain"));
+    assert_eq!(contain.len(), 1, "{contain:?}");
+    assert!(
+        contain[0].message.contains("with the composition it is in")
+            && !contain[0].hint.contains("DUKCUT_SHARP_VARIANTS"),
+        "{}: {}",
+        contain[0].message,
+        contain[0].hint
+    );
+}

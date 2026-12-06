@@ -9,10 +9,12 @@ use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, shape};
 use std::borrow::Cow;
+use std::ops::Range;
 
 use super::blur::{Sample, Sweep};
 use super::mask::{cut, mask_for};
 use super::region::mosaic_origin;
+use super::sprite::{SHARP, enlargement, steps_within};
 use super::{Background, Compositor, Group, Scratch, Slot, Surface, UNDER, own_colors};
 use crate::interpolate;
 
@@ -223,7 +225,13 @@ impl<'a> Compositor<'a> {
     /// Draws a clip that plays a composition: its clips straight onto the
     /// canvas when it shows the composition as it is, or else drawn apart,
     /// on a canvas that remembers what they cover, and put on as one
-    /// picture with transparency.
+    /// picture with transparency. Shown larger than that canvas, it is
+    /// drawn on one enlarged as a sprite's is (see `sprite::steps`), so
+    /// that its text and shapes are drawn, and its media read, for the size
+    /// they are shown at rather than enlarged with the whole. That canvas
+    /// is held to the compositor's budget, and what it holds is drawn
+    /// within what it leaves, so compositions inside compositions are
+    /// enlarged no more than one would be.
     fn draw_composition(
         &mut self,
         at: ClipAt<'a>,
@@ -233,11 +241,7 @@ impl<'a> Compositor<'a> {
         cleared: &mut bool,
     ) -> Result<()> {
         let clip = at.clip;
-        // A variant draws the project at its own size, then fits it.
-        let size = match nested.fitted {
-            true => (nested.timeline.width, nested.timeline.height),
-            false => (surface.picture.width, surface.picture.height),
-        };
+        let size = composition_canvas(nested, (surface.picture.width, surface.picture.height));
         let inside = at.frame - clip.start_frame + nested.first;
         let key = (at.track, at.index);
         let mut group = self.groups.remove(&key).unwrap_or_else(|| {
@@ -252,11 +256,29 @@ impl<'a> Compositor<'a> {
                 cover: Default::default(),
             })
         });
-        let drawn = match placing.untouched(nested) {
+        let untouched = placing.untouched(nested);
+        // A variant is drawn at its own size unless asked to be sharp.
+        let steps = match untouched || (nested.fitted && !nested.sharp) {
+            true => 0,
+            false => steps_within(placing.shown_larger(size), self.budget),
+        };
+        group.compositor.budget = self.budget / 2f32.powi(steps);
+        let drawn = match untouched {
             true => group.compositor.draw_on(inside, surface, cleared, at.shift),
-            false => group
-                .draw(inside, size)
-                .map(|whole| placing.place(&whole, surface, cleared, &mut self.scratch)),
+            false => {
+                let canvas = match steps {
+                    0 => size,
+                    _ => {
+                        let by = enlargement(steps);
+                        // Even, for the half-size color planes.
+                        let even = |side: u32| (side as f32 * by / 2.0).round() as u32 * 2;
+                        (even(size.0), even(size.1))
+                    }
+                };
+                group.draw(inside, canvas).map(|whole| {
+                    placing.place_as(&whole, size, surface, cleared, &mut self.scratch)
+                })
+            }
         };
         // The composition's sources are read for this compositor's frames.
         self.spent.decoding += std::mem::take(&mut group.compositor.spent.decoding);
@@ -264,8 +286,8 @@ impl<'a> Compositor<'a> {
         drawn.with_context(|| format!("clip {}", clip.id))
     }
 
-    /// Draws a text or shape clip: its sprite, masked and with its color
-    /// correction and effects.
+    /// Draws a text, shape or visualizer clip: its sprite, masked and with
+    /// its color correction and effects.
     fn draw_sprite(
         &mut self,
         at: ClipAt<'a>,
@@ -275,7 +297,10 @@ impl<'a> Compositor<'a> {
     ) -> Result<()> {
         let (clip, local, slot) = (at.clip, placing.local, placing.slot);
         let size = (slot.2, slot.3);
-        self.refresh_sprite(at, local, size)?;
+        // Drawn for a canvas as much larger as it is shown, so that it is
+        // not enlarged where it is placed.
+        let canvas = self.sprite_canvas(at, placing.largest(), size)?;
+        self.refresh_sprite(at, local, size, canvas)?;
         let sprite = &self.sprites[&slot].1;
         let anchor = self.anchors.get(&slot).copied().unwrap_or(0.0);
         self.background.fill_first(surface.picture, cleared);
@@ -296,9 +321,9 @@ impl<'a> Compositor<'a> {
                 &mut scratch.masked,
             ));
         }
-        // Sprites are drawn at the canvas's own scale.
+        // Sprites are drawn at the scale of the canvas they are drawn for.
         let curves = curves_at(clip, local);
-        let mut look = look_at(clip, &curves, local, placing.fps, size.1 as f32);
+        let mut look = look_at(clip, &curves, local, placing.fps, canvas.1 as f32);
         let picture = (sprite.width, sprite.height);
         look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, picture);
         let mut grown = 0;
@@ -306,14 +331,74 @@ impl<'a> Compositor<'a> {
             grown = look::apply(&layer, &look, &mut scratch.looked);
             layer = scratch.looked.layer();
         }
+        // Placed on that canvas, then brought back to this one.
         let rect_at = |scale: f32, position: [f32; 2]| {
-            let rect = super::sprite::placed(clip, sprite, anchor, scale, position, size);
-            widened(rect, (sprite.width, sprite.height), grown)
+            let rect = super::sprite::placed(clip, sprite, anchor, scale, position, canvas);
+            widened(
+                onto(rect, canvas, size),
+                (sprite.width, sprite.height),
+                grown,
+            )
         };
         let samples = placing.samples(rect_at);
         placing.paint(surface, &layer, rect_at, samples, easel!(scratch));
         Ok(())
     }
+}
+
+/// The largest a clip at `scale` is shown during its frame, when the
+/// shutter of its motion blur `sweep`s it along.
+fn largest(scale: f32, sweep: Option<&Sweep>) -> f32 {
+    sweep.map_or(scale, |sweep| sweep.largest().max(scale))
+}
+
+/// Whether `clip`, of a timeline at `fps` drawn on a canvas of `size`, is
+/// shown more than [`SHARP`] times the size it is drawn at during any of
+/// `frames`, so that a text, shape or visualizer has its sprite drawn for
+/// a larger canvas then, and a composition its canvas.
+pub(crate) fn drawn_larger(
+    clip: &Clip,
+    fps: FrameRate,
+    frames: Range<i64>,
+    size: (u32, u32),
+) -> bool {
+    let composition = match &clip.source {
+        Source::Composition(nested) if nested.fitted && !nested.sharp => return false,
+        Source::Composition(nested) => Some(composition_canvas(nested, size)),
+        Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) => None,
+        Source::Media(_) | Source::Adjustment => return false,
+    };
+    frames.into_iter().any(|frame| {
+        let local = clip.local_seconds(frame, fps);
+        let scale = Sample::of(clip.pose_at(local, size)).scale;
+        let sweep = Sweep::of(clip, local, fps.frame_time(1).as_secs_f64(), size);
+        let scale = largest(scale, sweep.as_ref());
+        match composition {
+            Some(canvas) => shown_larger(clip, scale, local, canvas, size) > SHARP,
+            None => scale > SHARP,
+        }
+    })
+}
+
+/// The canvas the composition `nested` is drawn on, played on a canvas of
+/// `size`, before it is drawn larger: that one, or for a variant the
+/// project's own, which it then fits.
+fn composition_canvas(nested: &Nested, size: (u32, u32)) -> (u32, u32) {
+    match nested.fitted {
+        true => (nested.timeline.width, nested.timeline.height),
+        false => size,
+    }
+}
+
+/// How many times larger than its own pixels the picture of the
+/// composition `clip` plays, drawn on a canvas of `canvas`, is shown on
+/// one of `size` at `scale`, `local` seconds into the clip: its scale, and
+/// as much more as its crop and fit enlarge it.
+fn shown_larger(clip: &Clip, scale: f32, local: f64, canvas: (u32, u32), size: (u32, u32)) -> f32 {
+    let crop = clip.crop.as_ref().and_then(|crop| crop.at(local));
+    let (_, _, width, height) = crop_rect(crop, canvas.0, canvas.1);
+    let rect = placement(clip.fit, scale, [0.0, 0.0], (width, height), size);
+    (rect.width / width as f32).max(rect.height / height as f32)
 }
 
 /// How one clip's layer goes onto the canvas.
@@ -637,6 +722,20 @@ pub(super) struct Placing<'c> {
 }
 
 impl Placing<'_> {
+    /// The largest the clip is shown during its frame: at the frame's
+    /// time, and while the shutter of its motion blur is open.
+    pub(super) fn largest(&self) -> f32 {
+        largest(self.scale, self.sweep.as_ref())
+    }
+
+    /// For a clip that plays a composition drawn on a canvas of `canvas`,
+    /// how many times larger than that the composition's picture is shown
+    /// during its frame (see [`shown_larger`]).
+    fn shown_larger(&self, canvas: (u32, u32)) -> f32 {
+        let size = (self.slot.2, self.slot.3);
+        shown_larger(self.clip, self.largest(), self.local, canvas, size)
+    }
+
     /// The moments of the exposure to draw the clip's picture at, placed
     /// over `rect_at` for a scale and position: `None` to draw it once, as
     /// it is at the frame's time.
@@ -749,6 +848,26 @@ impl Placing<'_> {
         cleared: &mut bool,
         scratch: &mut Scratch,
     ) {
+        self.place_as(
+            whole,
+            (whole.width, whole.height),
+            surface,
+            cleared,
+            scratch,
+        );
+    }
+
+    /// [`Self::place`] for a `whole` picture that stands for one of size
+    /// `natural`: a composition drawn for a larger canvas lands where it
+    /// would drawn at its own, and its lengths grow with its pixels.
+    fn place_as(
+        &self,
+        whole: &Yuv420<'_>,
+        natural: (u32, u32),
+        surface: &mut Surface<'_, '_>,
+        cleared: &mut bool,
+        scratch: &mut Scratch,
+    ) {
         let (clip, local, brush) = (self.clip, self.local, &self.brush);
         let size = (self.slot.2, self.slot.3);
         let canvas = Rect {
@@ -759,6 +878,7 @@ impl Placing<'_> {
         };
         let crop = clip.crop.as_ref().and_then(|crop| crop.at(local));
         let (x0, y0, width, height) = crop_rect(crop, whole.width, whole.height);
+        let (_, _, w, h) = crop_rect(crop, natural.0, natural.1);
         fn offset(plane: &[u8], stride: u32, x: u32, y: u32) -> &[u8] {
             &plane[y as usize * stride as usize + x as usize..]
         }
@@ -791,7 +911,7 @@ impl Placing<'_> {
         let fit = clip.fit;
         // Picture pixels per canvas pixel at scale 1, for lengths
         // that are set at scale 1 and grow with the picture.
-        let unscaled = placement(fit, 1.0, self.position, (width, height), size);
+        let unscaled = placement(fit, 1.0, self.position, (w, h), size);
         let density = height as f32 / unscaled.height;
         let radius = radius_at(clip, local);
         if radius > 0.0 {
@@ -831,7 +951,7 @@ impl Placing<'_> {
             layer = scratch.looked.layer();
         }
         let rect_at = |scale: f32, position: [f32; 2]| {
-            let rect = placement(fit, scale, position, (width, height), size);
+            let rect = placement(fit, scale, position, (w, h), size);
             widened(rect, (width, height), grown)
         };
         let samples = self.samples(rect_at);
@@ -980,6 +1100,20 @@ fn center_at(center: &Animated<[f64; 2]>, local: f64) -> [f32; 2] {
         .at(local)
         .unwrap_or([0.0, 0.0])
         .map(|v| v.clamp(-1.0, 1.0) as f32)
+}
+
+/// `rect` on a canvas of size `from`, at the same place on one of size `to`.
+fn onto(rect: Rect, from: (u32, u32), to: (u32, u32)) -> Rect {
+    if from == to {
+        return rect;
+    }
+    let (x, y) = (to.0 as f32 / from.0 as f32, to.1 as f32 / from.1 as f32);
+    Rect {
+        x: rect.x * x,
+        y: rect.y * y,
+        width: rect.width * x,
+        height: rect.height * y,
+    }
 }
 
 /// `rect`, where a `size` picture is drawn, widened on every side to fit

@@ -580,6 +580,12 @@ pub struct Nested {
     /// size of its own timeline, then fitted like a picture of that size,
     /// rather than at the size of the canvas it is drawn on.
     pub fitted: bool,
+    /// For a variant: whether its project is drawn on a canvas as much
+    /// larger as the fit shows it, as other compositions are, so that its
+    /// text and shapes stay sharp, rather than at its own size and then
+    /// enlarged, which is several times faster. Asked for with
+    /// `DUKCUT_SHARP_VARIANTS=1` (see `dukcut_engine::resolve_variant`).
+    pub sharp: bool,
 }
 
 #[derive(Clone)]

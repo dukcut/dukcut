@@ -35,9 +35,12 @@ use clip::{Blending, ClipAt};
 use mask::MaskAt;
 use transition::Spare;
 
+pub(crate) use clip::drawn_larger;
 pub(crate) use clip::{crop_rect, placement};
 pub use mixer::Mixer;
-pub(crate) use sprite::{Fonts, gradient_at, sprite_rect, text_picture};
+pub(crate) use sprite::{
+    BUDGET, Fonts, enlargement, gradient_at, sprite_rect, steps, steps_within, text_picture,
+};
 
 /// A clip drawn at one canvas size: track, clip, width and height.
 type Slot = (usize, usize, u32, u32);
@@ -46,13 +49,15 @@ type Reading = (PathBuf, Option<FrameRate>);
 
 /// What a text or shape sprite was drawn for: its color, how far the
 /// words of a caption had got, a shape's gradient, the text with its
-/// number as it was, and its units where they were while they moved.
+/// number as it was, its units where they were while they moved, and the
+/// canvas it was drawn for (see [`Compositor::sprite_canvas`]).
 type Drawn = (
     [u8; 3],
     Option<WordsAt>,
     Option<gradient::Gradient>,
     Option<String>,
     Option<Vec<reveal::Pose>>,
+    (u32, u32),
 );
 
 /// A rounded-corner mask, with the picture width and height and the radius
@@ -78,9 +83,12 @@ pub struct Compositor<'a> {
     /// The planes a `zoom`, `whip` or `spin` makes, before they go onto
     /// the canvas.
     moved: [Vec<u8>; 3],
-    /// Rendered text and shapes, by track, clip and canvas size, each
-    /// with the color it was drawn in.
+    /// Rendered text, shapes and visualizers, by track, clip and canvas
+    /// size, each with what it was drawn for.
     sprites: HashMap<Slot, (Drawn, text::Sprite)>,
+    /// How many pixels their sprites have when drawn for the canvas as it
+    /// is, for those drawn for a larger one, by track, clip and canvas size.
+    extents: HashMap<Slot, f32>,
     /// Text clips with words, laid out, by track, clip and canvas size.
     captions: HashMap<Slot, caption::Caption>,
     /// Text clips with `animate` split into the units that move, by track,
@@ -101,6 +109,10 @@ pub struct Compositor<'a> {
     /// The fraction of their own size sources are read at: below 1 for a
     /// timeline scaled down from a larger one (see `crate::preview`).
     source_scale: f64,
+    /// How many times the pixels of the canvas it draws on a picture drawn
+    /// for a larger one may have: [`sprite::BUDGET`], less inside a
+    /// composition drawn for a larger canvas, which used up part of it.
+    budget: f32,
     spent: Spent,
 }
 
@@ -109,10 +121,14 @@ pub struct Compositor<'a> {
 pub struct Spent {
     /// Opening, seeking and decoding sources, the compositions' included.
     pub decoding: Duration,
-    /// Drawing each clip of the timeline, its decoding included, by track
-    /// and clip. The frames of a transition count for both its clips, and
-    /// its time is shared between them.
+    /// Drawing each clip of the timeline, its decoding included and the
+    /// background under it not, by track and clip. The frames of a
+    /// transition count for both its clips, and its time is shared
+    /// between them.
     pub clips: Vec<Vec<ClipTime>>,
+    /// Filling the canvas with the background, on the frames where no
+    /// clip covered it first.
+    pub background: ClipTime,
 }
 
 /// How long drawing one clip took, and on how many frames it was drawn.
@@ -129,6 +145,7 @@ impl Spent {
             clips: (timeline.tracks.iter())
                 .map(|track| vec![ClipTime::default(); track.clips.len()])
                 .collect(),
+            background: ClipTime::default(),
         }
     }
 
@@ -260,6 +277,7 @@ impl<'a> Compositor<'a> {
             spare_cover: Spare::default(),
             moved: Default::default(),
             sprites: HashMap::new(),
+            extents: HashMap::new(),
             captions: HashMap::new(),
             units: HashMap::new(),
             widest: HashMap::new(),
@@ -269,6 +287,7 @@ impl<'a> Compositor<'a> {
             scratch: Scratch::default(),
             decoder_threads: 0,
             source_scale: 1.0,
+            budget: sprite::BUDGET,
             spent: Spent::of(timeline),
         }
     }
@@ -297,6 +316,7 @@ impl<'a> Compositor<'a> {
     pub fn draw(&mut self, frame: i64, canvas: &mut Yuv420Mut<'_>) -> Result<()> {
         self.background
             .at(self.timeline.fps.frame_time(frame).as_secs_f64());
+        let before = self.background.filled();
         // Filling the canvas is wasted work when the first layer covers it all.
         let mut cleared = false;
         let mut surface = Surface {
@@ -305,6 +325,11 @@ impl<'a> Compositor<'a> {
         };
         self.draw_on(frame, &mut surface, &mut cleared, [0.0; 2])?;
         self.background.fill_first(canvas, &mut cleared);
+        let (time, fills) = self.background.filled();
+        if fills > before.1 {
+            self.spent.background.time += time.saturating_sub(before.0);
+            self.spent.background.frames += 1;
+        }
         Ok(())
     }
 
@@ -406,9 +431,10 @@ impl<'a> Compositor<'a> {
                     shift,
                     busy: None,
                 };
-                let started = Instant::now();
+                let (started, filled) = (Instant::now(), self.background.filled().0);
                 self.draw_clip(at, surface, cleared)?;
-                self.spent.drew(track_index, index, started.elapsed());
+                let took = self.background.since(started, filled);
+                self.spent.drew(track_index, index, took);
             }
             Some(Playing::Transition {
                 from,
@@ -434,7 +460,7 @@ impl<'a> Compositor<'a> {
                     busy: Some(from.0),
                     ..outgoing
                 };
-                let started = Instant::now();
+                let (started, filled) = (Instant::now(), self.background.filled().0);
                 self.draw_transition(
                     &entering.style,
                     entering.frames(),
@@ -444,7 +470,7 @@ impl<'a> Compositor<'a> {
                     surface,
                     cleared,
                 )?;
-                let half = started.elapsed() / 2;
+                let half = self.background.since(started, filled) / 2;
                 self.spent.drew(track_index, from.0, half);
                 self.spent.drew(track_index, to.0, half);
             }
@@ -561,6 +587,11 @@ impl Group<'_> {
 struct Background {
     color: [u8; 3],
     gradient: Option<Arc<Painted>>,
+    /// How long filling canvases with it has taken, in nanoseconds, and
+    /// how many times it was done: shared by its copies, the
+    /// compositions' among them, so the clip of a composition is not
+    /// blamed for it.
+    fills: Arc<[AtomicU64; 2]>,
 }
 
 /// A background gradient as written, the moment of the output frame being
@@ -587,7 +618,25 @@ impl Background {
                     pictures: Mutex::new(HashMap::new()),
                 })
             }),
+            fills: Arc::default(),
         }
+    }
+
+    /// How long filling canvases with the background has taken so far,
+    /// and how many times it was done.
+    fn filled(&self) -> (Duration, u64) {
+        let [nanos, count] = &*self.fills;
+        (
+            Duration::from_nanos(nanos.load(Ordering::Relaxed)),
+            count.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The time since `started`, but for what filling canvases with the
+    /// background took after it had taken `filled`.
+    fn since(&self, started: Instant, filled: Duration) -> Duration {
+        let filling = self.filled().0.saturating_sub(filled);
+        started.elapsed().saturating_sub(filling)
     }
 
     /// Shows the background as it is `seconds` into the output, for a
@@ -607,8 +656,18 @@ impl Background {
         }
     }
 
-    /// Fills the whole canvas with the background.
+    /// Fills the whole canvas with the background, and counts the time
+    /// it takes.
     fn fill(&self, canvas: &mut Yuv420Mut<'_>) {
+        let started = Instant::now();
+        self.paint(canvas);
+        let [nanos, count] = &*self.fills;
+        nanos.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Fills the whole canvas with the background.
+    fn paint(&self, canvas: &mut Yuv420Mut<'_>) {
         let Some(painted) = &self.gradient else {
             cpu::clear(canvas, self.color);
             return;
@@ -643,6 +702,50 @@ impl Background {
                 canvas.planes[p][row * to..row * to + w]
                     .copy_from_slice(&layer.planes[p][row * from..row * from + w]);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compositions_in_one_drawn_larger_are_drawn_within_what_it_leaves() {
+        // One composition at scale 1.5 playing one at 2 playing one at 2:
+        // the outer is shown larger than √2 times its size, so it is drawn
+        // on a canvas twice as large, four canvases of pixels, all of the
+        // budget; those inside are drawn on canvases no larger, though
+        // shown larger still.
+        let json = r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+            "compositions": {
+                "dot": {"tracks": [{"id": "d", "kind": "video", "clips": [
+                    {"id": "s", "shape": {"size": [0.1, 0.1]}, "start": 0, "duration": 1}]}]},
+                "middle": {"tracks": [{"id": "m", "kind": "video", "clips": [
+                    {"id": "b", "composition": "dot", "start": 0, "duration": 1, "scale": 2}]}]},
+                "outer": {"tracks": [{"id": "o", "kind": "video", "clips": [
+                    {"id": "a", "composition": "middle", "start": 0, "duration": 1, "scale": 2}]}]}},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "c", "composition": "outer", "start": 0, "duration": 1, "scale": 1.5}]}]}"#;
+        let project = dukcut_core::Project::parse(json).unwrap();
+        let timeline =
+            dukcut_core::resolve(&project, std::path::Path::new("."), &mut |_| unreachable!())
+                .unwrap();
+        let mut compositor = Compositor::new(&timeline);
+        let [mut y, mut u, mut v] = [320 * 180, 160 * 90, 160 * 90].map(|size| vec![0; size]);
+        let mut canvas = Yuv420Mut {
+            width: 320,
+            height: 180,
+            planes: [&mut y, &mut u, &mut v],
+            strides: [320, 160, 160],
+        };
+        compositor.draw(0, &mut canvas).unwrap();
+        let outer = &compositor.groups[&(0, 0)];
+        let middle = &outer.compositor.groups[&(0, 0)];
+        let inner = &middle.compositor.groups[&(0, 0)];
+        for group in [outer, middle, inner] {
+            assert_eq!(group.picture[0].len(), 640 * 360);
+            assert_eq!(group.compositor.budget, 1.0);
         }
     }
 }

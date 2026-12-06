@@ -86,6 +86,14 @@ impl Sweep {
         })
     }
 
+    /// The largest its scale gets while the shutter is open.
+    pub(super) fn largest(&self) -> f32 {
+        self.probes
+            .iter()
+            .map(|probe| probe.scale)
+            .fold(0.0, f32::max)
+    }
+
     /// The moments to draw `clip` at, its picture placed over `rect_at`
     /// for a scale and position: `None` when its corners move so little
     /// that it is drawn once, as at the frame's time.

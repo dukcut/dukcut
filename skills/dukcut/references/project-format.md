@@ -967,6 +967,10 @@ intro, an end card) or to move, fade or filter several clips together.
   holds (`source_overrun` otherwise).
 - It is as large as the output and transparent where its clips draw
   nothing, so positions inside mean what they mean in the project.
+- Scaled up (or cropped larger), it is drawn on a canvas as much larger
+  as it is shown, at most twice the output each way and shared with
+  compositions inside it, so what it holds stays sharp up to about
+  `scale` 3; past that it is enlarged, and `check` reports `upscaled`.
 - The playing clip's `scale`, `position`, `rotation`, `opacity`, `crop`,
   `radius`, `shadow`, `grade`, `effects`, `chroma_key`, `blend`, fades and
   `transition` apply to the whole as one picture; `gain_db`, `mute` and

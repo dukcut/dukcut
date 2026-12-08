@@ -460,7 +460,6 @@ jobs:
           # the import library for libgcc_s_seh-1.dll) into x265.pc, which FFmpeg
           # propagates into libavcodec.pc. Strip -lgcc_s so libgcc_eh.a is linked
           # statically instead of pulling in libgcc_s_seh-1.dll.
-          grep -H 'gcc_s' /c/ffmpeg/lib/pkgconfig/*.pc || true
           for pc in /c/ffmpeg/lib/pkgconfig/*.pc; do
             sed 's/ -lgcc_s\b//g' "$pc" >"$pc.new" && mv "$pc.new" "$pc"
           done
@@ -567,7 +566,7 @@ jobs:
             & $dukcut render overlay.json -o overlay.webm
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $probed = (& $dukcut --json probe overlay.webm | ConvertFrom-Json)
-            if (-not $probed.alpha -or $probed.alpha_undecodable) { throw "VP9 alpha round-trip failed" }
+            if (-not $probed.video.alpha -or $probed.video.alpha_undecodable) { throw "VP9 alpha round-trip failed" }
 
             # Create a 1-second 48 kHz 16-bit mono silent WAV and render every audio codec.
             $bytes = New-Object byte[] (44 + 96000)
@@ -602,6 +601,7 @@ jobs:
             $env:USERPROFILE = $work
             & $dukcut skills install
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path (Join-Path $work ".claude\skills\dukcut\SKILL.md"))) { throw "skills install did not use USERPROFILE" }
             & $dukcut skills update
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $dukcut init channel

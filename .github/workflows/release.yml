@@ -90,7 +90,8 @@ jobs:
             pkgs="$pkgs clang"
           fi
           if [ -n "$pkgs" ]; then
-            dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs $pkgs
+            dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+              --setopt=ip_resolve=4 --setopt=timeout=15 $pkgs
           fi
 
       - name: Build FFmpeg

@@ -189,7 +189,8 @@ run_cmake "$work/svt-av1" "$work/svt-av1-build" \
   -DBUILD_SHARED_LIBS=OFF \
   -DBUILD_APPS=OFF \
   -DBUILD_DEC=OFF \
-  -DBUILD_TESTING=OFF
+  -DBUILD_TESTING=OFF \
+  -DSVT_AV1_LTO=OFF
 
 echo "== opus $OPUS_VERSION"
 fetch_tar "https://downloads.xiph.org/releases/opus/opus-$OPUS_VERSION.tar.gz" \

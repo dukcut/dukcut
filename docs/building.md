@@ -95,18 +95,19 @@ git tag v0.1.0 && git push origin v0.1.0
 
 The [Release workflow](../.github/workflows/release.yml) builds dukcut against
 static FFmpeg and x264 for each system in the [table of supported systems](installation.md#install): on
-Linux in a glibc 2.28 (manylinux_2_28) container, on GitHub's x86_64 and arm64
-runners; on macOS on Apple silicon (`macos-15`, cross-compiling x86_64), for
+Linux in a glibc 2.28 (manylinux_2_28) container, on Blacksmith's x86_64 and arm64
+runners; on macOS on Apple silicon (`blacksmith-6vcpu-macos-15`, cross-compiling x86_64), for
 macOS 11 (`MACOSX_DEPLOYMENT_TARGET=11.0`), checking that the binary links
 nothing outside macOS itself. It renders a test project with each binary on
-several distributions and native Apple silicon and Intel macOS runners, then
+several distributions and native Apple silicon and Intel (`macos-26-intel`) macOS runners, then
 publishes the release with the four archives and their checksums, and installs
 it with `install.sh` on each kind of runner as a last check. If any build or
 check fails, nothing is published.
 A tag with a suffix (`v0.2.0-rc.1`) makes a prerelease, which `install.sh`
 only takes when named (and npm publishes under the `next` dist-tag). The
-`publish-npm` job publishes `sdk/typescript` via npm Trusted Publishing (OIDC)
-with provenance, using no stored `NPM_TOKEN`. Running the workflow by hand from
+`publish-npm` job runs on GitHub's `ubuntu-24.04` runner so it can publish
+`sdk/typescript` via npm Trusted Publishing (OIDC) with provenance, using no
+stored `NPM_TOKEN`. Running the workflow by hand from
 the Actions tab builds and checks without publishing. It builds with the `dist`
 profile, which is `release` without line tables or symbols.
 

@@ -216,3 +216,98 @@ fn text_and_shapes_up_to_a_tenth_past_their_size_are_drawn_as_before() {
     }
     assert_eq!(hash, 0x106c_26ab_2b28_d51c, "{hash:#x}");
 }
+
+#[test]
+fn shape_trim_reveals_lines_arrows_and_hollow_rings_and_animates_geometry() {
+    let dir = workspace("shape_trim_and_geometry");
+    let json = r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30, "background": "#000000"},
+        "tracks": [{"id": "v", "kind": "video", "clips": [
+            {"id": "line_reveal", "start": 0, "duration": 1,
+             "shape": {"kind": "line", "points": [[-0.5, 0], [0.5, 0]], "width": 0.06, "color": "#ffffff",
+                       "trim_end": [{"t": 0, "v": 0}, {"t": 1, "v": 1}]}},
+            {"id": "arrow_reveal", "start": 1, "duration": 1,
+             "shape": {"kind": "arrow", "points": [[-0.5, 0], [0.5, 0]], "width": 0.04, "color": "#ff0000",
+                       "trim_end": [{"t": 0, "v": 0}, {"t": 1, "v": 1}]}},
+            {"id": "progress_ring", "start": 2, "duration": 1,
+             "shape": {"kind": "ellipse", "size": [0.375, 0.6667], "fill_opacity": 0,
+                       "outline": 0.06, "outline_color": "#00ff00",
+                       "trim_end": [{"t": 0, "v": 0}, {"t": 1, "v": 1}]}},
+            {"id": "spinner", "start": 3, "duration": 1,
+             "shape": {"kind": "ellipse", "size": [0.375, 0.6667], "fill_opacity": 0,
+                       "outline": 0.06, "outline_color": "#00ff00",
+                       "trim_start": 0, "trim_end": 0.25, "trim_offset": 0.875}},
+            {"id": "morph_box", "start": 4, "duration": 1,
+             "shape": {"kind": "rect",
+                       "size": [{"t": 0, "v": [0.25, 0.25]}, {"t": 1, "v": [0.75, 0.5]}],
+                       "radius": [{"t": 0, "v": 0}, {"t": 1, "v": 0.2}],
+                       "outline": [{"t": 0, "v": 0}, {"t": 1, "v": 0.06}],
+                       "outline_color": "#0000ff", "color": "#ffffff"}}
+        ]}]}"##;
+    std::fs::write(dir.join("project.json"), json).unwrap();
+    let timeline = dukcut_engine::load(&dir.join("project.json")).unwrap();
+    let pic = |frame: i64| stills::frame(&timeline, frame, None).unwrap();
+    let dark = |[r, g, b]: [u8; 3]| r < 10 && g < 10 && b < 10;
+    let white = |[r, g, b]: [u8; 3]| r > 240 && g > 240 && b > 240;
+    let red = |[r, g, b]: [u8; 3]| r > 210 && g < 40 && b < 40;
+    let green = |[r, g, b]: [u8; 3]| g > 210 && r < 40 && b < 40;
+    let blue = |[r, g, b]: [u8; 3]| b > 210 && r < 40 && g < 40;
+
+    // 1. Line reveal: x spans 80..240 at y = 90.
+    //    t=0 (frame 0): empty; t=0.5 (frame 15): left half lit (x=120), right half dark (x=200); t=1 (frame 29): full.
+    assert!(dark(pic(0).pixel(120, 90)));
+    let half_line = pic(15);
+    assert!(white(half_line.pixel(120, 90)), "left half drawn");
+    assert!(dark(half_line.pixel(200, 90)), "right half not yet drawn");
+    assert!(white(pic(29).pixel(220, 90)), "end drawn");
+
+    // 2. Arrow reveal: at t=0.5 (frame 45), tip is at x=160 (midpoint), so arrowhead wings appear just behind x=160, nothing at x=200.
+    let half_arrow = pic(45);
+    assert!(red(half_arrow.pixel(120, 90)), "shaft drawn");
+    assert!(
+        red(half_arrow.pixel(146, 84)),
+        "arrowhead wing rides the moving tip"
+    );
+    assert!(dark(half_arrow.pixel(200, 90)), "ahead of tip is dark");
+
+    // 3. Hollow progress ring: 120×120 circle centered at (160, 90), radius 60, outline ~11 px (radius 49..60).
+    //    At t=0.25 (frame 68 -> ~0.27): center is hollow (dark), 1:30 (top-right) is green, 7:30 (bottom-left) is dark.
+    let quarter_ring = pic(68);
+    assert!(dark(quarter_ring.pixel(160, 90)), "hollow interior");
+    assert!(
+        green(quarter_ring.pixel(198, 52)),
+        "top-right quadrant drawn"
+    );
+    assert!(
+        dark(quarter_ring.pixel(122, 128)),
+        "bottom-left not drawn yet"
+    );
+    //    Near end (frame 89): bottom-left is drawn too, center still hollow.
+    let full_ring = pic(89);
+    assert!(dark(full_ring.pixel(160, 90)), "still hollow");
+    assert!(green(full_ring.pixel(122, 128)), "bottom-left drawn");
+
+    // 4. Spinner with trim_offset 0.875 + span 0.25 wraps across 12 o'clock (10:30 to 1:30).
+    let spin = pic(95);
+    assert!(dark(spin.pixel(160, 90)), "spinner center hollow");
+    assert!(
+        green(spin.pixel(160, 35)),
+        "12 o'clock seam is lit seamlessly"
+    );
+    assert!(
+        dark(spin.pixel(160, 145)),
+        "6 o'clock opposite side is dark"
+    );
+
+    // 5. Morphing rect: at frame 120 (t=0): 80×45 sharp white box (x=120..200, y=67..113), no blue outline.
+    let start_box = pic(120);
+    assert!(white(start_box.pixel(123, 70)), "sharp corner at t=0");
+    assert!(dark(start_box.pixel(70, 90)), "narrow at t=0");
+    //    At frame 149 (t~1): ~240×90 rounded box (x=40..280, y=45..135) with blue outline ~11 px and rounded corners.
+    let end_box = pic(149);
+    assert!(white(end_box.pixel(160, 90)), "center white");
+    assert!(
+        blue(end_box.pixel(160, 50)),
+        "top edge has animated blue outline"
+    );
+    assert!(dark(end_box.pixel(42, 47)), "corner cut by animated radius");
+}

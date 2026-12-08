@@ -1961,14 +1961,14 @@ fn a_value_that_does_not_fit_is_pointed_at_with_a_hint() {
     };
     // Keyframes on a setting that takes one value.
     let issue = read(
-        r#"{"id": "a", "shape": {"size": [{"t": 0, "v": [0, 0]}, {"t": 1, "v": [1, 1]}]}, "start": 0, "duration": 1}"#,
+        r#"{"id": "a", "shape": {"view": [{"t": 0, "v": [0, 0, 1, 1]}, {"t": 1, "v": [0, 0, 2, 2]}]}, "start": 0, "duration": 1}"#,
     );
     assert_eq!(
         (issue.code, issue.path.as_str()),
-        ("invalid_json", "/tracks/0/clips/0/shape/size/0")
+        ("invalid_json", "/tracks/0/clips/0/shape/view/0")
     );
     let hint = issue.hint.unwrap();
-    assert!(hint.contains("`size` cannot be animated"), "{hint}");
+    assert!(hint.contains("`view` cannot be animated"), "{hint}");
     // A value that is neither one of the setting's nor keyframes.
     let issue = read(r#"{"id": "a", "shape": {}, "start": 0, "duration": 1, "opacity": [2, 1]}"#);
     assert_eq!(issue.path, "/tracks/0/clips/0/opacity");
@@ -2963,5 +2963,53 @@ fn non_uniform_scale_negative_flip_and_anchor_are_validated_and_interpolated() {
         ))
         .unwrap_err();
         assert_eq!(issues[0].code, "invalid_value", "{bad}: {:?}", issues);
+    }
+}
+
+#[test]
+fn animated_shape_geometry_fill_opacity_and_trim_are_validated() {
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+            {"id": "bar", "shape": {
+                "size": [{"t": 0, "v": [0, 0.1]}, {"t": 1, "v": [0.5, 0.1]}],
+                "radius": [{"t": 0, "v": 0}, {"t": 1, "v": 0.04}],
+                "outline": [{"t": 0, "v": 0.005}, {"t": 1, "v": 0.02}],
+                "fill_opacity": [{"t": 0, "v": 0}, {"t": 1, "v": 1}],
+                "trim_start": 0, "trim_end": [{"t": 0, "v": 0}, {"t": 1, "v": 1}],
+                "trim_offset": [{"t": 0, "v": 0}, {"t": 1, "v": 2}]
+            }, "start": 0, "duration": 1},
+            {"id": "line", "shape": {
+                "kind": "arrow", "points": [[-0.5, 0], [0.5, 0]],
+                "width": [{"t": 0, "v": 0.01}, {"t": 1, "v": 0.03}],
+                "trim_end": [{"t": 0, "v": 0}, {"t": 1, "v": 1}]
+            }, "start": 1, "duration": 1}]}]"#,
+    )
+    .unwrap();
+    assert!(!timeline.tracks[0].clips[0].is_steady());
+    assert!(!timeline.tracks[0].clips[1].is_steady());
+
+    // Trim on a closed shape without an outline is refused with a helpful hint.
+    let issues = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+            {"id": "no_outline", "shape": {"kind": "ellipse", "size": [0.3, 0.3], "trim_end": 0.5},
+             "start": 0, "duration": 1}]}]"#,
+    )
+    .unwrap_err();
+    assert_eq!(issues[0].code, "invalid_value");
+    assert_eq!(issues[0].path, "/tracks/0/clips/0/shape/trim_end");
+    assert!(issues[0].hint.as_deref().unwrap_or("").contains("outline"));
+
+    // Out-of-range trim_end and fill_opacity are refused.
+    for bad in [
+        r#""outline": 0.01, "trim_end": 1.5"#,
+        r#""outline": 0.01, "trim_start": -0.1"#,
+        r#""fill_opacity": 1.2"#,
+    ] {
+        let issues = check(&format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                {{"id": "x", "shape": {{"size": [0.3, 0.3], {bad}}}, "start": 0, "duration": 1}}]}}]"#
+        ))
+        .unwrap_err();
+        assert_eq!(issues[0].code, "invalid_value", "{bad}: {issues:?}");
     }
 }

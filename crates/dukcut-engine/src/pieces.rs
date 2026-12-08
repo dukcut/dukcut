@@ -1863,4 +1863,35 @@ mod tests {
         assert_ne!(described(r#", "scale": [2, 0.5]"#), plain);
         assert_ne!(described(r#", "scale": [-1, 1]"#), plain);
     }
+
+    #[test]
+    fn animated_shape_geometry_and_trim_change_piece_keys() {
+        let described = |shape: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "s", "start": 0, "duration": 1, "shape": {{{shape}}}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            on_screen(&timeline, 0, 10).unwrap()
+        };
+        let plain = described(r#""size": [0.5, 0.5], "outline": 0.02"#);
+        assert_eq!(
+            described(
+                r#""size": [0.5, 0.5], "outline": 0.02, "fill_opacity": 1, "trim_start": 0, "trim_end": 1, "trim_offset": 0"#
+            ),
+            plain
+        );
+        for variant in [
+            r#""size": [{"t": 0, "v": [0.2, 0.5]}, {"t": 1, "v": [0.5, 0.5]}], "outline": 0.02"#,
+            r#""size": [0.5, 0.5], "outline": 0.02, "fill_opacity": 0"#,
+            r#""size": [0.5, 0.5], "outline": 0.02, "trim_end": 0.5"#,
+            r#""size": [0.5, 0.5], "outline": 0.02, "trim_start": 0.2"#,
+            r#""size": [0.5, 0.5], "outline": 0.02, "trim_offset": 0.25"#,
+        ] {
+            assert_ne!(described(variant), plain, "{variant}");
+        }
+    }
 }

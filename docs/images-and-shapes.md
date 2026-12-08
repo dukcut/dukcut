@@ -72,14 +72,17 @@ is one file is an error.
 | Field | Meaning |
 |---|---|
 | `shape.kind` | `rect` (default), `ellipse`, `polygon`, `star`, `line`, `arrow` or `path` |
-| `shape.size` | Width and height as fractions of the canvas width and height. For `rect`, `ellipse`, `polygon`, `star` and `path` |
+| `shape.size` | Width and height as fractions of the canvas width and height. For `rect`, `ellipse`, `polygon`, `star` and `path`. Can be animated |
 | `shape.color` | `"#rrggbb"`, default white. Can be animated |
+| `shape.fill_opacity` | Opacity of the interior fill, `0` (clear, outline only) to `1` (default). Can be animated |
 | `shape.gradient` | Fills the shape with a [gradient](#gradients) instead of `color` (not both) |
-| `shape.radius` | Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height |
-| `shape.outline` | Width of a border, as a fraction of the canvas height |
+| `shape.radius` | Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height. Can be animated |
+| `shape.outline` | Width of a border, as a fraction of the canvas height. Can be animated |
 | `shape.outline_color` | Color of the border, default black |
 | `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
-| `shape.width` | Thickness of a `line` or an `arrow`, as a fraction of the canvas height, default `0.01` |
+| `shape.width` | Thickness of a `line` or an `arrow`, as a fraction of the canvas height, default `0.01`. Can be animated |
+| `shape.trim_start`, `shape.trim_end` | Where along a `line`, `arrow`, or closed shape's `outline` the stroke begins (`0`, default) and ends (`1`, default). Can be animated for progressive stroke reveals and progress rings |
+| `shape.trim_offset` | Shifts the trimmed stroke window along the path (wraps seamlessly around closed outlines for spinning rings). Default `0`. Can be animated |
 | `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
 | `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
 | `shape.fill_rule` | `nonzero` (default) or `evenodd`, as in SVG |

@@ -48,13 +48,14 @@ type Slot = (usize, usize, u32, u32);
 type Reading = (PathBuf, Option<FrameRate>);
 
 /// What a text or shape sprite was drawn for: its color, how far the
-/// words of a caption had got, a shape's gradient, the text with its
-/// number as it was, its units where they were while they moved, and the
-/// canvas it was drawn for (see [`Compositor::sprite_canvas`]).
+/// words of a caption had got, a shape's gradient, its evaluated geometry/trim,
+/// the text with its number as it was, its units where they were while they
+/// moved, and the canvas it was drawn for (see [`Compositor::sprite_canvas`]).
 type Drawn = (
     [u8; 3],
     Option<WordsAt>,
     Option<gradient::Gradient>,
+    Option<sprite::ShapeState>,
     Option<String>,
     Option<Vec<reveal::Pose>>,
     (u32, u32),

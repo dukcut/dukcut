@@ -6,7 +6,7 @@ motion between them.
 
 `scale`, `position`, `anchor`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
 `gain_db`, `audio.pan`, `text.color`, the `value` of a text's
-[`number`](text-and-captions.md#numbers-that-count), `shape.color`, every
+[`number`](text-and-captions.md#numbers-that-count), `shape.color`, `shape.fill_opacity`, `shape.size`, `shape.radius`, `shape.outline`, `shape.width`, `shape.trim_start`, `shape.trim_end`, `shape.trim_offset`, every
 number and color of a [gradient](images-and-shapes.md#gradients) (a shape's,
 a visualizer's or `output.background`'s: `angle`, `center`, `radius`, and the
 `at`, `color` and `opacity` of its stops), the `size`, `position`, `radius` and

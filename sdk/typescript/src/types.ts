@@ -258,22 +258,30 @@ export interface Karaoke {
 export interface Shape {
   /** `line` and `arrow` go through `points`; `path` fills SVG path data; `polygon` and `star` are regular, with `sides` sides or points. Default `rect`. */
   kind?: "rect" | "ellipse" | "line" | "arrow" | "path" | "polygon" | "star";
-  /** Width and height as fractions of the canvas width and height. For `rect`, `ellipse`, `polygon`, `star` and `path` (the last three keep their proportions inside it). */
-  size?: [number, number];
+  /** Width and height as fractions of the canvas width and height. For `rect`, `ellipse`, `polygon`, `star` and `path` (the last three keep their proportions inside it). Can be animated. */
+  size?: Animated<[number, number]>;
   /** Default white. Not with `gradient`. */
   color?: Animated<Color>;
+  /** Opacity of the interior fill, 0 (clear, outline only) to 1 (default). Can be animated. */
+  fill_opacity?: Animated<number>;
   /** Fills the shape with a gradient instead of `color`. */
   gradient?: Gradient;
-  /** Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height. */
-  radius?: number;
-  /** Width of a border drawn inside the edge, as a fraction of the canvas height. */
-  outline?: number;
+  /** Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height. Can be animated. */
+  radius?: Animated<number>;
+  /** Width of a border drawn inside the edge, as a fraction of the canvas height. Can be animated. */
+  outline?: Animated<number>;
   /** Default black. */
   outline_color?: Color;
   /** The points of a `line` or an `arrow`, in the coordinates of `position`: `[-1, -1]` is the canvas's top-left corner. An arrow points at the last one. */
   points?: [number, number][];
-  /** Thickness of a `line` or an `arrow`, as a fraction of the canvas height. Default 0.01. */
-  width?: number;
+  /** Thickness of a `line` or an `arrow`, as a fraction of the canvas height. Default 0.01. Can be animated. */
+  width?: Animated<number>;
+  /** Where along a `line`, `arrow`, or closed shape's `outline` the stroke starts, 0 (default) to 1. Can be animated. */
+  trim_start?: Animated<number>;
+  /** Where along a `line`, `arrow`, or closed shape's `outline` the stroke ends, 0 to 1 (default). Can be animated. */
+  trim_end?: Animated<number>;
+  /** Shifts the trimmed stroke window along the path (wraps around closed outlines). Default 0. Can be animated. */
+  trim_offset?: Animated<number>;
   /** SVG path data (the `d` of a `<path>`) that a `path` fills. */
   path?: string;
   /** The part of the path's coordinates that `size` holds: `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted. */

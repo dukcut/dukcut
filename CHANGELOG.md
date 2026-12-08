@@ -2,6 +2,29 @@
 
 All notable changes to dukcut are documented in this file.
 
+## [0.6.0] - 2026-12-08
+
+### Added
+- **Full static codecs in official release binaries:** release builds now bundle x264, HEVC (x265), VP9 with alpha decode & encode (libvpx), AV1 (SVT-AV1), ProRes, GIF, AAC, Opus, Vorbis, MP3 (LAME), FLAC, and PCM alongside hardware encoders (VideoToolbox, NVENC).
+- **Native Windows support (`x86_64-pc-windows-gnu`):** PowerShell installer (`install.ps1`), native `dukcut update`, Ctrl+C/SIGTERM cancellation, Windows archive and smoke tests in the release workflow.
+- **Template registry CLI (`dukcut templates`):** `find`, `show`, `use`, and `add` commands (with TypeScript SDK wrappers) for discovering, inspecting, combining, and merging reusable project templates and building blocks (`dukcut/templates` by default).
+- **Motion Graphics P1 follow-ups:**
+  - Visible-window rendering for zoomed/cropped compositions and sharp variants (`DUKCUT_SHARP_VARIANTS=1`).
+  - Scale-aware rasterization for `text.animate` and `karaoke.active_scale`.
+  - Scale-aware SVG asset rasterization inside scaled clips and enlarged compositions.
+- **Motion Graphics P2 — Transform primitives:**
+  - Animatable `clip.anchor` pivot (`[-1, -1]` to `[1, 1]` relative to picture center) for `scale`, `rotation`, shadows, motion blur, tracking, and adjustment clips.
+  - Non-uniform `clip.scale: [sx, sy]` and negative axis flip (`[-1, 1]`, `[1, -1]`, animated card flips) while keeping same-sign easing overshoot hidden at zero.
+- **Motion Graphics P2 — Shape animation:**
+  - Progressive stroke reveal (`trim_start`, `trim_end`, `trim_offset`) on `line`, `arrow` (arrowhead tracks the moving trimmed tip), and closed shape outlines (`rect`, `ellipse`, `polygon`, `star`, `path`, with seamless `0`/`1` seam wrapping for spinners).
+  - Animatable `fill_opacity` (`0..=1`) for hollow progress rings and fill reveals.
+  - Animatable shape geometry (`size`, `radius`, `outline`, `width`).
+- **TypeScript SDK wrappers:** typed `schema`, `update`, `skillsInstall`, and `skillsUpdate` methods (plus optional `cwd` on `run`).
+
+### Changed
+- Removed the unused `wgpu` GPU prototype from `dukcut-render` and CI (`mesa-vulkan-drivers`), simplifying builds and dependencies.
+- Aligned `CONTRIBUTING.md` TypeScript SDK checks with CI (`bun run build` and `node --test test/node.mjs`).
+
 ## [0.5.0] - 2026-12-07
 
 ### Added
@@ -48,6 +71,7 @@ All notable changes to dukcut are documented in this file.
 ### Added
 - Initial release: declarative JSON project format, `probe`, `validate`, `edit`, `undo`/`redo`, `frame`, `sheet`, `check`, parallel cached rendering with H.264 stream copy, text/images/shapes/transitions/audio dynamics, templates, TypeScript SDK, agent skill, and static Linux/macOS release binaries.
 
+[0.6.0]: https://github.com/dukcut/dukcut/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/dukcut/dukcut/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/dukcut/dukcut/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/dukcut/dukcut/compare/v0.2.0...v0.3.0

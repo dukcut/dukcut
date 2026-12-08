@@ -320,7 +320,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dukcut-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "dukcut-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "schemars",
  "serde",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "dukcut-engine"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "dukcut-core",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "dukcut-media"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "dukcut-core",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "dukcut-render"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "fontdb",

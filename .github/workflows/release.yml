@@ -456,6 +456,14 @@ jobs:
           amx_guards=$(awk '/^#ifndef / && $2 !~ /IMMINTRIN/ { printf "-D%s ", $2; nextfile }' /mingw64/lib/clang/*/include/amx*.h)
           export BINDGEN_EXTRA_CLANG_ARGS="$amx_guards"
           echo "BINDGEN_EXTRA_CLANG_ARGS=$BINDGEN_EXTRA_CLANG_ARGS"
+          # x265's CMake copies GCC's implicit link libraries (including -lgcc_s,
+          # the import library for libgcc_s_seh-1.dll) into x265.pc, which FFmpeg
+          # propagates into libavcodec.pc. Strip -lgcc_s so libgcc_eh.a is linked
+          # statically instead of pulling in libgcc_s_seh-1.dll.
+          grep -H 'gcc_s' /c/ffmpeg/lib/pkgconfig/*.pc || true
+          for pc in /c/ffmpeg/lib/pkgconfig/*.pc; do
+            sed 's/ -lgcc_s\b//g' "$pc" >"$pc.new" && mv "$pc.new" "$pc"
+          done
           # Link MinGW C/C++/pthread/zlib runtimes statically so dukcut.exe
           # depends only on standard Windows system DLLs (their import libs
           # are .a, while MinGW shared runtimes are .dll.a). x265's Windows
@@ -463,6 +471,7 @@ jobs:
           # -ladvapi32 in x265.pc.
           cargo rustc --profile dist --locked -p dukcut-cli --bin dukcut \
             --features static-ffmpeg --target "$TARGET" -- \
+            -C target-feature=+crt-static \
             -C link-arg=-static \
             -C link-arg=-ladvapi32
 
@@ -473,7 +482,7 @@ jobs:
           dlls=$(objdump -p "$bin" | awk '/DLL Name:/ { print $3 }')
           printf '%s\n' "$dlls"
           # Refuse any MinGW/MSYS runtime DLL (libgcc, libstdc++, libwinpthread, zlib1, etc.).
-          if printf '%s\n' "$dlls" | grep -iEv '^(kernel32|msvcrt|ntdll|ws2_32|bcrypt|advapi32|user32|shell32|ole32|oleaut32|gdi32|shlwapi|secur32|vfw32|crypt32|userenv|rpcrt4|ucrtbase|api-ms-win-.*)\.dll$'; then
+          if printf '%s\n' "$dlls" | grep -iEv '^(kernel32|msvcrt|ntdll|ws2_32|bcrypt|bcryptprimitives|advapi32|user32|shell32|ole32|oleaut32|gdi32|shlwapi|secur32|vfw32|crypt32|userenv|rpcrt4|ucrtbase|api-ms-win-.*)\.dll$'; then
             echo "::error::dukcut.exe links non-system DLLs"
             exit 1
           fi

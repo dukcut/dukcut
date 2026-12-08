@@ -151,6 +151,14 @@ run_cmake "$work/x265/source" "$work/x265-build" \
   -DLIB_INSTALL_DIR=lib \
   -DENABLE_SHARED=OFF \
   -DENABLE_CLI=OFF
+# x265's CMake strips -lpthread from x265.pc, which breaks static linking on
+# glibc < 2.34 (such as manylinux_2_28) where pthreads is still a separate lib.
+if [ "$os" = Linux ] && [ -f "$prefix/lib/pkgconfig/x265.pc" ]; then
+  if ! grep -q -- '-lpthread' "$prefix/lib/pkgconfig/x265.pc"; then
+    sed 's/^Libs\.private:.*/& -lpthread/' "$prefix/lib/pkgconfig/x265.pc" >"$prefix/lib/pkgconfig/x265.pc.new"
+    mv "$prefix/lib/pkgconfig/x265.pc.new" "$prefix/lib/pkgconfig/x265.pc"
+  fi
+fi
 
 echo "== libvpx $LIBVPX_TAG"
 fetch_git "$work/libvpx" https://github.com/webmproject/libvpx.git "refs/tags/$LIBVPX_TAG"
@@ -300,7 +308,10 @@ tar -xJf "$work/ffmpeg.tar.xz" -C "$work"
       --cc="clang -arch $arch" --cxx="clang++ -arch $arch"
   fi
   set -- "$@" --extra-cflags="$extra_cflags" --extra-ldflags="$extra_ldflags"
-  PKG_CONFIG_PATH="$prefix/lib/pkgconfig" ./configure "$@"
+  if ! PKG_CONFIG_PATH="$prefix/lib/pkgconfig" ./configure "$@"; then
+    tail -n 60 ffbuild/config.log >&2 || true
+    exit 1
+  fi
   make -j"$jobs"
   make install
 )

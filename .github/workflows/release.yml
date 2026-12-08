@@ -420,9 +420,9 @@ jobs:
           echo "manifest=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-8)" >>"$GITHUB_OUTPUT"
           echo "ffmpeg=$(sha256sum scripts/build-ffmpeg.sh | cut -c1-8)" >>"$GITHUB_OUTPUT"
 
-      - name: Cache FFmpeg
+      - name: Restore FFmpeg cache
         id: ffmpeg
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: C:/ffmpeg
           key: ffmpeg-windows-mingw64-${{ steps.hash.outputs.ffmpeg }}
@@ -437,22 +437,28 @@ jobs:
         shell: msys2 {0}
         run: scripts/build-ffmpeg.sh /c/ffmpeg
 
+      - name: Save FFmpeg cache
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: C:/ffmpeg
+          key: ffmpeg-windows-mingw64-${{ steps.hash.outputs.ffmpeg }}
+
       - name: Build dukcut
         shell: msys2 {0}
         run: |
           export PKG_CONFIG_PATH="/c/ffmpeg/lib/pkgconfig"
           export LIBCLANG_PATH="$(cygpath -w /mingw64/bin)"
+          # MinGW's <winnt.h> pulls in Clang's <immintrin.h>, which without
+          # _MSC_VER or __SCE__ includes <amxintrin.h>; bindgen turns its
+          # __tile1024i_str into conflicting #[repr(packed)] + #[repr(align(64))].
+          export BINDGEN_EXTRA_CLANG_ARGS="-D__SCE__"
           # Link MinGW C/C++/pthread/zlib runtimes statically so dukcut.exe
-          # depends only on standard Windows system DLLs.
+          # depends only on standard Windows system DLLs (their import libs
+          # are .a, while MinGW shared runtimes are .dll.a).
           cargo rustc --profile dist --locked -p dukcut-cli --bin dukcut \
             --features static-ffmpeg --target "$TARGET" -- \
-            -C link-arg=-static-libgcc \
-            -C link-arg=-static-libstdc++ \
-            -C link-arg=-Wl,-Bstatic \
-            -C link-arg=-lstdc++ \
-            -C link-arg=-lwinpthread \
-            -C link-arg=-lz \
-            -C link-arg=-Wl,-Bdynamic
+            -C link-arg=-static
 
       - name: Check what the binary needs
         shell: msys2 {0}

@@ -4,7 +4,7 @@ Almost every visual setting, and the volume, can change over time. Give it a
 list of keyframes instead of a single value, and pick an ease for the
 motion between them.
 
-`scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
+`scale`, `position`, `anchor`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
 `gain_db`, `audio.pan`, `text.color`, the `value` of a text's
 [`number`](text-and-captions.md#numbers-that-count), `shape.color`, every
 number and color of a [gradient](images-and-shapes.md#gradients) (a shape's,

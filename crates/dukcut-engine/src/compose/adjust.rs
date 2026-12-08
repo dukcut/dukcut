@@ -7,7 +7,7 @@ use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Look, Picture};
 
 use super::blur::Sample;
-use super::clip::{Placing, centered, curves_at, look_at};
+use super::clip::{Placing, anchored, centered, curves_at, look_at};
 use super::mask::mask_for;
 use super::region::{bounds, mosaic_origin};
 use super::{Background, Compositor, Scratch, Surface, UNDER};
@@ -31,9 +31,7 @@ impl Compositor<'_> {
         look.pixelate.origin = mosaic_origin(clip.mask.as_ref(), local, size);
         // With motion blur, everything beneath it at moments of the
         // exposure, averaged.
-        let motions: Vec<Motion> = match placing.samples(|scale, position| {
-            centered(size.0 as f32 * scale, size.1 as f32 * scale, position, size)
-        }) {
+        let motions: Vec<Motion> = match placing.samples(|sample| motion_rect(sample, size)) {
             Some(samples) => samples
                 .iter()
                 .map(|&sample| motion_at(sample, size))
@@ -79,43 +77,57 @@ impl Compositor<'_> {
 }
 
 /// How an adjustment clip moves the picture beneath it: the rectangle it
-/// is stretched over, none when its scale is 0 and nothing of it shows,
-/// and the radians it is turned clockwise about that rectangle's center.
+/// is stretched over, none when either scale axis is 0 and nothing of it
+/// shows, whether either axis is flipped, and the radians it is turned
+/// clockwise about that rectangle's center.
 pub(super) struct Motion {
     pub(super) rect: Option<Rect>,
+    pub(super) flip: [bool; 2],
     pub(super) angle: f32,
 }
 
 /// How the adjustment clip `placing` places moves the picture beneath it on
 /// a canvas of `size`: like a clip that fills the canvas, scaled about its
-/// center, then moved and turned. `None` when it leaves it where it is.
+/// `anchor`, then moved and turned. `None` when it leaves it where it is.
 pub(super) fn motion_of(placing: &Placing<'_>, size: (u32, u32)) -> Option<Motion> {
-    let (scale, position, angle) = (placing.scale, placing.position, placing.brush.angle);
-    if scale == 1.0 && position == [0.0, 0.0] && angle == 0.0 {
+    let (scale, position, anchor, angle) = (
+        placing.scale,
+        placing.position,
+        placing.anchor,
+        placing.brush.angle,
+    );
+    if scale == [1.0, 1.0] && position == [0.0, 0.0] && angle == 0.0 {
         return None;
     }
     Some(motion_at(
         Sample {
             scale,
             position,
+            anchor,
             angle,
         },
         size,
     ))
 }
 
+fn motion_rect(sample: Sample, size: (u32, u32)) -> Rect {
+    let base = [size.0 as f32, size.1 as f32];
+    let rect = centered(
+        base[0] * sample.scale[0].abs(),
+        base[1] * sample.scale[1].abs(),
+        sample.position,
+        size,
+    );
+    anchored(rect, base, sample.scale, sample.anchor, sample.angle)
+}
+
 /// How an adjustment clip at `sample` moves the picture beneath it on a
 /// canvas of `size`.
 fn motion_at(sample: Sample, size: (u32, u32)) -> Motion {
-    let Sample {
-        scale,
-        position,
-        angle,
-    } = sample;
-    let (width, height) = (size.0 as f32 * scale, size.1 as f32 * scale);
     Motion {
-        rect: (scale > 0.0).then(|| centered(width, height, position, size)),
-        angle,
+        rect: sample.visible().then(|| motion_rect(sample, size)),
+        flip: [sample.scale[0] < 0.0, sample.scale[1] < 0.0],
+        angle: sample.angle,
     }
 }
 
@@ -125,6 +137,8 @@ fn motion_at(sample: Sample, size: (u32, u32)) -> Motion {
 pub(super) struct Moved {
     picture: [Vec<u8>; 3],
     cover: [Vec<u8>; 3],
+    /// Scratch buffer when an adjustment clip flips its backdrop.
+    flipped: Picture,
     /// For motion blur, the moments of the exposure, and their mean.
     mixes: [cpu::Mix; 2],
     mixed: [Picture; 2],
@@ -195,9 +209,19 @@ impl Moved {
         }
         let mut cover = covers.then(|| canvas(&mut self.cover, (width, height), strides));
         if let Some(rect) = motion.rect {
-            let draw = |onto: &mut Yuv420Mut<'_>, from: &Yuv420Mut<'_>| match motion.angle == 0.0 {
-                true => cpu::draw(onto, &view(from), rect, 1.0),
-                false => cpu::draw_rotated(onto, &view(from), rect, motion.angle, 1.0),
+            let flipped = &mut self.flipped;
+            let mut draw = |onto: &mut Yuv420Mut<'_>, from: &Yuv420Mut<'_>| {
+                let raw = view(from);
+                let src = if motion.flip[0] || motion.flip[1] {
+                    flipped.flip_from(&raw, motion.flip[0], motion.flip[1]);
+                    flipped.layer()
+                } else {
+                    raw
+                };
+                match motion.angle == 0.0 {
+                    true => cpu::draw(onto, &src, rect, 1.0),
+                    false => cpu::draw_rotated(onto, &src, rect, motion.angle, 1.0),
+                }
             };
             draw(&mut picture, surface.picture);
             if let (Some(onto), Some(from)) = (cover.as_mut(), surface.cover.as_deref()) {

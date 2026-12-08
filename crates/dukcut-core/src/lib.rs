@@ -28,7 +28,7 @@ pub mod words;
 pub use media::{
     AudioStreamInfo, MediaInfo, SequenceInfo, Unreadable, VideoColor, VideoStreamInfo,
 };
-pub use project::{Fit, Project, TrackKind};
+pub use project::{Fit, Project, Scale, TrackKind};
 pub use time::{FrameRate, Time};
 pub use timeline::{
     Clip, Entering, Font, Hears, Issue, Media, Playing, SoundShape, Source, Timeline, Track,

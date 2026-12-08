@@ -775,3 +775,127 @@ fn rotation_shadow_and_outline_change_the_picture() {
         assert!(gray(framed.pixel(118, 90)), "frame {frame}: outside");
     }
 }
+
+#[test]
+fn anchor_non_uniform_scale_and_negative_flip_transform_pictures_and_adjustments() {
+    let dir = workspace("anchor_scale_flip");
+    // 64×64 asymmetric picture: red top-left, green top-right, blue bottom-left, white bottom-right.
+    let file = std::fs::File::create(dir.join("quads.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, 64, 64);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let pixels: Vec<u8> = (0..64)
+        .flat_map(|y| {
+            (0..64).flat_map(move |x| match (x < 32, y < 32) {
+                (true, true) => [255, 0, 0],
+                (false, true) => [0, 255, 0],
+                (true, false) => [0, 0, 255],
+                (false, false) => [255, 255, 255],
+            })
+        })
+        .collect();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+
+    // Canvas 320×180, gray background. Base contain-fit of 64×64 is 180×180 at x 70..250, y 0..180.
+    // A 0.5×0.5 shape is 160×90 centered at (160, 90): x 80..240, y 45..135.
+    let json = r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 30, "background": "#808080"},
+        "assets": {"quads": {"path": "quads.png"}},
+        "tracks": [
+            {"id": "v", "kind": "video", "clips": [
+                {"id": "pin_bottom", "shape": {"size": [0.5, 0.5], "color": "#ffffff"},
+                 "start": 0, "duration": 1, "anchor": [0, 1], "scale": [1, 0.5]},
+                {"id": "hinge_left", "shape": {"size": [0.5, 0.5], "color": "#ffffff"},
+                 "start": 1, "duration": 1, "anchor": [-1, 0], "rotation": 90},
+                {"id": "squash", "shape": {"size": [0.25, 0.5], "color": "#ffffff"},
+                 "start": 2, "duration": 1, "scale": [2, 0.5]},
+                {"id": "flip_x", "asset": "quads", "start": 3, "duration": 1, "scale": [-1, 1]},
+                {"id": "flip_y", "asset": "quads", "start": 4, "duration": 1, "scale": [1, -1]},
+                {"id": "card_flip", "asset": "quads", "start": 5, "duration": 1,
+                 "scale": [{"t": 0, "v": [1, 1]}, {"t": 1, "v": [-1, 1]}]},
+                {"id": "base_for_adj", "asset": "quads", "start": 6, "duration": 1}
+            ]},
+            {"id": "adj", "kind": "video", "clips": [
+                {"id": "adj_flip", "adjustment": {}, "start": 6, "duration": 1, "scale": [-1, 1]}
+            ]}
+        ]}"##;
+    std::fs::write(dir.join("project.json"), json).unwrap();
+    let timeline = dukcut_engine::load(&dir.join("project.json")).unwrap();
+    let picture = |frame: i64| stills::frame(&timeline, frame, None).unwrap();
+    let gray = |[r, g, b]: [u8; 3]| [r, g, b].iter().all(|c| (*c as i32 - 128).abs() < 10);
+    let white = |[r, g, b]: [u8; 3]| r > 240 && g > 240 && b > 240;
+    let red = |[r, g, b]: [u8; 3]| r > 210 && g < 40 && b < 40;
+    let green = |[r, g, b]: [u8; 3]| g > 210 && r < 40 && b < 40;
+    let blue = |[r, g, b]: [u8; 3]| b > 210 && r < 40 && g < 40;
+
+    // 1. anchor [0, 1] with scale [1, 0.5]: bottom stays pinned at y = 135, so y spans 90..135.
+    let pinned = picture(5);
+    assert!(gray(pinned.pixel(160, 70)), "above halved box");
+    assert!(white(pinned.pixel(160, 112)), "inside bottom half");
+    assert!(white(pinned.pixel(160, 130)), "near pinned bottom edge");
+    assert!(gray(pinned.pixel(160, 142)), "below pinned bottom edge");
+
+    // 2. anchor [-1, 0] (x=80, y=90) with rotation 90° clockwise:
+    //    center swings from (160, 90) down to (80, 170), so box covers x 35..125, y 90..180.
+    let hinged = picture(35);
+    assert!(gray(hinged.pixel(160, 90)), "old center is now empty");
+    assert!(gray(hinged.pixel(80, 60)), "above hinge");
+    assert!(white(hinged.pixel(80, 140)), "swung below left hinge");
+
+    // 3. Non-uniform scale [2, 0.5] on 80×90 shape -> 160×45 centered at (160, 90): x 80..240, y 67.5..112.5.
+    let squashed = picture(65);
+    assert!(white(squashed.pixel(95, 90)) && white(squashed.pixel(225, 90)));
+    assert!(gray(squashed.pixel(160, 55)) && gray(squashed.pixel(160, 125)));
+
+    // 4. Horizontal flip [-1, 1]: top-left becomes green, top-right red, bottom-left white, bottom-right blue.
+    let fx = picture(95);
+    assert!(green(fx.pixel(115, 45)), "top-left {:?}", fx.pixel(115, 45));
+    assert!(red(fx.pixel(205, 45)), "top-right {:?}", fx.pixel(205, 45));
+    assert!(
+        white(fx.pixel(115, 135)),
+        "bottom-left {:?}",
+        fx.pixel(115, 135)
+    );
+    assert!(
+        blue(fx.pixel(205, 135)),
+        "bottom-right {:?}",
+        fx.pixel(205, 135)
+    );
+
+    // 5. Vertical flip [1, -1]: top-left becomes blue, top-right white, bottom-left red, bottom-right green.
+    let fy = picture(125);
+    assert!(blue(fy.pixel(115, 45)), "top-left {:?}", fy.pixel(115, 45));
+    assert!(
+        white(fy.pixel(205, 45)),
+        "top-right {:?}",
+        fy.pixel(205, 45)
+    );
+    assert!(
+        red(fy.pixel(115, 135)),
+        "bottom-left {:?}",
+        fy.pixel(115, 135)
+    );
+    assert!(
+        green(fy.pixel(205, 135)),
+        "bottom-right {:?}",
+        fy.pixel(205, 135)
+    );
+
+    // 6. Animated card flip from [1, 1] to [-1, 1]: t=0 unflipped, t=0.5 (frame 165) edge-on (gray), t=1 flipped.
+    let start_flip = picture(150);
+    assert!(red(start_flip.pixel(115, 45)));
+    let mid_flip = picture(165);
+    assert!(gray(mid_flip.pixel(160, 90)), "zero-width midpoint");
+    let end_flip = picture(179);
+    assert!(green(end_flip.pixel(120, 45)));
+
+    // 7. Adjustment clip horizontal flip mirrors the base layer beneath it.
+    let adj_fx = picture(185);
+    assert!(green(adj_fx.pixel(115, 45)));
+    assert!(red(adj_fx.pixel(205, 45)));
+    assert!(white(adj_fx.pixel(115, 135)));
+    assert!(blue(adj_fx.pixel(205, 135)));
+}

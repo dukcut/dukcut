@@ -208,14 +208,17 @@ impl Placed {
     pub fn of(clip: &Clip, frame: i64, timeline: &Timeline, jolted: bool) -> Placed {
         let canvas = (timeline.width, timeline.height);
         let local = clip.local_seconds(frame, timeline.fps);
-        let (scale, position, rotation) = match jolted {
+        let (scale, position, anchor, rotation) = match jolted {
             true => {
                 let pose = clip.pose_at(local, canvas);
-                (pose.scale, pose.position, pose.rotation)
+                (pose.scale, pose.position, pose.anchor, pose.rotation)
             }
             false => (
-                clip.scale.at(local).unwrap_or(1.0),
+                clip.scale
+                    .at(local)
+                    .map_or([1.0, 1.0], dukcut_core::Scale::xy),
                 clip.position.at(local).unwrap_or([0.0, 0.0]),
+                clip.anchor.at(local).unwrap_or([0.0, 0.0]),
                 clip.rotation.at(local).unwrap_or(0.0),
             ),
         };
@@ -239,12 +242,22 @@ impl Placed {
             Fit::Stretch => (w / cw, h / ch),
         };
         let angle = rotation.to_radians();
+        let (mut cx, mut cy) = ((1.0 + position[0]) * w / 2.0, (1.0 + position[1]) * h / 2.0);
+        if anchor[0] != 0.0 || anchor[1] != 0.0 {
+            let px = anchor[0] * cw * fit.0 / 2.0;
+            let py = anchor[1] * ch * fit.1 / 2.0;
+            let dx = -px * scale[0];
+            let dy = -py * scale[1];
+            let (cos, sin) = (angle.cos(), angle.sin());
+            cx += px + dx * cos - dy * sin;
+            cy += py + dx * sin + dy * cos;
+        }
         Placed {
-            centre: C((1.0 + position[0]) * w / 2.0, (1.0 + position[1]) * h / 2.0),
-            k: (scale * fit.0, scale * fit.1),
+            centre: C(cx, cy),
+            k: (scale[0] * fit.0, scale[1] * fit.1),
             turn: C::polar(1.0, angle),
             angle,
-            scale,
+            scale: scale[0],
             origin: C(x0 as f64 + cw / 2.0, y0 as f64 + ch / 2.0),
             size: (cw, ch),
             fit,

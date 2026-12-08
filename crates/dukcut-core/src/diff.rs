@@ -730,7 +730,7 @@ fn playing(timeline: &Timeline, frame: i64, heard: bool) -> Vec<String> {
                     &clip.radius,
                     clip.fit,
                     &clip.scale,
-                    &clip.position,
+                    (&clip.position, &clip.anchor),
                     &clip.opacity,
                     &clip.rotation,
                     &clip.shadow,

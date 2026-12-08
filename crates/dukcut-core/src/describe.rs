@@ -415,6 +415,7 @@ fn animations(clip: &Clip) -> Vec<String> {
         ("speed".into(), keys(&clip.speed, numbers)),
         ("scale".into(), keys(&clip.scale, numbers)),
         ("position".into(), keys(&clip.position, numbers)),
+        ("anchor".into(), keys(&clip.anchor, numbers)),
         ("opacity".into(), keys(&clip.opacity, numbers)),
         ("rotation".into(), keys(&clip.rotation, numbers)),
         ("radius".into(), keys(&clip.radius, numbers)),
@@ -527,11 +528,18 @@ fn settings(clip: &Clip) -> String {
         if clip.fit != crate::Fit::Contain {
             write!(out, " fit {}", format!("{:?}", clip.fit).to_lowercase()).unwrap();
         }
-        if clip.scale != Animated::Fixed(1.0) {
+        if !clip
+            .scale
+            .fixed()
+            .is_some_and(crate::project::Scale::is_one)
+        {
             write!(out, " scale {}", shown(&clip.scale)).unwrap();
         }
         if clip.position != Animated::Fixed([0.0, 0.0]) {
             write!(out, " position {}", shown(&clip.position)).unwrap();
+        }
+        if clip.anchor != Animated::Fixed([0.0, 0.0]) {
+            write!(out, " anchor {}", shown(&clip.anchor)).unwrap();
         }
         if clip.opacity != Animated::Fixed(1.0) {
             write!(out, " opacity {}", shown(&clip.opacity)).unwrap();
@@ -1131,10 +1139,18 @@ fn playing(out: &mut String, timeline: &Timeline, frame: i64, indent: &str) -> b
             }
             if clip.changes_picture() {
                 if let (None, Some(scale)) = (clip.scale.fixed(), clip.scale.at(local)) {
-                    write!(now, " scale={scale:.3}").unwrap();
+                    match scale {
+                        crate::project::Scale::Uniform(s) => write!(now, " scale={s:.3}").unwrap(),
+                        crate::project::Scale::Pair([sx, sy]) => {
+                            write!(now, " scale={sx:.3},{sy:.3}").unwrap()
+                        }
+                    }
                 }
                 if let (None, Some([x, y])) = (clip.position.fixed(), clip.position.at(local)) {
                     write!(now, " position={x:.3},{y:.3}").unwrap();
+                }
+                if let (None, Some([x, y])) = (clip.anchor.fixed(), clip.anchor.at(local)) {
+                    write!(now, " anchor={x:.3},{y:.3}").unwrap();
                 }
                 if let Some((None, Some(crop))) = clip
                     .crop

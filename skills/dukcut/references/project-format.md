@@ -161,10 +161,11 @@ word, put its clip on a track of its own with the `delay`.
 | `fit` | How a picture is sized onto the canvas: `contain` (default), `cover`, `stretch` |
 | `mask` | Shows only the part of the clip inside a shape (see [Masks](#masks)) |
 | `radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`. Assets only; a large value makes a square picture a circle. Can be animated |
-| `scale` | Size multiplier applied after `fit`, default `1`. Can be animated |
+| `scale` | Size multiplier applied after `fit`, default `1`. A single number scales uniformly, or `[x, y]` scales each axis independently; negative values mirror that axis (`[-1, 1]` flips horizontally). Can be animated |
 | `position` | Center offset from the canvas center. Can be animated |
+| `anchor` | Pivot for `scale` and `rotation`, relative to the picture's center: `[-1, -1]` top-left, `[0, 0]` center (default), `[1, 1]` bottom-right. Can be animated |
 | `opacity` | `0` to `1`, default `1`. Can be animated |
-| `rotation` | Turns the picture about its own center, in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
+| `rotation` | Turns the picture about its `anchor` (center by default), in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
 | `shake` | Jitters the picture like a shaken camera, about where `position`, `rotation` and `scale` put it; on an adjustment clip, everything beneath it. `{}` is a typical shake. See [Shake](#shake) |
 | `motion_blur` | Streaks what moves during each frame, as a camera's shutter would: what the clip moves (on an adjustment clip, everything beneath it) and what moves in a video's footage. `{}` for both at a half-frame shutter; replaces `output.motion_blur`, `{"shutter": 0}` turns it off. See [Motion blur](#motion-blur) |
 | `shadow` | A soft shadow under the clip. See [Shadows](#shadows) |
@@ -852,9 +853,10 @@ Draws nothing itself; its `grade` and `effects` apply to everything the
 tracks beneath it show, for as long as it lasts. Tracks above it are left
 alone.
 
-- `scale`, `position` and `rotation` (animatable, any ease) move everything
-  beneath it as one picture, like a clip that fills the canvas: scaled
-  about the middle, moved in clip `position` units, turned clockwise.
+- `scale`, `position`, `anchor` and `rotation` (animatable, any ease) move everything
+  beneath it as one picture, like a clip that fills the canvas: scaled (or
+  flipped with negative `[x, y]`) and turned clockwise about `anchor` (default
+  the middle), moved in clip `position` units.
   Where it no longer reaches, `output.background` shows (inside a
   composition: transparent). Moved first, then graded, so a `vignette`
   stays on the frame while the picture zooms.
@@ -992,7 +994,7 @@ intro, an end card) or to move, fade or filter several clips together.
 
 ## Animation
 
-`scale`, `position`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
+`scale`, `position`, `anchor`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
 `gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's
 `gradient.angle` and its stops' `color` and `opacity`, the `size`,
 `position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`

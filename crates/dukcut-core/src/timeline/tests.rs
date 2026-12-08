@@ -1970,8 +1970,8 @@ fn a_value_that_does_not_fit_is_pointed_at_with_a_hint() {
     let hint = issue.hint.unwrap();
     assert!(hint.contains("`size` cannot be animated"), "{hint}");
     // A value that is neither one of the setting's nor keyframes.
-    let issue = read(r#"{"id": "a", "shape": {}, "start": 0, "duration": 1, "scale": [2, 1]}"#);
-    assert_eq!(issue.path, "/tracks/0/clips/0/scale");
+    let issue = read(r#"{"id": "a", "shape": {}, "start": 0, "duration": 1, "opacity": [2, 1]}"#);
+    assert_eq!(issue.path, "/tracks/0/clips/0/opacity");
     assert!(
         issue
             .message
@@ -1983,14 +1983,14 @@ fn a_value_that_does_not_fit_is_pointed_at_with_a_hint() {
         issue
             .hint
             .unwrap()
-            .starts_with("`scale` takes one value, or keyframes")
+            .starts_with("`opacity` takes one value, or keyframes")
     );
     // A field that does not exist is named in the path; trailing text is
     // refused as `parse` refuses it.
-    let issue = read(r#"{"id": "a", "shape": {}, "start": 0, "duration": 1, "anchor": [0, 0]}"#);
+    let issue = read(r#"{"id": "a", "shape": {}, "start": 0, "duration": 1, "bogus": [0, 0]}"#);
     assert_eq!(
         (issue.path.as_str(), issue.hint),
-        ("/tracks/0/clips/0/anchor", None)
+        ("/tracks/0/clips/0/bogus", None)
     );
     let valid = r#"{"version": 1, "output": {"width": 2, "height": 2, "fps": 30}}"#;
     assert!(Project::read_json(valid).is_ok());
@@ -2032,8 +2032,9 @@ fn a_shake_is_checked_kept_where_it_moves_and_added_to_the_pose() {
     assert_eq!(
         hit.pose_at(0.5, size),
         Pose {
-            scale: 1.0,
+            scale: [1.0, 1.0],
             position: [0.1, 0.0],
+            anchor: [0.0, 0.0],
             rotation: 10.0
         }
     );
@@ -2926,4 +2927,41 @@ fn a_timeline_reads_as_derived_until_it_picks_channels_or_a_mono_output() {
         text.contains("loudness: None, channels: Mono, compositions"),
         "{text}"
     );
+}
+
+#[test]
+fn non_uniform_scale_negative_flip_and_anchor_are_validated_and_interpolated() {
+    let timeline = check(
+        r#"[{"id": "v1", "kind": "video", "clips": [
+            {"id": "a", "shape": {"size": [0.5, 0.5]}, "start": 0, "duration": 2,
+             "scale": [{"t": 0, "v": 1}, {"t": 1, "v": [2, -0.5]}],
+             "anchor": [{"t": 0, "v": [-1, 1]}, {"t": 1, "v": [1, 1]}]},
+            {"id": "b", "shape": {"size": [0.5, 0.5]}, "start": 2, "duration": 1,
+             "scale": [-1, 1], "anchor": [0, 1]}]}]"#,
+    )
+    .unwrap();
+    let a = &timeline.tracks[0].clips[0];
+    let b = &timeline.tracks[0].clips[1];
+    assert_eq!(a.pose_at(0.0, (320, 180)).scale, [1.0, 1.0]);
+    assert_eq!(a.pose_at(0.5, (320, 180)).scale, [1.5, 0.25]);
+    assert_eq!(a.pose_at(1.0, (320, 180)).scale, [2.0, -0.5]);
+    assert_eq!(a.pose_at(0.5, (320, 180)).anchor, [0.0, 1.0]);
+    assert_eq!(b.pose_at(0.0, (320, 180)).scale, [-1.0, 1.0]);
+    assert_eq!(b.pose_at(0.0, (320, 180)).anchor, [0.0, 1.0]);
+    assert!(!a.is_steady() && b.is_steady());
+
+    // Zero on either scale axis is refused.
+    for bad in [
+        r#""scale": 0"#,
+        r#""scale": [0, 1]"#,
+        r#""scale": [1, 0]"#,
+        r#""scale": [{"t": 0, "v": [1, 1]}, {"t": 1, "v": [0, 1]}]"#,
+    ] {
+        let issues = check(&format!(
+            r#"[{{"id": "v1", "kind": "video", "clips": [
+                {{"id": "x", "shape": {{"size": [0.5, 0.5]}}, "start": 0, "duration": 1, {bad}}}]}}]"#
+        ))
+        .unwrap_err();
+        assert_eq!(issues[0].code, "invalid_value", "{bad}: {:?}", issues);
+    }
 }

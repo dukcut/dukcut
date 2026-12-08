@@ -63,6 +63,9 @@ export interface Key<T> {
 /** A fixed value, or keyframes in increasing time order. */
 export type Animated<T> = T | Key<T>[];
 
+/** Uniform size multiplier, or `[x, y]` per axis; negative values mirror that axis. */
+export type Scale = number | [number, number];
+
 export interface Text {
   /** Id of one of the project's `styles`: its fields apply wherever this text leaves them out (or sets them to `null`). */
   style?: string;
@@ -678,12 +681,14 @@ export type Transition =
 export interface Placement {
   /** Unique among all clips. Made up when omitted. */
   id?: string;
-  /** Size multiplier. */
-  scale?: Animated<number>;
+  /** Size multiplier, or `[x, y]` per axis; negative values mirror that axis. */
+  scale?: Animated<Scale>;
   /** Center offset from the canvas center: `[1, 1]` is the bottom-right corner. */
   position?: Animated<[number, number]>;
+  /** Pivot for `scale` and `rotation`, relative to the picture's center: `[-1, -1]` is top-left, `[0, 0]` center, `[1, 1]` bottom-right. */
+  anchor?: Animated<[number, number]>;
   opacity?: Animated<number>;
-  /** Degrees clockwise about the clip's center. */
+  /** Degrees clockwise about the clip's `anchor` (its center by default). */
   rotation?: Animated<number>;
   /** Jitters the picture like a shaken camera, about where it is placed. */
   shake?: Shake;

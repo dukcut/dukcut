@@ -74,12 +74,12 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
         all(clip.opacity.values(), |v| (0.0..=1.0).contains(&v)),
         "between 0 and 1",
     );
-    animated(
-        "scale",
-        clip.scale.problem(),
-        all(clip.scale.values(), |v| v > 0.0),
-        "greater than 0",
-    );
+    let scale_ok = clip
+        .scale
+        .values()
+        .iter()
+        .all(|s| s.xy().iter().all(|v| v.is_finite() && *v != 0.0));
+    animated("scale", clip.scale.problem(), scale_ok, "non-zero");
     animated(
         "gain_db",
         clip.gain_db.problem(),
@@ -104,6 +104,12 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
         .iter()
         .all(|value| value.components().iter().all(|v| v.is_finite()));
     animated("position", clip.position.problem(), position_ok, "finite");
+    let anchor_ok = clip
+        .anchor
+        .values()
+        .iter()
+        .all(|value| value.components().iter().all(|v| v.is_finite()));
+    animated("anchor", clip.anchor.problem(), anchor_ok, "finite");
     animated(
         "radius",
         clip.radius.problem(),

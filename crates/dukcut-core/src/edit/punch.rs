@@ -151,8 +151,13 @@ pub(super) fn punch_in(
             .iter()
             .map(|&(frame, k, ease)| (local(frame), k, ease))
             .collect();
-        changed.scale = merge(&clip.scale, region, &keys, |v, k| fine(v * k))
-            .map_err(|span| overlap(clip, "scale", span))?;
+        changed.scale = merge(&clip.scale, region, &keys, |v, k| match v.mul_uniform(k) {
+            crate::project::Scale::Uniform(s) => crate::project::Scale::Uniform(fine(s)),
+            crate::project::Scale::Pair([sx, sy]) => {
+                crate::project::Scale::Pair([fine(sx), fine(sy)])
+            }
+        })
+        .map_err(|span| overlap(clip, "scale", span))?;
         let mut moved = false;
         if let Some(target) = punch.to {
             let centre =

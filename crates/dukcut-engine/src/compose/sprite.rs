@@ -524,12 +524,12 @@ pub(super) fn placed(
     clip: &Clip,
     sprite: &text::Sprite,
     anchor: f32,
-    scale: f32,
+    scale: [f32; 2],
     position: [f32; 2],
     canvas: (u32, u32),
 ) -> Rect {
     let mut rect = sprite_rect(sprite, scale, position, canvas);
-    rect.x += anchor * scale;
+    rect.x += anchor * scale[0].abs();
     let Source::Shape(shape) = &clip.source else {
         return rect;
     };
@@ -543,8 +543,8 @@ pub(super) fn placed(
             let (size, start) = (box_size(shape, canvas), box_start(clip, shape, canvas));
             let off = [0, 1]
                 .map(|i| shape::room(size[i], start[i]) as f32 / 2.0 - start[i] - size[i] / 2.0);
-            rect.x += off[0] * scale;
-            rect.y += off[1] * scale;
+            rect.x += off[0] * scale[0].abs();
+            rect.y += off[1] * scale[1].abs();
         }
         ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Path => {}
     }
@@ -918,13 +918,13 @@ fn text_sprite(
 /// Where a text or shape sprite lands: centered on `position`, at its own size times `scale`.
 pub(crate) fn sprite_rect(
     sprite: &text::Sprite,
-    scale: f32,
+    scale: [f32; 2],
     position: [f32; 2],
     canvas: (u32, u32),
 ) -> Rect {
     centered(
-        sprite.width as f32 * scale,
-        sprite.height as f32 * scale,
+        sprite.width as f32 * scale[0].abs(),
+        sprite.height as f32 * scale[1].abs(),
         position,
         canvas,
     )

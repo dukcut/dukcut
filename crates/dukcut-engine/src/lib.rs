@@ -192,7 +192,12 @@ fn play_drawn(
         .iter_mut()
         .flat_map(|track| &mut track.clips)
     {
-        let scale = (clip.scale.swept().into_iter().fold(0.0, f64::max)
+        let scale = (clip
+            .scale
+            .swept()
+            .into_iter()
+            .map(dukcut_core::Scale::max_abs)
+            .fold(0.0, f64::max)
             * clip.shake.as_ref().map_or(1.0, |shake| shake.peaks().scale))
             as f32;
         let crops = match &clip.crop {
@@ -204,7 +209,8 @@ fn play_drawn(
                 .iter()
                 .map(|crop| {
                     let (_, _, w, h) = compose::crop_rect(Some(*crop), source.0, source.1);
-                    let rect = compose::placement(clip.fit, scale, [0.0, 0.0], (w, h), canvas);
+                    let rect =
+                        compose::placement(clip.fit, [scale, scale], [0.0, 0.0], (w, h), canvas);
                     (rect.width / w as f32).max(rect.height / h as f32)
                 })
                 .fold(0.0, f32::max)

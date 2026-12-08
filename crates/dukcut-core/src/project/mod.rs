@@ -29,7 +29,7 @@ mod transition;
 mod variant;
 mod visualizer;
 
-pub use animation::{Animated, Blend, Curve, Ease, Key, Shaped};
+pub use animation::{Animated, Blend, Curve, Ease, Key, Scale, Shaped};
 pub use audio::{
     AudioLayout, Chain, ChannelName, Channels, ClipAudio, Compressor, Delay, Denoise, Duck, EqBand,
     EqKind, FadeCurve, Gate, Limiter, Reverb, SourceChannel, TrackAudio,
@@ -457,6 +457,10 @@ fn fixed_one() -> Animated<f64> {
     Animated::Fixed(1.0)
 }
 
+fn fixed_scale_one() -> Animated<Scale> {
+    Animated::Fixed(Scale::Uniform(1.0))
+}
+
 fn fixed_zero() -> Animated<f64> {
     Animated::Fixed(0.0)
 }
@@ -467,6 +471,10 @@ fn fixed_origin() -> Animated<[f64; 2]> {
 
 fn is_fixed_one(value: &Animated<f64>) -> bool {
     *value == fixed_one()
+}
+
+fn is_fixed_scale_one(value: &Animated<Scale>) -> bool {
+    value.fixed().is_some_and(Scale::is_one)
 }
 
 fn is_fixed_zero(value: &Animated<f64>) -> bool {

@@ -370,8 +370,11 @@ pub struct Clip {
     pub fit: Fit,
     /// Corner rounding as a fraction of the canvas height at scale 1.
     pub radius: Animated<f64>,
-    pub scale: Animated<f64>,
+    pub scale: Animated<crate::project::Scale>,
     pub position: Animated<[f64; 2]>,
+    /// Pivot point for `scale` and `rotation`, relative to the picture's
+    /// center (`[-1, -1]` top-left, `[0, 0]` center, `[1, 1]` bottom-right).
+    pub anchor: Animated<[f64; 2]>,
     pub opacity: Animated<f64>,
     /// Degrees clockwise about the picture's center.
     pub rotation: Animated<f64>,
@@ -418,15 +421,18 @@ pub struct Clip {
     pub note: Option<String>,
 }
 
-/// Where a clip's picture is at one moment: its `scale`, `position` and
-/// `rotation` there, with its shake.
+/// Where a clip's picture is at one moment: its `scale`, `position`,
+/// `anchor` and `rotation` there, with its shake.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
-    /// Size multiplier after `fit`; below 0 where an ease overshoots it.
-    pub scale: f64,
+    /// Horizontal and vertical size multipliers after `fit`; negative values
+    /// flip across that axis.
+    pub scale: [f64; 2],
     /// Center offset from the canvas center: `[1, 1]` is the bottom-right
     /// corner.
     pub position: [f64; 2],
+    /// Pivot point relative to the picture's center (`[-1..1]` each axis).
+    pub anchor: [f64; 2],
     /// Degrees clockwise.
     pub rotation: f64,
 }
@@ -734,18 +740,22 @@ impl Clip {
     /// what is beneath it at some point.
     pub fn moves_beneath(&self) -> bool {
         self.is_adjustment()
-            && (self.scale != Animated::Fixed(1.0)
+            && (!self
+                .scale
+                .fixed()
+                .is_some_and(crate::project::Scale::is_one)
                 || self.position != Animated::Fixed([0.0, 0.0])
                 || self.rotation != Animated::Fixed(0.0)
                 || self.shake.is_some())
     }
 
     /// Whether the clip's picture can be somewhere else from one moment
-    /// to the next: its `scale`, `position` or `rotation` is animated, or
-    /// it shakes.
+    /// to the next: its `scale`, `position`, `anchor` or `rotation` is
+    /// animated, or it shakes.
     pub fn moves(&self) -> bool {
         self.scale.fixed().is_none()
             || self.position.fixed().is_none()
+            || self.anchor.fixed().is_none()
             || self.rotation.fixed().is_none()
             || self.shake.is_some()
     }
@@ -771,8 +781,12 @@ impl Clip {
     /// `position` and `rotation` and multiplies `scale`.
     pub fn pose_at(&self, seconds: f64, size: (u32, u32)) -> Pose {
         let mut pose = Pose {
-            scale: self.scale.at(seconds).unwrap_or(1.0),
+            scale: self
+                .scale
+                .at(seconds)
+                .map_or([1.0, 1.0], crate::project::Scale::xy),
             position: self.position.at(seconds).unwrap_or([0.0, 0.0]),
+            anchor: self.anchor.at(seconds).unwrap_or([0.0, 0.0]),
             rotation: self.rotation.at(seconds).unwrap_or(0.0),
         };
         let Some(jolt) = self.shake.as_ref().map(|shake| shake.at(seconds)) else {
@@ -785,7 +799,8 @@ impl Clip {
             pose.position[0] += 2.0 * jolt.offset[0] * height / width;
             pose.position[1] += 2.0 * jolt.offset[1];
             pose.rotation += jolt.rotation;
-            pose.scale *= jolt.scale;
+            pose.scale[0] *= jolt.scale;
+            pose.scale[1] *= jolt.scale;
         }
         pose
     }
@@ -1056,6 +1071,7 @@ impl Clip {
             && self.fade_out == 0
             && self.scale.fixed().is_some()
             && self.position.fixed().is_some()
+            && self.anchor.fixed().is_some()
             && self.opacity.fixed().is_some()
             && self.rotation.fixed().is_some()
             && self.shake.is_none()

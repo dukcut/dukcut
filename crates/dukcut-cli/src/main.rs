@@ -13,7 +13,7 @@ use clap::{CommandFactory, FromArgMatches};
 use cli::{Cli, Command};
 use commands::{
     bench, check, edit, info, init, motion, options, render, rhythm, skills, stills, template,
-    update, watch, words,
+    templates, update, watch, words,
 };
 use common::{Invalid, report};
 
@@ -266,6 +266,7 @@ fn run(cli: &Cli) -> Result<()> {
             *list,
             as_json,
         ),
+        Command::Templates(command) => templates::templates_command(command, as_json),
         Command::Presets => info::presets_command(as_json),
         Command::Encoders => info::encoders_command(as_json),
         Command::Fonts { query, project } => {

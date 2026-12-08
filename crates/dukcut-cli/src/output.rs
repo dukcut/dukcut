@@ -6,6 +6,9 @@ use std::path::PathBuf;
 
 use dukcut_core::beats::{self, Beat, Onset, Pick};
 use dukcut_core::media::MediaInfo;
+use dukcut_core::templates::{
+    MergeReport, TemplateEntry, TemplateKind, TemplateProvides, TemplateVar,
+};
 use dukcut_core::{FrameRate, Issue, Project, Time, Timeline, marker};
 use dukcut_engine::check;
 use schemars::generate::SchemaSettings;
@@ -84,6 +87,13 @@ pub fn schema() -> Schema {
         ("bench", generator.subschema_for::<Benched>()),
         ("template", generator.subschema_for::<Made>()),
         ("template --list", generator.subschema_for::<Variables>()),
+        (
+            "templates find",
+            generator.subschema_for::<TemplatesFound>(),
+        ),
+        ("templates show", generator.subschema_for::<TemplateShown>()),
+        ("templates use", generator.subschema_for::<TemplatesUsed>()),
+        ("templates add", generator.subschema_for::<TemplateAdded>()),
         ("update", generator.subschema_for::<Updated>()),
         ("skills install", generator.subschema_for::<SkillsAnswer>()),
         ("skills update", generator.subschema_for::<SkillsAnswer>()),
@@ -1456,6 +1466,125 @@ pub struct Variable {
     /// Any JSON value; null when the variable must be given.
     pub default: Option<Value>,
     pub required: bool,
+}
+
+/// `dukcut templates find`.
+#[derive(Serialize, JsonSchema)]
+pub struct TemplatesFound {
+    pub ok: Yes,
+    /// Registry that was searched.
+    pub registry: String,
+    /// The search query, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Total number of templates in the registry.
+    pub total: usize,
+    /// Matching templates, ordered by relevance.
+    pub templates: Vec<TemplateMatch>,
+}
+
+/// One matching template from `dukcut templates find`.
+#[derive(Serialize, JsonSchema)]
+pub struct TemplateMatch {
+    pub id: String,
+    pub name: String,
+    pub kind: TemplateKind,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aspect: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    #[serde(skip_serializing_if = "TemplateProvides::is_empty")]
+    pub provides: TemplateProvides,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pairs_with: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<TemplateVar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    pub score: u32,
+}
+
+impl TemplateMatch {
+    pub fn from_entry(entry: &TemplateEntry, score: u32) -> Self {
+        Self {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            kind: entry.kind,
+            summary: entry.summary.clone(),
+            tags: entry.tags.clone(),
+            aspect: entry.aspect.clone(),
+            duration: entry.duration,
+            provides: entry.provides.clone(),
+            pairs_with: entry.pairs_with.clone(),
+            variables: entry.variables.clone(),
+            author: entry.author.clone(),
+            score,
+        }
+    }
+}
+
+/// `dukcut templates show`.
+#[derive(Serialize, JsonSchema)]
+pub struct TemplateShown {
+    pub ok: Yes,
+    pub registry: String,
+    pub template: TemplateDetail,
+    /// Raw template JSON when `--raw` is given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw: Option<Value>,
+}
+
+/// Full details of one template.
+#[derive(Serialize, JsonSchema)]
+pub struct TemplateDetail {
+    pub id: String,
+    pub name: String,
+    pub kind: TemplateKind,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aspect: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    #[serde(skip_serializing_if = "TemplateProvides::is_empty")]
+    pub provides: TemplateProvides,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pairs_with: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<TemplateVar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readme: Option<String>,
+}
+
+/// `dukcut templates use`.
+#[derive(Serialize, JsonSchema)]
+pub struct TemplatesUsed {
+    pub ok: Yes,
+    pub registry: String,
+    /// The template IDs combined, in order.
+    pub templates: Vec<String>,
+    pub projects: Vec<MadeProject>,
+}
+
+/// `dukcut templates add`.
+#[derive(Serialize, JsonSchema)]
+pub struct TemplateAdded {
+    pub ok: Yes,
+    pub registry: String,
+    pub template: String,
+    pub saved: bool,
+    pub added: MergeReport,
+    pub changes: Vec<String>,
+    pub summary: Summary,
 }
 
 /// `dukcut update`.

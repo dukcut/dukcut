@@ -624,6 +624,10 @@ again on every frame), and `encode` high calls for a faster `--preset`.
 | `dukcut template TEMPLATE --list` | The variables a template takes |
 | `dukcut template TEMPLATE --set name=Ana -o out.json` | One project |
 | `dukcut template TEMPLATE --vars rows.json -o '{{index}}.json'` | One project per row |
+| `dukcut templates find [QUERY...] [--kind project\|block] [--tag TAG] [--aspect 16:9]` | Search reusable projects and building blocks (`dukcut/templates` by default; `--registry owner/repo` or local dir; `--refresh` bypasses cache); `--json`: `registry`, `query`, `total`, `templates[]` (`id`, `name`, `kind`, `summary`, `tags`, `aspect`, `duration`, `provides`, `pairs_with`, `variables`, `score`) |
+| `dukcut templates show ID [--raw]` | Inspect one template's metadata, `$vars`, `provides`, `pairs_with` and README (`ID` can also be `owner/repo:id` or a local `.json` file) |
+| `dukcut templates use BASE [--with BLOCK]... [--append TEMPLATE]... [--set K=V]... [-o OUT]` | Create a project from a template, combining overlay blocks and sequential appends cleanly; shared variables flow to every template that declares them |
+| `dukcut templates add TEMPLATE PROJECT [--at TIME\|@id\|end] [--ripple] [--prefix STR] [--replace] [--only PART] [--set K=V] [--dry-run]` | Merge a template's compositions, styles, tracks, variants or markers into an existing project without ID collisions; records undo history |
 | `dukcut schema` / `dukcut schema --ops` | JSON Schema of the project format / of the operations |
 | `dukcut fonts [NAME] [--project P]` | The fonts a text can name by family: each face's weight, style and file, the project's own first / with NAME, the face it finds, what is missing (`missing`), or `similar` names; `--json`: `{"fonts": [...], "query": {"found", "missing", "similar"}}` |
 | `dukcut schema --answers` | JSON Schema of what each command prints with `--json`, by command |

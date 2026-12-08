@@ -44,6 +44,10 @@ videos/NAME/     one video
   other videos) goes in `references/inspiration/`.
 - Start another video with `dukcut init --video NAME`, run in this
   directory. It adds `videos/NAME/` and changes nothing else.
+- Look for ready-made starting points or reusable blocks (intros, lower thirds,
+  caption styles, looks, outros) with `dukcut templates find` and inspect them
+  with `dukcut templates show ID` so you can recommend matching templates or
+  combine them with `dukcut templates use` / `dukcut templates add`.
 
 ## At the start of every session
 

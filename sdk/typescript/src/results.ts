@@ -45,6 +45,10 @@ export interface Answers {
   bench: BenchResult;
   template: TemplateResult;
   "template --list": TemplateListResult;
+  "templates find": TemplatesFindResult;
+  "templates show": TemplateShowResult;
+  "templates use": TemplatesUseResult;
+  "templates add": TemplateAddResult;
   update: UpdateResult;
   "skills install": SkillsResult;
   "skills update": SkillsResult;
@@ -1042,6 +1046,98 @@ export interface TemplateListResult {
     default: unknown;
     required: boolean;
   }[];
+}
+
+export type TemplateKind = "project" | "block";
+
+export interface TemplateProvides {
+  compositions?: string[];
+  styles?: string[];
+  tracks?: string[];
+  variants?: string[];
+}
+
+export interface TemplateVar {
+  name: string;
+  description?: string;
+  /** Any JSON value; null when the variable must be given. */
+  default: unknown;
+  required: boolean;
+}
+
+export interface TemplateMatch {
+  id: string;
+  name: string;
+  kind: TemplateKind;
+  summary: string;
+  tags?: string[];
+  aspect?: string[];
+  duration?: number;
+  provides?: TemplateProvides;
+  pairs_with?: string[];
+  variables?: TemplateVar[];
+  author?: string;
+  score: number;
+}
+
+export interface TemplateDetail {
+  id: string;
+  name: string;
+  kind: TemplateKind;
+  summary: string;
+  description?: string;
+  tags?: string[];
+  aspect?: string[];
+  duration?: number;
+  provides?: TemplateProvides;
+  pairs_with?: string[];
+  variables?: TemplateVar[];
+  author?: string;
+  path: string;
+  readme?: string;
+}
+
+export interface MergeReport {
+  compositions?: string[];
+  styles?: string[];
+  tracks?: string[];
+  clips?: string[];
+  assets?: string[];
+  variants?: string[];
+  markers?: string[];
+  fonts?: string[];
+}
+
+export interface TemplatesFindResult {
+  ok: true;
+  registry: string;
+  query?: string;
+  total: number;
+  templates: TemplateMatch[];
+}
+
+export interface TemplateShowResult {
+  ok: true;
+  registry: string;
+  template: TemplateDetail;
+  raw?: unknown;
+}
+
+export interface TemplatesUseResult {
+  ok: true;
+  registry: string;
+  templates: string[];
+  projects: { path?: string; project?: Project; summary: Summary }[];
+}
+
+export interface TemplateAddResult {
+  ok: true;
+  registry: string;
+  template: string;
+  saved: boolean;
+  added: MergeReport;
+  changes: string[];
+  summary: Summary;
 }
 
 export interface UpdateResult {

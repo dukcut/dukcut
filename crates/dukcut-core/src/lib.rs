@@ -19,6 +19,7 @@ pub mod speakers;
 pub mod srt;
 pub mod sync;
 pub mod template;
+pub mod templates;
 pub mod time;
 pub mod timeline;
 pub mod transcript;

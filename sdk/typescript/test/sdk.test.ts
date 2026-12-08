@@ -3,7 +3,7 @@
 // @ts-ignore: provided by bun, which runs these tests.
 import { beforeAll, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -453,4 +453,45 @@ test("builder helpers cover styles, metadata, check, mattes, url assets, diff an
   expect(inited.ok).toBe(true);
   expect(inited.video).toBe("intro");
   expect(existsSync(join(initDir, "videos/intro/project.json"))).toBe(true);
+
+  // Template registry wrappers against a local registry directory.
+  const regDir = join(dir, "tpl-registry");
+  await mkdir(join(regDir, "templates/starter"), { recursive: true });
+  await mkdir(join(regDir, "templates/badge"), { recursive: true });
+  await writeFile(
+    join(regDir, "templates/starter/template.json"),
+    JSON.stringify({
+      $vars: { title: { default: "Hello" } },
+      version: 1,
+      output: { width: 320, height: 180, fps: 30 },
+      assets: {},
+      tracks: [{ id: "v", kind: "video", clips: [{ id: "c1", start: 0, duration: 2, text: { content: "{{title}}" } }] }],
+    }),
+  );
+  await writeFile(
+    join(regDir, "templates/badge/template.json"),
+    JSON.stringify({
+      styles: { badge: { size: 0.05, color: "#ffd400" } },
+    }),
+  );
+  await writeFile(
+    join(regDir, "index.json"),
+    JSON.stringify({
+      version: 1,
+      templates: [
+        { id: "starter", name: "Starter", kind: "project", summary: "Base starter", tags: ["youtube"], aspect: ["16:9"], path: "templates/starter/template.json" },
+        { id: "badge", name: "Badge Style", kind: "block", summary: "Yellow badge style", tags: ["style"], path: "templates/badge/template.json" },
+      ],
+    }),
+  );
+  const found = await dukcut.templatesFind("youtube", { registry: regDir });
+  expect(found.templates.map((t) => t.id)).toEqual(["starter"]);
+  const shown = await dukcut.templatesShow("starter", { registry: regDir });
+  expect(shown.template.id).toBe("starter");
+  const combinedPath = join(dir, "from-registry.json");
+  const used = await dukcut.templatesUse("starter", { with: ["badge"], set: { title: "Combined" }, output: combinedPath, registry: regDir });
+  expect(used.templates).toEqual(["starter", "badge"]);
+  const added = await dukcut.templatesAdd("badge", combinedPath, { prefix: "alt", registry: regDir });
+  expect(added.saved).toBe(true);
+  expect(added.added.styles).toEqual(["alt_badge"]);
 });

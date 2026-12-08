@@ -439,6 +439,10 @@ pub enum Command {
         #[arg(long)]
         list: bool,
     },
+    /// Discover, inspect, combine and apply reusable project templates and
+    /// building blocks from a template registry (`dukcut/templates` by default).
+    #[command(subcommand)]
+    Templates(TemplatesCommand),
     /// List the export presets `render --for` and `check --for` take,
     /// with the settings each chooses and the limits of its platform.
     Presets,
@@ -1064,6 +1068,157 @@ pub struct BenchArgs {
     /// qsv, as `render --encoder` takes.
     #[arg(long, value_parser = parse_encoder, value_name = "ENCODER")]
     pub encoder: Option<EncoderChoice>,
+}
+
+/// What `dukcut templates` does.
+#[derive(Subcommand)]
+pub enum TemplatesCommand {
+    /// Search templates by keywords, tags, kind or aspect ratio. Lists all
+    /// templates when no query is given.
+    Find(TemplatesFindArgs),
+    /// Show a template's metadata, variables, provided compositions/styles,
+    /// recommended pairings and usage notes.
+    Show(TemplatesShowArgs),
+    /// Make a new project from a template, optionally combining it with
+    /// building blocks (`--with`) or appending other templates (`--append`).
+    Use(TemplatesUseArgs),
+    /// Merge a template (building block or project) into an existing project,
+    /// recording undo history so `dukcut undo` can revert it.
+    Add(TemplatesAddArgs),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum TemplateKindArg {
+    Project,
+    Block,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum MergePartArg {
+    Compositions,
+    Styles,
+    Tracks,
+    Assets,
+    Variants,
+    Markers,
+    Fonts,
+}
+
+#[derive(Args)]
+pub struct TemplatesFindArgs {
+    /// Keywords to match against template IDs, names, tags and descriptions.
+    pub query: Vec<String>,
+    /// Only `project` templates or reusable `block` templates.
+    #[arg(long, value_enum)]
+    pub kind: Option<TemplateKindArg>,
+    /// Require this tag (repeatable).
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+    /// Filter by aspect ratio, e.g. `16:9`, `9:16`, `1:1`.
+    #[arg(long, value_name = "ASPECT")]
+    pub aspect: Option<String>,
+    /// Maximum number of matches to return (0 for all).
+    #[arg(long, default_value_t = 20)]
+    pub limit: usize,
+    /// Template registry: `owner/repo`, `owner/repo@ref`, an `https://` URL,
+    /// or a local directory. Defaults to `$DUKCUT_TEMPLATES` or `dukcut/templates`.
+    #[arg(long, value_name = "SPEC")]
+    pub registry: Option<String>,
+    /// Bypass the local cache and fetch the latest index.
+    #[arg(long)]
+    pub refresh: bool,
+}
+
+#[derive(Args)]
+pub struct TemplatesShowArgs {
+    /// Template ID (e.g. `lower-third-clean`), `owner/repo:id`, or a local `.json` file.
+    pub template: String,
+    /// Also include the raw template JSON.
+    #[arg(long)]
+    pub raw: bool,
+    /// Template registry: `owner/repo`, `owner/repo@ref`, an `https://` URL,
+    /// or a local directory. Defaults to `$DUKCUT_TEMPLATES` or `dukcut/templates`.
+    #[arg(long, value_name = "SPEC")]
+    pub registry: Option<String>,
+    /// Bypass the local cache and re-fetch from the registry.
+    #[arg(long)]
+    pub refresh: bool,
+}
+
+#[derive(Args)]
+pub struct TemplatesUseArgs {
+    /// Base template ID, `owner/repo:id`, or a local `.json` file.
+    pub template: String,
+    /// Merge this template (e.g. a lower third, caption style or look block)
+    /// into the generated project. Repeatable.
+    #[arg(long = "with", value_name = "TEMPLATE")]
+    pub with: Vec<String>,
+    /// Append another template's timeline sequentially after the current end.
+    /// Repeatable.
+    #[arg(long = "append", value_name = "TEMPLATE")]
+    pub append: Vec<String>,
+    /// JSON file with variable values: an object, or a list of objects to
+    /// make one project from each.
+    #[arg(long)]
+    pub vars: Option<PathBuf>,
+    /// One variable value as NAME=VALUE; VALUE is JSON, or plain text. Repeatable.
+    #[arg(long = "set", value_name = "NAME=VALUE")]
+    pub set: Vec<String>,
+    /// Where to save the project. May hold placeholders and `{{index}}` when
+    /// making several. Printed when omitted.
+    #[arg(short, long)]
+    pub output: Option<String>,
+    /// Template registry: `owner/repo`, `owner/repo@ref`, an `https://` URL,
+    /// or a local directory. Defaults to `$DUKCUT_TEMPLATES` or `dukcut/templates`.
+    #[arg(long, value_name = "SPEC")]
+    pub registry: Option<String>,
+    /// Bypass the local cache and re-fetch from the registry.
+    #[arg(long)]
+    pub refresh: bool,
+}
+
+#[derive(Args)]
+pub struct TemplatesAddArgs {
+    /// Template ID, `owner/repo:id`, or a local `.json` file.
+    pub template: String,
+    /// Existing project file to merge the template into.
+    pub project: PathBuf,
+    /// Where imported tracks and markers start: seconds, a marker (`@id`), or
+    /// `end` to place after the timeline's end. `0` by default.
+    #[arg(long, value_name = "TIME")]
+    pub at: Option<String>,
+    /// Shift existing clips and markers at or after `--at` forward by the
+    /// imported template's duration (e.g. to prepend an intro at `--at 0`).
+    #[arg(long)]
+    pub ripple: bool,
+    /// Prefix prepended to imported IDs (compositions, styles, tracks, clips,
+    /// assets, variants, markers).
+    #[arg(long, value_name = "STR")]
+    pub prefix: Option<String>,
+    /// Overwrite existing styles, compositions, assets or variants of the
+    /// same ID instead of creating suffixed copies.
+    #[arg(long)]
+    pub replace: bool,
+    /// Only import these parts (repeatable: compositions, styles, tracks,
+    /// assets, variants, markers, fonts). Everything by default.
+    #[arg(long = "only", value_enum, value_name = "PART")]
+    pub only: Vec<MergePartArg>,
+    /// JSON file with variable values (an object).
+    #[arg(long)]
+    pub vars: Option<PathBuf>,
+    /// One variable value as NAME=VALUE; VALUE is JSON, or plain text. Repeatable.
+    #[arg(long = "set", value_name = "NAME=VALUE")]
+    pub set: Vec<String>,
+    /// Report what would change without saving.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Template registry: `owner/repo`, `owner/repo@ref`, an `https://` URL,
+    /// or a local directory. Defaults to `$DUKCUT_TEMPLATES` or `dukcut/templates`.
+    #[arg(long, value_name = "SPEC")]
+    pub registry: Option<String>,
+    /// Bypass the local cache and re-fetch from the registry.
+    #[arg(long)]
+    pub refresh: bool,
 }
 
 fn parse_check_code(code: &str) -> Result<CheckRule, String> {

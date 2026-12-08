@@ -17,6 +17,7 @@ pub mod speakers;
 pub mod stills;
 pub mod sync;
 pub mod template;
+pub mod templates;
 pub mod update;
 pub mod watch;
 pub mod words;

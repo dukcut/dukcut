@@ -120,7 +120,16 @@ and will make more than a quick one-off, offer `dukcut init` (`dukcut init
    `dukcut reframe project.json --variant vertical --sheet plan.png` shows
    the plan first, and the notes list the shots to check by hand (see
    "Vertical video from horizontal footage").
-2. **Start the project.** Write the JSON file (format below), then
+2. **Start the project.** Write the JSON file (format below), or start from
+   reusable templates and building blocks in the registry (`dukcut/templates`
+   by default): `dukcut templates find "QUERY"` searches projects and blocks
+   (filter with `--kind project|block`, `--tag`, `--aspect`), `dukcut templates
+   show ID` inspects its `$vars`, provided compositions/styles and `pairs_with`
+   recommendations so you can suggest combinations to the user, `dukcut
+   templates use BASE --with BLOCK --append OUTRO --set k=v -o project.json`
+   builds a combined project, and `dukcut templates add BLOCK project.json`
+   merges a block into an existing project (with `--at 0 --ripple` for intros
+   or `--at end` for outros; undoable with `dukcut undo`). Then run
    `dukcut validate project.json`.
 3. **Edit.** `dukcut edit project.json '<op or array of ops>'`. The answer
    lists only what changed.

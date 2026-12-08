@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, TemplateListResult, TemplateResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
+import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
 import type { Asset, At, BeatPick, CheckSettings, Clip, Color, Composition, Duck, Issue, Marker, Metadata, Op, Output, Placement, Project, Shape, Summary, TextStyle, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.js";
 
 export type * from "./results.js";
@@ -1036,6 +1036,96 @@ export class Dukcut {
   /** Lists the variables a template file declares in `$vars`. */
   templateVars(file: string): Promise<TemplateListResult> {
     return this.ask<TemplateListResult>(["template", file, "--list"]);
+  }
+
+  /** Searches the template registry (`dukcut/templates` by default) by keywords, tags, kind or aspect ratio. */
+  templatesFind(
+    query?: string,
+    options: { kind?: TemplateKind; tags?: string[]; aspect?: string; limit?: number; registry?: string; refresh?: boolean } = {},
+  ): Promise<TemplatesFindResult> {
+    const flags = [
+      ...(options.kind ? ["--kind", options.kind] : []),
+      ...(options.tags ?? []).flatMap((tag) => ["--tag", tag]),
+      ...(options.aspect ? ["--aspect", options.aspect] : []),
+      ...(options.limit !== undefined ? ["--limit", options.limit] : []),
+      ...(options.registry ? ["--registry", options.registry] : []),
+      ...(options.refresh ? ["--refresh"] : []),
+    ];
+    return this.ask<TemplatesFindResult>(["templates", "find", ...(query ? [query] : []), ...flags]);
+  }
+
+  /** Shows a template's metadata, variables, provided parts, recommended pairings and README. */
+  templatesShow(
+    template: string,
+    options: { raw?: boolean; registry?: string; refresh?: boolean } = {},
+  ): Promise<TemplateShowResult> {
+    const flags = [
+      ...(options.raw ? ["--raw"] : []),
+      ...(options.registry ? ["--registry", options.registry] : []),
+      ...(options.refresh ? ["--refresh"] : []),
+    ];
+    return this.ask<TemplateShowResult>(["templates", "show", template, ...flags]);
+  }
+
+  /** Creates one or more projects from a registry template, optionally combined with `--with` blocks and `--append` templates. */
+  templatesUse(
+    template: string,
+    options: {
+      with?: string[];
+      append?: string[];
+      vars?: string;
+      set?: Record<string, unknown>;
+      output?: string;
+      registry?: string;
+      refresh?: boolean;
+    } = {},
+  ): Promise<TemplatesUseResult> {
+    const flags = [
+      ...(options.with ?? []).flatMap((block) => ["--with", block]),
+      ...(options.append ?? []).flatMap((tail) => ["--append", tail]),
+      ...(options.vars ? ["--vars", options.vars] : []),
+      ...Object.entries(options.set ?? {})
+        .filter(([, value]) => value !== undefined)
+        .flatMap(([name, value]) => ["--set", `${name}=${JSON.stringify(value)}`]),
+      ...(options.output ? ["-o", options.output] : []),
+      ...(options.registry ? ["--registry", options.registry] : []),
+      ...(options.refresh ? ["--refresh"] : []),
+    ];
+    return this.ask<TemplatesUseResult>(["templates", "use", template, ...flags]);
+  }
+
+  /** Merges a template (block or project) into an existing project, recording undo history. */
+  templatesAdd(
+    template: string,
+    project: string,
+    options: {
+      at?: At | "end";
+      ripple?: boolean;
+      prefix?: string;
+      replace?: boolean;
+      only?: ("compositions" | "styles" | "tracks" | "assets" | "variants" | "markers" | "fonts")[];
+      vars?: string;
+      set?: Record<string, unknown>;
+      dryRun?: boolean;
+      registry?: string;
+      refresh?: boolean;
+    } = {},
+  ): Promise<TemplateAddResult> {
+    const flags = [
+      ...(options.at !== undefined ? ["--at", options.at] : []),
+      ...(options.ripple ? ["--ripple"] : []),
+      ...(options.prefix ? ["--prefix", options.prefix] : []),
+      ...(options.replace ? ["--replace"] : []),
+      ...(options.only ?? []).flatMap((part) => ["--only", part]),
+      ...(options.vars ? ["--vars", options.vars] : []),
+      ...Object.entries(options.set ?? {})
+        .filter(([, value]) => value !== undefined)
+        .flatMap(([name, value]) => ["--set", `${name}=${JSON.stringify(value)}`]),
+      ...(options.dryRun ? ["--dry-run"] : []),
+      ...(options.registry ? ["--registry", options.registry] : []),
+      ...(options.refresh ? ["--refresh"] : []),
+    ];
+    return this.ask<TemplateAddResult>(["templates", "add", template, project, ...flags]);
   }
 
   /** Renders to `output` (a file path or a directory, creating missing folders); `null` writes `<project>.mp4` beside the project file (`<project>.<variant>.mp4` for a variant, `<project>.preview.mp4` with `scale` below 1). */

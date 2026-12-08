@@ -458,10 +458,13 @@ jobs:
           echo "BINDGEN_EXTRA_CLANG_ARGS=$BINDGEN_EXTRA_CLANG_ARGS"
           # Link MinGW C/C++/pthread/zlib runtimes statically so dukcut.exe
           # depends only on standard Windows system DLLs (their import libs
-          # are .a, while MinGW shared runtimes are .dll.a).
+          # are .a, while MinGW shared runtimes are .dll.a). x265's Windows
+          # threadpool.cpp also calls registry APIs in advapi32 without listing
+          # -ladvapi32 in x265.pc.
           cargo rustc --profile dist --locked -p dukcut-cli --bin dukcut \
             --features static-ffmpeg --target "$TARGET" -- \
-            -C link-arg=-static
+            -C link-arg=-static \
+            -C link-arg=-ladvapi32
 
       - name: Check what the binary needs
         shell: msys2 {0}

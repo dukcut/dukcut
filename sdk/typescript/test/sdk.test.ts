@@ -495,3 +495,27 @@ test("builder helpers cover styles, metadata, check, mattes, url assets, diff an
   expect(added.saved).toBe(true);
   expect(added.added.styles).toEqual(["alt_badge"]);
 });
+
+test("schema and skills wrappers return typed JSON answers", async () => {
+  const projectSchema = await dukcut.schema();
+  expect(projectSchema.title).toBe("Project");
+  const opsSchema = await dukcut.schema("ops");
+  expect(opsSchema.title).toBe("Array_of_Op");
+  const transcriptSchema = await dukcut.schema("transcript");
+  expect(transcriptSchema.title).toBe("Transcript");
+  const answersSchema = await dukcut.schema("answers");
+  expect(answersSchema.title).toBe("Answers");
+
+  const skillDir = join(dir, "skills-project");
+  await mkdir(skillDir, { recursive: true });
+  const installed = await dukcut.skillsInstall({ agents: ["claude", "agents"], project: true, cwd: skillDir });
+  expect(installed.ok).toBe(true);
+  expect(installed.skills.length).toBe(2);
+  expect(installed.skills.every((s) => s.status === "installed")).toBe(true);
+  expect(existsSync(join(skillDir, ".claude/skills/dukcut/SKILL.md"))).toBe(true);
+  expect(existsSync(join(skillDir, ".agents/skills/dukcut/SKILL.md"))).toBe(true);
+
+  const updated = await dukcut.skillsUpdate({ cwd: skillDir });
+  expect(updated.ok).toBe(true);
+  expect(updated.skills.some((s) => s.path.includes("skills-project") && s.status === "current")).toBe(true);
+});

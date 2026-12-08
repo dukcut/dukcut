@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use dukcut_core::caption::{Timing, WordsAt};
 use dukcut_core::project::{
-    Align, Entrance, FillRule, Gradient, GradientKind, Phase, Shape, ShapeKind, Text, Unit,
+    Align, Entrance, FillRule, Gradient, GradientKind, Moves, Phase, Shape, ShapeKind, Text, Unit,
     UnitPose,
 };
 use dukcut_core::{Clip, Font, FrameRate, Source, Visualizer};
@@ -411,12 +411,7 @@ impl Compositor<'_> {
             })
             .collect();
         // As far as the ease takes them, past their place included.
-        let (mut farthest, mut largest) = (0f64, moves.scale.max(1.0));
-        for step in 0..=64 {
-            let eased = moves.ease.apply(step as f64 / 64.0);
-            farthest = farthest.max((1.0 - eased).abs());
-            largest = largest.max(moves.scale + (1.0 - moves.scale) * eased);
-        }
+        let (farthest, largest) = reveal_reach(&moves);
         let room = units.room(
             moves.offset.map(|v| (v * em * farthest) as f32),
             largest as f32,
@@ -424,6 +419,45 @@ impl Compositor<'_> {
         );
         Ok(Some((poses, room)))
     }
+}
+
+/// How far and how large `moves` takes a unit across its ease, overshoot
+/// included.
+fn reveal_reach(moves: &Moves) -> (f64, f64) {
+    let (mut farthest, mut largest) = (0f64, moves.scale.max(1.0));
+    for step in 0..=64 {
+        let eased = moves.ease.apply(step as f64 / 64.0);
+        farthest = farthest.max((1.0 - eased).abs());
+        largest = largest.max(moves.scale + (1.0 - moves.scale) * eased);
+    }
+    (farthest, largest)
+}
+
+/// Extra enlargement a sprite applies inside itself at `frame` on a timeline
+/// at `fps`: karaoke's `active_scale` for timed captions, or the largest unit
+/// scale during a `text.animate` entrance or exit. `1.0` when nothing inside
+/// the sprite scales past its own size.
+pub(super) fn inner_scale(clip: &Clip, frame: i64, fps: FrameRate) -> f32 {
+    let Source::Text { text, .. } = &clip.source else {
+        return 1.0;
+    };
+    if !text.words.is_empty() {
+        if text.is_timed()
+            && let Some(karaoke) = &text.karaoke
+        {
+            return karaoke.active_scale.max(1.0) as f32;
+        }
+        return 1.0;
+    }
+    let Some(animate) = text.animation() else {
+        return 1.0;
+    };
+    let reveal = match clip.text_phase(frame, fps) {
+        Phase::Rest => None,
+        Phase::In(_) => animate.enter.as_ref(),
+        Phase::Out(_) => animate.out.as_ref(),
+    };
+    reveal.map_or(1.0, |reveal| reveal_reach(&reveal.moves()).1 as f32)
 }
 
 /// The widest picture a text clip shows over its clip: with its number at

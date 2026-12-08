@@ -63,8 +63,10 @@ drawn, and its media read, for the size they are shown at: a push on a
 composition stays sharp up to a `scale` of about 3, past which what it
 holds is enlarged with it (`dukcut check` reports that as `upscaled`). A
 composition inside it shares that canvas, and is enlarged with it once the
-outer one has used it up. Drawn larger, everything inside costs up to four
-times as many pixels.
+outer one has used it up. Only the visible window of a zoomed or cropped
+composition is allocated and painted when no outer spatial effect or inner
+adjustment/transition needs the full frame, keeping pushes and sharp
+variants near the cost of one canvas.
 
 ## Rules
 

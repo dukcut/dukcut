@@ -65,10 +65,10 @@ does (1.78 times), draws it at the project's own size and enlarges that
 picture, so its text and shapes come out a little soft (`dukcut check
 --variant` reports them as `upscaled`). Set `DUKCUT_SHARP_VARIANTS=1` for
 the final render to draw it for the size it is shown at instead, as other
-compositions are: sharp, but about three times slower, since most of what
-is drawn is cropped away. Footage gains nothing from it; titles,
-captions and graphics in the fitted picture do. Overlaid tracks are drawn
-on the variant's canvas either way.
+compositions are: sharp, drawing only the visible window of the enlarged
+canvas so the cropped-away sides are not painted. Footage gains nothing
+from it; titles, captions and graphics in the fitted picture do. Overlaid
+tracks are drawn on the variant's canvas either way.
 
 ```bash
 DUKCUT_SHARP_VARIANTS=1 dukcut render project.json --variant vertical --for tiktok

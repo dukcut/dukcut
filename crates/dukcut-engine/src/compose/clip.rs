@@ -4,7 +4,7 @@
 use anyhow::{Context, Result};
 use dukcut_core::project::{Animated, BlendMode, ChromaKey, Frames, LumaKeep, LumaKey};
 use dukcut_core::timeline::{Nested, look_range};
-use dukcut_core::{Clip, Fit, FrameRate, Media, Source};
+use dukcut_core::{Clip, Fit, FrameRate, Media, Playing, Source, Timeline};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
 use dukcut_render::{Yuv420, shape};
@@ -62,13 +62,14 @@ impl<'a> Compositor<'a> {
         surface: &mut Surface<'_, '_>,
         cleared: &mut bool,
     ) -> Result<()> {
-        let size = (surface.picture.width, surface.picture.height);
-        let Some(mut placing) = self.pose(at, size) else {
+        let canvas = surface.canvas;
+        let buf = (surface.picture.width, surface.picture.height);
+        let Some(mut placing) = self.pose(at, canvas) else {
             return Ok(());
         };
         // Where its matte lets nothing through, nothing of it shows.
         if let Some(matte) = &at.clip.matte {
-            if !self.matte_at(matte, at.frame, size, at.shift)? {
+            if !self.matte_at(matte, at.frame, buf, canvas, at.shift)? {
                 return Ok(());
             }
             placing.matte = Some(std::mem::take(&mut self.scratch.matte_plane));
@@ -241,7 +242,7 @@ impl<'a> Compositor<'a> {
         cleared: &mut bool,
     ) -> Result<()> {
         let clip = at.clip;
-        let size = composition_canvas(nested, (surface.picture.width, surface.picture.height));
+        let size = composition_canvas(nested, surface.canvas);
         let inside = at.frame - clip.start_frame + nested.first;
         let key = (at.track, at.index);
         let mut group = self.groups.remove(&key).unwrap_or_else(|| {
@@ -257,10 +258,14 @@ impl<'a> Compositor<'a> {
             })
         });
         let untouched = placing.untouched(nested);
+        let shown = match untouched {
+            true => 1.0,
+            false => placing.shown_larger(size),
+        };
         // A variant is drawn at its own size unless asked to be sharp.
         let steps = match untouched || (nested.fitted && !nested.sharp) {
             true => 0,
-            false => steps_within(placing.shown_larger(size), self.budget),
+            false => steps_within(shown, self.budget),
         };
         group.compositor.budget = self.budget / 2f32.powi(steps);
         let drawn = match untouched {
@@ -275,9 +280,35 @@ impl<'a> Compositor<'a> {
                         (even(size.0), even(size.1))
                     }
                 };
-                group.draw(inside, canvas).map(|whole| {
-                    placing.place_as(&whole, size, surface, cleared, &mut self.scratch)
-                })
+                let dest = (surface.picture.width, surface.picture.height);
+                if (steps > 0 || nested.fitted || shown > SHARP)
+                    && placing.can_window()
+                    && !has_full_canvas_clip(&nested.timeline, inside)
+                {
+                    match placing.visible_window(size, canvas, dest) {
+                        None => Ok(()),
+                        Some(window) if window != (0, 0, canvas.0, canvas.1) => {
+                            group.draw_window(inside, canvas, window).map(|part| {
+                                placing.place_window(
+                                    &part,
+                                    window,
+                                    canvas,
+                                    size,
+                                    surface,
+                                    cleared,
+                                    &mut self.scratch,
+                                )
+                            })
+                        }
+                        Some(_) => group.draw(inside, canvas).map(|whole| {
+                            placing.place_as(&whole, size, surface, cleared, &mut self.scratch)
+                        }),
+                    }
+                } else {
+                    group.draw(inside, canvas).map(|whole| {
+                        placing.place_as(&whole, size, surface, cleared, &mut self.scratch)
+                    })
+                }
             }
         };
         // The composition's sources are read for this compositor's frames.
@@ -297,9 +328,11 @@ impl<'a> Compositor<'a> {
     ) -> Result<()> {
         let (clip, local, slot) = (at.clip, placing.local, placing.slot);
         let size = (slot.2, slot.3);
-        // Drawn for a canvas as much larger as it is shown, so that it is
-        // not enlarged where it is placed.
-        let canvas = self.sprite_canvas(at, placing.largest(), size)?;
+        // Drawn for a canvas as much larger as it is shown (including any
+        // internal scale from `text.animate` or `karaoke.active_scale`), so
+        // that it is not enlarged where it is placed.
+        let scale = placing.largest() * super::sprite::inner_scale(clip, at.frame, placing.fps);
+        let canvas = self.sprite_canvas(at, scale, size)?;
         self.refresh_sprite(at, local, size, canvas)?;
         let sprite = &self.sprites[&slot].1;
         let anchor = self.anchors.get(&slot).copied().unwrap_or(0.0);
@@ -341,7 +374,13 @@ impl<'a> Compositor<'a> {
             )
         };
         let samples = placing.samples(rect_at);
-        placing.paint(surface, &layer, rect_at, samples, easel!(scratch));
+        placing.paint(
+            surface,
+            &layer,
+            |scale, position, _| rect_at(scale, position),
+            samples,
+            easel!(scratch),
+        );
         Ok(())
     }
 }
@@ -375,7 +414,7 @@ pub(crate) fn drawn_larger(
         let scale = largest(scale, sweep.as_ref());
         match composition {
             Some(canvas) => shown_larger(clip, scale, local, canvas, size) > SHARP,
-            None => scale > SHARP,
+            None => scale * super::sprite::inner_scale(clip, frame, fps) > SHARP,
         }
     })
 }
@@ -752,7 +791,7 @@ impl Placing<'_> {
         &self,
         surface: &mut Surface<'_, '_>,
         layer: &Yuv420<'_>,
-        rect_at: impl Fn(f32, [f32; 2]) -> Rect,
+        rect_at: impl Fn(f32, [f32; 2], f32) -> Rect,
         samples: Option<Vec<Sample>>,
         easel: Easel<'_>,
     ) {
@@ -766,19 +805,20 @@ impl Placing<'_> {
         } = easel;
         let matte = self.matte.as_deref().map(|plane| (plane, matted));
         let Some(samples) = samples else {
-            let rect = rect_at(self.scale, self.position);
+            let rect = rect_at(self.scale, self.position, brush.angle);
             brush.paint(surface, layer, rect, white, blending, matte);
             return;
         };
-        let size = (self.slot.2, self.slot.3);
-        exposure.start(size.0, size.1);
+        let canvas_size = (self.slot.2, self.slot.3);
+        let buf = (surface.picture.width, surface.picture.height);
+        exposure.start(buf.0, buf.1);
         for sample in samples {
             let (mut picture, mut cover) = exposure.moment();
             if sample.scale <= 0.0 {
                 continue;
             }
             let moment = Brush {
-                shadow: shadow_at(self.clip, sample.scale, brush.opacity, size),
+                shadow: shadow_at(self.clip, sample.scale, brush.opacity, canvas_size),
                 angle: sample.angle,
                 blend: cpu::Blend::Normal,
                 ..*brush
@@ -786,8 +826,9 @@ impl Placing<'_> {
             let mut alone = Surface {
                 picture: &mut picture,
                 cover: Some(&mut cover),
+                canvas: canvas_size,
             };
-            let rect = rect_at(sample.scale, sample.position);
+            let rect = rect_at(sample.scale, sample.position, sample.angle);
             moment.paint(&mut alone, layer, rect, white, blending, None);
         }
         exposure.finish(exposed);
@@ -801,8 +842,8 @@ impl Placing<'_> {
         let canvas = Rect {
             x: 0.0,
             y: 0.0,
-            width: size.0 as f32,
-            height: size.1 as f32,
+            width: buf.0 as f32,
+            height: buf.1 as f32,
         };
         whole.paint(surface, &exposed.layer(), canvas, white, blending, matte);
     }
@@ -968,8 +1009,232 @@ impl Placing<'_> {
             self.background.fill(surface.picture);
         }
         *cleared = true;
-        self.paint(surface, &layer, rect_at, samples, easel!(scratch));
+        self.paint(
+            surface,
+            &layer,
+            |scale, position, _| rect_at(scale, position),
+            samples,
+            easel!(scratch),
+        );
     }
+
+    /// Whether only the visible sub-window of this composition needs to be
+    /// drawn: true when nothing on the outer clip reads pixels outside the
+    /// visible region or depends on the full-frame coordinates.
+    fn can_window(&self) -> bool {
+        let clip = self.clip;
+        if self.brush.shadow.is_some() || radius_at(clip, self.local) > 0.0 || clip.mask.is_some() {
+            return false;
+        }
+        let curves = curves_at(clip, self.local);
+        let look = look_at(clip, &curves, self.local, self.fps, 1.0);
+        !look_is_spatial(&look)
+    }
+
+    /// The even-aligned sub-window `(x, y, width, height)` of `canvas`
+    /// (standing for `natural`) that lands on the `dest` destination buffer,
+    /// intersected with the clip's crop and padded for bilinear/chroma
+    /// sampling. `None` when the composition lies completely outside `dest`.
+    fn visible_window(
+        &self,
+        natural: (u32, u32),
+        canvas: (u32, u32),
+        dest: (u32, u32),
+    ) -> Option<(u32, u32, u32, u32)> {
+        let clip = self.clip;
+        let out_canvas = (self.slot.2, self.slot.3);
+        let crop = clip.crop.as_ref().and_then(|crop| crop.at(self.local));
+        let (cx0, cy0, cw, ch) = crop_rect(crop, canvas.0, canvas.1);
+        let (_, _, nat_w, nat_h) = crop_rect(crop, natural.0, natural.1);
+        let single = [Sample {
+            scale: self.scale,
+            position: self.position,
+            angle: self.brush.angle,
+        }];
+        let samples: &[Sample] = match &self.sweep {
+            Some(sweep) => sweep.probes(),
+            None => &single,
+        };
+        let [sx, sy] = self.brush.shift;
+        let corners = [
+            [-sx, -sy],
+            [dest.0 as f32 - sx, -sy],
+            [-sx, dest.1 as f32 - sy],
+            [dest.0 as f32 - sx, dest.1 as f32 - sy],
+        ];
+        let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+        let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let mut any = false;
+        for &sample in samples {
+            if sample.scale <= 0.0 {
+                continue;
+            }
+            let full = placement(
+                clip.fit,
+                sample.scale,
+                sample.position,
+                (nat_w, nat_h),
+                out_canvas,
+            );
+            if full.width <= 0.0 || full.height <= 0.0 {
+                continue;
+            }
+            any = true;
+            let (fcx, fcy) = (full.x + full.width / 2.0, full.y + full.height / 2.0);
+            let (sin, cos) = sample.angle.sin_cos();
+            for [ox, oy] in corners {
+                let (dx, dy) = (ox - fcx, oy - fcy);
+                let u = dx * cos + dy * sin;
+                let v = -dx * sin + dy * cos;
+                let px = cx0 as f32 + (u / full.width + 0.5) * cw as f32;
+                let py = cy0 as f32 + (v / full.height + 0.5) * ch as f32;
+                min_x = min_x.min(px);
+                max_x = max_x.max(px);
+                min_y = min_y.min(py);
+                max_y = max_y.max(py);
+            }
+        }
+        if !any {
+            return None;
+        }
+        // Pad by 4 px for bilinear luma + chroma taps and turned edge AA, then
+        // clamp to the cropped composition and align outward to even pixels.
+        let pad = 4.0;
+        let (cx1, cy1) = (cx0 + cw, cy0 + ch);
+        let x0 = ((min_x - pad).floor().max(cx0 as f32) as u32) & !1;
+        let y0 = ((min_y - pad).floor().max(cy0 as f32) as u32) & !1;
+        let x1 = (((max_x + pad).ceil().min(cx1 as f32).max(0.0) as u32).div_ceil(2) * 2).min(cx1);
+        let y1 = (((max_y + pad).ceil().min(cy1 as f32).max(0.0) as u32).div_ceil(2) * 2).min(cy1);
+        (x0 < x1 && y0 < y1).then_some((x0, y0, x1 - x0, y1 - y0))
+    }
+
+    /// Places a visible sub-window `window` of a composition drawn for
+    /// `full_canvas` (standing for `natural`) onto `surface`, matching
+    /// [`Self::place_as`] on the full picture.
+    #[allow(clippy::too_many_arguments)]
+    fn place_window(
+        &self,
+        part: &Yuv420<'_>,
+        window: (u32, u32, u32, u32),
+        full_canvas: (u32, u32),
+        natural: (u32, u32),
+        surface: &mut Surface<'_, '_>,
+        cleared: &mut bool,
+        scratch: &mut Scratch,
+    ) {
+        let (clip, local) = (self.clip, self.local);
+        let size = (self.slot.2, self.slot.3);
+        let crop = clip.crop.as_ref().and_then(|crop| crop.at(local));
+        let crop_full = crop_rect(crop, full_canvas.0, full_canvas.1);
+        let (_, _, nat_w, nat_h) = crop_rect(crop, natural.0, natural.1);
+        let mut layer = Yuv420 {
+            width: part.width,
+            height: part.height,
+            planes: part.planes,
+            strides: part.strides,
+            alpha: part.alpha,
+        };
+        if clip.chroma_key.is_some() || clip.luma_key.is_some() {
+            scratch.keyed.copy_from(&layer);
+            if let Some(key) = &clip.chroma_key {
+                look::chroma_key(&mut scratch.keyed, &key_at(key, local));
+            }
+            if let Some(key) = &clip.luma_key {
+                look::luma_key(&mut scratch.keyed, &luma_key_at(key, local));
+            }
+            layer = scratch.keyed.layer();
+        }
+        let curves = curves_at(clip, local);
+        let look = look_at(clip, &curves, local, self.fps, 1.0);
+        if !look.is_neutral() {
+            look::apply(&layer, &look, &mut scratch.looked);
+            layer = scratch.looked.layer();
+        }
+        let fit = clip.fit;
+        let full_at =
+            |scale: f32, position: [f32; 2]| placement(fit, scale, position, (nat_w, nat_h), size);
+        let samples = self.samples(full_at);
+        self.background.fill_first(surface.picture, cleared);
+        self.paint(
+            surface,
+            &layer,
+            |scale, position, angle| sub_rect(full_at(scale, position), crop_full, window, angle),
+            samples,
+            easel!(scratch),
+        );
+    }
+}
+
+/// Maps `window` inside `crop` onto the sub-rectangle of `full` rotated
+/// clockwise by `angle` about `full`'s center.
+fn sub_rect(
+    full: Rect,
+    (cx0, cy0, cw, ch): (u32, u32, u32, u32),
+    (wx, wy, ww, wh): (u32, u32, u32, u32),
+    angle: f32,
+) -> Rect {
+    let (u0, v0) = ((wx - cx0) as f32 / cw as f32, (wy - cy0) as f32 / ch as f32);
+    let (du, dv) = (ww as f32 / cw as f32, wh as f32 / ch as f32);
+    let (sub_w, sub_h) = (du * full.width, dv * full.height);
+    if angle == 0.0 {
+        return Rect {
+            x: full.x + u0 * full.width,
+            y: full.y + v0 * full.height,
+            width: sub_w,
+            height: sub_h,
+        };
+    }
+    let dx = (u0 + du / 2.0 - 0.5) * full.width;
+    let dy = (v0 + dv / 2.0 - 0.5) * full.height;
+    let (sin, cos) = angle.sin_cos();
+    let cx = full.x + full.width / 2.0 + dx * cos - dy * sin;
+    let cy = full.y + full.height / 2.0 + dx * sin + dy * cos;
+    Rect {
+        x: cx - sub_w / 2.0,
+        y: cy - sub_h / 2.0,
+        width: sub_w,
+        height: sub_h,
+    }
+}
+
+/// Whether `look` reads neighbouring pixels or depends on pixel coordinates
+/// within the full frame (unlike per-pixel `grade` and `tone`).
+fn look_is_spatial(look: &Look<'_>) -> bool {
+    look.lens != 0.0
+        || look.rgb_split.distance != 0.0
+        || look.sharpen != 0.0
+        || look.glow.amount != 0.0
+        || look.vignette != 0.0
+        || look.blur != 0.0
+        || look.directional_blur.length != 0.0
+        || look.zoom_blur.amount != 0.0
+        || look.spin_blur.angle != 0.0
+        || look.pixelate.size != 0.0
+        || look.glitch.amount != 0.0
+        || look.scan_lines.amount != 0.0
+        || look.grain.amount != 0.0
+}
+
+/// Whether `timeline` at `frame` has any active transition or adjustment clip
+/// (including inside nested compositions) that reads the whole canvas.
+fn has_full_canvas_clip(timeline: &Timeline, frame: i64) -> bool {
+    for track in &timeline.tracks {
+        match track.playing(frame) {
+            None => {}
+            Some(Playing::Transition { .. }) => return true,
+            Some(Playing::Clip(_, clip)) => match &clip.source {
+                Source::Adjustment => return true,
+                Source::Composition(nested) => {
+                    let inside = frame - clip.start_frame + nested.first;
+                    if has_full_canvas_clip(&nested.timeline, inside) {
+                        return true;
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    false
 }
 
 /// The points of a clip's curves `local` seconds into it, `master`, `r`,

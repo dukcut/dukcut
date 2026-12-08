@@ -94,6 +94,11 @@ impl Sweep {
             .fold(0.0, f32::max)
     }
 
+    /// The poses sampled across the exposure.
+    pub(super) fn probes(&self) -> &[Sample] {
+        &self.probes
+    }
+
     /// The moments to draw `clip` at, its picture placed over `rect_at`
     /// for a scale and position: `None` when its corners move so little
     /// that it is drawn once, as at the frame's time.

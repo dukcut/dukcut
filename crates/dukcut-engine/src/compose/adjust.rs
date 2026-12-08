@@ -69,6 +69,7 @@ impl Compositor<'_> {
         let mut beneath = Surface {
             picture: &mut picture,
             cover: cover.as_mut(),
+            canvas: surface.canvas,
         };
         if !look.is_neutral() {
             adjust(&mut beneath, &look, None, 1.0, canvas, looked, None);

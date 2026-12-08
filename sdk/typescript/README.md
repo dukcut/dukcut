@@ -10,7 +10,13 @@ runtime dependencies.
 The SDK runs the `dukcut` binary under the hood. Install it first:
 
 ```bash
+# Linux / macOS
 curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/dukcut/dukcut/main/install.ps1 | iex
 ```
 
 By default, `new Dukcut()` looks for `$DUKCUT_BIN` and then `dukcut` on your

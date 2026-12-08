@@ -84,7 +84,11 @@ struct Places {
 impl Places {
     fn here() -> Result<Places> {
         let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
-        let home = PathBuf::from(set("HOME").context("HOME is not set")?);
+        let home = PathBuf::from(
+            set("HOME")
+                .or_else(|| set("USERPROFILE"))
+                .context("HOME (or USERPROFILE) is not set")?,
+        );
         let config = set("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
         let project = std::env::current_dir().context("cannot tell the current directory")?;
         Ok(Places {
@@ -229,8 +233,13 @@ fn files(root: &Path, dir: &Path, found: &mut BTreeSet<PathBuf>) -> io::Result<(
 
 /// Whether a `dukcut` is on the PATH, where the skill runs it from.
 fn on_path() -> bool {
+    let binary = if cfg!(windows) {
+        "dukcut.exe"
+    } else {
+        "dukcut"
+    };
     std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join("dukcut").is_file()))
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(binary).is_file()))
 }
 
 #[cfg(test)]

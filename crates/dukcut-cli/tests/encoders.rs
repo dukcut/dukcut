@@ -89,6 +89,7 @@ fn halves(second: &str) -> String {
     )
 }
 
+#[cfg(unix)]
 #[test]
 fn a_preview_has_its_own_file_and_watch_renders_each_change_and_outlives_mistakes() {
     use std::io::BufRead;

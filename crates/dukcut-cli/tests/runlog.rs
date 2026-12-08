@@ -312,6 +312,7 @@ fn progress_comes_as_json_lines_and_changes_nothing_rendered() {
     assert!(failed["error"].is_string(), "{failed}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cancelled_render_keeps_its_pieces_and_leaves_no_output() {
     use std::io::BufRead;
@@ -385,6 +386,7 @@ fn a_cancelled_render_keeps_its_pieces_and_leaves_no_output() {
     assert_eq!(plan["cached_frames"], 120, "{plan}");
 }
 
+#[cfg(unix)]
 #[test]
 fn watch_reports_each_renders_progress_and_a_signal_stops_it_cleanly() {
     use std::io::BufRead;

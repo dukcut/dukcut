@@ -114,6 +114,7 @@ fn install_puts_the_skill_where_each_agent_reads_it() {
     same_as_source(&home.join("project/.agents/skills/dukcut"));
 }
 
+#[cfg(unix)]
 #[test]
 fn update_replaces_the_copies_there_are_and_leaves_links() {
     let home = workspace("skills_update");

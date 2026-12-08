@@ -398,7 +398,7 @@ What it costs:
   `.dukcut/cache`, and nothing stream-copied. A software render afterwards
   finds its pieces in the cache as before.
 
-The released binaries have VideoToolbox (macOS) and NVENC (Linux); NVENC
+The released binaries have VideoToolbox (macOS) and NVENC (Linux and Windows); NVENC
 loads NVIDIA's driver when the binary runs, so it needs driver 530 or
 later and nothing else installed. They have no Quick Sync, which needs
 Intel's libvpl linked in; a build against a system FFmpeg that has it can

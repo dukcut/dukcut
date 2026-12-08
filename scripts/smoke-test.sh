@@ -163,9 +163,13 @@ else
 fi
 
 # The agent skill built in, installed in a home of its own and updated.
-HOME=$work XDG_CONFIG_HOME='' "$dukcut" skills install
+home_dir=$work
+if command -v cygpath >/dev/null 2>&1; then
+  home_dir=$(cygpath -w "$work")
+fi
+HOME=$home_dir USERPROFILE=$home_dir XDG_CONFIG_HOME='' "$dukcut" skills install
 [ -s .claude/skills/dukcut/SKILL.md ] && [ -s .config/opencode/skills/dukcut/references/commands.md ]
-HOME=$work XDG_CONFIG_HOME='' "$dukcut" skills update
+HOME=$home_dir USERPROFILE=$home_dir XDG_CONFIG_HOME='' "$dukcut" skills update
 
 # A directory laid out for an agent, whose first project is valid: it has
 # a title, so on a system with no font that is the one thing wrong with it.

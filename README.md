@@ -29,10 +29,17 @@ On Linux or macOS:
 curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh
 ```
 
-That puts the latest release in `~/.local/bin`. `dukcut update` replaces it
-with the latest release later. Other versions, supported systems and the
-agent skill are in [Installation](docs/installation.md); for systems without
-a build, see [Building from source](docs/building.md).
+On Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/dukcut/dukcut/main/install.ps1 | iex
+```
+
+That puts the latest release in `~/.local/bin` (or `%LOCALAPPDATA%\dukcut\bin`
+on Windows). `dukcut update` replaces it with the latest release later. Other
+versions, supported systems and the agent skill are in
+[Installation](docs/installation.md); for systems without a build, see
+[Building from source](docs/building.md).
 
 ### TypeScript SDK
 

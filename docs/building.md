@@ -9,7 +9,7 @@ made.
 Requires Rust (stable) and, on Debian/Ubuntu:
 
 ```bash
-apt-get install -y pkg-config clang libclang-dev nasm mesa-vulkan-drivers \
+apt-get install -y pkg-config clang libclang-dev nasm \
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
 ```
 

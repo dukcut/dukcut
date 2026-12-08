@@ -9,7 +9,7 @@ Thanks for your interest in contributing to dukcut.
 
 ## Setting up and running checks
 
-Follow [docs/building.md](docs/building.md) to install system dependencies (FFmpeg headers, `clang`, `nasm`, Vulkan driver, and a font such as `fonts-dejavu-core`) and build the workspace.
+Follow [docs/building.md](docs/building.md) to install system dependencies (FFmpeg headers, `clang`, `nasm`, and a font such as `fonts-dejavu-core`) and build the workspace.
 
 Before opening a pull request, make sure every check CI runs passes locally:
 

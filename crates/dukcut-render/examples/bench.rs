@@ -1,17 +1,16 @@
 //! Compositor throughput, case by case:
 //! `cargo run --release -p dukcut-render --example bench [-- options] [filter]`.
 //!
-//! Options: `--threads N` (0, the default, for every core), `--samples N`,
-//! `--gpu` to time the GPU compositor as well. Each case is timed `samples`
-//! times and its minimum and median printed, one line per case, as
-//! `case threads min_us median_us`.
+//! Options: `--threads N` (0, the default, for every core), `--samples N`.
+//! Each case is timed `samples` times and its minimum and median printed, one
+//! line per case, as `case threads min_us median_us`.
 
 use std::time::Instant;
 
+use dukcut_render::Yuv420;
 use dukcut_render::cpu::{self, Rect, Shadow, Yuv420Mut};
 use dukcut_render::flow::{self, Moment, Motion};
 use dukcut_render::look::{self, Glow, Look, Spin, Split, Streak, Zoom};
-use dukcut_render::{Compositor, Placement, Yuv420};
 
 struct Picture {
     width: u32,
@@ -130,14 +129,12 @@ enum Op {
 fn main() -> anyhow::Result<()> {
     let mut threads = 0;
     let mut samples = 60;
-    let mut gpu = false;
     let mut filter = String::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--threads" => threads = args.next().unwrap_or_default().parse()?,
             "--samples" => samples = args.next().unwrap_or_default().parse()?,
-            "--gpu" => gpu = true,
             _ => filter = arg,
         }
     }
@@ -553,25 +550,5 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
-    if gpu {
-        let frame = pictures[full].layer();
-        let placement = Placement {
-            scale: [0.8, 0.8],
-            ..Default::default()
-        };
-        let mut compositor = Compositor::new(width, height)?;
-        let mut out = vec![0u8; (width * height * 4) as usize];
-        for _ in 0..10 {
-            compositor.render(&frame, placement, &mut out)?;
-        }
-        let frames = 200;
-        let started = Instant::now();
-        for _ in 0..frames {
-            compositor.render(&frame, placement, &mut out)?;
-        }
-        let ms = started.elapsed().as_secs_f64() * 1000.0 / frames as f64;
-        println!("{}", compositor.adapter());
-        println!("{width}x{height}: {ms:.2} ms/frame upload + composite + readback");
-    }
     Ok(())
 }

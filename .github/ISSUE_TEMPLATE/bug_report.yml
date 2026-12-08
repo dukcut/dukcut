@@ -30,7 +30,7 @@ body:
     attributes:
       label: dukcut version
       description: Output of `dukcut --version` (or commit SHA if built from source).
-      placeholder: "dukcut 0.4.0"
+      placeholder: "dukcut 0.5.0"
     validations:
       required: true
 

@@ -36,6 +36,7 @@ Every command at a glance, with a link to where it is explained.
 | `fonts [QUERY] [--project P]` | The fonts a text can name by family, with their weights, styles and files, the project's own first; with QUERY, the face a name finds and what of it is missing, or the closest family names | [Fonts](text-and-captions.md#fonts) |
 | `bench [PROJECT]` | How fast a project renders, and where the time goes; a standard project without one | [Benchmarking](rendering.md#benchmarking) |
 | `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |
+| `templates find`, `show`, `use`, `add` | Search reusable project templates and building blocks (`dukcut/templates` by default), inspect them, combine them into a new project, or merge blocks into an existing one | [Template registry](templates-and-sdk.md#template-registry-dukcut-templates) |
 | `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |
 | `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
 | `skills install`, `skills update` | Install the agent skill, or update the copies installed | [Agent skill](installation.md#agent-skill) |

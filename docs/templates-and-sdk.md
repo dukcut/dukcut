@@ -49,6 +49,42 @@ dukcut template card.json --vars people.json -o '{{index}}-{{name}}.json'   # on
 Templates only substitute. For anything that needs arithmetic or a loop (a
 clip per row, each starting where the last one ended), use the SDK.
 
+## Template registry (`dukcut templates`)
+
+`dukcut templates` searches, inspects, combines and applies reusable project
+templates (`kind: "project"`) and composable building blocks (`kind: "block"`,
+such as intros, lower thirds, caption styles, looks and outros) from a
+registry — [`dukcut/templates`](https://github.com/dukcut/templates) by default.
+
+```sh
+dukcut templates find "youtube lower third"                    # search by keywords
+dukcut templates find --kind block --aspect 9:16               # filter blocks for vertical video
+dukcut templates show lower-third-clean                        # variables, provides, pairs_with, README
+dukcut templates use youtube-talking-head \
+  --with lower-third-clean --with look-cinematic-warm \
+  --append outro-cta --set title="My Episode" -o project.json  # combine templates into one project
+dukcut templates add lower-third-clean project.json            # merge a block into an existing project
+dukcut templates add intro-minimal project.json --at 0 --ripple # prepend an intro and shift clips
+dukcut templates add outro-cta project.json --at end           # append an outro at the timeline end
+```
+
+- **Registries:** defaults to `$DUKCUT_TEMPLATES` or `dukcut/templates`. Pass
+  `--registry owner/repo`, `--registry owner/repo@branch`, an `https://` URL,
+  or a local directory path. Individual template arguments also accept
+  `owner/repo:id` or a local `.json` file.
+- **Combining templates:** `use` accepts repeatable `--with` (overlay blocks:
+  compositions, styles, looks, tracks) and `--append` (placed end-to-end after
+  the current timeline). Shared `$vars` flow into every combined template that
+  declares them, while unknown variables are still rejected.
+- **Merging cleanly:** `add` deduplicates IDs automatically, updates all
+  internal references (`style`, `composition`, `asset`, `matte`, `duck`,
+  `visualizer`), supports `--prefix`, `--replace`, `--only PART`, `--at`
+  (seconds, `@marker`, or `end`), `--ripple`, and `--dry-run`, and records undo
+  history so `dukcut undo` reverts it.
+- **Caching:** remote indexes are cached under `$XDG_CACHE_HOME/dukcut/templates`
+  (or `~/.cache/dukcut/templates`) for 15 minutes and verified against `sha256`
+  digests when present; pass `--refresh` to force a fresh fetch.
+
 ## TypeScript SDK
 
 [`sdk/typescript`](../sdk/typescript) has the types of the project format and

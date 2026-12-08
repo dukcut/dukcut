@@ -449,10 +449,13 @@ jobs:
         run: |
           export PKG_CONFIG_PATH="/c/ffmpeg/lib/pkgconfig"
           export LIBCLANG_PATH="$(cygpath -w /mingw64/bin)"
-          # MinGW's <winnt.h> pulls in Clang's <immintrin.h>, which without
-          # _MSC_VER or __SCE__ includes <amxintrin.h>; bindgen turns its
-          # __tile1024i_str into conflicting #[repr(packed)] + #[repr(align(64))].
-          export BINDGEN_EXTRA_CLANG_ARGS="-D__SCE__"
+          # MinGW's <winnt.h> pulls in Clang's <immintrin.h> -> <amx*.h>;
+          # bindgen turns __tile1024i_str into conflicting #[repr(packed)] +
+          # #[repr(align(64))]. Pre-define every Clang AMX header guard so
+          # bindgen skips them.
+          amx_guards=$(awk '/^#ifndef / && $2 !~ /IMMINTRIN/ { printf "-D%s ", $2; nextfile }' /mingw64/lib/clang/*/include/amx*.h)
+          export BINDGEN_EXTRA_CLANG_ARGS="$amx_guards"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=$BINDGEN_EXTRA_CLANG_ARGS"
           # Link MinGW C/C++/pthread/zlib runtimes statically so dukcut.exe
           # depends only on standard Windows system DLLs (their import libs
           # are .a, while MinGW shared runtimes are .dll.a).

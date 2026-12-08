@@ -239,6 +239,16 @@ impl Registry {
                     .filter(|v| !v.is_empty())
                     .map(|home| PathBuf::from(home).join(".cache"))
             })
+            .or_else(|| {
+                std::env::var_os("LOCALAPPDATA")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .filter(|v| !v.is_empty())
+                    .map(|home| PathBuf::from(home).join(".cache"))
+            })
             .unwrap_or_else(std::env::temp_dir);
         let slug = sha256_hex(self.label().as_bytes());
         Ok(root.join("dukcut").join("templates").join(&slug[..16]))

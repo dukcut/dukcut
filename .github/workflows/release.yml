@@ -1,9 +1,10 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds dukcut for Linux (x86_64, arm64) and macOS
-# (arm64, x86_64), checks each build on several systems and publishes a GitHub
-# release with the archives. Nothing is published unless every build and every
-# check passed. Running the workflow by hand does everything but publish.
+# Pushing a tag like v0.1.0 builds dukcut for Linux (x86_64, arm64), macOS
+# (arm64, x86_64) and Windows (x86_64), checks each build on several systems
+# and publishes a GitHub release with the archives. Nothing is published unless
+# every build and every check passed. Running the workflow by hand does
+# everything but publish.
 on:
   push:
     tags: ["v*"]
@@ -371,9 +372,228 @@ jobs:
           "$GITHUB_WORKSPACE/dist/$ARCHIVE/dukcut" frame text.json --at 0.5 -o text.png
           [ -s text.png ]
 
+  windows:
+    name: Build x86_64-pc-windows-gnu
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      TARGET: x86_64-pc-windows-gnu
+      ARCHIVE: dukcut-x86_64-pc-windows-gnu
+      FFMPEG_PREFIX: C:/ffmpeg
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag matches the version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $match = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"$' | Select-Object -First 1
+          $version = $match.Matches.Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            Write-Error "tag $($env:GITHUB_REF_NAME) does not match version $version in Cargo.toml"
+            exit 1
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          path-type: inherit
+          install: >-
+            make
+            diffutils
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-clang
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-zlib
+
+      - name: Hash build inputs
+        id: hash
+        shell: msys2 {0}
+        run: |
+          echo "manifest=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-8)" >>"$GITHUB_OUTPUT"
+          echo "ffmpeg=$(sha256sum scripts/build-ffmpeg.sh | cut -c1-8)" >>"$GITHUB_OUTPUT"
+
+      - name: Cache FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: C:/ffmpeg
+          key: ffmpeg-windows-mingw64-${{ steps.hash.outputs.ffmpeg }}
+
+      - uses: Swatinem/rust-cache@v2
+        id: rust-cache
+        with:
+          key: dist-${{ env.TARGET }}-${{ steps.hash.outputs.manifest }}-${{ steps.hash.outputs.ffmpeg }}
+
+      - name: Build FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: scripts/build-ffmpeg.sh /c/ffmpeg
+
+      - name: Build dukcut
+        shell: msys2 {0}
+        run: |
+          export PKG_CONFIG_PATH="/c/ffmpeg/lib/pkgconfig"
+          export LIBCLANG_PATH="$(cygpath -w /mingw64/bin)"
+          # Link MinGW C/C++/pthread/zlib runtimes statically so dukcut.exe
+          # depends only on standard Windows system DLLs.
+          cargo rustc --profile dist --locked -p dukcut-cli --bin dukcut \
+            --features static-ffmpeg --target "$TARGET" -- \
+            -C link-arg=-static-libgcc \
+            -C link-arg=-static-libstdc++ \
+            -C link-arg=-Wl,-Bstatic \
+            -C link-arg=-lstdc++ \
+            -C link-arg=-lwinpthread \
+            -C link-arg=-lz \
+            -C link-arg=-Wl,-Bdynamic
+
+      - name: Check what the binary needs
+        shell: msys2 {0}
+        run: |
+          bin="target/$TARGET/dist/dukcut.exe"
+          dlls=$(objdump -p "$bin" | awk '/DLL Name:/ { print $3 }')
+          printf '%s\n' "$dlls"
+          # Refuse any MinGW/MSYS runtime DLL (libgcc, libstdc++, libwinpthread, zlib1, etc.).
+          if printf '%s\n' "$dlls" | grep -iEv '^(kernel32|msvcrt|ntdll|ws2_32|bcrypt|advapi32|user32|shell32|ole32|oleaut32|gdi32|shlwapi|secur32|vfw32|crypt32|userenv|rpcrt4|ucrtbase|api-ms-win-.*)\.dll$'; then
+            echo "::error::dukcut.exe links non-system DLLs"
+            exit 1
+          fi
+
+      - name: Smoke test
+        shell: msys2 {0}
+        run: scripts/smoke-test.sh --all-codecs "target/$TARGET/dist/dukcut.exe"
+
+      - name: Package
+        shell: pwsh
+        run: |
+          scripts/package-windows.ps1 "target/$env:TARGET/dist/dukcut.exe" "$env:FFMPEG_PREFIX" "$env:ARCHIVE"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: |
+            dist/${{ env.ARCHIVE }}.zip
+            dist/${{ env.ARCHIVE }}.zip.sha256
+          if-no-files-found: error
+
+  windows-verify:
+    name: Run x86_64-pc-windows-gnu on windows-2025
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      ARCHIVE: dukcut-x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: dist
+      - name: Verify checksum, extract and test standalone binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "dist/$env:ARCHIVE.zip"
+          $expected = ((Get-Content "$zip.sha256" -Raw).Trim() -split "\s+")[0].ToLowerInvariant()
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "checksum mismatch: $actual != $expected" }
+          Expand-Archive -Path $zip -DestinationPath dist -Force
+          $dukcut = (Resolve-Path "dist/$env:ARCHIVE/dukcut.exe").Path
+
+          $work = Join-Path $env:RUNNER_TEMP "verify-win"
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          Push-Location $work
+          try {
+            & $dukcut --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            @'
+          {"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+           "tracks": [{"id": "v", "kind": "video", "clips": [
+             {"id": "t", "start": 0, "duration": 1, "text": {"content": "Hello Windows"}}]}]}
+          '@ | Set-Content -Path text.json -Encoding UTF8
+
+            & $dukcut validate text.json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut render text.json -o text.mp4
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut render text.json -o text-hevc.mp4 --codec hevc
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut render text.json -o text-av1.mp4 --codec av1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut render text.json -o text.webm
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut render text.json -o text.mov --codec prores
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut render text.json -o text.gif --width 160
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut frame text.json --at 0.5 -o text.png
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path text.png)) { exit 1 }
+
+            @'
+          {"version": 1, "output": {"width": 160, "height": 90, "fps": 15, "background": "transparent"},
+           "tracks": [{"id": "v", "kind": "video", "clips": [
+             {"id": "dot", "start": 0, "duration": 0.5,
+              "shape": {"kind": "ellipse", "size": [0.5, 0.5], "color": "#00ff00"}}]}]}
+          '@ | Set-Content -Path overlay.json -Encoding UTF8
+            & $dukcut render overlay.json -o overlay.webm
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $probed = (& $dukcut --json probe overlay.webm | ConvertFrom-Json)
+            if (-not $probed.alpha -or $probed.alpha_undecodable) { throw "VP9 alpha round-trip failed" }
+
+            # Create a 1-second 48 kHz 16-bit mono silent WAV and render every audio codec.
+            $bytes = New-Object byte[] (44 + 96000)
+            [System.Text.Encoding]::ASCII.GetBytes("RIFF").CopyTo($bytes, 0)
+            [BitConverter]::GetBytes([int](36 + 96000)).CopyTo($bytes, 4)
+            [System.Text.Encoding]::ASCII.GetBytes("WAVEfmt ").CopyTo($bytes, 8)
+            [BitConverter]::GetBytes([int]16).CopyTo($bytes, 16)
+            [BitConverter]::GetBytes([int16]1).CopyTo($bytes, 20)
+            [BitConverter]::GetBytes([int16]1).CopyTo($bytes, 22)
+            [BitConverter]::GetBytes([int]48000).CopyTo($bytes, 24)
+            [BitConverter]::GetBytes([int]96000).CopyTo($bytes, 28)
+            [BitConverter]::GetBytes([int16]2).CopyTo($bytes, 32)
+            [BitConverter]::GetBytes([int16]16).CopyTo($bytes, 34)
+            [System.Text.Encoding]::ASCII.GetBytes("data").CopyTo($bytes, 36)
+            [BitConverter]::GetBytes([int]96000).CopyTo($bytes, 40)
+            [System.IO.File]::WriteAllBytes((Join-Path $work "silence.wav"), $bytes)
+            @'
+          {"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+           "assets": {"s": {"path": "silence.wav"}},
+           "tracks": [{"id": "a", "kind": "audio", "clips": [
+             {"id": "c", "asset": "s", "start": 0, "duration": 0.5}]}]}
+          '@ | Set-Content -Path audio.json -Encoding UTF8
+            foreach ($ext in @("wav", "flac", "m4a", "mp3", "opus", "ogg")) {
+              & $dukcut render audio.json -o "out.$ext"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & $dukcut probe "out.$ext"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+
+            # Verify skills install/update and init using USERPROFILE.
+            $env:HOME = ""
+            $env:USERPROFILE = $work
+            & $dukcut skills install
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut skills update
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut init channel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dukcut validate channel/videos/main/project.json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
   publish:
     name: Publish release
-    needs: [linux-verify, macos-verify]
+    needs: [linux-verify, macos-verify, windows-verify]
     if: github.ref_type == 'tag'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
@@ -393,6 +613,9 @@ jobs:
             for file in "dukcut-$target.tar.gz" "dukcut-$target.tar.gz.sha256"; do
               [ -s "dist/$file" ] || { echo "::error::$file is missing"; exit 1; }
             done
+          done
+          for file in "dukcut-x86_64-pc-windows-gnu.zip" "dukcut-x86_64-pc-windows-gnu.zip.sha256"; do
+            [ -s "dist/$file" ] || { echo "::error::$file is missing"; exit 1; }
           done
           (cd dist && sha256sum -c ./*.sha256)
       - name: Create the release
@@ -427,6 +650,20 @@ jobs:
           ./install.sh --version "$GITHUB_REF_NAME"
           "$DUKCUT_INSTALL_DIR/dukcut" --version
           file "$DUKCUT_INSTALL_DIR/dukcut"
+
+  install-windows:
+    name: Install the release on windows-2025
+    needs: publish
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install with install.ps1
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "bin"
+          .\install.ps1 -Version "$env:GITHUB_REF_NAME" -Dir $dir
+          & (Join-Path $dir "dukcut.exe") --version
 
   publish-npm:
     name: Publish TypeScript SDK to npm

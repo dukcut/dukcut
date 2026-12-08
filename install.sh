@@ -87,7 +87,7 @@ case $os in
     esac
     ;;
   MINGW* | MSYS* | CYGWIN*)
-    fail "there are no Windows builds; under WSL, run this script there to get the Linux build"
+    fail "on Windows, install in PowerShell with: irm https://raw.githubusercontent.com/$repo/main/install.ps1 | iex (or run this script under WSL for the Linux build)"
     ;;
   *) fail "there are builds for Linux and macOS, not $os; see the README to build from source" ;;
 esac

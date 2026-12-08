@@ -1,7 +1,7 @@
 # Building from source
 
 For contributors, and for systems without a prebuilt release (musl systems
-such as Alpine, 32-bit systems, Windows outside WSL). Also how releases are
+such as Alpine, 32-bit systems, Windows ARM64). Also how releases are
 made.
 
 ## Build
@@ -100,11 +100,14 @@ Vorbis, LAME) for each system in the [table of supported systems](installation.m
 Linux in a glibc 2.28 (manylinux_2_28) container, on Blacksmith's x86_64 and arm64
 runners; on macOS on Apple silicon (`blacksmith-6vcpu-macos-15`, cross-compiling x86_64), for
 macOS 11 (`MACOSX_DEPLOYMENT_TARGET=11.0`), checking that the binary links
-nothing outside macOS itself. It renders a test project with each binary on
-several distributions and native Apple silicon and Intel (`macos-26-intel`) macOS runners, then
-publishes the release with the four archives and their checksums, and installs
-it with `install.sh` on each kind of runner as a last check. If any build or
-check fails, nothing is published.
+nothing outside macOS itself; and on Windows (`windows-2025`, `x86_64-pc-windows-gnu`
+under MSYS2 MINGW64), linking MinGW runtimes statically and checking that
+`dukcut.exe` links only standard Windows system DLLs. It renders a test project
+with each binary on several distributions, native Apple silicon and Intel
+(`macos-26-intel`) macOS runners and a clean Windows runner, then publishes the
+release with the five archives and their checksums, and installs it with
+`install.sh` / `install.ps1` on each kind of runner as a last check. If any
+build or check fails, nothing is published.
 A tag with a suffix (`v0.2.0-rc.1`) makes a prerelease, which `install.sh`
 only takes when named (and npm publishes under the `next` dist-tag). The
 `publish-npm` job runs on GitHub's `ubuntu-24.04` runner so it can publish

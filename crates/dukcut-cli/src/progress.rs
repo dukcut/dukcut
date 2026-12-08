@@ -596,7 +596,29 @@ pub mod signals {
         }
     }
 
-    /// Catches SIGINT and SIGTERM until [`release`].
+    #[cfg(windows)]
+    const CTRL_C_EVENT: u32 = 0;
+
+    #[cfg(windows)]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+
+    #[cfg(windows)]
+    unsafe extern "system" fn on_ctrl(ctrl_type: u32) -> i32 {
+        // Map Ctrl-C to SIGINT (2) and Ctrl-Break/Close/Shutdown to SIGTERM (15).
+        let signal = if ctrl_type == CTRL_C_EVENT { 2 } else { 15 };
+        if CAUGHT.swap(signal, Ordering::Relaxed) != 0 {
+            // Second control event: let Windows terminate the process at once.
+            return 0;
+        }
+        1
+    }
+
+    /// Catches SIGINT and SIGTERM (Ctrl-C / Ctrl-Break on Windows) until [`release`].
     pub fn catch() {
         #[cfg(unix)]
         // SAFETY: the handler only touches an atomic and async-signal-safe
@@ -606,15 +628,25 @@ pub mod signals {
             libc::signal(libc::SIGINT, handler);
             libc::signal(libc::SIGTERM, handler);
         }
+        #[cfg(windows)]
+        // SAFETY: `on_ctrl` only touches an atomic.
+        unsafe {
+            SetConsoleCtrlHandler(Some(on_ctrl), 1);
+        }
     }
 
-    /// Lets SIGINT and SIGTERM end the process again.
+    /// Lets SIGINT and SIGTERM (or Windows console control events) end the process again.
     pub fn release() {
         #[cfg(unix)]
         // SAFETY: restoring the default action.
         unsafe {
             libc::signal(libc::SIGINT, libc::SIG_DFL);
             libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        }
+        #[cfg(windows)]
+        // SAFETY: removing our installed handler.
+        unsafe {
+            SetConsoleCtrlHandler(Some(on_ctrl), 0);
         }
     }
 }

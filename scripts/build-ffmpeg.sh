@@ -83,7 +83,10 @@ fetch_tar() {
 }
 
 # Common flags for autotools and CMake builds.
-auto_cflags="-O2 -fPIC"
+auto_cflags="-O2"
+if [ "$os" != Windows ]; then
+  auto_cflags="$auto_cflags -fPIC"
+fi
 auto_ldflags=""
 auto_host=""
 if [ "$os" = Darwin ]; then
@@ -152,13 +155,16 @@ run_cmake "$work/x265/source" "$work/x265-build" \
   -DENABLE_SHARED=OFF \
   -DENABLE_CLI=OFF
 # x265's CMake strips -lpthread from x265.pc, which breaks static linking on
-# glibc < 2.34 (such as manylinux_2_28) where pthreads is still a separate lib.
-if [ "$os" = Linux ] && [ -f "$prefix/lib/pkgconfig/x265.pc" ]; then
-  if ! grep -q -- '-lpthread' "$prefix/lib/pkgconfig/x265.pc"; then
-    sed 's/^Libs\.private:.*/& -lpthread/' "$prefix/lib/pkgconfig/x265.pc" >"$prefix/lib/pkgconfig/x265.pc.new"
-    mv "$prefix/lib/pkgconfig/x265.pc.new" "$prefix/lib/pkgconfig/x265.pc"
-  fi
-fi
+# glibc < 2.34 (such as manylinux_2_28) and Windows MinGW where pthreads is a
+# separate library.
+case $os in
+  Linux | Windows)
+    if [ -f "$prefix/lib/pkgconfig/x265.pc" ] && ! grep -q -- '-lpthread' "$prefix/lib/pkgconfig/x265.pc"; then
+      sed 's/^Libs\.private:.*/& -lpthread/' "$prefix/lib/pkgconfig/x265.pc" >"$prefix/lib/pkgconfig/x265.pc.new"
+      mv "$prefix/lib/pkgconfig/x265.pc.new" "$prefix/lib/pkgconfig/x265.pc"
+    fi
+    ;;
+esac
 
 echo "== libvpx $LIBVPX_TAG"
 fetch_git "$work/libvpx" https://github.com/webmproject/libvpx.git "refs/tags/$LIBVPX_TAG"

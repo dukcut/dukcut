@@ -19,7 +19,17 @@ release and `--dir` for another place:
 curl -fsSL https://raw.githubusercontent.com/dukcut/dukcut/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
 ```
 
-The script picks the build for the system it runs on:
+On Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/dukcut/dukcut/main/install.ps1 | iex
+```
+
+That puts `dukcut.exe` in `%LOCALAPPDATA%\dukcut\bin`. Pass `-Version` or
+`-Dir` when running `install.ps1` directly, or set `DUKCUT_VERSION` /
+`DUKCUT_INSTALL_DIR`.
+
+The scripts pick the build for the system they run on:
 
 | System | Needs | Archive |
 |---|---|---|
@@ -27,13 +37,15 @@ The script picks the build for the system it runs on:
 | Linux arm64 (aarch64) | the same | `dukcut-aarch64-unknown-linux-gnu.tar.gz` |
 | macOS on Apple silicon | macOS 11 or newer | `dukcut-aarch64-apple-darwin.tar.gz` |
 | macOS on Intel | macOS 11 or newer | `dukcut-x86_64-apple-darwin.tar.gz` |
+| Windows x86_64 | 64-bit Windows 10 or newer | `dukcut-x86_64-pc-windows-gnu.zip` |
 
 There are no builds for musl systems such as Alpine, for 32-bit systems or for
-Windows (under WSL, the Linux build works); [build](building.md#build) from source there.
+Windows ARM64; [build](building.md#build) from source there.
 
 The binary carries its own FFmpeg and needs nothing else, except a font for
 text clips that don't name one (`fonts-dejavu-core` on Debian and Ubuntu;
-macOS has one). To uninstall, delete `~/.local/bin/dukcut`.
+macOS and Windows have one). To uninstall, delete `~/.local/bin/dukcut` (or
+`%LOCALAPPDATA%\dukcut\bin\dukcut.exe` on Windows).
 
 The macOS builds are not signed with a developer ID or notarized. That does
 not matter when `install.sh` installs them, because files downloaded with

@@ -67,12 +67,14 @@ decoded for pictures.
 Sound is written in two channels, or in one with `output.channels: "mono"`,
 in every format above (see [Mono output](sound.md#mono-output)).
 
-HEVC, VP9, AV1, MP3, Opus and Vorbis need encoders that depend on how FFmpeg
-was built (libx265, libvpx, SVT-AV1 or libaom, LAME, libopus, libvorbis). The
-released binary has only x264 and FFmpeg's own encoders: H.264, ProRes, GIF,
-AAC, FLAC and PCM. Asking for anything else fails before rendering, naming
-what the build can write. A build against the system's FFmpeg usually has
-them all.
+HEVC, VP9, AV1, MP3, Opus and Vorbis use external codec libraries
+(libx265, libvpx, SVT-AV1 or libaom, LAME, libopus, libvorbis). The
+released binaries statically link them all — H.264, HEVC, VP9, AV1
+(SVT-AV1), ProRes, GIF, AAC, MP3, Opus, Vorbis, FLAC and PCM — so every
+format in the table above works out of the box. A build from source
+against the system's FFmpeg has whichever of them that FFmpeg was built
+with; asking for a missing codec fails before rendering, naming what the
+build can write.
 
 H.264 in `.mp4`/`.mov`/`.m4v`, HEVC in `.mp4`/`.mov` and AV1 (from SVT-AV1)
 in `.mp4` are encoded in parallel pieces and cached in `.dukcut/cache` (see
@@ -532,7 +534,7 @@ Only some formats hold transparency:
 | Output | What it writes |
 |---|---|
 | `.mov`, `.mkv` | ProRes 4444 with alpha, picked for the transparency (no `--codec` needed) |
-| `.webm` | VP9 with alpha; needs libvpx, which the released binary lacks |
+| `.webm` | VP9 with alpha |
 | `dukcut frame -o still.png` | A PNG with alpha |
 
 ```
@@ -544,7 +546,7 @@ before any work, naming the formats that can hold it; `--profile` other
 than `4444` fails the same way. Colours are written straight (not
 premultiplied by alpha), as ProRes 4444 and VP9 expect, and the colour
 of a clear pixel is black. Such a project is encoded in one pass, never
-in cached pieces. Contact sheets, `compare` and `dukcut check` draw it over
+in cached pieces. Contact sheets, `dukcut options` and `dukcut check` draw it over
 black.
 
 Audio-only outputs (`.wav`, `.m4a`, ...) work as for any project.
@@ -568,11 +570,12 @@ alpha     transparent where the picture is clear: the tracks beneath show throug
 ```
 
 With `--json`, `alpha` is `true`. VP8 and VP9 keep their transparency in
-a side stream that only libvpx's decoders read, which the released binary
-does not have. There such a file is drawn opaque, black where it should be
-clear: `probe` says so, `alpha_undecodable` is `true`, and `dukcut check`
-reports each clip of it as `undecodable_alpha`, with the command that
-converts the file to ProRes 4444, which keeps it:
+a side stream that only libvpx's decoders read (included in the released
+binaries). In a custom build against an FFmpeg without libvpx, such a
+file is drawn opaque, black where it should be clear: `probe` says so,
+`alpha_undecodable` is `true`, and `dukcut check` reports each clip of
+it as `undecodable_alpha`, with the command that converts the file to
+ProRes 4444, which keeps it:
 
 ```
 ffmpeg -c:v libvpx-vp9 -i in.webm -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le out.mov

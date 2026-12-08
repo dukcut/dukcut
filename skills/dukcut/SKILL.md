@@ -441,13 +441,13 @@ every command's `--json` answer.
   `.mov --codec prores`, `.webm`, `.gif` and `.wav` (sound only) also work
   (see `references/commands.md`). An overlay for another editor (lower
   third, animated title) is a project with `"background": "transparent"`
-  rendered to `.mov` (ProRes 4444 with alpha) or `.webm` (VP9, libvpx
-  builds only); `.mp4` cannot hold transparency and is refused. `dukcut
-  frame` of it writes a PNG with alpha.
-- VP8/VP9 `.webm` with alpha is drawn opaque by builds without libvpx
-  (the released binary): `alpha_undecodable` in `probe`, and `check`
-  warns `undecodable_alpha` with the ffmpeg command that converts it to
-  ProRes 4444.
+  rendered to `.mov` (ProRes 4444 with alpha) or `.webm` (VP9 with alpha);
+  `.mp4` cannot hold transparency and is refused. `dukcut frame` of it
+  writes a PNG with alpha.
+- VP8/VP9 `.webm` with alpha is decoded in the released binaries (which
+  include libvpx); custom builds without libvpx draw it opaque
+  (`alpha_undecodable` in `probe`, and `check` warns `undecodable_alpha`
+  with the ffmpeg command that converts it to ProRes 4444).
 - Speech recognition (`dukcut transcribe` without `--import`) exists only in
   builds with the `whisper` feature and needs a model file (`--model` or
   `DUKCUT_WHISPER_MODEL`); otherwise it says so. Then convert a transcript

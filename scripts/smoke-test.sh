@@ -1,13 +1,21 @@
 #!/bin/sh
 # Checks that a dukcut binary works on this machine: renders a short project,
 # reads the result back as a source and takes a frame from it. Needs no media
-# and no fonts, so it runs on a bare system.
+# and no fonts, so it runs on a bare system. With --all-codecs, also checks
+# every optional video and audio codec (HEVC, VP9 + alpha, AV1, MP3, Opus,
+# Vorbis, FLAC, WAV, M4A), as shipped in release binaries.
 #
-#   scripts/smoke-test.sh path/to/dukcut
+#   scripts/smoke-test.sh [--all-codecs] path/to/dukcut
 set -eu
 
+all_codecs=0
+if [ "${1:-}" = --all-codecs ]; then
+  all_codecs=1
+  shift
+fi
+
 [ $# -eq 1 ] || {
-  sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 dukcut=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -31,6 +39,43 @@ EOF
 # Formats that need only FFmpeg's own encoders.
 "$dukcut" render cards.json -o cards.mov --codec prores
 "$dukcut" render cards.json -o cards.gif --width 160
+if [ "$all_codecs" = 1 ]; then
+  # Every optional video codec, plus VP9 with alpha round-tripped through probe.
+  "$dukcut" render cards.json -o cards-hevc.mp4 --codec hevc
+  "$dukcut" probe cards-hevc.mp4
+  "$dukcut" render cards.json -o cards-av1.mp4 --codec av1
+  "$dukcut" probe cards-av1.mp4
+  "$dukcut" render cards.json -o cards.webm
+  "$dukcut" probe cards.webm
+  cat >overlay.json <<'EOF'
+{"version": 1, "output": {"width": 160, "height": 90, "fps": 15, "background": "transparent"},
+ "tracks": [{"id": "v", "kind": "video", "clips": [
+   {"id": "dot", "start": 0, "duration": 0.5,
+    "shape": {"kind": "ellipse", "size": [0.5, 0.5], "color": "#00ff00"}}]}]}
+EOF
+  "$dukcut" render overlay.json -o overlay.webm
+  "$dukcut" --json probe overlay.webm | grep -q '"alpha":true'
+  if "$dukcut" --json probe overlay.webm | grep -q '"alpha_undecodable":true'; then
+    echo "VP9 alpha could not be decoded back" >&2
+    exit 1
+  fi
+  # A 1-second silent 48 kHz 16-bit mono WAV made with POSIX tools alone, to
+  # exercise every audio encoder without external media.
+  {
+    printf 'RIFF\044\167\001\000WAVEfmt \020\000\000\000\001\000\001\000\200\273\000\000\000\167\001\000\002\000\020\000data\000\167\001\000'
+    dd if=/dev/zero bs=96000 count=1 2>/dev/null
+  } >silence.wav
+  cat >audio.json <<'EOF'
+{"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
+ "assets": {"s": {"path": "silence.wav"}},
+ "tracks": [{"id": "a", "kind": "audio", "clips": [
+   {"id": "c", "asset": "s", "start": 0, "duration": 0.5}]}]}
+EOF
+  for ext in wav flac m4a mp3 opus ogg; do
+    "$dukcut" render audio.json -o "out.$ext"
+    "$dukcut" probe "out.$ext"
+  done
+fi
 "$dukcut" analyze cards.mp4
 # Where the time of a render goes.
 "$dukcut" bench cards.json

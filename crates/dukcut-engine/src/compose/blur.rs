@@ -25,24 +25,33 @@ const STEP: f64 = 1.0;
 /// How many steps the path of the corners is followed along.
 const PROBES: usize = MOST_SAMPLES;
 
-/// Where a clip's picture is at one moment, for the compositor: its scale
-/// (0 where an ease takes it to 0 or below), position and turn in radians
-/// clockwise.
+/// Where a clip's picture is at one moment, for the compositor: its signed
+/// `[sx, sy]` scale, position, anchor and turn in radians clockwise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sample {
-    pub(super) scale: f32,
+    pub(super) scale: [f32; 2],
     pub(super) position: [f32; 2],
+    pub(super) anchor: [f32; 2],
     pub(super) angle: f32,
 }
 
 impl Sample {
     pub(super) fn of(pose: Pose) -> Self {
         Sample {
-            scale: pose.scale.max(0.0) as f32,
+            scale: pose.scale.map(|v| v as f32),
             position: pose.position.map(|v| v as f32),
+            anchor: pose.anchor.map(|v| v as f32),
             // Whole turns look like none and take the faster unturned path.
             angle: (pose.rotation % 360.0).to_radians() as f32,
         }
+    }
+
+    pub(super) fn max_abs_scale(self) -> f32 {
+        self.scale[0].abs().max(self.scale[1].abs())
+    }
+
+    pub(super) fn visible(self) -> bool {
+        self.scale[0] != 0.0 && self.scale[1] != 0.0
     }
 }
 
@@ -86,11 +95,11 @@ impl Sweep {
         })
     }
 
-    /// The largest its scale gets while the shutter is open.
+    /// The largest axis scale it gets while the shutter is open.
     pub(super) fn largest(&self) -> f32 {
         self.probes
             .iter()
-            .map(|probe| probe.scale)
+            .map(|probe| probe.max_abs_scale())
             .fold(0.0, f32::max)
     }
 
@@ -100,12 +109,12 @@ impl Sweep {
     }
 
     /// The moments to draw `clip` at, its picture placed over `rect_at`
-    /// for a scale and position: `None` when its corners move so little
-    /// that it is drawn once, as at the frame's time.
+    /// for a `Sample`: `None` when its corners move so little that it is
+    /// drawn once, as at the frame's time.
     pub(super) fn samples(
         &self,
         clip: &Clip,
-        rect_at: impl Fn(f32, [f32; 2]) -> Rect,
+        rect_at: impl Fn(Sample) -> Rect,
     ) -> Option<Vec<Sample>> {
         let count = count(&self.probes, rect_at);
         (count > 1).then(|| {
@@ -128,10 +137,10 @@ fn at(from: f64, to: f64, i: usize, steps: usize) -> f64 {
 /// How many moments to draw a picture at that is where `probes` say
 /// along the exposure: one for every [`STEP`] pixels of the longest way a
 /// corner goes, from 1 to [`MOST_SAMPLES`].
-fn count(probes: &[Sample], rect_at: impl Fn(f32, [f32; 2]) -> Rect) -> usize {
+fn count(probes: &[Sample], rect_at: impl Fn(Sample) -> Rect) -> usize {
     let corners: Vec<[[f64; 2]; 4]> = probes
         .iter()
-        .map(|probe| corners(rect_at(probe.scale, probe.position), probe.angle))
+        .map(|&probe| corners(rect_at(probe), probe.angle))
         .collect();
     let longest = (0..4)
         .map(|c| {
@@ -170,20 +179,21 @@ mod tests {
 
     fn still(scale: f32, position: [f32; 2], angle: f32) -> Sample {
         Sample {
-            scale,
+            scale: [scale, scale],
             position,
+            anchor: [0.0, 0.0],
             angle,
         }
     }
 
     /// A 100×100 picture centred at `position` pixels.
-    fn square(scale: f32, position: [f32; 2]) -> Rect {
-        let side = 100.0 * scale;
+    fn square(sample: Sample) -> Rect {
+        let (w, h) = (100.0 * sample.scale[0].abs(), 100.0 * sample.scale[1].abs());
         Rect {
-            x: position[0] - side / 2.0,
-            y: position[1] - side / 2.0,
-            width: side,
-            height: side,
+            x: sample.position[0] - w / 2.0,
+            y: sample.position[1] - h / 2.0,
+            width: w,
+            height: h,
         }
     }
 
@@ -243,8 +253,13 @@ mod tests {
         let sweep = Sweep::of(clip, 0.5, frame, (320, 180)).unwrap();
         assert!((sweep.from - (0.5 - frame / 4.0)).abs() < 1e-12);
         assert!((sweep.to - (0.5 + frame / 4.0)).abs() < 1e-12);
-        let rect_at = |scale: f32, position: [f32; 2]| {
-            super::super::clip::centered(32.0 * scale, 18.0 * scale, position, (320, 180))
+        let rect_at = |sample: Sample| {
+            super::super::clip::centered(
+                32.0 * sample.scale[0].abs(),
+                18.0 * sample.scale[1].abs(),
+                sample.position,
+                (320, 180),
+            )
         };
         let samples = sweep.samples(clip, rect_at).unwrap();
         assert_eq!(samples.len(), 6);

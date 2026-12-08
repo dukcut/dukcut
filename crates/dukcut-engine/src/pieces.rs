@@ -388,6 +388,9 @@ fn describe(timeline: &Timeline, clip: &Clip, frame: i64, end: i64) -> Result<St
     );
     // Only written when they change the picture, so older keys stay valid.
     let mut filters = String::new();
+    if clip.anchor != dukcut_core::project::Animated::Fixed([0.0, 0.0]) {
+        filters.push_str(&format!(" anchor {:?}", clip.anchor));
+    }
     if !clip.grade.is_neutral() {
         filters.push_str(&format!(" {:?}", clip.grade));
         // What the LUT file holds, not only where it is.
@@ -510,6 +513,7 @@ fn looks_steady(clip: &Clip) -> bool {
         && clip.fade_out == 0
         && clip.scale.fixed().is_some()
         && clip.position.fixed().is_some()
+        && clip.anchor.fixed().is_some()
         && clip.opacity.fixed().is_some()
         && clip.rotation.fixed().is_some()
         && clip.shake.is_none()
@@ -1836,5 +1840,27 @@ mod tests {
             r#""words": [{"text": "Hi", "start": 0, "end": 1}], "karaoke": {"active_scale": 1.1}"#;
         assert!(described(big_k, 0..10).contains(" drawn at its scale"));
         assert!(!described(mild_k, 0..10).contains(" drawn at its scale"));
+    }
+
+    #[test]
+    fn anchor_and_non_uniform_scale_change_piece_keys_without_disturbing_defaults() {
+        let described = |extra: &str| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "s", "start": 0, "duration": 1, "shape": {{"size": [0.5, 0.5]}}{extra}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            on_screen(&timeline, 0, 10).unwrap()
+        };
+        let plain = described("");
+        assert_eq!(described(r#", "anchor": [0, 0]"#), plain);
+        assert_eq!(described(r#", "scale": 1"#), plain);
+        assert!(!plain.contains(" anchor "));
+        assert_ne!(described(r#", "anchor": [0, 1]"#), plain);
+        assert_ne!(described(r#", "scale": [2, 0.5]"#), plain);
+        assert_ne!(described(r#", "scale": [-1, 1]"#), plain);
     }
 }

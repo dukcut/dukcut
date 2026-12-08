@@ -115,7 +115,10 @@ pub(super) fn follow(
             ))
             .hint("give it {\"adjustment\": {}, \"mask\": {...}} first, or follow with its position"));
         }
-        let still = label.scale == Animated::Fixed(1.0)
+        let still = label
+            .scale
+            .fixed()
+            .is_some_and(crate::project::Scale::is_one)
             && label.position == Animated::Fixed([0.0, 0.0])
             && label.rotation == Animated::Fixed(0.0);
         if !still {
@@ -291,7 +294,13 @@ pub(super) fn stabilize(
         key_t,
     );
     let scales: Vec<Vec<f64>> = steady.frames.iter().map(|f| vec![f.scale]).collect();
-    let scale = written(&times, &scales, &[2e-4], |i| fine(scales[i][0]), key_t);
+    let scale = written(
+        &times,
+        &scales,
+        &[2e-4],
+        |i| crate::project::Scale::Uniform(fine(scales[i][0])),
+        key_t,
+    );
     let turns: Vec<Vec<f64>> = steady.frames.iter().map(|f| vec![f.rotation]).collect();
     let rotation = written(&times, &turns, &[0.01], |i| fine(turns[i][0]), key_t);
     let counts = (counted(&position), counted(&scale), counted(&rotation));
@@ -478,7 +487,10 @@ mod tests {
         let notes = run(&mut project, r#"{"op": "stabilize", "clip": "f"}"#).unwrap();
         let f = project.clips().find(|(_, c)| c.id == "f").unwrap().1;
         assert_eq!(f.position, Animated::Fixed([0.01, -0.02]));
-        assert_eq!(f.scale, Animated::Fixed(1.1));
+        assert_eq!(
+            f.scale,
+            Animated::Fixed(crate::project::Scale::Uniform(1.1))
+        );
         let Animated::Keys(keys) = &f.rotation else {
             panic!("{:?}", f.rotation)
         };

@@ -27,6 +27,7 @@ pub(super) struct Easel<'s> {
     matted: &'s mut Blending,
     exposure: &'s mut cpu::Exposure,
     exposed: &'s mut Picture,
+    flipped: &'s mut Picture,
 }
 
 macro_rules! easel {
@@ -37,6 +38,7 @@ macro_rules! easel {
             matted: &mut $scratch.matted,
             exposure: &mut $scratch.exposure,
             exposed: &mut $scratch.exposed,
+            flipped: &mut $scratch.flipped,
         }
     };
 }
@@ -105,13 +107,13 @@ impl<'a> Compositor<'a> {
         let Sample {
             scale,
             position,
+            anchor,
             angle,
         } = Sample::of(clip.pose_at(local, size));
-        // An ease that overshoots can take the scale to 0 and below: nothing
-        // shows, or for an adjustment clip, nothing of what is beneath it.
-        // Moving, it may show at other moments of the exposure.
+        // Zero on either axis hides the clip (for an adjustment clip, what is
+        // beneath it). Moving, it may show at other moments of the exposure.
         let sweep = Sweep::of(clip, local, fps.frame_time(1).as_secs_f64(), size);
-        if scale <= 0.0 && !clip.is_adjustment() && sweep.is_none() {
+        if (scale[0] == 0.0 || scale[1] == 0.0) && !clip.is_adjustment() && sweep.is_none() {
             return None;
         }
         Some(Placing {
@@ -121,6 +123,7 @@ impl<'a> Compositor<'a> {
             fps,
             scale,
             position,
+            anchor,
             background: self.background.clone(),
             brush: Brush {
                 shift: at.shift,
@@ -364,31 +367,35 @@ impl<'a> Compositor<'a> {
             grown = look::apply(&layer, &look, &mut scratch.looked);
             layer = scratch.looked.layer();
         }
-        // Placed on that canvas, then brought back to this one.
-        let rect_at = |scale: f32, position: [f32; 2]| {
-            let rect = super::sprite::placed(clip, sprite, anchor, scale, position, canvas);
-            widened(
+        // Placed on that canvas, then brought back to this one, pivoted about
+        // the unscaled box's `anchor`.
+        let base_rect = onto(
+            super::sprite::placed(clip, sprite, anchor, [1.0, 1.0], [0.0, 0.0], canvas),
+            canvas,
+            size,
+        );
+        let base = [base_rect.width, base_rect.height];
+        let rect_at = |sample: Sample| {
+            let rect =
+                super::sprite::placed(clip, sprite, anchor, sample.scale, sample.position, canvas);
+            let rect = widened(
                 onto(rect, canvas, size),
                 (sprite.width, sprite.height),
                 grown,
-            )
+            );
+            anchored(rect, base, sample.scale, sample.anchor, sample.angle)
         };
         let samples = placing.samples(rect_at);
-        placing.paint(
-            surface,
-            &layer,
-            |scale, position, _| rect_at(scale, position),
-            samples,
-            easel!(scratch),
-        );
+        placing.paint(surface, &layer, rect_at, samples, easel!(scratch));
         Ok(())
     }
 }
 
-/// The largest a clip at `scale` is shown during its frame, when the
-/// shutter of its motion blur `sweep`s it along.
-fn largest(scale: f32, sweep: Option<&Sweep>) -> f32 {
-    sweep.map_or(scale, |sweep| sweep.largest().max(scale))
+/// The largest axis magnitude a clip at `scale` is shown at during its frame,
+/// when the shutter of its motion blur `sweep`s it along.
+fn largest(scale: [f32; 2], sweep: Option<&Sweep>) -> f32 {
+    let here = scale[0].abs().max(scale[1].abs());
+    sweep.map_or(here, |sweep| sweep.largest().max(here))
 }
 
 /// Whether `clip`, of a timeline at `fps` drawn on a canvas of `size`, is
@@ -411,10 +418,10 @@ pub(crate) fn drawn_larger(
         let local = clip.local_seconds(frame, fps);
         let scale = Sample::of(clip.pose_at(local, size)).scale;
         let sweep = Sweep::of(clip, local, fps.frame_time(1).as_secs_f64(), size);
-        let scale = largest(scale, sweep.as_ref());
+        let max_scale = largest(scale, sweep.as_ref());
         match composition {
-            Some(canvas) => shown_larger(clip, scale, local, canvas, size) > SHARP,
-            None => scale * super::sprite::inner_scale(clip, frame, fps) > SHARP,
+            Some(canvas) => shown_larger(clip, [max_scale, max_scale], local, canvas, size) > SHARP,
+            None => max_scale * super::sprite::inner_scale(clip, frame, fps) > SHARP,
         }
     })
 }
@@ -433,7 +440,13 @@ fn composition_canvas(nested: &Nested, size: (u32, u32)) -> (u32, u32) {
 /// composition `clip` plays, drawn on a canvas of `canvas`, is shown on
 /// one of `size` at `scale`, `local` seconds into the clip: its scale, and
 /// as much more as its crop and fit enlarge it.
-fn shown_larger(clip: &Clip, scale: f32, local: f64, canvas: (u32, u32), size: (u32, u32)) -> f32 {
+fn shown_larger(
+    clip: &Clip,
+    scale: [f32; 2],
+    local: f64,
+    canvas: (u32, u32),
+    size: (u32, u32),
+) -> f32 {
     let crop = clip.crop.as_ref().and_then(|crop| crop.at(local));
     let (_, _, width, height) = crop_rect(crop, canvas.0, canvas.1);
     let rect = placement(clip.fit, scale, [0.0, 0.0], (width, height), size);
@@ -674,9 +687,9 @@ impl Blending {
 
 /// The shadow `clip` casts at `scale` and `opacity` on a canvas of `size`:
 /// its lengths are set at scale 1, like `radius`.
-fn shadow_at(clip: &Clip, scale: f32, opacity: f32, size: (u32, u32)) -> Option<cpu::Shadow> {
+fn shadow_at(clip: &Clip, scale: [f32; 2], opacity: f32, size: (u32, u32)) -> Option<cpu::Shadow> {
     clip.shadow.as_ref().map(|shadow| {
-        let unit = size.1 as f32 * scale;
+        let unit = size.1 as f32 * scale[0].abs().max(scale[1].abs());
         cpu::Shadow {
             color: cpu::rgb_to_yuv709(shadow.color.0),
             opacity: shadow.opacity as f32 * opacity,
@@ -749,8 +762,9 @@ pub(super) struct Placing<'c> {
     pub(super) local: f64,
     /// The frame rate of the timeline it is on.
     pub(super) fps: FrameRate,
-    pub(super) scale: f32,
+    pub(super) scale: [f32; 2],
     pub(super) position: [f32; 2],
+    pub(super) anchor: [f32; 2],
     background: Background,
     pub(super) brush: Brush,
     /// How it moves while the shutter of its motion blur is open, if it does.
@@ -761,8 +775,17 @@ pub(super) struct Placing<'c> {
 }
 
 impl Placing<'_> {
-    /// The largest the clip is shown during its frame: at the frame's
-    /// time, and while the shutter of its motion blur is open.
+    fn sample(&self) -> Sample {
+        Sample {
+            scale: self.scale,
+            position: self.position,
+            anchor: self.anchor,
+            angle: self.brush.angle,
+        }
+    }
+
+    /// The largest axis scale the clip is shown at during its frame: at the
+    /// frame's time, and while the shutter of its motion blur is open.
     pub(super) fn largest(&self) -> f32 {
         largest(self.scale, self.sweep.as_ref())
     }
@@ -772,26 +795,27 @@ impl Placing<'_> {
     /// during its frame (see [`shown_larger`]).
     fn shown_larger(&self, canvas: (u32, u32)) -> f32 {
         let size = (self.slot.2, self.slot.3);
-        shown_larger(self.clip, self.largest(), self.local, canvas, size)
+        let max_scale = self.largest();
+        shown_larger(self.clip, [max_scale, max_scale], self.local, canvas, size)
     }
 
     /// The moments of the exposure to draw the clip's picture at, placed
-    /// over `rect_at` for a scale and position: `None` to draw it once, as
-    /// it is at the frame's time.
-    pub(super) fn samples(&self, rect_at: impl Fn(f32, [f32; 2]) -> Rect) -> Option<Vec<Sample>> {
+    /// over `rect_at` for a `Sample`: `None` to draw it once, as it is at
+    /// the frame's time.
+    pub(super) fn samples(&self, rect_at: impl Fn(Sample) -> Rect) -> Option<Vec<Sample>> {
         self.sweep.as_ref()?.samples(self.clip, rect_at)
     }
 
-    /// Paints `layer` placed over `rect_at` for the clip's scale and
-    /// position, with its brush, over what `surface` holds: drawn once,
-    /// or with `samples`, at each of those moments and averaged, by
-    /// itself, before it goes on as one picture with the clip's blend
-    /// mode. A shadow is part of that picture.
+    /// Paints `layer` placed over `rect_at` for the clip's pose, with its
+    /// brush, over what `surface` holds: drawn once, or with `samples`, at
+    /// each of those moments and averaged, by itself, before it goes on as
+    /// one picture with the clip's blend mode. A shadow is part of that
+    /// picture. Negative scale axes mirror `layer` via `easel.flipped`.
     fn paint(
         &self,
         surface: &mut Surface<'_, '_>,
         layer: &Yuv420<'_>,
-        rect_at: impl Fn(f32, [f32; 2], f32) -> Rect,
+        rect_at: impl Fn(Sample) -> Rect,
         samples: Option<Vec<Sample>>,
         easel: Easel<'_>,
     ) {
@@ -802,11 +826,21 @@ impl Placing<'_> {
             matted,
             exposure,
             exposed,
+            flipped,
         } = easel;
         let matte = self.matte.as_deref().map(|plane| (plane, matted));
         let Some(samples) = samples else {
-            let rect = rect_at(self.scale, self.position, brush.angle);
-            brush.paint(surface, layer, rect, white, blending, matte);
+            let sample = self.sample();
+            if !sample.visible() {
+                return;
+            }
+            let rect = rect_at(sample);
+            if sample.scale[0] < 0.0 || sample.scale[1] < 0.0 {
+                flipped.flip_from(layer, sample.scale[0] < 0.0, sample.scale[1] < 0.0);
+                brush.paint(surface, &flipped.layer(), rect, white, blending, matte);
+            } else {
+                brush.paint(surface, layer, rect, white, blending, matte);
+            }
             return;
         };
         let canvas_size = (self.slot.2, self.slot.3);
@@ -814,7 +848,7 @@ impl Placing<'_> {
         exposure.start(buf.0, buf.1);
         for sample in samples {
             let (mut picture, mut cover) = exposure.moment();
-            if sample.scale <= 0.0 {
+            if !sample.visible() {
                 continue;
             }
             let moment = Brush {
@@ -828,8 +862,13 @@ impl Placing<'_> {
                 cover: Some(&mut cover),
                 canvas: canvas_size,
             };
-            let rect = rect_at(sample.scale, sample.position, sample.angle);
-            moment.paint(&mut alone, layer, rect, white, blending, None);
+            let rect = rect_at(sample);
+            if sample.scale[0] < 0.0 || sample.scale[1] < 0.0 {
+                flipped.flip_from(layer, sample.scale[0] < 0.0, sample.scale[1] < 0.0);
+                moment.paint(&mut alone, &flipped.layer(), rect, white, blending, None);
+            } else {
+                moment.paint(&mut alone, layer, rect, white, blending, None);
+            }
         }
         exposure.finish(exposed);
         let whole = Brush {
@@ -853,12 +892,16 @@ impl Placing<'_> {
     fn untouched(&self, nested: &Nested) -> bool {
         let (clip, brush) = (self.clip, &self.brush);
         let size = (self.slot.2, self.slot.3);
+        let base = [size.0 as f32, size.1 as f32];
         let still = self
-            .samples(|scale, position| placement(clip.fit, scale, position, size, size))
+            .samples(|sample| {
+                let rect = placement(clip.fit, sample.scale, sample.position, size, size);
+                anchored(rect, base, sample.scale, sample.anchor, sample.angle)
+            })
             .is_none();
         still
             && !nested.fitted
-            && self.scale == 1.0
+            && self.scale == [1.0, 1.0]
             && self.position == [0.0, 0.0]
             && brush.angle == 0.0
             && brush.opacity >= 1.0
@@ -952,7 +995,8 @@ impl Placing<'_> {
         let fit = clip.fit;
         // Picture pixels per canvas pixel at scale 1, for lengths
         // that are set at scale 1 and grow with the picture.
-        let unscaled = placement(fit, 1.0, self.position, (w, h), size);
+        let unscaled = placement(fit, [1.0, 1.0], self.position, (w, h), size);
+        let base = [unscaled.width, unscaled.height];
         let density = height as f32 / unscaled.height;
         let radius = radius_at(clip, local);
         if radius > 0.0 {
@@ -991,12 +1035,13 @@ impl Placing<'_> {
             grown = look::apply(&layer, &look, &mut scratch.looked);
             layer = scratch.looked.layer();
         }
-        let rect_at = |scale: f32, position: [f32; 2]| {
-            let rect = placement(fit, scale, position, (w, h), size);
+        let rect_at = |sample: Sample| {
+            let rect = placement(fit, sample.scale, sample.position, (w, h), size);
+            let rect = anchored(rect, base, sample.scale, sample.anchor, sample.angle);
             widened(rect, (width, height), grown)
         };
         let samples = self.samples(rect_at);
-        let covers = rect_at(self.scale, self.position) == canvas
+        let covers = rect_at(self.sample()) == canvas
             && samples.is_none()
             && brush.shift == [0.0, 0.0]
             && brush.opacity >= 1.0
@@ -1009,21 +1054,26 @@ impl Placing<'_> {
             self.background.fill(surface.picture);
         }
         *cleared = true;
-        self.paint(
-            surface,
-            &layer,
-            |scale, position, _| rect_at(scale, position),
-            samples,
-            easel!(scratch),
-        );
+        self.paint(surface, &layer, rect_at, samples, easel!(scratch));
     }
 
     /// Whether only the visible sub-window of this composition needs to be
     /// drawn: true when nothing on the outer clip reads pixels outside the
-    /// visible region or depends on the full-frame coordinates.
+    /// visible region, flips an axis, or depends on full-frame coordinates.
     fn can_window(&self) -> bool {
         let clip = self.clip;
-        if self.brush.shadow.is_some() || radius_at(clip, self.local) > 0.0 || clip.mask.is_some() {
+        if self.brush.shadow.is_some()
+            || radius_at(clip, self.local) > 0.0
+            || clip.mask.is_some()
+            || self.scale[0] <= 0.0
+            || self.scale[1] <= 0.0
+            || self.sweep.as_ref().is_some_and(|sweep| {
+                sweep
+                    .probes()
+                    .iter()
+                    .any(|p| p.scale[0] <= 0.0 || p.scale[1] <= 0.0)
+            })
+        {
             return false;
         }
         let curves = curves_at(clip, self.local);
@@ -1046,11 +1096,9 @@ impl Placing<'_> {
         let crop = clip.crop.as_ref().and_then(|crop| crop.at(self.local));
         let (cx0, cy0, cw, ch) = crop_rect(crop, canvas.0, canvas.1);
         let (_, _, nat_w, nat_h) = crop_rect(crop, natural.0, natural.1);
-        let single = [Sample {
-            scale: self.scale,
-            position: self.position,
-            angle: self.brush.angle,
-        }];
+        let unscaled = placement(clip.fit, [1.0, 1.0], [0.0, 0.0], (nat_w, nat_h), out_canvas);
+        let base = [unscaled.width, unscaled.height];
+        let single = [self.sample()];
         let samples: &[Sample] = match &self.sweep {
             Some(sweep) => sweep.probes(),
             None => &single,
@@ -1066,15 +1114,21 @@ impl Placing<'_> {
         let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
         let mut any = false;
         for &sample in samples {
-            if sample.scale <= 0.0 {
+            if !sample.visible() {
                 continue;
             }
-            let full = placement(
-                clip.fit,
+            let full = anchored(
+                placement(
+                    clip.fit,
+                    sample.scale,
+                    sample.position,
+                    (nat_w, nat_h),
+                    out_canvas,
+                ),
+                base,
                 sample.scale,
-                sample.position,
-                (nat_w, nat_h),
-                out_canvas,
+                sample.anchor,
+                sample.angle,
             );
             if full.width <= 0.0 || full.height <= 0.0 {
                 continue;
@@ -1127,6 +1181,8 @@ impl Placing<'_> {
         let crop = clip.crop.as_ref().and_then(|crop| crop.at(local));
         let crop_full = crop_rect(crop, full_canvas.0, full_canvas.1);
         let (_, _, nat_w, nat_h) = crop_rect(crop, natural.0, natural.1);
+        let unscaled = placement(clip.fit, [1.0, 1.0], [0.0, 0.0], (nat_w, nat_h), size);
+        let base = [unscaled.width, unscaled.height];
         let mut layer = Yuv420 {
             width: part.width,
             height: part.height,
@@ -1151,14 +1207,16 @@ impl Placing<'_> {
             layer = scratch.looked.layer();
         }
         let fit = clip.fit;
-        let full_at =
-            |scale: f32, position: [f32; 2]| placement(fit, scale, position, (nat_w, nat_h), size);
+        let full_at = |sample: Sample| {
+            let rect = placement(fit, sample.scale, sample.position, (nat_w, nat_h), size);
+            anchored(rect, base, sample.scale, sample.anchor, sample.angle)
+        };
         let samples = self.samples(full_at);
         self.background.fill_first(surface.picture, cleared);
         self.paint(
             surface,
             &layer,
-            |scale, position, angle| sub_rect(full_at(scale, position), crop_full, window, angle),
+            |sample| sub_rect(full_at(sample), crop_full, window, sample.angle),
             samples,
             easel!(scratch),
         );
@@ -1423,7 +1481,7 @@ pub(crate) fn crop_rect(crop: Option<[f64; 4]>, width: u32, height: u32) -> (u32
 /// Where a picture lands on the canvas.
 pub(crate) fn placement(
     fit: Fit,
-    scale: f32,
+    scale: [f32; 2],
     position: [f32; 2],
     source: (u32, u32),
     canvas: (u32, u32),
@@ -1441,7 +1499,35 @@ pub(crate) fn placement(
         }
         Fit::Stretch => (cw, ch),
     };
-    centered(width * scale, height * scale, position, canvas)
+    centered(
+        width * scale[0].abs(),
+        height * scale[1].abs(),
+        position,
+        canvas,
+    )
+}
+
+/// Shifts `rect` (already sized to `base * |scale|`) so the point `anchor`
+/// (`[-1..1]` of the unscaled picture) stays fixed at its rest position while
+/// scaling by `scale` and turning clockwise by `angle` radians.
+pub(super) fn anchored(
+    rect: Rect,
+    base: [f32; 2],
+    scale: [f32; 2],
+    anchor: [f32; 2],
+    angle: f32,
+) -> Rect {
+    if anchor == [0.0, 0.0] {
+        return rect;
+    }
+    let (px, py) = (anchor[0] * base[0] / 2.0, anchor[1] * base[1] / 2.0);
+    let (dx, dy) = (-px * scale[0], -py * scale[1]);
+    let (sin, cos) = angle.sin_cos();
+    Rect {
+        x: rect.x + px + dx * cos - dy * sin,
+        y: rect.y + py + dx * sin + dy * cos,
+        ..rect
+    }
 }
 
 /// A `width`×`height` box centered on `position`.

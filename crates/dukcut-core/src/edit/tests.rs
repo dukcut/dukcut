@@ -2382,7 +2382,7 @@ fn framed(project: &mut Project, clip: &str, frame: i64) -> (f64, [f64; 2]) {
     let start = crate::Time::from_secs_f64(clip.start).round_to_frame(fps);
     let local = (fps.frame_time(frame) - fps.frame_time(start)).as_secs_f64();
     (
-        clip.scale.at(local).unwrap(),
+        clip.scale.at(local).unwrap().xy()[0],
         clip.position.at(local).unwrap(),
     )
 }

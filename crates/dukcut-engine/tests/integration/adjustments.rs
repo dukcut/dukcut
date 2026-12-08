@@ -311,7 +311,8 @@ fn an_animated_zoom_follows_its_keys_and_eases_past_them() {
         let scale = zoom
             .scale
             .at(zoom.local_seconds(frame, timeline.fps))
-            .unwrap();
+            .unwrap()
+            .xy()[0];
         largest = largest.max(scale);
         // The square's right edge, 20 pixels from the middle at scale 1.
         let edge = 160 + (20.0 * scale) as u32;

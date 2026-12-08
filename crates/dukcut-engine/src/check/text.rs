@@ -337,14 +337,18 @@ fn too_brief(timeline: &Timeline, shown: &Shown, text: &Text) -> Option<Finding>
     ))
 }
 
-/// The value an animation holds for most of `length` seconds: its median
-/// over the clip.
-fn typical(value: &Animated<f64>, length: f64) -> f64 {
+/// The vertical scale an animation holds for most of `length` seconds: its
+/// median over the clip.
+fn typical(value: &Animated<dukcut_core::Scale>, length: f64) -> f64 {
     if let Some(fixed) = value.fixed() {
-        return fixed;
+        return fixed.xy()[1].abs();
     }
     let mut samples: Vec<f64> = (0..64)
-        .filter_map(|n| value.at(length * (n as f64 + 0.5) / 64.0))
+        .filter_map(|n| {
+            value
+                .at(length * (n as f64 + 0.5) / 64.0)
+                .map(|s| s.xy()[1].abs())
+        })
         .collect();
     samples.sort_by(f64::total_cmp);
     samples.get(samples.len() / 2).copied().unwrap_or(1.0)

@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Animated, BlendMode, ChromaKey, ClipAudio, Color, Effects, Grade, LumaKey, Marker, Mask, Matte,
-    MotionBlur, Shake, Shape, Text, Transition, Visualizer, black, fixed_one, fixed_origin,
-    fixed_zero, is_black, is_default, is_fixed_one, is_fixed_origin, is_fixed_zero, is_zero,
+    MotionBlur, Scale, Shake, Shape, Text, Transition, Visualizer, black, fixed_one, fixed_origin,
+    fixed_scale_one, fixed_zero, is_black, is_default, is_fixed_one, is_fixed_origin,
+    is_fixed_scale_one, is_fixed_zero, is_zero,
 };
 
 /// Something placed on the timeline: a stretch of an asset, a piece of
@@ -93,12 +94,22 @@ pub struct Clip {
     /// meet, so a large value turns a square picture into a circle. Can be animated.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub radius: Animated<f64>,
-    /// Size multiplier applied after `fit`. Can be animated.
-    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
-    pub scale: Animated<f64>,
+    /// Size multiplier applied after `fit`: one number (`1.5`) or `[sx, sy]`
+    /// per axis. Negative values flip across that axis (`[-1, 1]` mirrors
+    /// horizontally, `[1, -1]` flips vertically). Can be animated.
+    #[serde(
+        default = "fixed_scale_one",
+        skip_serializing_if = "is_fixed_scale_one"
+    )]
+    pub scale: Animated<Scale>,
     /// Center offset from the canvas center: `[1, 1]` is the bottom-right corner. Can be animated.
     #[serde(default = "fixed_origin", skip_serializing_if = "is_fixed_origin")]
     pub position: Animated<[f64; 2]>,
+    /// Pivot point for `scale` and `rotation`, relative to the picture's
+    /// center: `[0, 0]` is the middle (default), `[-1, -1]` is the top-left
+    /// corner, `[1, 1]` is the bottom-right corner. Can be animated.
+    #[serde(default = "fixed_origin", skip_serializing_if = "is_fixed_origin")]
+    pub anchor: Animated<[f64; 2]>,
     /// From 0 (invisible) to 1 (opaque). Can be animated.
     #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
     pub opacity: Animated<f64>,
@@ -267,6 +278,7 @@ impl Clip {
     pub fn shift_keys(&mut self, seconds: f64) {
         self.scale.shift(seconds);
         self.position.shift(seconds);
+        self.anchor.shift(seconds);
         self.opacity.shift(seconds);
         self.rotation.shift(seconds);
         self.gain_db.shift(seconds);

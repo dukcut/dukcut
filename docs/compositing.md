@@ -235,11 +235,12 @@ blurred background behind a title, a graded corner. Clips on tracks above
 it are left alone. `{}` is all there is to `adjustment`; the other fields
 say what it does:
 
-- `scale`, `position` and `rotation` move everything beneath it as one
-  picture, as they would a clip that fills the canvas: `scale` about the
-  middle of the canvas (`1.2` is 20% larger), then `position` in the same
-  units (`[0.5, 0]` moves it right by a quarter of the width), then
-  `rotation` in degrees clockwise about its middle. They can be animated
+- `scale`, `position`, `anchor` and `rotation` move everything beneath it as one
+  picture, as they would a clip that fills the canvas: `scale` (uniform or
+  `[x, y]`, negative to flip) and `rotation` (in degrees clockwise) about
+  `anchor` (default `[0, 0]`, the middle of the canvas; `[0, 1]` is the bottom
+  edge), then `position` in the same units (`[0.5, 0]` moves it right by a
+  quarter of the width). They can be animated
   with any ease, overshooting ones included, which makes a punch-in zoom
   or a camera move over many clips. Where the moved picture no longer
   reaches, the canvas shows `output.background`: the picture beneath is

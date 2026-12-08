@@ -64,7 +64,7 @@ pub(super) fn placed<'t>(
                 });
                 if let Source::Composition(nested) = &clip.source {
                     let as_it_is = !nested.fitted
-                        && clip.scale == Animated::Fixed(1.0)
+                        && clip.scale.fixed().is_some_and(dukcut_core::Scale::is_one)
                         && clip.position == Animated::Fixed([0.0, 0.0])
                         && clip.rotation == Animated::Fixed(0.0)
                         && clip.shake.is_none()

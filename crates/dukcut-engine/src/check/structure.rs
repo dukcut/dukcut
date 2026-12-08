@@ -291,6 +291,7 @@ fn jumps(timeline: &Timeline, scope: &Scope, track: &Track, findings: &mut Vec<F
         let path = format!("{}{}", scope.prefix, b.id);
         let same_place = a.scale == b.scale
             && a.position == b.position
+            && a.anchor == b.anchor
             && a.crop == b.crop
             && a.rotation == b.rotation
             && a.fit == b.fit;

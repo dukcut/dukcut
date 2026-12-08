@@ -524,8 +524,8 @@ fn backdrop(
     let full = (timeline.width, timeline.height);
     // Where it is at this frame, shaken or not.
     let pose = clip.pose_at(local, full);
-    let scale = pose.scale as f32;
-    if scale <= 0.05 {
+    let scale = pose.scale.map(|v| v as f32);
+    if scale[0].abs().min(scale[1].abs()) <= 0.05 {
         return None;
     }
     let position = pose.position.map(|v| v as f32);
@@ -534,7 +534,7 @@ fn backdrop(
     // Around the letters by half their size, or the box they sit in.
     let margin = match text.background {
         Some(_) => 0.0,
-        None => 0.5 * text.size as f32 * full.1 as f32 * scale,
+        None => 0.5 * text.size as f32 * full.1 as f32 * scale[0].abs().max(scale[1].abs()),
     };
     let (x0, y0) = (
         ((rect.x - margin) * k).floor().max(0.0) as u32,
@@ -551,18 +551,21 @@ fn backdrop(
         Some(_) => ((text.background_opacity * 255.0) as u8).saturating_add(24),
         None => 24,
     };
-    let per_pixel = 1.0 / (k * scale);
+    let (sx_scale, sy_scale) = (scale[0].abs(), scale[1].abs());
+    let per_pixel_x = 1.0 / (k * sx_scale);
+    let per_pixel_y = 1.0 / (k * sy_scale);
     let mut out = Vec::new();
     for cy in y0..y1 {
         for cx in x0..x1 {
             // The sprite pixels this canvas pixel covers.
-            let sx0 = ((cx as f32 / k - rect.x) / scale).floor() as i64;
-            let sy0 = ((cy as f32 / k - rect.y) / scale).floor() as i64;
-            let reach = per_pixel.ceil() as i64;
+            let sx0 = ((cx as f32 / k - rect.x) / sx_scale).floor() as i64;
+            let sy0 = ((cy as f32 / k - rect.y) / sy_scale).floor() as i64;
+            let reach_x = per_pixel_x.ceil() as i64;
+            let reach_y = per_pixel_y.ceil() as i64;
             let mut covered = false;
             let mut inside = false;
-            'scan: for sy in sy0..=sy0 + reach {
-                for sx in sx0..=sx0 + reach {
+            'scan: for sy in sy0..=sy0 + reach_y {
+                for sx in sx0..=sx0 + reach_x {
                     if sx < 0 || sy < 0 || sx >= sprite.width as i64 || sy >= sprite.height as i64 {
                         continue;
                     }

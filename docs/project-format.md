@@ -78,10 +78,11 @@ Every clip plays exactly one thing:
 | `clip.fit` | `contain` (default), `cover` or `stretch` |
 | `clip.mask` | Shows only the part of the clip inside a shape (see [Masks](compositing.md#masks)) |
 | `clip.radius` | Rounds the picture's corners, as a fraction of the canvas height at scale `1`; a large value makes a square picture round. Can be animated |
-| `clip.scale` | Size multiplier applied after `fit`, default `1`. Can be animated. On an [adjustment clip](compositing.md#adjustment-clips) it scales everything beneath it |
+| `clip.scale` | Size multiplier applied after `fit`, default `1`. A single number scales both axes, or `[x, y]` scales each axis independently; negative values mirror that axis (`[-1, 1]` flips horizontally, `[1, -1]` flips vertically). Can be animated. On an [adjustment clip](compositing.md#adjustment-clips) it scales or flips everything beneath it |
 | `clip.position` | Center offset from the canvas center; `[1, 1]` is the bottom-right corner. Can be animated. On an adjustment clip it moves everything beneath it |
+| `clip.anchor` | Pivot for `scale` and `rotation`, relative to the picture's center: `[-1, -1]` is top-left, `[0, 0]` center (default), `[1, 1]` bottom-right. Can be animated. On an adjustment clip it sets the pivot on the canvas |
 | `clip.opacity` | `0` to `1`, default `1`. Can be animated |
-| `clip.rotation` | Turns the picture about its own center, in degrees clockwise, default `0`. Can be animated. On an adjustment clip it turns everything beneath it about the canvas center |
+| `clip.rotation` | Turns the picture about its `anchor` (its center by default), in degrees clockwise, default `0`. Can be animated. On an adjustment clip it turns everything beneath it about its `anchor` |
 | `clip.shake` | Jitters the picture like a shaken camera: `{"amount": 0.02, "frequency": 12, "rotation": 0, "scale": 0, "seed": 0}`, `{}` being those defaults; `amount`, `rotation` and `scale` can be animated. On an adjustment clip it shakes everything beneath it (see [Shake](animation.md#shake)) |
 | `clip.motion_blur` | Blurs what moves during each frame along its way, as a camera's open shutter would: what the clip moves (`scale`, `position`, `rotation`, `shake`; on an adjustment clip, everything beneath it) and, with `footage`, what moves inside a video. `{"shutter": 0.5, "footage": true}`, `{}` being those defaults; `shutter` from `0` to `2`, can be animated. Takes the place of `output.motion_blur`; `{"shutter": 0}` turns that off (see [Motion blur](animation.md#motion-blur)) |
 | `clip.shadow` | A soft shadow under the clip (see [Shadows](compositing.md#shadows)) |

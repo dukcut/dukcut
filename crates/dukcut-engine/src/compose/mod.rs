@@ -171,6 +171,8 @@ struct Scratch {
     masked: Vec<u8>,
     /// A clip's picture with its color correction and effects applied.
     looked: Picture,
+    /// A clip's picture flipped horizontally and/or vertically for negative scale.
+    flipped: Picture,
     /// A plane of nothing but 255: any layer, as the area it covers.
     white: Vec<u8>,
     /// A clip's picture with its chroma key applied.

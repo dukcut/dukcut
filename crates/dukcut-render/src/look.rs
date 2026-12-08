@@ -78,6 +78,39 @@ impl Picture {
         }
     }
 
+    /// Copies `layer` into this picture, mirroring horizontally when `flip_x`
+    /// and vertically when `flip_y`.
+    pub fn flip_from(&mut self, layer: &Yuv420<'_>, flip_x: bool, flip_y: bool) {
+        self.width = layer.width;
+        self.height = layer.height;
+        let (w, h) = (layer.width as usize, layer.height as usize);
+        let (cw, ch) = self.chroma_size();
+        let copy = |into: &mut Vec<u8>, from: &[u8], stride: usize, (w, h): (usize, usize)| {
+            into.clear();
+            into.reserve(w * h);
+            for row in 0..h {
+                let src_row = if flip_y { h - 1 - row } else { row };
+                let slice = &from[src_row * stride..][..w];
+                if flip_x {
+                    into.extend(slice.iter().rev().copied());
+                } else {
+                    into.extend_from_slice(slice);
+                }
+            }
+        };
+        for (p, plane) in self.planes.iter_mut().enumerate() {
+            let size = if p == 0 { (w, h) } else { (cw, ch) };
+            copy(plane, layer.planes[p], layer.strides[p] as usize, size);
+        }
+        match layer.alpha {
+            None => self.alpha = None,
+            Some((from, stride)) => {
+                let alpha = self.alpha.get_or_insert_with(Vec::new);
+                copy(alpha, from, stride as usize, (w, h));
+            }
+        }
+    }
+
     /// The picture as a layer to draw.
     pub fn layer(&self) -> Yuv420<'_> {
         let [y, u, v] = &self.planes;
@@ -1564,5 +1597,53 @@ mod tests {
         assert!(corner < 30, "{corner}");
         // Toward black is toward neutral chroma too.
         assert!(picture.planes[1][0] < 135 && picture.planes[2][0] > 120);
+    }
+
+    #[test]
+    fn flip_from_mirrors_horizontally_vertically_and_both_with_alpha() {
+        // 4x4 layer with distinct quadrants in luma, chroma and alpha.
+        let y: Vec<u8> = vec![
+            10, 20, 30, 40, // row 0
+            50, 60, 70, 80, // row 1
+            90, 100, 110, 120, // row 2
+            130, 140, 150, 160, // row 3
+        ];
+        let u: Vec<u8> = vec![11, 22, 33, 44];
+        let v: Vec<u8> = vec![55, 66, 77, 88];
+        let alpha: Vec<u8> = vec![
+            1, 2, 3, 4, // row 0
+            5, 6, 7, 8, // row 1
+            9, 10, 11, 12, // row 2
+            13, 14, 15, 16, // row 3
+        ];
+        let layer = Yuv420 {
+            width: 4,
+            height: 4,
+            planes: [&y, &u, &v],
+            strides: [4, 2, 2],
+            alpha: Some((&alpha, 4)),
+        };
+
+        let mut out = Picture::default();
+        out.flip_from(&layer, true, false);
+        assert_eq!(&out.planes[0][0..4], &[40, 30, 20, 10]);
+        assert_eq!(&out.planes[0][12..16], &[160, 150, 140, 130]);
+        assert_eq!(&out.planes[1][..], &[22, 11, 44, 33]);
+        assert_eq!(&out.planes[2][..], &[66, 55, 88, 77]);
+        assert_eq!(&out.alpha.as_ref().unwrap()[0..4], &[4, 3, 2, 1]);
+
+        out.flip_from(&layer, false, true);
+        assert_eq!(&out.planes[0][0..4], &[130, 140, 150, 160]);
+        assert_eq!(&out.planes[0][12..16], &[10, 20, 30, 40]);
+        assert_eq!(&out.planes[1][..], &[33, 44, 11, 22]);
+        assert_eq!(&out.planes[2][..], &[77, 88, 55, 66]);
+        assert_eq!(&out.alpha.as_ref().unwrap()[0..4], &[13, 14, 15, 16]);
+
+        out.flip_from(&layer, true, true);
+        assert_eq!(&out.planes[0][0..4], &[160, 150, 140, 130]);
+        assert_eq!(&out.planes[0][12..16], &[40, 30, 20, 10]);
+        assert_eq!(&out.planes[1][..], &[44, 33, 22, 11]);
+        assert_eq!(&out.planes[2][..], &[88, 77, 66, 55]);
+        assert_eq!(&out.alpha.as_ref().unwrap()[0..4], &[16, 15, 14, 13]);
     }
 }

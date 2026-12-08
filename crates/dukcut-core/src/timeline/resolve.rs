@@ -505,6 +505,7 @@ fn resolved_clip(
         radius: clip.radius.clone(),
         scale: clip.scale.clone(),
         position: clip.position.clone(),
+        anchor: clip.anchor.clone(),
         opacity: clip.opacity.clone(),
         rotation: clip.rotation.clone(),
         // A shake that never moves anything costs nothing.

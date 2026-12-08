@@ -15,6 +15,88 @@ pub enum Animated<T> {
     Keys(Vec<Key<T>>),
 }
 
+/// Uniform (`1.5`) or per-axis (`[1.5, 0.5]`) size multiplier. Negative
+/// values flip the picture across that axis (`[-1, 1]` mirrors horizontally,
+/// `[1, -1]` flips vertically).
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Scale {
+    Uniform(f64),
+    Pair([f64; 2]),
+}
+
+impl Scale {
+    /// Horizontal and vertical multipliers.
+    pub fn xy(self) -> [f64; 2] {
+        match self {
+            Scale::Uniform(v) => [v, v],
+            Scale::Pair(xy) => xy,
+        }
+    }
+
+    /// The larger axis magnitude.
+    pub fn max_abs(self) -> f64 {
+        let [x, y] = self.xy();
+        x.abs().max(y.abs())
+    }
+
+    /// Whether this leaves the picture at its unscaled, unflipped size.
+    pub fn is_one(self) -> bool {
+        self.xy() == [1.0, 1.0]
+    }
+
+    /// Multiplies both axes by `factor`, keeping a uniform scale uniform.
+    pub fn mul_uniform(self, factor: f64) -> Self {
+        match self {
+            Scale::Uniform(v) => Scale::Uniform(v * factor),
+            Scale::Pair([x, y]) => Scale::Pair([x * factor, y * factor]),
+        }
+    }
+}
+
+impl From<f64> for Scale {
+    fn from(value: f64) -> Self {
+        Scale::Uniform(value)
+    }
+}
+
+impl Animated<Scale> {
+    /// Evaluates `[sx, sy]` at `seconds`. When an overshooting ease (such as
+    /// `in_back` or `elastic`) crosses zero between two keyframes on the same
+    /// side of zero, that axis is held at `0` so the picture disappears rather
+    /// than flashing mirrored; keyframes on opposite sides of zero cross it
+    /// freely to perform a flip.
+    pub fn scale_at(&self, seconds: f64) -> [f64; 2] {
+        let mut xy = self.at(seconds).map_or([1.0, 1.0], Scale::xy);
+        if let Animated::Keys(keys) = self
+            && let Some(pair) = keys
+                .windows(2)
+                .find(|w| seconds >= w[0].t && seconds <= w[1].t)
+        {
+            let (a, b) = (pair[0].v.xy(), pair[1].v.xy());
+            for axis in 0..2 {
+                if (a[axis] > 0.0 && b[axis] > 0.0 && xy[axis] <= 0.0)
+                    || (a[axis] < 0.0 && b[axis] < 0.0 && xy[axis] >= 0.0)
+                {
+                    xy[axis] = 0.0;
+                }
+            }
+        }
+        xy
+    }
+}
+
+/// Written as the number itself for `Uniform` so existing cache keys stay the
+/// same, and as `[x, y]` for non-uniform `Pair`.
+impl std::fmt::Debug for Scale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Scale::Uniform(v) => v.fmt(f),
+            Scale::Pair(xy) => xy.fmt(f),
+        }
+    }
+}
+
 /// The value an animated property has at one moment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -617,6 +699,22 @@ impl Blend for [f64; 2] {
 
     fn components(&self) -> Vec<f64> {
         self.to_vec()
+    }
+}
+
+impl Blend for Scale {
+    fn blend(self, other: Scale, amount: f64) -> Scale {
+        match (self, other) {
+            (Scale::Uniform(a), Scale::Uniform(b)) => Scale::Uniform(a.blend(b, amount)),
+            _ => Scale::Pair(self.xy().blend(other.xy(), amount)),
+        }
+    }
+
+    fn components(&self) -> Vec<f64> {
+        match self {
+            Scale::Uniform(v) => vec![*v],
+            Scale::Pair(xy) => xy.to_vec(),
+        }
     }
 }
 

@@ -100,7 +100,13 @@ pub(super) fn text_edges<'s, 't>(
 /// bottom.
 fn insets(clip: &Clip, sprite: &Sprite, canvas: (u32, u32)) -> [f32; 4] {
     let shaken = shaken(clip, canvas);
-    let largest = (clip.scale.swept().into_iter().fold(0.0, f64::max) * shaken.scale) as f32;
+    let largest = (clip
+        .scale
+        .swept()
+        .into_iter()
+        .map(dukcut_core::Scale::max_abs)
+        .fold(0.0, f64::max)
+        * shaken.scale[0]) as f32;
     let angles: Vec<f32> = turns(&clip.rotation)
         .into_iter()
         .flat_map(|angle| {
@@ -120,7 +126,12 @@ fn insets(clip: &Clip, sprite: &Sprite, canvas: (u32, u32)) -> [f32; 4] {
     });
     for position in positions {
         for angle in &angles {
-            let rect = sprite_rect(sprite, largest, position.map(|v| v as f32), canvas);
+            let rect = sprite_rect(
+                sprite,
+                [largest, largest],
+                position.map(|v| v as f32),
+                canvas,
+            );
             // A turned box is judged by the upright box around it.
             let (cos, sin) = (angle.cos().abs(), angle.sin().abs());
             let (width, height) = (
@@ -149,19 +160,21 @@ fn insets(clip: &Clip, sprite: &Sprite, canvas: (u32, u32)) -> [f32; 4] {
 fn shaken(clip: &Clip, canvas: (u32, u32)) -> Pose {
     let Some(peaks) = clip.shake.as_ref().map(|shake| shake.peaks()) else {
         return Pose {
-            scale: 1.0,
+            scale: [1.0, 1.0],
             position: [0.0, 0.0],
+            anchor: [0.0, 0.0],
             rotation: 0.0,
         };
     };
     // Position units are half the canvas each way; the shake's are its height.
     let (width, height) = (canvas.0 as f64, canvas.1 as f64);
     Pose {
-        scale: peaks.scale,
+        scale: [peaks.scale, peaks.scale],
         position: [
             2.0 * peaks.offset[0] * height / width,
             2.0 * peaks.offset[1],
         ],
+        anchor: [0.0, 0.0],
         rotation: peaks.rotation,
     }
 }
@@ -330,8 +343,13 @@ pub(super) fn enlarged(
                 // when shown over 4.5 times the canvas's area, mostly off
                 // it.)
                 Source::Text { .. } | Source::Shape(_) => {
-                    let largest = (clip.scale.swept().into_iter().fold(0.0, f64::max)
-                        * shaken(clip, canvas).scale) as f32;
+                    let largest = (clip
+                        .scale
+                        .swept()
+                        .into_iter()
+                        .map(dukcut_core::Scale::max_abs)
+                        .fold(0.0, f64::max)
+                        * shaken(clip, canvas).scale[0]) as f32;
                     let drawn = (largest / enlargement(steps(largest))).max(1.0);
                     let at = (seconds(shown.start), seconds(shown.end));
                     let enlarged = (drawn as f64 * grown.after).max(grown.worst);
@@ -341,8 +359,13 @@ pub(super) fn enlarged(
                 }
                 _ => continue,
             };
-            let largest =
-                clip.scale.swept().into_iter().fold(0.0, f64::max) * shaken(clip, canvas).scale;
+            let largest = clip
+                .scale
+                .swept()
+                .into_iter()
+                .map(dukcut_core::Scale::max_abs)
+                .fold(0.0, f64::max)
+                * shaken(clip, canvas).scale[0];
             let crops = match &clip.crop {
                 Some(crop) => crop.swept(),
                 None => vec![[0.0, 0.0, 1.0, 1.0]],
@@ -353,7 +376,13 @@ pub(super) fn enlarged(
                 .iter()
                 .map(|crop| {
                     let (_, _, w, h) = crate::compose::crop_rect(Some(*crop), source.0, source.1);
-                    let rect = placement(clip.fit, largest as f32, [0.0, 0.0], (w, h), canvas);
+                    let rect = placement(
+                        clip.fit,
+                        [largest as f32, largest as f32],
+                        [0.0, 0.0],
+                        (w, h),
+                        canvas,
+                    );
                     (w as f64 / rect.width as f64).min(h as f64 / rect.height as f64)
                 })
                 .fold(f64::INFINITY, f64::min);

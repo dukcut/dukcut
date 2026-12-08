@@ -604,8 +604,9 @@ fn audible(
             clip.crop = None;
             clip.fit = Fit::default();
             clip.radius = Animated::Fixed(0.0);
-            clip.scale = Animated::Fixed(1.0);
+            clip.scale = Animated::Fixed(dukcut_core::Scale::Uniform(1.0));
             clip.position = Animated::Fixed([0.0, 0.0]);
+            clip.anchor = Animated::Fixed([0.0, 0.0]);
             clip.opacity = Animated::Fixed(1.0);
             clip.rotation = Animated::Fixed(0.0);
             clip.shake = None;

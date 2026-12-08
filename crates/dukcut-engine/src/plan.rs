@@ -141,9 +141,12 @@ fn fills_canvas(clip: &Clip, canvas: (u32, u32)) -> bool {
     ) else {
         return false;
     };
+    if !scale.is_one() {
+        return false;
+    }
     let rect = placement(
         clip.fit,
-        scale as f32,
+        scale.xy().map(|v| v as f32),
         position.map(|v| v as f32),
         canvas,
         canvas,

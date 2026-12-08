@@ -299,10 +299,7 @@ impl Clip {
             text.shift_keys(seconds);
         }
         if let Some(shape) = &mut self.shape {
-            shape.color.shift(seconds);
-            if let Some(gradient) = &mut shape.gradient {
-                gradient.shift(seconds);
-            }
+            shape.shift_keys(seconds);
         }
         if let Some(visualizer) = &mut self.visualizer {
             visualizer.color.shift(seconds);

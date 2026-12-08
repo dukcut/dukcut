@@ -125,10 +125,18 @@ fn extent(clip: &Clip, size: (u32, u32), fps: FrameRate) -> Result<f32> {
         }
         Source::Shape(shape) => match shape.kind {
             ShapeKind::Line | ShapeKind::Arrow => {
-                let (_, (width, height)) = line_box(shape, size);
+                let max_width = shape.width.swept().into_iter().fold(0.0, f64::max).max(0.0);
+                let (_, (width, height)) = line_box_at(shape, max_width, size);
                 [width as f32, height as f32]
             }
-            _ => box_size(shape, size),
+            _ => {
+                let [mw, mh] = shape
+                    .size
+                    .swept()
+                    .into_iter()
+                    .fold([0.0f64; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])]);
+                box_size_of([mw.max(0.0), mh.max(0.0)], size)
+            }
         },
         Source::Visualizer(visualizer) => {
             let [width, height] = visualizer.look.size;
@@ -161,7 +169,7 @@ impl Compositor<'_> {
         if self
             .sprites
             .get(&key)
-            .is_some_and(|(drawn, _)| drawn.5 != canvas)
+            .is_some_and(|(drawn, _)| drawn.6 != canvas)
         {
             self.captions.remove(&key);
             self.units.remove(&key);
@@ -185,6 +193,10 @@ impl Compositor<'_> {
                 .gradient
                 .as_ref()
                 .map(|gradient| gradient_at(gradient, local)),
+            _ => None,
+        };
+        let geom = match &clip.source {
+            Source::Shape(shape) => Some(shape_state(shape, local)),
             _ => None,
         };
         // What a text's number shows now.
@@ -212,6 +224,7 @@ impl Compositor<'_> {
             color,
             words,
             fill,
+            geom,
             shown,
             moving.as_ref().map(|(poses, _)| poses.clone()),
             canvas,
@@ -272,7 +285,7 @@ impl Compositor<'_> {
                 sprite
             }
             Source::Text { text, font, .. } => {
-                let content = drawn.3.as_deref().unwrap_or(&text.content);
+                let content = drawn.4.as_deref().unwrap_or(&text.content);
                 let sprite = text_sprite(
                     text,
                     content,
@@ -306,8 +319,9 @@ impl Compositor<'_> {
                 sprite
             }
             Source::Shape(shape) => {
-                let start = box_start(clip, shape, canvas);
-                shape_sprite(shape, color, drawn.2.as_ref(), canvas, start)
+                let state = drawn.3.expect("shape has evaluated state");
+                let start = box_start(clip, shape, state.size, canvas);
+                shape_sprite(shape, state, color, drawn.2.as_ref(), canvas, start)
             }
             _ => unreachable!(),
         };
@@ -340,7 +354,7 @@ impl Compositor<'_> {
         };
         let (values, played) =
             crate::listen::values(hearing, visualizer, at.clip, at.frame, self.timeline.fps)?;
-        let drawn = (color, None, fill, None, None, canvas);
+        let drawn = (color, None, fill, None, None, None, canvas);
         let heard = (values, played);
         if self.sprites.get(&key).is_some_and(|(was, _)| *was == drawn)
             && self.heard.get(&key) == Some(&heard)
@@ -520,12 +534,40 @@ fn widest_caption(text: &Text, fonts: &Fonts<'_>, canvas: (u32, u32)) -> Result<
 /// it from there. A rect or an ellipse is moved by however far its box
 /// sits off the middle of its sprite (see [`box_start`]), so that the box
 /// is centered on `position`.
+/// Evaluated per-frame geometry and trim state of a shape clip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ShapeState {
+    pub size: [f64; 2],
+    pub fill_opacity: f64,
+    pub radius: f64,
+    pub outline: f64,
+    pub width: f64,
+    pub trim_start: f64,
+    pub trim_end: f64,
+    pub trim_offset: f64,
+}
+
+fn shape_state(shape: &Shape, local: f64) -> ShapeState {
+    let [sx, sy] = shape.size.at(local).unwrap_or([0.0, 0.0]);
+    ShapeState {
+        size: [sx.max(0.0), sy.max(0.0)],
+        fill_opacity: shape.fill_opacity.at(local).unwrap_or(1.0).clamp(0.0, 1.0),
+        radius: shape.radius.at(local).unwrap_or(0.0).max(0.0),
+        outline: shape.outline.at(local).unwrap_or(0.0).max(0.0),
+        width: shape.width.at(local).unwrap_or(0.01).max(0.0),
+        trim_start: shape.trim_start.at(local).unwrap_or(0.0).clamp(0.0, 1.0),
+        trim_end: shape.trim_end.at(local).unwrap_or(1.0).clamp(0.0, 1.0),
+        trim_offset: shape.trim_offset.at(local).unwrap_or(0.0),
+    }
+}
+
 pub(super) fn placed(
     clip: &Clip,
     sprite: &text::Sprite,
     anchor: f32,
     scale: [f32; 2],
     position: [f32; 2],
+    local: f64,
     canvas: (u32, u32),
 ) -> Rect {
     let mut rect = sprite_rect(sprite, scale, position, canvas);
@@ -533,14 +575,22 @@ pub(super) fn placed(
     let Source::Shape(shape) = &clip.source else {
         return rect;
     };
+    let state = shape_state(shape, local);
     match shape.kind {
         ShapeKind::Line | ShapeKind::Arrow => {
-            let (corner, drawn) = line_box(shape, canvas);
+            if state.width <= 0.0 {
+                return rect;
+            }
+            let (corner, drawn) = line_box_at(shape, state.width, canvas);
             rect.x += corner[0] + (drawn.0 as f32 - canvas.0 as f32) / 2.0;
             rect.y += corner[1] + (drawn.1 as f32 - canvas.1 as f32) / 2.0;
         }
         ShapeKind::Rect | ShapeKind::Ellipse => {
-            let (size, start) = (box_size(shape, canvas), box_start(clip, shape, canvas));
+            if state.size[0] <= 0.0 || state.size[1] <= 0.0 {
+                return rect;
+            }
+            let size = box_size_of(state.size, canvas);
+            let start = box_start(clip, shape, state.size, canvas);
             let off = [0, 1]
                 .map(|i| shape::room(size[i], start[i]) as f32 / 2.0 - start[i] - size[i] / 2.0);
             rect.x += off[0] * scale[0].abs();
@@ -560,8 +610,8 @@ pub(super) fn placed(
 /// otherwise the one nearest the middle. A clip that is ever turned (by
 /// `rotation` or its shake) has its box in the middle, so that it turns
 /// about its own middle.
-fn box_start(clip: &Clip, shape: &Shape, canvas: (u32, u32)) -> [f32; 2] {
-    let size = box_size(shape, canvas);
+fn box_start(clip: &Clip, shape: &Shape, state_size: [f64; 2], canvas: (u32, u32)) -> [f32; 2] {
+    let size = box_size_of(state_size, canvas);
     let turns = clip.rotation.fixed() != Some(0.0)
         || clip
             .shake
@@ -570,7 +620,10 @@ fn box_start(clip: &Clip, shape: &Shape, canvas: (u32, u32)) -> [f32; 2] {
     if turns {
         return size.map(shape::middle);
     }
-    let rest = clip.position.fixed().filter(|_| clip.shake.is_none());
+    let rest = clip
+        .position
+        .fixed()
+        .filter(|_| clip.shake.is_none() && shape.size.fixed().is_some());
     let length = [canvas.0 as f32, canvas.1 as f32];
     [0, 1].map(|i| match rest {
         // Where its left or top edge falls at scale 1.
@@ -584,30 +637,30 @@ fn box_start(clip: &Clip, shape: &Shape, canvas: (u32, u32)) -> [f32; 2] {
 
 /// The width and height of a rect or an ellipse on a canvas of the given
 /// size, in pixels.
-fn box_size(shape: &Shape, canvas: (u32, u32)) -> [f32; 2] {
+fn box_size_of(size: [f64; 2], canvas: (u32, u32)) -> [f32; 2] {
     [
-        (shape.size[0] * canvas.0 as f64) as f32,
-        (shape.size[1] * canvas.1 as f64) as f32,
+        (size[0] * canvas.0 as f64) as f32,
+        (size[1] * canvas.1 as f64) as f32,
     ]
 }
 
 /// The points of a line or an arrow in canvas pixels, and its thickness.
-fn line_points(shape: &Shape, canvas: (u32, u32)) -> (Vec<[f32; 2]>, f32) {
+fn line_points_at(shape: &Shape, width: f64, canvas: (u32, u32)) -> (Vec<[f32; 2]>, f32) {
     let points = shape.points.iter().map(|point| {
         [
             ((1.0 + point[0]) * canvas.0 as f64 / 2.0) as f32,
             ((1.0 + point[1]) * canvas.1 as f64 / 2.0) as f32,
         ]
     });
-    (points.collect(), (shape.width * canvas.1 as f64) as f32)
+    (points.collect(), (width * canvas.1 as f64) as f32)
 }
 
 /// The part of the canvas that the sprite of a line or an arrow covers at
 /// scale 1 with no `position`: its top-left corner, on an even pixel so
 /// that its chroma lines up with the canvas's, and its width and height,
 /// both even.
-fn line_box(shape: &Shape, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
-    let (points, thickness) = line_points(shape, canvas);
+fn line_box_at(shape: &Shape, width: f64, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
+    let (points, thickness) = line_points_at(shape, width, canvas);
     let margin = shape::margin(thickness, shape.kind == ShapeKind::Arrow) + 1.0;
     let low = |i: usize| points.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
     let high = |i: usize| points.iter().map(|p| p[i]).fold(f32::MIN, f32::max);
@@ -655,47 +708,109 @@ pub(crate) fn gradient_at(gradient: &Gradient, local: f64) -> gradient::Gradient
 /// other shapes are in its middle.
 fn shape_sprite(
     shape: &Shape,
+    state: ShapeState,
     color: [u8; 3],
     fill: Option<&gradient::Gradient>,
     canvas: (u32, u32),
     start: [f32; 2],
 ) -> text::Sprite {
-    let [width, height] = box_size(shape, canvas);
-    let radius = (shape.radius * canvas.1 as f64) as f32;
-    let border = (shape.outline * canvas.1 as f64) as f32;
-    let outline = (shape.outline > 0.0).then_some((shape.outline_color.0, border));
+    let [width, height] = box_size_of(state.size, canvas);
+    let radius = (state.radius * canvas.1 as f64) as f32;
+    let border = (state.outline * canvas.1 as f64) as f32;
+    let fill_opacity = state.fill_opacity as f32;
+    let trim_start = state.trim_start as f32;
+    let trim_end = state.trim_end as f32;
+    let trim_offset = state.trim_offset as f32;
+    let outline = (state.outline > 0.0).then_some((shape.outline_color.0, border));
+    let trimmed = state.trim_start > 0.0 || state.trim_end < 1.0 || state.trim_offset != 0.0;
+    let opaque_fill = state.fill_opacity >= 1.0;
     let painted = |w: u32, h: u32, depths: &[f32]| match fill {
         Some(fill) => shape::gradient_sprite(w, h, depths, fill, outline),
         None => shape::sprite(w, h, depths, color, outline),
+    };
+    let composed = |w: u32, h: u32, depths: &[f32], outline_depths: Option<&[f32]>| {
+        let border_layer = outline_depths.map(|od| (shape.outline_color.0, od));
+        match fill {
+            Some(fill) => {
+                shape::gradient_sprite_composed(w, h, depths, fill, fill_opacity, border_layer)
+            }
+            None => shape::sprite_composed(w, h, depths, color, fill_opacity, border_layer),
+        }
+    };
+    let untrimmed_border = |depths: &[f32]| -> Option<Vec<f32>> {
+        (border > 0.0).then(|| depths.iter().map(|&d| d.min(border - d)).collect())
     };
     let kind = match shape.kind {
         ShapeKind::Rect => shape::Kind::Rect,
         ShapeKind::Ellipse => shape::Kind::Ellipse,
         ShapeKind::Line | ShapeKind::Arrow => {
-            let (corner, (w, h)) = line_box(shape, canvas);
-            let (mut points, thickness) = line_points(shape, canvas);
+            if state.width <= 0.0 {
+                return shape::empty_sprite(2, 2);
+            }
+            let (corner, (w, h)) = line_box_at(shape, state.width, canvas);
+            let (mut points, thickness) = line_points_at(shape, state.width, canvas);
             for point in &mut points {
                 *point = [point[0] - corner[0], point[1] - corner[1]];
             }
             let head = shape.kind == ShapeKind::Arrow;
-            let depths = shape::stroke_depths(w, h, &points, thickness, head);
-            return painted(w, h, &depths);
+            let depths = if trimmed {
+                let s = (trim_start + trim_offset).clamp(0.0, 1.0);
+                let e = (trim_end + trim_offset).clamp(0.0, 1.0);
+                let sub = shape::trim_open(&points, s, e);
+                if sub.len() < 2 {
+                    return shape::empty_sprite(w, h);
+                }
+                shape::stroke_depths(w, h, &sub, thickness, head)
+            } else {
+                shape::stroke_depths(w, h, &points, thickness, head)
+            };
+            if opaque_fill {
+                return painted(w, h, &depths);
+            }
+            let od = untrimmed_border(&depths);
+            return composed(w, h, &depths, od.as_deref());
         }
         ShapeKind::Path => {
+            if width <= 0.0 || height <= 0.0 {
+                return shape::empty_sprite(2, 2);
+            }
             let (contours, view) = outlines(shape.path.as_deref(), shape.view);
             let (w, h) = contained(view, width, height);
             let [x, y] = [w, h].map(shape::middle);
             let (sw, sh) = (shape::room(w, x), shape::room(h, y));
+            let placed = mapped(&contours, view, [x, y, w, h]);
             let depths = shape::polygon_depths(
                 sw,
                 sh,
-                &mapped(&contours, view, [x, y, w, h]),
+                &placed,
                 shape.fill_rule == FillRule::Evenodd,
                 border + 1.0,
             );
-            return painted(sw, sh, &depths);
+            if !trimmed && opaque_fill {
+                return painted(sw, sh, &depths);
+            }
+            let od: Option<Vec<f32>> = (border > 0.0).then(|| {
+                if trimmed {
+                    let strokes: Vec<Vec<[f32; 2]>> = placed
+                        .iter()
+                        .flat_map(|c| shape::trim_closed(c, trim_start, trim_end, trim_offset))
+                        .collect();
+                    let stroke_d = shape::stroke_polylines_depths(sw, sh, &strokes, 2.0 * border);
+                    depths
+                        .iter()
+                        .zip(&stroke_d)
+                        .map(|(&fd, &sd)| fd.min(sd))
+                        .collect()
+                } else {
+                    depths.iter().map(|&d| d.min(border - d)).collect()
+                }
+            });
+            return composed(sw, sh, &depths, od.as_deref());
         }
         ShapeKind::Polygon | ShapeKind::Star => {
+            if width <= 0.0 || height <= 0.0 {
+                return shape::empty_sprite(2, 2);
+            }
             let inner = (shape.kind == ShapeKind::Star).then(|| shape.inner_ratio() as f32);
             let corners = shape::polygon(shape.corners(), inner);
             let low = |i: usize| corners.iter().map(|c| c[i]).fold(f32::MAX, f32::min);
@@ -712,28 +827,66 @@ fn shape_sprite(
                 .iter()
                 .map(|c| [0, 1].map(|i| offset[i] + (c[i] - view[i]) * by))
                 .collect();
-            let depths = shape::polygon_depths(
-                w,
-                h,
-                &[shape::rounded(&placed, radius)],
-                false,
-                border + 1.0,
-            );
-            return painted(w, h, &depths);
+            let contour = shape::rounded(&placed, radius);
+            let depths =
+                shape::polygon_depths(w, h, std::slice::from_ref(&contour), false, border + 1.0);
+            if !trimmed && opaque_fill {
+                return painted(w, h, &depths);
+            }
+            let od: Option<Vec<f32>> = (border > 0.0).then(|| {
+                if trimmed {
+                    let strokes = shape::trim_closed(&contour, trim_start, trim_end, trim_offset);
+                    let stroke_d = shape::stroke_polylines_depths(w, h, &strokes, 2.0 * border);
+                    depths
+                        .iter()
+                        .zip(&stroke_d)
+                        .map(|(&fd, &sd)| fd.min(sd))
+                        .collect()
+                } else {
+                    depths.iter().map(|&d| d.min(border - d)).collect()
+                }
+            });
+            return composed(w, h, &depths, od.as_deref());
         }
     };
-    if let Some(fill) = fill {
-        let [x, y] = start;
-        let (w, h) = (shape::room(width, x), shape::room(height, y));
-        let depths = shape::box_depths(kind, w, h, [x, y, width, height], radius);
-        return shape::gradient_sprite(w, h, &depths, fill, outline);
+    if width <= 0.0 || height <= 0.0 {
+        return shape::empty_sprite(2, 2);
     }
-    match outline {
-        Some(outline) => {
-            shape::rasterize_outlined(kind, width, height, radius, color, outline, start)
+    let [x, y] = start;
+    let (w, h) = (shape::room(width, x), shape::room(height, y));
+    if !trimmed && opaque_fill {
+        if let Some(fill) = fill {
+            let depths = shape::box_depths(kind, w, h, [x, y, width, height], radius);
+            return shape::gradient_sprite(w, h, &depths, fill, outline);
         }
-        None => shape::rasterize(kind, width, height, radius, color, start),
+        return match outline {
+            Some(outline) => {
+                shape::rasterize_outlined(kind, width, height, radius, color, outline, start)
+            }
+            None => shape::rasterize(kind, width, height, radius, color, start),
+        };
     }
+    let depths = shape::box_depths(kind, w, h, [x, y, width, height], radius);
+    let od: Option<Vec<f32>> = (border > 0.0).then(|| {
+        if trimmed {
+            let contour = match kind {
+                shape::Kind::Rect => {
+                    shape::rect_contour([x, y, width, height], radius, border / 2.0)
+                }
+                shape::Kind::Ellipse => shape::ellipse_contour([x, y, width, height], border / 2.0),
+            };
+            let strokes = shape::trim_closed(&contour, trim_start, trim_end, trim_offset);
+            let stroke_d = shape::stroke_polylines_depths(w, h, &strokes, border);
+            depths
+                .iter()
+                .zip(&stroke_d)
+                .map(|(&fd, &sd)| fd.min(sd))
+                .collect()
+        } else {
+            depths.iter().map(|&d| d.min(border - d)).collect()
+        }
+    });
+    composed(w, h, &depths, od.as_deref())
 }
 
 /// The picture a text clip shows with its letters in `color` for a canvas

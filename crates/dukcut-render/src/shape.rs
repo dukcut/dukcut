@@ -486,6 +486,244 @@ pub fn rounded(corners: &[[f32; 2]], radius: f32) -> Vec<[f32; 2]> {
     out
 }
 
+/// Extracts the sub-polyline of an open `points` path from fraction `start` to
+/// `end` (`0..=1`) of its arc length. Returns empty when `end <= start` or the
+/// path has zero length.
+pub fn trim_open(points: &[[f32; 2]], start: f32, end: f32) -> Vec<[f32; 2]> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let (start, end) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
+    if end <= start + 1e-7 {
+        return Vec::new();
+    }
+    let total: f32 = points
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum();
+    if total <= 0.0 {
+        return Vec::new();
+    }
+    let (d0, d1) = (start * total, end * total);
+    let lerp =
+        |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let mut out: Vec<[f32; 2]> = Vec::new();
+    let mut acc = 0.0f32;
+    for w in points.windows(2) {
+        let len = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        let next = acc + len;
+        if len > 0.0 && next >= d0 && acc <= d1 {
+            let t0 = ((d0 - acc) / len).clamp(0.0, 1.0);
+            let t1 = ((d1 - acc) / len).clamp(0.0, 1.0);
+            let p0 = lerp(w[0], w[1], t0);
+            let p1 = lerp(w[0], w[1], t1);
+            if out.last() != Some(&p0) {
+                out.push(p0);
+            }
+            if out.last() != Some(&p1) {
+                out.push(p1);
+            }
+        }
+        acc = next;
+    }
+    out
+}
+
+/// Extracts the trimmed sub-polyline(s) of a closed `contour` (closing edge
+/// from `last` back to `first`) for `[start, end]` shifted by `offset`
+/// (wrapping smoothly around the seam so a spinner never breaks at 0/1).
+pub fn trim_closed(contour: &[[f32; 2]], start: f32, end: f32, offset: f32) -> Vec<Vec<[f32; 2]>> {
+    if contour.len() < 2 {
+        return Vec::new();
+    }
+    let (start, end) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
+    let span = end - start;
+    if span <= 1e-7 {
+        return Vec::new();
+    }
+    let mut closed = Vec::with_capacity(contour.len() + 1);
+    closed.extend_from_slice(contour);
+    closed.push(contour[0]);
+    if span >= 1.0 - 1e-6 {
+        return vec![closed];
+    }
+    let s = (start + offset).rem_euclid(1.0);
+    let e = s + span;
+    if e <= 1.0 {
+        let seg = trim_open(&closed, s, e);
+        if seg.len() >= 2 {
+            vec![seg]
+        } else {
+            Vec::new()
+        }
+    } else {
+        let mut combined = trim_open(&closed, s, 1.0);
+        let head = trim_open(&closed, 0.0, (e - 1.0).min(1.0));
+        for pt in head {
+            if combined.last() != Some(&pt) {
+                combined.push(pt);
+            }
+        }
+        if combined.len() >= 2 {
+            vec![combined]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// Closed clockwise contour of a rectangle `at = [x, y, w, h]` with corner
+/// `radius`, inset by `inset` pixels from its outer edge.
+pub fn rect_contour(at: [f32; 4], radius: f32, inset: f32) -> Vec<[f32; 2]> {
+    let [x, y, w, h] = at;
+    let half_min = w.min(h) / 2.0;
+    let inset = inset.clamp(0.0, half_min);
+    let r = (radius.clamp(0.0, half_min) - inset).max(0.0);
+    let corners = [
+        [x + inset, y + inset],
+        [x + w - inset, y + inset],
+        [x + w - inset, y + h - inset],
+        [x + inset, y + h - inset],
+    ];
+    rounded(&corners, r)
+}
+
+/// Closed clockwise contour of an ellipse `at = [x, y, w, h]`, inset by
+/// `inset` pixels from its outer edge, starting at 12 o'clock.
+pub fn ellipse_contour(at: [f32; 4], inset: f32) -> Vec<[f32; 2]> {
+    let [x, y, w, h] = at;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let rx = (w / 2.0 - inset).max(0.0);
+    let ry = (h / 2.0 - inset).max(0.0);
+    let steps = ((std::f32::consts::TAU * rx.max(ry)).sqrt() * 4.0)
+        .ceil()
+        .clamp(48.0, 512.0) as usize;
+    (0..steps)
+        .map(|i| {
+            let angle =
+                std::f32::consts::TAU * i as f32 / steps as f32 - std::f32::consts::FRAC_PI_2;
+            [cx + rx * angle.cos(), cy + ry * angle.sin()]
+        })
+        .collect()
+}
+
+/// Signed depth inside one or more open stroked polylines of `thickness`
+/// pixels with round caps and joins (`half - distance`).
+pub fn stroke_polylines_depths(
+    width: u32,
+    height: u32,
+    strokes: &[Vec<[f32; 2]>],
+    thickness: f32,
+) -> Vec<f32> {
+    let len = (width * height) as usize;
+    if strokes.is_empty() || thickness <= 0.0 {
+        return vec![-1.0; len];
+    }
+    let half = thickness / 2.0;
+    let reach = half + 1.0;
+    let mut nearest = vec![reach; len];
+    for stroke in strokes {
+        for pair in stroke.windows(2) {
+            approach(&mut nearest, width, height, pair[0], pair[1], reach);
+        }
+        if let [only] = stroke[..] {
+            approach(&mut nearest, width, height, only, only, reach);
+        }
+    }
+    nearest
+        .into_iter()
+        .map(|distance| half - distance)
+        .collect()
+}
+
+/// A transparent `width`×`height` sprite (even dimensions, at least 2×2).
+pub fn empty_sprite(width: u32, height: u32) -> Sprite {
+    let w = width.max(2).div_ceil(2) * 2;
+    let h = height.max(2).div_ceil(2) * 2;
+    Sprite::solid(w, h, [0, 0, 0], vec![0; (w * h) as usize])
+}
+
+/// Composes a solid-color shape fill (with `fill_opacity` in `0..=1`) and an
+/// optional independently trimmed outline (`outline_depths`, `outline_color`)
+/// using Porter-Duff source-over.
+pub fn sprite_composed(
+    width: u32,
+    height: u32,
+    fill_depths: &[f32],
+    color: [u8; 3],
+    fill_opacity: f32,
+    outline: Option<([u8; 3], &[f32])>,
+) -> Sprite {
+    let fill_opacity = fill_opacity.clamp(0.0, 1.0);
+    let fill = rgb_to_yuv709(color).map(f32::from);
+    let Some((border_rgb, outline_depths)) = outline else {
+        let alpha: Vec<u8> = fill_depths
+            .iter()
+            .map(|&d| (share(d) * fill_opacity * 255.0).round() as u8)
+            .collect();
+        return Sprite::solid(width, height, color, alpha);
+    };
+    let line = rgb_to_yuv709(border_rgb).map(f32::from);
+    let mut alpha = Vec::with_capacity(fill_depths.len());
+    let mut colors = Vec::with_capacity(fill_depths.len());
+    for (&fd, &od) in fill_depths.iter().zip(outline_depths) {
+        let oa = share(od);
+        let fa = share(fd) * fill_opacity * (1.0 - oa);
+        let out_a = oa + fa;
+        let col = if out_a > 0.0 {
+            [0, 1, 2].map(|c| (line[c] * oa + fill[c] * fa) / out_a)
+        } else {
+            line
+        };
+        colors.push(col);
+        alpha.push((out_a.clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+    Sprite::from_colors(width, height, &colors, alpha, line)
+}
+
+/// Composes a gradient shape fill (with `fill_opacity` in `0..=1`) and an
+/// optional independently trimmed outline (`outline_depths`, `outline_color`).
+pub fn gradient_sprite_composed(
+    width: u32,
+    height: u32,
+    fill_depths: &[f32],
+    gradient: &Gradient,
+    fill_opacity: f32,
+    outline: Option<([u8; 3], &[f32])>,
+) -> Sprite {
+    let fill_opacity = fill_opacity.clamp(0.0, 1.0);
+    let paint = gradient.paint(width, height);
+    let line = outline.map(|(rgb, depths)| (rgb_to_yuv709(rgb).map(f32::from), depths));
+    let mut alpha = Vec::with_capacity(fill_depths.len());
+    let mut colors = Vec::with_capacity(fill_depths.len());
+    for (at, (&fd, (rgb, g_opacity))) in fill_depths.iter().zip(paint).enumerate() {
+        let fill = gradient::rgb_to_yuv709(rgb);
+        let (col, out_a) = match line {
+            None => (fill, share(fd) * g_opacity * fill_opacity),
+            Some((line_col, outline_depths)) => {
+                let oa = share(outline_depths[at]);
+                let fa = share(fd) * g_opacity * fill_opacity * (1.0 - oa);
+                let out_a = oa + fa;
+                let col = if out_a > 0.0 {
+                    [0, 1, 2].map(|c| (line_col[c] * oa + fill[c] * fa) / out_a)
+                } else {
+                    line_col
+                };
+                (col, out_a)
+            }
+        };
+        colors.push(col);
+        let (x, y) = (at as u32 % width, at as u32 / width);
+        alpha.push(
+            (out_a * 255.0 + gradient::dither(x, y))
+                .round()
+                .clamp(0.0, 255.0) as u8,
+        );
+    }
+    let fallback = colors.first().copied().unwrap_or([16.0, 128.0, 128.0]);
+    Sprite::from_colors_dithered(width, height, &colors, alpha, fallback)
+}
+
 /// The opacity of each pixel, from 0 to 255, given how deep inside a shape
 /// it is. The edge is `feather` pixels wide, centered on the shape's own,
 /// and at least the one pixel that makes it smooth. With `invert` the
@@ -931,5 +1169,43 @@ mod tests {
             (share - std::f32::consts::FRAC_PI_4).abs() < 0.02,
             "{share}"
         );
+    }
+
+    #[test]
+    fn trim_open_and_trim_closed_slice_arc_length_and_wrap_seamlessly() {
+        let line = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0]];
+        let half = trim_open(&line, 0.0, 0.5);
+        assert_eq!(half, vec![[0.0, 0.0], [100.0, 0.0]]);
+        let mid = trim_open(&line, 0.25, 0.75);
+        assert_eq!(mid, vec![[50.0, 0.0], [100.0, 0.0], [100.0, 50.0]]);
+        assert!(trim_open(&line, 0.5, 0.5).is_empty());
+
+        // Closed square perimeter 400; [0, 0.25] shifted by 0.875 wraps across the seam into one continuous polyline.
+        let sq = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let wrapped = trim_closed(&sq, 0.0, 0.25, 0.875);
+        assert_eq!(wrapped.len(), 1);
+        assert_eq!(wrapped[0], vec![[0.0, 50.0], [0.0, 0.0], [50.0, 0.0]]);
+    }
+
+    #[test]
+    fn sprite_composed_renders_hollow_outline_when_fill_opacity_is_zero() {
+        let depths = box_depths(Kind::Ellipse, 60, 60, [0.0, 0.0, 60.0, 60.0], 0.0);
+        let border = 6.0;
+        let contour = ellipse_contour([0.0, 0.0, 60.0, 60.0], border / 2.0);
+        let strokes = trim_closed(&contour, 0.0, 0.5, 0.0);
+        let sd = stroke_polylines_depths(60, 60, &strokes, border);
+        let od: Vec<f32> = depths.iter().zip(&sd).map(|(&f, &s)| f.min(s)).collect();
+        let ring = sprite_composed(
+            60,
+            60,
+            &depths,
+            [255, 255, 255],
+            0.0,
+            Some(([0, 255, 0], &od)),
+        );
+        // Center is hollow (alpha 0); right side (3 o'clock, inside 0..0.5) is opaque; left side (9 o'clock) is clear.
+        assert_eq!(ring.alpha_at(30, 30), 0);
+        assert_eq!(ring.alpha_at(57, 30), 255);
+        assert_eq!(ring.alpha_at(3, 30), 0);
     }
 }

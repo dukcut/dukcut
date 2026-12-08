@@ -4,8 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Animated, Color, Gradient, black, fixed_origin, fixed_zero, is_black, is_default,
-    is_fixed_origin, is_fixed_zero, is_white, is_zero, white,
+    Animated, Color, Gradient, black, fixed_one, fixed_origin, fixed_zero, is_black, is_default,
+    is_fixed_one, is_fixed_origin, is_fixed_zero, is_white, white,
 };
 
 /// A filled shape: a rectangle, an ellipse, a regular polygon, a star, a
@@ -19,23 +19,27 @@ pub struct Shape {
     /// `[1, 0.2]` is a band across the whole picture. Required for `rect`,
     /// `ellipse`, `polygon`, `star` and `path`, which are centered on the
     /// clip's `position`; a `polygon`, a `star` and a `path` keep their
-    /// proportions and are as large as fits.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub size: [f64; 2],
+    /// proportions and are as large as fits. Can be animated.
+    #[serde(default = "fixed_origin", skip_serializing_if = "is_fixed_origin")]
+    pub size: Animated<[f64; 2]>,
     /// Can be animated.
     #[serde(default = "white", skip_serializing_if = "is_white")]
     pub color: Animated<Color>,
+    /// Opacity of the shape's interior fill, `0` (clear, outline only) to
+    /// `1` (opaque, default). Can be animated.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub fill_opacity: Animated<f64>,
     /// Fills the shape with a gradient instead of `color`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gradient: Option<Gradient>,
     /// Corner rounding of a rectangle, a polygon or a star, as a fraction
-    /// of the canvas height.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub radius: f64,
+    /// of the canvas height. Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub radius: Animated<f64>,
     /// Width of a border drawn inside the shape's edge, as a fraction of
-    /// the canvas height. None when 0.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub outline: f64,
+    /// the canvas height. None when 0. Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub outline: Animated<f64>,
     #[serde(default = "black", skip_serializing_if = "is_black")]
     pub outline_color: Color,
     /// The points a `line` or an `arrow` goes through, two or more, in the
@@ -45,12 +49,24 @@ pub struct Shape {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<[f64; 2]>,
     /// Thickness of a `line` or an `arrow`, as a fraction of the canvas
-    /// height.
+    /// height. Can be animated.
     #[serde(
         default = "default_line_width",
         skip_serializing_if = "is_default_line_width"
     )]
-    pub width: f64,
+    pub width: Animated<f64>,
+    /// Where along a `line`, `arrow`, or closed shape's `outline` the stroke
+    /// starts, `0` (beginning, default) to `1` (end). Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub trim_start: Animated<f64>,
+    /// Where along a `line`, `arrow`, or closed shape's `outline` the stroke
+    /// ends, `0` (beginning) to `1` (end, default). Can be animated.
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub trim_end: Animated<f64>,
+    /// Shifts the trimmed stroke window along the path (wraps around closed
+    /// outlines). Default `0`. Can be animated.
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub trim_offset: Animated<f64>,
     /// What a `path` draws: SVG path data, the `d` of a `<path>`, filled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -72,20 +88,34 @@ pub struct Shape {
     pub inner: Option<f64>,
 }
 
-/// Written like the derived one, with `gradient`, `sides` and `inner`
-/// only when set, so shapes without them describe themselves as they
-/// always have (render cache keys are made of it).
+/// Formats a fixed animated value as the value itself (matching the layout
+/// before that field became animatable) so existing render cache keys stay
+/// valid, and formats keyframes normally.
+struct PlainOrKeys<'a, T>(&'a Animated<T>);
+
+impl<T: std::fmt::Debug> std::fmt::Debug for PlainOrKeys<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Animated::Fixed(v) => v.fmt(f),
+            keys @ Animated::Keys(_) => keys.fmt(f),
+        }
+    }
+}
+
+/// Written like the derived one, with newer fields only when set, and fixed
+/// geometry written plainly, so shapes without them describe themselves as
+/// they always have (render cache keys are made of it).
 impl std::fmt::Debug for Shape {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut out = f.debug_struct("Shape");
         out.field("kind", &self.kind)
-            .field("size", &self.size)
+            .field("size", &PlainOrKeys(&self.size))
             .field("color", &self.color)
-            .field("radius", &self.radius)
-            .field("outline", &self.outline)
+            .field("radius", &PlainOrKeys(&self.radius))
+            .field("outline", &PlainOrKeys(&self.outline))
             .field("outline_color", &self.outline_color)
             .field("points", &self.points)
-            .field("width", &self.width)
+            .field("width", &PlainOrKeys(&self.width))
             .field("path", &self.path)
             .field("view", &self.view)
             .field("fill_rule", &self.fill_rule);
@@ -98,14 +128,58 @@ impl std::fmt::Debug for Shape {
         if let Some(inner) = &self.inner {
             out.field("inner", inner);
         }
+        if !is_fixed_one(&self.fill_opacity) {
+            out.field("fill_opacity", &self.fill_opacity);
+        }
+        if !is_fixed_zero(&self.trim_start) {
+            out.field("trim_start", &self.trim_start);
+        }
+        if !is_fixed_one(&self.trim_end) {
+            out.field("trim_end", &self.trim_end);
+        }
+        if !is_fixed_zero(&self.trim_offset) {
+            out.field("trim_offset", &self.trim_offset);
+        }
         out.finish()
     }
 }
 
 impl Shape {
-    /// Whether its color or gradient stays as it is for the whole clip.
+    /// Whether its color, gradient, geometry and trim stay fixed for the whole clip.
     pub fn is_fixed(&self) -> bool {
-        self.color.fixed().is_some() && self.gradient.as_ref().is_none_or(Gradient::is_fixed)
+        self.color.fixed().is_some()
+            && self.gradient.as_ref().is_none_or(Gradient::is_fixed)
+            && self.size.fixed().is_some()
+            && self.fill_opacity.fixed().is_some()
+            && self.radius.fixed().is_some()
+            && self.outline.fixed().is_some()
+            && self.width.fixed().is_some()
+            && self.trim_start.fixed().is_some()
+            && self.trim_end.fixed().is_some()
+            && self.trim_offset.fixed().is_some()
+    }
+
+    /// Whether any trim field differs from its untrimmed default (`0..1`, offset `0`).
+    pub fn has_trim(&self) -> bool {
+        !is_fixed_zero(&self.trim_start)
+            || !is_fixed_one(&self.trim_end)
+            || !is_fixed_zero(&self.trim_offset)
+    }
+
+    /// Shifts every keyframe of this shape by `seconds`.
+    pub fn shift_keys(&mut self, seconds: f64) {
+        self.size.shift(seconds);
+        self.color.shift(seconds);
+        self.fill_opacity.shift(seconds);
+        if let Some(gradient) = &mut self.gradient {
+            gradient.shift(seconds);
+        }
+        self.radius.shift(seconds);
+        self.outline.shift(seconds);
+        self.width.shift(seconds);
+        self.trim_start.shift(seconds);
+        self.trim_end.shift(seconds);
+        self.trim_offset.shift(seconds);
     }
 
     /// Whether `color` was set to something other than its default.
@@ -127,11 +201,11 @@ impl Shape {
     }
 }
 
-fn default_line_width() -> f64 {
-    0.01
+fn default_line_width() -> Animated<f64> {
+    Animated::Fixed(0.01)
 }
 
-fn is_default_line_width(width: &f64) -> bool {
+fn is_default_line_width(width: &Animated<f64>) -> bool {
     *width == default_line_width()
 }
 

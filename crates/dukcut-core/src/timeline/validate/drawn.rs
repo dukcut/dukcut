@@ -7,8 +7,8 @@ use crate::timeline::Issue;
 /// Problems with a shape clip's shape.
 pub(in crate::timeline) fn shape_issues(shape: &Shape, at: ClipAt) -> Vec<Issue> {
     let mut issues = Vec::new();
-    let mut wrong = |field: &str, message: &str, hint: Option<&str>| {
-        let issue = at.issue("invalid_value", &format!("shape/{field}"), message);
+    let mut push = |code: &'static str, field: &str, message: &str, hint: Option<&str>| {
+        let issue = at.issue(code, &format!("shape/{field}"), message);
         issues.push(match hint {
             None => issue,
             Some(hint) => issue.hint(hint),
@@ -18,35 +18,78 @@ pub(in crate::timeline) fn shape_issues(shape: &Shape, at: ClipAt) -> Vec<Issue>
     if stroked {
         let inside = |point: &[f64; 2]| point.iter().all(|v| v.is_finite() && v.abs() <= 2.0);
         if !(2..=1000).contains(&shape.points.len()) || !shape.points.iter().all(inside) {
-            wrong(
+            push(
+                "invalid_value",
                 "points",
                 "a line or an arrow needs 2 to 1000 points, each coordinate between -2 and 2",
                 Some(r#""points": [[-0.5, 0], [0.5, 0]] crosses the middle half of the canvas"#),
             );
         }
-        if !(shape.width > 0.0 && shape.width <= 1.0) {
-            wrong("width", "shape width must be above 0 and at most 1", None);
+        if let Some(problem) = shape.width.problem() {
+            push(
+                "invalid_animation",
+                "width",
+                &format!("shape width {problem}"),
+                None,
+            );
+        } else {
+            let ok = match &shape.width {
+                Animated::Fixed(w) => *w > 0.0 && *w <= 1.0,
+                Animated::Keys(_) => {
+                    let vals = shape.width.values();
+                    vals.iter().all(|w| (0.0..=1.0).contains(w)) && vals.iter().any(|w| *w > 0.0)
+                }
+            };
+            if !ok {
+                push(
+                    "invalid_value",
+                    "width",
+                    "shape width must be above 0 and at most 1",
+                    None,
+                );
+            }
         }
-        if shape.size != [0.0, 0.0] {
-            wrong(
+        if shape.size != Animated::Fixed([0.0, 0.0]) {
+            push(
+                "invalid_value",
                 "size",
                 "a line or an arrow has no size",
                 Some("it goes through its points, and shape.width sets its thickness"),
             );
         }
     } else {
-        if !shape.size.iter().all(|side| *side > 0.0 && *side <= 4.0) {
-            wrong(
+        if let Some(problem) = shape.size.problem() {
+            push(
+                "invalid_animation",
                 "size",
-                &format!(
-                    "shape size is {:?}, each side must be above 0 and at most 4",
-                    shape.size
-                ),
+                &format!("shape size {problem}"),
                 None,
             );
+        } else {
+            let ok = match &shape.size {
+                Animated::Fixed(size) => size.iter().all(|side| *side > 0.0 && *side <= 4.0),
+                Animated::Keys(_) => {
+                    let vals = shape.size.values();
+                    vals.iter()
+                        .all(|s| s.iter().all(|side| (0.0..=4.0).contains(side)))
+                        && vals.iter().any(|s| s[0] > 0.0 && s[1] > 0.0)
+                }
+            };
+            if !ok {
+                push(
+                    "invalid_value",
+                    "size",
+                    &format!(
+                        "shape size is {:?}, each side must be above 0 and at most 4",
+                        shape.size
+                    ),
+                    None,
+                );
+            }
         }
         if !shape.points.is_empty() {
-            wrong(
+            push(
+                "invalid_value",
                 "points",
                 "points apply only to a line or an arrow",
                 Some(r#"set "kind": "line" or "arrow""#),
@@ -56,35 +99,148 @@ pub(in crate::timeline) fn shape_issues(shape: &Shape, at: ClipAt) -> Vec<Issue>
     match (&shape.path, shape.kind == ShapeKind::Path) {
         (Some(data), true) => {
             if let Some(problem) = crate::path::problem(data, shape.view) {
-                wrong("path", &format!("the path {problem}"), None);
+                push(
+                    "invalid_value",
+                    "path",
+                    &format!("the path {problem}"),
+                    None,
+                );
             }
         }
-        (None, true) => wrong(
+        (None, true) => push(
+            "invalid_value",
             "path",
             "a path shape needs a path",
             Some(r#"SVG path data: "path": "M 0 0 L 10 0 L 5 8 Z""#),
         ),
-        (Some(_), false) => wrong(
+        (Some(_), false) => push(
+            "invalid_value",
             "path",
             "a path applies only to a path shape",
             Some(r#"set "kind": "path""#),
         ),
         (None, false) => {}
     }
-    if !(0.0..=4.0).contains(&shape.radius) {
-        wrong("radius", "shape radius must be between 0 and 4", None);
+    if let Some(problem) = shape.radius.problem() {
+        push(
+            "invalid_animation",
+            "radius",
+            &format!("shape radius {problem}"),
+            None,
+        );
+    } else if !shape
+        .radius
+        .values()
+        .iter()
+        .all(|v| (0.0..=4.0).contains(v))
+    {
+        push(
+            "invalid_value",
+            "radius",
+            "shape radius must be between 0 and 4",
+            None,
+        );
     }
-    if !(0.0..=1.0).contains(&shape.outline) {
-        wrong("outline", "shape outline must be between 0 and 1", None);
+    if let Some(problem) = shape.outline.problem() {
+        push(
+            "invalid_animation",
+            "outline",
+            &format!("shape outline {problem}"),
+            None,
+        );
+    } else if !shape
+        .outline
+        .values()
+        .iter()
+        .all(|v| (0.0..=1.0).contains(v))
+    {
+        push(
+            "invalid_value",
+            "outline",
+            "shape outline must be between 0 and 1",
+            None,
+        );
+    }
+    if let Some(problem) = shape.fill_opacity.problem() {
+        push(
+            "invalid_animation",
+            "fill_opacity",
+            &format!("shape fill_opacity {problem}"),
+            None,
+        );
+    } else if !shape
+        .fill_opacity
+        .values()
+        .iter()
+        .all(|v| (0.0..=1.0).contains(v))
+    {
+        push(
+            "invalid_value",
+            "fill_opacity",
+            "shape fill_opacity must be between 0 and 1",
+            None,
+        );
+    }
+    for (field, value) in [
+        ("trim_start", &shape.trim_start),
+        ("trim_end", &shape.trim_end),
+    ] {
+        if let Some(problem) = value.problem() {
+            push(
+                "invalid_animation",
+                field,
+                &format!("shape {field} {problem}"),
+                None,
+            );
+        } else if !value.values().iter().all(|v| (0.0..=1.0).contains(v)) {
+            push(
+                "invalid_value",
+                field,
+                &format!("shape {field} must be between 0 and 1"),
+                None,
+            );
+        }
+    }
+    if let Some(problem) = shape.trim_offset.problem() {
+        push(
+            "invalid_animation",
+            "trim_offset",
+            &format!("shape trim_offset {problem}"),
+            None,
+        );
+    } else if !shape.trim_offset.values().iter().all(|v| v.is_finite()) {
+        push(
+            "invalid_value",
+            "trim_offset",
+            "shape trim_offset must be a finite number",
+            None,
+        );
+    }
+    if !stroked && shape.has_trim() && shape.outline.fixed() == Some(0.0) {
+        let field = if shape.trim_end != Animated::Fixed(1.0) {
+            "trim_end"
+        } else if shape.trim_start != Animated::Fixed(0.0) {
+            "trim_start"
+        } else {
+            "trim_offset"
+        };
+        push(
+            "invalid_value",
+            field,
+            "trim on a closed shape requires an outline",
+            Some(r#"set "outline": 0.01 (and "fill_opacity": 0 for an outline-only shape)"#),
+        );
     }
     let pointed = matches!(shape.kind, ShapeKind::Polygon | ShapeKind::Star);
     match shape.sides {
-        Some(sides) if pointed && !(3..=100).contains(&sides) => wrong(
+        Some(sides) if pointed && !(3..=100).contains(&sides) => push(
+            "invalid_value",
             "sides",
             &format!("shape sides is {sides}, must be between 3 and 100"),
             None,
         ),
-        Some(_) if !pointed => wrong(
+        Some(_) if !pointed => push(
+            "invalid_value",
             "sides",
             "sides apply only to a polygon or a star",
             Some(r#"set "kind": "polygon" or "star""#),
@@ -92,12 +248,14 @@ pub(in crate::timeline) fn shape_issues(shape: &Shape, at: ClipAt) -> Vec<Issue>
         _ => {}
     }
     match shape.inner {
-        Some(inner) if shape.kind == ShapeKind::Star && !(inner > 0.0 && inner < 1.0) => wrong(
+        Some(inner) if shape.kind == ShapeKind::Star && !(inner > 0.0 && inner < 1.0) => push(
+            "invalid_value",
             "inner",
             &format!("shape inner is {inner}, must be above 0 and below 1"),
             Some("0.4 is a classic star; smaller is spikier"),
         ),
-        Some(_) if shape.kind != ShapeKind::Star => wrong(
+        Some(_) if shape.kind != ShapeKind::Star => push(
+            "invalid_value",
             "inner",
             "inner applies only to a star",
             Some(r#"set "kind": "star""#),

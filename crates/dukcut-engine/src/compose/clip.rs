@@ -370,14 +370,21 @@ impl<'a> Compositor<'a> {
         // Placed on that canvas, then brought back to this one, pivoted about
         // the unscaled box's `anchor`.
         let base_rect = onto(
-            super::sprite::placed(clip, sprite, anchor, [1.0, 1.0], [0.0, 0.0], canvas),
+            super::sprite::placed(clip, sprite, anchor, [1.0, 1.0], [0.0, 0.0], local, canvas),
             canvas,
             size,
         );
         let base = [base_rect.width, base_rect.height];
         let rect_at = |sample: Sample| {
-            let rect =
-                super::sprite::placed(clip, sprite, anchor, sample.scale, sample.position, canvas);
+            let rect = super::sprite::placed(
+                clip,
+                sprite,
+                anchor,
+                sample.scale,
+                sample.position,
+                local,
+                canvas,
+            );
             let rect = widened(
                 onto(rect, canvas, size),
                 (sprite.width, sprite.height),

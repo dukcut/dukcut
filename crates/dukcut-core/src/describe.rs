@@ -87,33 +87,39 @@ fn shape_summary(shape: &Shape) -> String {
         None => color(&shape.color),
         Some(gradient) => gradient_summary(gradient),
     };
+    let size = match shape.size.fixed() {
+        Some([w, h]) => format!("{w}x{h}"),
+        None => "animated".into(),
+    };
     let mut out = match shape.kind {
         ShapeKind::Line | ShapeKind::Arrow => format!(
             "{kind} {} points width {} {fill}",
             shape.points.len(),
-            shape.width,
+            shown(&shape.width),
         ),
-        ShapeKind::Polygon => format!(
-            "{kind} {}x{} {} sides {fill}",
-            shape.size[0],
-            shape.size[1],
-            shape.corners()
-        ),
+        ShapeKind::Polygon => format!("{kind} {size} {} sides {fill}", shape.corners()),
         ShapeKind::Star => format!(
-            "{kind} {}x{} {} points inner {} {fill}",
-            shape.size[0],
-            shape.size[1],
+            "{kind} {size} {} points inner {} {fill}",
             shape.corners(),
             shape.inner_ratio()
         ),
-        _ => format!("{kind} {}x{} {fill}", shape.size[0], shape.size[1]),
+        _ => format!("{kind} {size} {fill}"),
     };
-    if shape.outline > 0.0 {
+    if shape.outline.fixed() != Some(0.0) {
         write!(
             out,
             " outline {} {}",
-            shape.outline,
+            shown(&shape.outline),
             String::from(shape.outline_color)
+        )
+        .unwrap();
+    }
+    if shape.has_trim() {
+        write!(
+            out,
+            " trim {}..{}",
+            shown(&shape.trim_start),
+            shown(&shape.trim_end)
         )
         .unwrap();
     }
@@ -439,6 +445,22 @@ fn animations(clip: &Clip) -> Vec<String> {
     };
     if let Some(color) = color {
         found.push(("color".into(), keys(color, |c| String::from(*c))));
+    }
+    if let Source::Shape(shape) = &clip.source {
+        found.push(("shape size".into(), keys(&shape.size, numbers)));
+        found.push((
+            "shape fill_opacity".into(),
+            keys(&shape.fill_opacity, numbers),
+        ));
+        found.push(("shape radius".into(), keys(&shape.radius, numbers)));
+        found.push(("shape outline".into(), keys(&shape.outline, numbers)));
+        found.push(("shape width".into(), keys(&shape.width, numbers)));
+        found.push(("shape trim_start".into(), keys(&shape.trim_start, numbers)));
+        found.push(("shape trim_end".into(), keys(&shape.trim_end, numbers)));
+        found.push((
+            "shape trim_offset".into(),
+            keys(&shape.trim_offset, numbers),
+        ));
     }
     for (name, value, _) in clip.grade.values() {
         found.push((format!("grade {name}"), keys(value, numbers)));

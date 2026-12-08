@@ -481,14 +481,17 @@ Define a look once and use it on any text clip, those in compositions too:
 | Field | Meaning |
 |---|---|
 | `shape.kind` | `rect` (default), `ellipse`, `polygon`, `star`, `line`, `arrow` or `path` |
-| `shape.size` | Width and height as fractions of the canvas width and height. Required for `rect`, `ellipse`, `polygon`, `star` and `path`; not allowed on a `line` or an `arrow` |
+| `shape.size` | Width and height as fractions of the canvas width and height. Required for `rect`, `ellipse`, `polygon`, `star` and `path`; not allowed on a `line` or an `arrow`. Can be animated |
 | `shape.color` | `"#rrggbb"`, default white. Can be animated |
+| `shape.fill_opacity` | Opacity of the interior fill, `0` (clear, outline only) to `1` (default). Can be animated |
 | `shape.gradient` | A [gradient](#gradients) fill instead of `color`; both is `color_and_gradient` |
-| `shape.radius` | Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height |
-| `shape.outline` | Width of a border, as a fraction of the canvas height |
+| `shape.radius` | Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height. Can be animated |
+| `shape.outline` | Width of a border, as a fraction of the canvas height. Can be animated |
 | `shape.outline_color` | Color of the border, default black |
 | `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
-| `shape.width` | Thickness of a `line` or an `arrow`, as a fraction of the canvas height, default `0.01` |
+| `shape.width` | Thickness of a `line` or an `arrow`, as a fraction of the canvas height, default `0.01`. Can be animated |
+| `shape.trim_start`, `shape.trim_end` | Where along a `line`, `arrow`, or closed shape's `outline` the stroke starts (`0`, default) and ends (`1`, default). Can be animated for progressive stroke reveals and progress rings |
+| `shape.trim_offset` | Shifts the trimmed stroke window along the path (wraps around closed outlines). Default `0`. Can be animated |
 | `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
 | `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
 | `shape.fill_rule` | `nonzero` (default) or `evenodd`, as in SVG |
@@ -995,7 +998,9 @@ intro, an end card) or to move, fade or filter several clips together.
 ## Animation
 
 `scale`, `position`, `anchor`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
-`gain_db`, `audio.pan`, `text.color`, `shape.color`, a shape's
+`gain_db`, `audio.pan`, `text.color`, `shape.color`, `shape.fill_opacity`,
+`shape.size`, `shape.radius`, `shape.outline`, `shape.width`, `shape.trim_start`,
+`shape.trim_end`, `shape.trim_offset`, a shape's
 `gradient.angle` and its stops' `color` and `opacity`, the `size`,
 `position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and `effects` (every number of

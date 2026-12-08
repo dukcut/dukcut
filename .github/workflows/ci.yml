@@ -17,9 +17,9 @@ env:
   CARGO_TERM_COLOR: always
 
 # Lint and three test suites (the engine, the CLI + SDK, and the other crates)
-# run side by side on Blacksmith runners, right-sized per workload. Rust is the
-# runner image's stable, which comes with rustfmt and clippy: installing the
-# newest stable instead downloads it on every run while the image lags behind.
+# run side by side on Blacksmith runners, right-sized per workload. Each job
+# installs current Rust stable via dtolnay/rust-toolchain so CI stays aligned
+# with release builds and local toolchains even when the runner image lags.
 #
 # Each job restores the dependencies it built last time on main through
 # Blacksmith's co-located cache (used transparently by Swatinem/rust-cache);
@@ -44,6 +44,9 @@ jobs:
             echo "::error::Cargo.toml version ($cargo_ver) does not match sdk/typescript/package.json ($sdk_ver)"
             exit 1
           fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - run: cargo fmt --all --check
 
       - name: Hash the root manifest
@@ -119,6 +122,7 @@ jobs:
           ) </dev/null >"$RUNNER_TEMP/apt.log" 2>&1 &
 
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Hash the root manifest
         id: manifest
         run: echo "hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-8)" >>"$GITHUB_OUTPUT"

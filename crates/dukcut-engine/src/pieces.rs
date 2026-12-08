@@ -1808,4 +1808,33 @@ mod tests {
         // `{}` (turning a style's off) is the text without animation.
         assert_eq!(keys(&timeline(r#", "animate": {}"#)), plain);
     }
+
+    #[test]
+    fn text_animate_and_karaoke_scale_mark_drawn_larger_only_above_sharp() {
+        let described = |text: &str, range: std::ops::Range<i64>| {
+            let json = format!(
+                r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 10}},
+                    "tracks": [{{"id": "v", "kind": "video", "clips": [
+                        {{"id": "t", "start": 0, "duration": 2, "text": {{{text}}}}}]}}]}}"#
+            );
+            let project = dukcut_core::Project::parse(&json).unwrap();
+            let timeline =
+                dukcut_core::resolve(&project, Path::new("."), &mut |_| unreachable!()).unwrap();
+            on_screen(&timeline, range.start, range.end).unwrap()
+        };
+        // text.animate zooming down from scale 2.5 marks entrance frames only.
+        let zoom_in = r#""content": "Hi", "animate": {"in": {"by": "word", "duration": 0.5, "scale": 2.5, "ease": "linear"}}"#;
+        assert!(described(zoom_in, 0..5).contains(" drawn at its scale"));
+        assert!(!described(zoom_in, 6..15).contains(" drawn at its scale"));
+        // text.animate below SHARP stays unchanged.
+        let small = r#""content": "Hi", "animate": {"in": {"by": "word", "duration": 0.5, "scale": 0.5, "ease": "linear"}}"#;
+        assert!(!described(small, 0..5).contains(" drawn at its scale"));
+        // karaoke.active_scale marks above 1.1 and leaves <= 1.1 unchanged.
+        let big_k =
+            r#""words": [{"text": "Hi", "start": 0, "end": 1}], "karaoke": {"active_scale": 1.6}"#;
+        let mild_k =
+            r#""words": [{"text": "Hi", "start": 0, "end": 1}], "karaoke": {"active_scale": 1.1}"#;
+        assert!(described(big_k, 0..10).contains(" drawn at its scale"));
+        assert!(!described(mild_k, 0..10).contains(" drawn at its scale"));
+    }
 }

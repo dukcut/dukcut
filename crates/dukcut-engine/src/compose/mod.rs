@@ -210,9 +210,13 @@ struct Scratch {
 /// pixel they have covered so far. That one is a picture too, black where
 /// nothing was drawn and white where the clips hide everything; its
 /// half-size planes hold the same for the half-size color planes.
+/// `canvas` is the logical canvas size clips are laid out on, which matches
+/// `(picture.width, picture.height)` except when drawing only a visible
+/// sub-window of a composition into a smaller buffer.
 struct Surface<'s, 'p> {
     picture: &'s mut Yuv420Mut<'p>,
     cover: Option<&'s mut Yuv420Mut<'p>>,
+    canvas: (u32, u32),
 }
 
 /// A composition one clip plays: what draws it, and the canvas it is drawn
@@ -320,6 +324,7 @@ impl<'a> Compositor<'a> {
         // Filling the canvas is wasted work when the first layer covers it all.
         let mut cleared = false;
         let mut surface = Surface {
+            canvas: (canvas.width, canvas.height),
             picture: canvas,
             cover: None,
         };
@@ -370,6 +375,7 @@ impl<'a> Compositor<'a> {
                 strides: [width as u32, (width / 2) as u32, (width / 2) as u32],
             };
             let mut surface = Surface {
+                canvas: (picture.width, picture.height),
                 picture: &mut picture,
                 cover: Some(&mut covered),
             };
@@ -531,7 +537,19 @@ impl Group<'_> {
     /// `size`, and gives it as a picture that is transparent wherever its
     /// clips drew nothing.
     fn draw(&mut self, inside: i64, size: (u32, u32)) -> Result<Yuv420<'_>> {
-        let (width, height) = (size.0 as usize, size.1 as usize);
+        self.draw_window(inside, size, (0, 0, size.0, size.1))
+    }
+
+    /// Draws only the even-aligned `window` `(x, y, width, height)` of frame
+    /// `inside` laid out on `canvas`: allocates and paints only the window's
+    /// pixels, shifted by `(-x, -y)`.
+    fn draw_window(
+        &mut self,
+        inside: i64,
+        canvas: (u32, u32),
+        (wx, wy, ww, wh): (u32, u32, u32, u32),
+    ) -> Result<Yuv420<'_>> {
+        let (width, height) = (ww as usize, wh as usize);
         let sizes = [
             width * height,
             (width / 2) * (height / 2),
@@ -543,39 +561,44 @@ impl Group<'_> {
             self.cover[p].clear();
             self.cover[p].resize(sizes[p], 0);
         }
-        let strides = [size.0, size.0 / 2, size.0 / 2];
+        let strides = [ww, ww / 2, ww / 2];
         {
             let [y, u, v] = &mut self.picture;
             let mut picture = Yuv420Mut {
-                width: size.0,
-                height: size.1,
+                width: ww,
+                height: wh,
                 planes: [y, u, v],
                 strides,
             };
             let [y, u, v] = &mut self.cover;
             let mut cover = Yuv420Mut {
-                width: size.0,
-                height: size.1,
+                width: ww,
+                height: wh,
                 planes: [y, u, v],
                 strides,
             };
             let mut surface = Surface {
                 picture: &mut picture,
                 cover: Some(&mut cover),
+                canvas,
             };
-            self.compositor
-                .draw_on(inside, &mut surface, &mut true, [0.0; 2])?;
+            self.compositor.draw_on(
+                inside,
+                &mut surface,
+                &mut true,
+                [-(wx as f32), -(wy as f32)],
+            )?;
         }
         // What was drawn is blended with the black under it wherever it
         // only partly covers a pixel; as a layer, it needs its own colors.
         own_colors(&mut self.picture, &self.cover);
         let [y, u, v] = &self.picture;
         Ok(Yuv420 {
-            width: size.0,
-            height: size.1,
+            width: ww,
+            height: wh,
             planes: [y, u, v],
             strides,
-            alpha: Some((&self.cover[0], size.0)),
+            alpha: Some((&self.cover[0], ww)),
         })
     }
 }
@@ -744,8 +767,70 @@ mod tests {
         let middle = &outer.compositor.groups[&(0, 0)];
         let inner = &middle.compositor.groups[&(0, 0)];
         for group in [outer, middle, inner] {
-            assert_eq!(group.picture[0].len(), 640 * 360);
+            // The outer composition takes all of the budget (virtual 640×360),
+            // and visible-window clipping allocates strictly fewer pixels than
+            // the full 640×360 canvas at every level.
+            assert!(group.picture[0].len() < 640 * 360);
             assert_eq!(group.compositor.budget, 1.0);
         }
+        // Each deeper zoom shows a smaller window still.
+        assert!(middle.picture[0].len() < outer.picture[0].len());
+        assert!(inner.picture[0].len() < middle.picture[0].len());
+    }
+
+    #[test]
+    fn sharp_variant_and_offscreen_zoomed_composition_use_visible_window() {
+        // A 9:16 sharp cover variant of a 16:9 canvas (320×180 → 180×320)
+        // enlarges the virtual canvas to 640×360 (230,400 px), but only the
+        // center vertical strip (~210×360 ≈ 76k px) is visible and allocated.
+        let json = r##"{"version": 1, "output": {"width": 320, "height": 180, "fps": 10},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "dot", "shape": {"kind": "ellipse", "size": [0.25, 0.4], "color": "#ffffff"},
+                 "start": 0, "duration": 1}]}],
+            "variants": {"tall": {"width": 180, "height": 320}}}"##;
+        let project = dukcut_core::Project::parse(json).unwrap();
+        let base =
+            dukcut_core::resolve(&project, std::path::Path::new("."), &mut |_| unreachable!())
+                .unwrap();
+        let timeline = dukcut_core::timeline::variant::fit(base, &project.variants["tall"], true);
+        let mut compositor = Compositor::new(&timeline);
+        let [mut y, mut u, mut v] = [180 * 320, 90 * 160, 90 * 160].map(|n| vec![0; n]);
+        let mut canvas = Yuv420Mut {
+            width: 180,
+            height: 320,
+            planes: [&mut y, &mut u, &mut v],
+            strides: [180, 90, 90],
+        };
+        compositor.draw(0, &mut canvas).unwrap();
+        let group = &compositor.groups[&(0, 0)];
+        // Full enlarged canvas would be 640×360 = 230,400 px; the visible
+        // window is less than half of that.
+        assert!(
+            group.picture[0].len() < 640 * 360 / 2,
+            "expected visible window < half of 640×360, got {} px",
+            group.picture[0].len()
+        );
+
+        // A zoomed composition panned completely off-screen allocates nothing.
+        let offscreen = r#"{"version": 1, "output": {"width": 320, "height": 180, "fps": 10},
+            "compositions": {"card": {"tracks": [{"id": "c", "kind": "video", "clips": [
+                {"id": "s", "shape": {"size": [1, 1]}, "start": 0, "duration": 1}]}]}},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "away", "composition": "card", "start": 0, "duration": 1,
+                 "scale": 2, "position": [6, 0]}]}]}"#;
+        let project = dukcut_core::Project::parse(offscreen).unwrap();
+        let timeline =
+            dukcut_core::resolve(&project, std::path::Path::new("."), &mut |_| unreachable!())
+                .unwrap();
+        let mut compositor = Compositor::new(&timeline);
+        let [mut y, mut u, mut v] = [320 * 180, 160 * 90, 160 * 90].map(|n| vec![0; n]);
+        let mut canvas = Yuv420Mut {
+            width: 320,
+            height: 180,
+            planes: [&mut y, &mut u, &mut v],
+            strides: [320, 160, 160],
+        };
+        compositor.draw(0, &mut canvas).unwrap();
+        assert!(compositor.groups[&(0, 0)].picture[0].is_empty());
     }
 }

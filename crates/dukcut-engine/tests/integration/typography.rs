@@ -176,3 +176,59 @@ fn text_scaled_up_is_as_sharp_as_text_written_that_large() {
         );
     }
 }
+
+#[test]
+fn text_animate_and_karaoke_active_scale_are_drawn_sharp() {
+    if !has_font() {
+        return;
+    }
+    // Top row: plain "Ag" at size 0.25 vs "Ag" at size 0.1 with text.animate
+    // starting at scale 2.5 (sampled at frame 0, where the unit is near 2.5×).
+    // Bottom row: plain "Ag" at size 0.2 vs timed karaoke "Ag" at size 0.1
+    // with active_scale 2.0.
+    let dir = workspace("typography-inner-scale");
+    let clip = |id: &str, text: &str, position: [f64; 2]| {
+        format!(
+            r#"{{"id": "{id}", "kind": "video", "clips": [{{"id": "{id}_c", "start": 0, "duration": 2,
+                "text": {{{text}}}, "position": [{}, {}]}}]}}"#,
+            position[0], position[1]
+        )
+    };
+    let tracks = [
+        clip(
+            "anim_ref",
+            r#""content": "Ag", "size": 0.25, "font": "DejaVu Sans Bold""#,
+            [-0.5, -0.5],
+        ),
+        clip(
+            "anim_up",
+            r#""content": "Ag", "size": 0.1, "font": "DejaVu Sans Bold",
+               "animate": {"in": {"by": "word", "duration": 1.0, "scale": 2.5, "opacity": 1, "ease": "in_cubic"}}"#,
+            [0.5, -0.5],
+        ),
+        clip(
+            "kar_ref",
+            r#""content": "Ag", "size": 0.2, "font": "DejaVu Sans Bold""#,
+            [-0.5, 0.5],
+        ),
+        clip(
+            "kar_up",
+            r##""size": 0.1, "font": "DejaVu Sans Bold",
+               "words": [{"text": "Ag", "start": 0, "end": 2}],
+               "karaoke": {"active_color": "#ffffff", "active_scale": 2.0}"##,
+            [0.5, 0.5],
+        ),
+    ];
+    let timeline = load_with_compositions(&dir, "", &tracks.join(","));
+    let image = stills::frame(&timeline, 0, None).unwrap();
+    for (name, rows) in [("text.animate", 0..90), ("karaoke.active_scale", 90..180)] {
+        let (written, scaled, _) = beside(&image, 0..160, rows, 160);
+        // Without scale-aware rasterization, 2×–2.5× unit/active scaling
+        // produces ~3–4× as many partly covered edge pixels as text written
+        // at that size; drawn at scale it stays well under 1.8×.
+        assert!(
+            scaled * 10 < written * 18,
+            "{name}: {scaled} partly covered pixels scaled, {written} written that large"
+        );
+    }
+}

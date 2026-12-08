@@ -11,11 +11,11 @@ lasts, and transparency in the image is kept, so a PNG logo can sit over
 footage.
 
 An `.svg` file is an image too, with everything it holds: strokes,
-gradients, groups, text (in fonts this machine has). It is drawn once, at
-the size that covers the canvas, and kept under `.dukcut/svg` next to the
-project, so it stays sharp at any `fit` up to scale `1`; a larger `scale`
-enlarges that picture. Its size is the `width` and `height` of the SVG (or
-its `viewBox`).
+gradients, groups, text (in fonts this machine has). It is drawn into
+`.dukcut/svg` next to the project at the size it is shown at (including
+when scaled up or inside an enlarged composition, capped at 8192 pixels
+on the longest side), so it stays sharp at any `fit` and zoom. Its size
+is the `width` and `height` of the SVG (or its `viewBox`).
 
 ## Animated images
 

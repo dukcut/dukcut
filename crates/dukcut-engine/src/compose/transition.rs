@@ -64,6 +64,7 @@ impl<'a> Compositor<'a> {
                 let mut beside = Surface {
                     picture: &mut other,
                     cover: other_cover.as_mut(),
+                    canvas: surface.canvas,
                 };
                 self.draw_clip(incoming, &mut beside, &mut true)?;
                 let combine = |canvas: &mut Yuv420Mut<'_>, other: &Yuv420Mut<'_>| match style {
@@ -139,6 +140,7 @@ impl<'a> Compositor<'a> {
             let mut beside = Surface {
                 picture: &mut other,
                 cover: other_cover.as_mut(),
+                canvas: surface.canvas,
             };
             self.draw_clip(incoming, &mut beside, &mut true)?;
         }

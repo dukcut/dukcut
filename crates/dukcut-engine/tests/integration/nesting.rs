@@ -461,3 +461,96 @@ fn a_composition_up_to_a_tenth_past_its_size_is_drawn_as_before() {
     }
     assert_eq!(hash, 0x250e_ae5a_fb6f_42b6, "{hash:#x}");
 }
+
+#[test]
+fn svg_in_enlarged_composition_is_drawn_sharp() {
+    // A crisp SVG star/ring at scale 1 on the left vs the same SVG inside a
+    // composition scaled up 3× on the right (and directly scaled 3× below):
+    // SVG rasterization scales with the clip and surrounding compositions
+    // instead of staying stuck at the output canvas size.
+    let dir = workspace("nesting-svg-sharp");
+    std::fs::write(
+        dir.join("ring.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">
+            <circle cx="160" cy="90" r="24" fill="none" stroke="#ffffff" stroke-width="5"/></svg>"##,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("big.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">
+            <circle cx="160" cy="90" r="72" fill="none" stroke="#ffffff" stroke-width="15"/></svg>"##,
+    )
+    .unwrap();
+    let compositions = r#""card": {"tracks": [{"id": "c", "kind": "video", "clips": [
+            {"id": "icon", "asset": "ring", "start": 0, "duration": 1}]}]}"#;
+    let json = format!(
+        r#"{{"version": 1, "output": {{"width": 320, "height": 180, "fps": 30}},
+            "assets": {{"ring": {{"path": "ring.svg"}}, "big": {{"path": "big.svg"}}}},
+            "compositions": {{{compositions}}},
+            "tracks": [
+                {{"id": "ref", "kind": "video", "clips": [
+                    {{"id": "r1", "asset": "big", "start": 0, "duration": 1, "scale": 0.5, "position": [-0.5, 0]}}]}},
+                {{"id": "zoom", "kind": "video", "clips": [
+                    {{"id": "z1", "composition": "card", "start": 0, "duration": 1, "scale": 1.5, "position": [0.5, 0]}}]}}]}}"#
+    );
+    std::fs::write(dir.join("project.json"), json).unwrap();
+    let timeline = dukcut_engine::load(&dir.join("project.json")).unwrap();
+    // Verify the SVG inside the enlarged composition was rasterized larger
+    // than the base 320×180 output canvas.
+    let dukcut_core::Source::Composition(nested) = &timeline.tracks[1].clips[0].source else {
+        unreachable!()
+    };
+    let dukcut_core::Source::Media(media) = &nested.timeline.tracks[0].clips[0].source else {
+        unreachable!()
+    };
+    assert_eq!(media.picture, Some((640, 360)));
+    let image = stills::frame(&timeline, 0, None).unwrap();
+    let (written, scaled, apart) = beside(&image, 0..160, 0..180, 160);
+    assert!(
+        scaled * 10 < written * 16 && apart < 4.0,
+        "svg in enlarged composition: {scaled} partly covered pixels vs {written} reference, {apart} apart"
+    );
+}
+
+#[test]
+fn zoomed_composition_window_matches_full_canvas_under_pan_rotation_and_crop() {
+    // A zoomed composition with pan, rotation, and crop takes the visible
+    // window path; adding a tiny outer shadow forces the full-canvas path
+    // with transparent shadow (opacity 0) so the two renders must match.
+    let dir = workspace("nesting-window-accuracy");
+    let compositions = r##""scene": {"tracks": [
+        {"id": "bg1", "kind": "video", "clips": [
+            {"id": "quad1", "shape": {"size": [0.5, 0.5], "color": "#ff2020"},
+             "position": [-0.5, -0.5], "start": 0, "duration": 1}]},
+        {"id": "bg2", "kind": "video", "clips": [
+            {"id": "quad2", "shape": {"size": [0.5, 0.5], "color": "#20ff20"},
+             "position": [0.5, 0.5], "start": 0, "duration": 1}]},
+        {"id": "fg", "kind": "video", "clips": [
+            {"id": "dot", "shape": {"kind": "ellipse", "size": [0.25, 0.4], "color": "#3080ff"},
+             "position": [0.15, -0.1], "start": 0, "duration": 1}]}]}"##;
+    let render = |extra: &str| {
+        let tracks = format!(
+            r#"{{"id": "v", "kind": "video", "clips": [
+                {{"id": "c", "composition": "scene", "start": 0, "duration": 1,
+                  "scale": 2.2, "position": [-0.3, 0.2], "rotation": 18,
+                  "crop": [0.1, 0.1, 0.85, 0.85]{extra}}}]}}"#
+        );
+        let timeline = load_with_compositions(&dir, compositions, &tracks);
+        stills::frame(&timeline, 0, None).unwrap()
+    };
+    let windowed = render("");
+    // Shadow with opacity 0 draws nothing extra but bypasses windowing.
+    let full = render(r#", "shadow": {"opacity": 0, "offset": [0, 0], "blur": 0}"#);
+    assert_eq!(windowed.pixels.len(), full.pixels.len());
+    let max_diff = windowed
+        .pixels
+        .iter()
+        .zip(&full.pixels)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff <= 2,
+        "windowed zoomed composition differed from full-canvas render by {max_diff}"
+    );
+}

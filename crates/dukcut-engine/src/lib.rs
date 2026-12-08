@@ -63,7 +63,28 @@ pub fn read(path: &Path) -> Result<Project, Vec<Issue>> {
 /// project file lives (or will live): asset paths are relative to it.
 pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
     let base = path.parent().unwrap_or(Path::new(""));
-    // SVG assets are drawn once as pictures, and those are what is played.
+    let canvas = (project.output.width, project.output.height);
+    let (mut timeline, drawn) = resolve_raw(project, path)?;
+    play_drawn(&mut timeline, base, canvas, &drawn, 1.0, compose::BUDGET).map_err(|error| {
+        vec![Issue::new(
+            "asset_unreadable",
+            "/assets",
+            format!("{error:#}"),
+        )]
+    })?;
+    Ok(timeline)
+}
+
+/// Validates and resolves `project` before substituting each SVG clip's path
+/// with its rasterized picture, so `resolve` and `resolve_variant` can
+/// rasterize scaled or nested SVGs at their effective display scale.
+fn resolve_raw(
+    project: &Project,
+    path: &Path,
+) -> Result<(Timeline, HashMap<PathBuf, PathBuf>), Vec<Issue>> {
+    let base = path.parent().unwrap_or(Path::new(""));
+    // SVG assets are drawn once at the output canvas size for probing, and
+    // re-rasterized larger only for clips shown past `compose::SHARP`.
     let canvas = (project.output.width, project.output.height);
     let mut drawn: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut timeline = dukcut_core::resolve(project, base, &mut |media| {
@@ -76,7 +97,6 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
         Ok(info)
     })
     .map_err(|issues| missing_files(project, path, issues))?;
-    play_drawn(&mut timeline, &drawn);
     find_fonts(&mut timeline);
     let needs_system_font = timeline
         .all_clips()
@@ -93,7 +113,7 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
             ..issue
         }]);
     }
-    Ok(timeline)
+    Ok((timeline, drawn))
 }
 
 /// `issues` with the command that repairs each file that is not there: an
@@ -155,24 +175,85 @@ fn unreadable(error: anyhow::Error) -> dukcut_core::Unreadable {
 }
 
 /// Makes every clip of an SVG asset play the picture drawn of it, in
-/// `timeline` and in the compositions its clips play.
-fn play_drawn(timeline: &mut Timeline, drawn: &HashMap<PathBuf, PathBuf>) {
+/// `timeline` and in the compositions its clips play. Clips shown larger than
+/// their base raster (by their own scale/crop/fit or by surrounding enlarged
+/// compositions) get a raster drawn for their effective scale.
+fn play_drawn(
+    timeline: &mut Timeline,
+    base: &Path,
+    base_canvas: (u32, u32),
+    drawn: &HashMap<PathBuf, PathBuf>,
+    outer_scale: f32,
+    budget: f32,
+) -> anyhow::Result<()> {
+    let canvas = (timeline.width, timeline.height);
     for clip in timeline
         .tracks
         .iter_mut()
         .flat_map(|track| &mut track.clips)
     {
+        let scale = (clip.scale.swept().into_iter().fold(0.0, f64::max)
+            * clip.shake.as_ref().map_or(1.0, |shake| shake.peaks().scale))
+            as f32;
+        let crops = match &clip.crop {
+            Some(crop) => crop.swept(),
+            None => vec![[0.0, 0.0, 1.0, 1.0]],
+        };
+        let shown = |source: (u32, u32)| {
+            crops
+                .iter()
+                .map(|crop| {
+                    let (_, _, w, h) = compose::crop_rect(Some(*crop), source.0, source.1);
+                    let rect = compose::placement(clip.fit, scale, [0.0, 0.0], (w, h), canvas);
+                    (rect.width / w as f32).max(rect.height / h as f32)
+                })
+                .fold(0.0, f32::max)
+        };
         match &mut clip.source {
             Source::Media(media) => {
-                if let Some(picture) = drawn.get(&media.path) {
-                    media.path = picture.clone();
+                if let Some(base_png) = drawn.get(&media.path) {
+                    let source_size = media.picture.unwrap_or(base_canvas);
+                    let steps = compose::steps(shown(source_size) * outer_scale);
+                    if steps == 0 {
+                        media.path = base_png.clone();
+                    } else {
+                        let by = compose::enlargement(steps);
+                        let target = (
+                            (base_canvas.0 as f32 * by).round() as u32,
+                            (base_canvas.1 as f32 * by).round() as u32,
+                        );
+                        let picture = svg_picture(&media.path, base, target)?;
+                        let info = dukcut_media::probe(&picture)?;
+                        media.picture = info.video.map(|v| (v.width, v.height));
+                        media.path = picture;
+                    }
                 }
             }
-            Source::Composition(nested) => play_drawn(&mut nested.timeline, drawn),
+            Source::Composition(nested) => {
+                if nested.fitted && !nested.sharp {
+                    play_drawn(&mut nested.timeline, base, base_canvas, drawn, 1.0, budget)?;
+                } else {
+                    let comp_size = match nested.fitted {
+                        true => (nested.timeline.width, nested.timeline.height),
+                        false => canvas,
+                    };
+                    let comp_steps = compose::steps_within(shown(comp_size), budget);
+                    let comp_by = compose::enlargement(comp_steps);
+                    play_drawn(
+                        &mut nested.timeline,
+                        base,
+                        base_canvas,
+                        drawn,
+                        outer_scale * comp_by,
+                        budget / 2f32.powi(comp_steps),
+                    )?;
+                }
+            }
             Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) | Source::Adjustment => {
             }
         }
     }
+    Ok(())
 }
 
 /// Finds the file of each font named by family: the nearest face of the
@@ -239,10 +320,24 @@ pub fn load(path: &Path) -> Result<Timeline, Vec<Issue>> {
 /// times the cost (see [`dukcut_core::timeline::Nested::sharp`]).
 pub fn resolve_variant(project: &Project, path: &Path, name: &str) -> Result<Timeline, Vec<Issue>> {
     use dukcut_core::timeline::variant;
+    let base = path.parent().unwrap_or(Path::new(""));
     let changed = variant::project(project, name, &edits::Media::new(path))?;
-    let timeline = resolve(&changed, path).map_err(|issues| variant::own_issues(name, issues))?;
+    let base_canvas = (changed.output.width, changed.output.height);
+    let (timeline, drawn) =
+        resolve_raw(&changed, path).map_err(|issues| variant::own_issues(name, issues))?;
     let sharp = std::env::var(SHARP_VARIANTS).is_ok_and(|value| value == "1");
-    Ok(variant::fit(timeline, &project.variants[name], sharp))
+    let mut fitted = variant::fit(timeline, &project.variants[name], sharp);
+    play_drawn(&mut fitted, base, base_canvas, &drawn, 1.0, compose::BUDGET).map_err(|error| {
+        variant::own_issues(
+            name,
+            vec![Issue::new(
+                "asset_unreadable",
+                "/assets",
+                format!("{error:#}"),
+            )],
+        )
+    })?;
+    Ok(fitted)
 }
 
 /// The environment variable that, set to `1`, draws variants sharp (see

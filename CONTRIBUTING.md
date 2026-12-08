@@ -26,8 +26,10 @@ And for the TypeScript SDK:
 ```bash
 cd sdk/typescript
 bun install --frozen-lockfile
+bun run build
 bun run typecheck
 DUKCUT_BIN=$PWD/../../target/debug/dukcut bun test
+DUKCUT_BIN=$PWD/../../target/debug/dukcut node --test test/node.mjs
 ```
 
 ## Things to keep in sync

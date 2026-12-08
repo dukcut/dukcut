@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
+import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SkillsResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, UpdateResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
 import type { Asset, At, BeatPick, CheckSettings, Clip, Color, Composition, Duck, Issue, Marker, Metadata, Op, Output, Placement, Project, Shape, Summary, TextStyle, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.js";
 
 export type * from "./results.js";
@@ -516,6 +516,18 @@ export interface CheckOptions {
   all?: boolean;
 }
 
+/** A JSON Schema `dukcut schema` can print. */
+export type SchemaKind = "project" | "ops" | "transcript" | "answers";
+
+/** A coding agent `dukcut skills install` knows where to install for. */
+export type SkillAgent = "claude" | "codex" | "opencode" | "agents";
+
+/** Options for `Dukcut.run`. */
+export interface RunOptions {
+  /** Working directory for the `dukcut` process. */
+  cwd?: string;
+}
+
 type Answer = Record<string, any>;
 
 /** What `watch` prints of its own, between the lines of its renders' progress. */
@@ -546,10 +558,10 @@ export class Dukcut {
   }
 
   /** Runs any subcommand with `--json` and returns its answer. */
-  run(args: (string | number)[]): Promise<Answer> {
+  run(args: (string | number)[], options: RunOptions = {}): Promise<Answer> {
     return new Promise((resolve, reject) => {
       const all = ["--json", ...args.map(String)];
-      execFile(this.bin, all, { maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
+      execFile(this.bin, all, { maxBuffer: 256 * 1024 * 1024, cwd: options.cwd }, (error, stdout, stderr) => {
         let answer: Answer | undefined;
         try {
           answer = JSON.parse(stdout);
@@ -629,8 +641,8 @@ export class Dukcut {
   }
 
   /** `run`, for a command whose answer is `T`. */
-  private async ask<T>(args: (string | number)[]): Promise<T> {
-    return (await this.run(args)) as T;
+  private async ask<T>(args: (string | number)[], options?: RunOptions): Promise<T> {
+    return (await this.run(args, options)) as T;
   }
 
   /** Lays out a directory to edit videos in with a coding agent. */
@@ -1168,5 +1180,38 @@ export class Dukcut {
       ...(options.encoder ? ["--encoder", options.encoder] : []),
     ];
     return this.ask<BenchResult>(["bench", ...(project === undefined ? [] : [project]), ...flags]);
+  }
+
+  /**
+   * Returns the JSON Schema of the project format (`"project"`, default),
+   * edit operations (`"ops"`), transcripts (`"transcript"`), or command
+   * `--json` answers (`"answers"`).
+   */
+  schema(kind: SchemaKind = "project"): Promise<Record<string, unknown>> {
+    const flag = kind === "project" ? [] : [`--${kind}`];
+    return this.ask<Record<string, unknown>>(["schema", ...flag]);
+  }
+
+  /** Replaces this `dukcut` binary with the latest release, or `tag` (such as `"v0.5.0"`). */
+  update(tag?: string): Promise<UpdateResult> {
+    return this.ask<UpdateResult>(["update", ...(tag === undefined ? [] : [tag])]);
+  }
+
+  /**
+   * Installs this `dukcut`'s built-in agent skill for `agents` (claude, codex
+   * and opencode by default). With `project: true`, installs into the project
+   * in `cwd` (or the current working directory) instead of for the user.
+   */
+  skillsInstall(options: { agents?: SkillAgent[]; project?: boolean; cwd?: string } = {}): Promise<SkillsResult> {
+    const flags = [
+      ...(options.agents ?? []),
+      ...(options.project ? ["--project"] : []),
+    ];
+    return this.ask<SkillsResult>(["skills", "install", ...flags], { cwd: options.cwd });
+  }
+
+  /** Updates copies of the agent skill already installed for the user or in `cwd` (or the current working directory). */
+  skillsUpdate(options: { cwd?: string } = {}): Promise<SkillsResult> {
+    return this.ask<SkillsResult>(["skills", "update"], { cwd: options.cwd });
   }
 }

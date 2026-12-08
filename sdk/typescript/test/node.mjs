@@ -98,5 +98,8 @@ describe("dukcut Node.js runtime", () => {
     assert.equal(made.projects.length, 1);
     assert.equal(made.projects[0].summary.frames, 60);
     assert.equal(made.projects[0].project.tracks[0].clips[0].text.content, "123");
+
+    const schema = await dukcut.schema("answers");
+    assert.equal(schema.title, "Answers");
   });
 });

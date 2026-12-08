@@ -60,6 +60,32 @@ impl From<f64> for Scale {
     }
 }
 
+impl Animated<Scale> {
+    /// Evaluates `[sx, sy]` at `seconds`. When an overshooting ease (such as
+    /// `in_back` or `elastic`) crosses zero between two keyframes on the same
+    /// side of zero, that axis is held at `0` so the picture disappears rather
+    /// than flashing mirrored; keyframes on opposite sides of zero cross it
+    /// freely to perform a flip.
+    pub fn scale_at(&self, seconds: f64) -> [f64; 2] {
+        let mut xy = self.at(seconds).map_or([1.0, 1.0], Scale::xy);
+        if let Animated::Keys(keys) = self
+            && let Some(pair) = keys
+                .windows(2)
+                .find(|w| seconds >= w[0].t && seconds <= w[1].t)
+        {
+            let (a, b) = (pair[0].v.xy(), pair[1].v.xy());
+            for axis in 0..2 {
+                if (a[axis] > 0.0 && b[axis] > 0.0 && xy[axis] <= 0.0)
+                    || (a[axis] < 0.0 && b[axis] < 0.0 && xy[axis] >= 0.0)
+                {
+                    xy[axis] = 0.0;
+                }
+            }
+        }
+        xy
+    }
+}
+
 /// Written as the number itself for `Uniform` so existing cache keys stay the
 /// same, and as `[x, y]` for non-uniform `Pair`.
 impl std::fmt::Debug for Scale {

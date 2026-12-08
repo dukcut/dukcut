@@ -63,8 +63,9 @@ values of `grade` but `hue`, of `effects` but the `angle` of a
 `rgb_split` or `directional_blur`, and of `chroma_key` and `luma_key`,
 `lut.intensity`, a mask's values, a gradient stop's opacity, a gradient's
 `radius` (at 0), each channel
-of a color; a `scale` at 0 or below shows nothing, or on an adjustment clip
-only the background); `position`, `rotation`,
+of a color; a `scale` that overshoots past 0 between keys on the same side of 0
+shows nothing, or on an adjustment clip only the background, while keys on
+opposite sides of 0 flip through it); `position`, `anchor`, `rotation`,
 `gain_db`, `grade.hue`, the `angle` of an `rgb_split` or `directional_blur`
 and a gradient's `angle` and `center` move freely. A gradient stop's `at`
 and the points of a curve must stay from 0 to 1 the whole way: `validate`

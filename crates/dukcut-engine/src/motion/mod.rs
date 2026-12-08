@@ -214,9 +214,7 @@ impl Placed {
                 (pose.scale, pose.position, pose.anchor, pose.rotation)
             }
             false => (
-                clip.scale
-                    .at(local)
-                    .map_or([1.0, 1.0], dukcut_core::Scale::xy),
+                clip.scale.scale_at(local),
                 clip.position.at(local).unwrap_or([0.0, 0.0]),
                 clip.anchor.at(local).unwrap_or([0.0, 0.0]),
                 clip.rotation.at(local).unwrap_or(0.0),

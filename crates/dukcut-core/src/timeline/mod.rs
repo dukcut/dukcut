@@ -781,10 +781,7 @@ impl Clip {
     /// `position` and `rotation` and multiplies `scale`.
     pub fn pose_at(&self, seconds: f64, size: (u32, u32)) -> Pose {
         let mut pose = Pose {
-            scale: self
-                .scale
-                .at(seconds)
-                .map_or([1.0, 1.0], crate::project::Scale::xy),
+            scale: self.scale.scale_at(seconds),
             position: self.position.at(seconds).unwrap_or([0.0, 0.0]),
             anchor: self.anchor.at(seconds).unwrap_or([0.0, 0.0]),
             rotation: self.rotation.at(seconds).unwrap_or(0.0),

@@ -11,7 +11,7 @@ repository = "https://github.com/dukcut/dukcut"
 [workspace.dependencies]
 dukcut-core = { path = "crates/dukcut-core" }
 dukcut-media = { path = "crates/dukcut-media" }
-dukcut-render = { path = "crates/dukcut-render", default-features = false }
+dukcut-render = { path = "crates/dukcut-render" }
 dukcut-engine = { path = "crates/dukcut-engine" }
 anyhow = "1"
 

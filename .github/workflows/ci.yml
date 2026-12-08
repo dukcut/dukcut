@@ -95,8 +95,6 @@ jobs:
             cache: crates
             libs: --workspace --exclude dukcut-engine --exclude dukcut-cli
             packages: --workspace --exclude dukcut-engine --exclude dukcut-cli
-            # Vulkan (lavapipe) for the GPU compositor's test.
-            vulkan: mesa-vulkan-drivers
     env:
       # Without debug info the test binaries link several times faster and
       # the cache is a fraction of the size.
@@ -106,8 +104,6 @@ jobs:
       # them before the tests link, so they install in the background while
       # the cache is restored and the libraries compile.
       - name: Install system libraries in the background
-        env:
-          VULKAN: ${{ matrix.vulkan }}
         run: |
           (
             code=0
@@ -115,7 +111,7 @@ jobs:
               sudo apt-get update &&
                 sudo apt-get install -y --no-install-recommends \
                   -o Dpkg::Options::=--force-unsafe-io fonts-dejavu-core libavcodec-dev \
-                  libavformat-dev libavutil-dev libswscale-dev libswresample-dev $VULKAN
+                  libavformat-dev libavutil-dev libswscale-dev libswresample-dev
             } || code=$?
             echo "$code" >"$RUNNER_TEMP/apt-status.part"
             mv "$RUNNER_TEMP/apt-status.part" "$RUNNER_TEMP/apt-status"

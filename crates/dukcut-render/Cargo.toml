@@ -9,18 +9,8 @@ repository.workspace = true
 [lints]
 workspace = true
 
-[features]
-# Early wgpu GPU compositor (unused by dukcut-engine and dukcut-cli).
-default = ["gpu"]
-gpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu"]
-
-[[example]]
-name = "bench"
-required-features = ["gpu"]
-
 [dependencies]
 anyhow.workspace = true
-bytemuck = { version = "1", features = ["derive"], optional = true }
 fontdb = "0.24"
 fontdue = "0.9"
 harfrust = "0.15"
@@ -29,6 +19,4 @@ read-fonts = { version = "0.46", default-features = false }
 tiny-skia = "0.12"
 unicode-bidi = "0.3"
 unicode-linebreak = "0.1"
-pollster = { version = "1", optional = true }
 rayon = "1"
-wgpu = { version = "30", optional = true }

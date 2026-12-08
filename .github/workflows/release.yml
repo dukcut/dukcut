@@ -19,6 +19,7 @@ jobs:
   linux:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     # glibc 2.28: the binary runs on Debian 10, Ubuntu 20.04, RHEL 8 and newer.
     container: quay.io/pypa/${{ matrix.image }}
     strategy:
@@ -26,11 +27,11 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-24.04
+            runner: blacksmith-8vcpu-ubuntu-2404
             image: manylinux_2_28_x86_64
             arch: x86_64
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
+            runner: blacksmith-8vcpu-ubuntu-2404-arm
             image: manylinux_2_28_aarch64
             arch: aarch64
     env:
@@ -120,17 +121,18 @@ jobs:
     name: Run ${{ matrix.target }} on ${{ matrix.image }}
     needs: linux
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "debian:10" }
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "almalinux:8" }
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "ubuntu:24.04" }
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "fedora:latest" }
-          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, image: "debian:10" }
-          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, image: "almalinux:8" }
-          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, image: "fedora:latest" }
+          - { target: x86_64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404, image: "debian:10" }
+          - { target: x86_64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404, image: "almalinux:8" }
+          - { target: x86_64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404, image: "ubuntu:24.04" }
+          - { target: x86_64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404, image: "fedora:latest" }
+          - { target: aarch64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404-arm, image: "debian:10" }
+          - { target: aarch64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404-arm, image: "almalinux:8" }
+          - { target: aarch64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404-arm, image: "fedora:latest" }
     container: ${{ matrix.image }}
     env:
       ARCHIVE: dukcut-${{ matrix.target }}
@@ -151,9 +153,10 @@ jobs:
   macos:
     name: Build ${{ matrix.target }}
     # Both architectures build on Apple silicon: x86_64 cross-compiles there
-    # several times faster than on macos-15-intel and avoids its queue, then
+    # several times faster than on Intel macOS and avoids its queue, then
     # macos-verify runs it on a real Intel runner.
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -330,13 +333,14 @@ jobs:
     name: Run ${{ matrix.target }} on ${{ matrix.runner }}
     needs: macos
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macos-15: no macos-26 runner for Apple silicon took the job when 0.3.0
-          # was released (queued 15 minutes and cancelled, twice).
-          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: aarch64-apple-darwin, runner: blacksmith-6vcpu-macos-15 }
+          # Blacksmith only provides Apple silicon macOS runners, so native
+          # Intel verification stays on GitHub's runner.
           - { target: x86_64-apple-darwin, runner: macos-26-intel }
     env:
       ARCHIVE: dukcut-${{ matrix.target }}
@@ -370,7 +374,8 @@ jobs:
     name: Publish release
     needs: [linux-verify, macos-verify]
     if: github.ref_type == 'tag'
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -405,10 +410,13 @@ jobs:
     name: Install the release on ${{ matrix.runner }}
     needs: publish
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-26-intel]
+        # Blacksmith only provides Apple silicon macOS runners, so macos-26-intel
+        # stays on GitHub's runner.
+        runner: [blacksmith-2vcpu-ubuntu-2404, blacksmith-2vcpu-ubuntu-2404-arm, blacksmith-6vcpu-macos-15, macos-26-intel]
     steps:
       - uses: actions/checkout@v7
       - name: Install with install.sh
@@ -423,7 +431,11 @@ jobs:
     name: Publish TypeScript SDK to npm
     needs: publish
     if: github.ref_type == 'tag'
+    # npm Trusted Publishing (OIDC) and --provenance require a GitHub-hosted
+    # runner (runner_environment == github-hosted) and reject third-party
+    # runners such as Blacksmith.
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write

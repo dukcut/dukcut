@@ -16,21 +16,23 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
-# Lint and four parts of the tests run side by side, each on its own runner.
-# Rust is the runner image's stable, which comes with rustfmt and clippy:
-# installing the newest stable instead downloads it on every run while the
-# image lags behind.
+# Lint and three test suites (the engine, the CLI + SDK, and the other crates)
+# run side by side on Blacksmith runners, right-sized per workload. Each job
+# installs current Rust stable via dtolnay/rust-toolchain so CI stays aligned
+# with release builds and local toolchains even when the runner image lags.
 #
-# Each job restores the dependencies it built last time on main; PRs restore
-# main's caches but save none of their own, so their caches do not push others
-# out of the repository's 10 GB. rust-cache's key covers Cargo.lock and the
-# crates' manifests but not the root one, whose profiles and workspace
-# dependencies change what is built, so its hash (less the version, which a
-# release changes alone) goes into the key too.
+# Each job restores the dependencies it built last time on main through
+# Blacksmith's co-located cache (used transparently by Swatinem/rust-cache);
+# PRs restore main's caches without saving their own so they never churn or
+# poison shared caches. rust-cache's key covers Cargo.lock and the crates'
+# manifests but not the root one, whose profiles and workspace dependencies
+# change what is built, so its hash (less the version, which a release changes
+# alone) goes into the key too.
 jobs:
   lint:
     name: Format and lint
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - run: shellcheck install.sh skills/install.sh scripts/*.sh
@@ -42,6 +44,9 @@ jobs:
             echo "::error::Cargo.toml version ($cargo_ver) does not match sdk/typescript/package.json ($sdk_ver)"
             exit 1
           fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - run: cargo fmt --all --check
 
       - name: Hash the root manifest
@@ -58,45 +63,35 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config clang libclang-dev \
+          sudo apt-get install -y --no-install-recommends \
+            -o Dpkg::Options::=--force-unsafe-io pkg-config clang libclang-dev \
             libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
     name: Test ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The engine's tests run in four parts (see ENGINE_FIRST, ENGINE_SECOND
-          # and ENGINE_THIRD), which build the same and so share a cache.
-          - name: the engine, first part
+          # All engine integration tests live in one test binary and run in
+          # parallel across all 8 cores, avoiding duplicate builds and manual
+          # sharding.
+          - name: the engine
+            runner: blacksmith-8vcpu-ubuntu-2404
             cache: engine
             libs: -p dukcut-engine
             packages: -p dukcut-engine
-            part: first
-          - name: the engine, second part
-            cache: engine
-            libs: -p dukcut-engine
-            packages: -p dukcut-engine
-            part: second
-          - name: the engine, third part
-            cache: engine
-            libs: -p dukcut-engine
-            packages: -p dukcut-engine
-            part: third
-          - name: the engine, fourth part
-            cache: engine
-            libs: -p dukcut-engine
-            packages: -p dukcut-engine
-            part: fourth
           - name: the CLI and the SDK
+            runner: blacksmith-4vcpu-ubuntu-2404
             cache: cli
             libs: -p dukcut-engine
             packages: -p dukcut-cli
             binary: true
           - name: the other crates
+            runner: blacksmith-4vcpu-ubuntu-2404
             cache: crates
             libs: --workspace --exclude dukcut-engine --exclude dukcut-cli
             packages: --workspace --exclude dukcut-engine --exclude dukcut-cli
@@ -127,6 +122,7 @@ jobs:
           ) </dev/null >"$RUNNER_TEMP/apt.log" 2>&1 &
 
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Hash the root manifest
         id: manifest
         run: echo "hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-8)" >>"$GITHUB_OUTPUT"
@@ -147,35 +143,17 @@ jobs:
         env:
           CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
-          until [ -e "$RUNNER_TEMP/apt-status" ]; do sleep 1; done
+          until [ -e "$RUNNER_TEMP/apt-status" ]; do sleep 0.2; done
           cat "$RUNNER_TEMP/apt.log"
           status=$(cat "$RUNNER_TEMP/apt-status")
           [ "$status" = 0 ] || exit "$status"
           if [ "$CACHE_HIT" != true ]; then
-            sudo apt-get install -y --no-install-recommends pkg-config clang libclang-dev
+            sudo apt-get install -y --no-install-recommends \
+              -o Dpkg::Options::=--force-unsafe-io pkg-config clang libclang-dev
           fi
 
       - name: Run the tests
-        env:
-          PACKAGES: ${{ matrix.packages }}
-          PART: ${{ matrix.part }}
-          # The tests whose names contain one of these run in the first, the
-          # second and the third part, all others in the fourth, so every test
-          # runs exactly once. Each part takes about as long as the others. A
-          # name here must not be the end of another module's (`effects::`
-          # also takes `sound_effects::`, `fonts::` also `mixed_fonts::`).
-          ENGINE_FIRST: "transitions:: luts:: visualizer:: punch:: blending:: chapters:: channels:: numbers:: moving_fills:: speakers::"
-          ENGINE_SECOND: "flow:: render:: joins:: sync:: keying:: crossfades:: shake:: reframe:: variants:: easing:: iteration:: grain:: text_motion::"
-          ENGINE_THIRD: "effects:: mixing:: composition:: reverse:: sound:: bench:: color:: gradients:: alpha:: captions:: fonts:: mattes:: censor:: orientation:: typography::"
-        run: |
-          filters=()
-          case $PART in
-            first) for f in $ENGINE_FIRST; do filters+=("$f"); done ;;
-            second) for f in $ENGINE_SECOND; do filters+=("$f"); done ;;
-            third) for f in $ENGINE_THIRD; do filters+=("$f"); done ;;
-            fourth) for f in $ENGINE_FIRST $ENGINE_SECOND $ENGINE_THIRD; do filters+=(--skip "$f"); done ;;
-          esac
-          cargo test --locked $PACKAGES -- "${filters[@]}"
+        run: cargo test --locked ${{ matrix.packages }}
 
       - name: Smoke test the binary
         if: matrix.binary

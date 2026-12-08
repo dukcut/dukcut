@@ -67,7 +67,10 @@ fetch_git() {
   url=$2
   ref=$3
   git init -q "$dir"
-  git -C "$dir" fetch -q --depth 1 "$url" "$ref"
+  case $ref in
+    refs/tags/*) git -C "$dir" fetch -q --depth 1 "$url" "$ref:$ref" ;;
+    *) git -C "$dir" fetch -q --depth 1 "$url" "$ref" ;;
+  esac
   git -C "$dir" checkout -q FETCH_HEAD
 }
 

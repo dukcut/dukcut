@@ -18,7 +18,7 @@ whisper = ["dep:whisper-rs"]
 anyhow.workspace = true
 dukcut-core.workspace = true
 dukcut-media.workspace = true
-dukcut-render = { workspace = true, default-features = false }
+dukcut-render.workspace = true
 png = "0.18"
 rayon = "1"
 schemars = "1"

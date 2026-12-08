@@ -1089,7 +1089,7 @@ dukcut edit project.json '{"op":"set_output","fields":{"channels":"mono","loudne
 dukcut render project.json -o episode.m4a
 ```
 
-(`.mp3` where the build has LAME; the released binary has AAC, FLAC and WAV.)
+(`.mp3`, `.opus`, `.ogg`, `.flac` and `.wav` work the same way.)
 
 The mix is summed to one channel before the loudness and the limiter, so
 the level is measured on what is delivered: −19 LUFS mono is what podcast

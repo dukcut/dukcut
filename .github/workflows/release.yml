@@ -82,6 +82,7 @@ jobs:
           pkgs=""
           if [ "$FFMPEG_HIT" != true ]; then
             [ "$ARCH" = x86_64 ] && pkgs="$pkgs nasm"
+            command -v cmake >/dev/null 2>&1 || pkgs="$pkgs cmake"
             rpm -q zlib-devel >/dev/null 2>&1 || pkgs="$pkgs zlib-devel"
           fi
           if [ "$RUST_HIT" != true ]; then
@@ -101,7 +102,9 @@ jobs:
         run: cargo build --profile dist --locked -p dukcut-cli --features static-ffmpeg
 
       - name: Smoke test
-        run: scripts/smoke-test.sh target/dist/dukcut
+        run: |
+          ldd target/dist/dukcut
+          scripts/smoke-test.sh --all-codecs target/dist/dukcut
 
       - name: Package
         run: scripts/package.sh target/dist/dukcut /opt/ffmpeg "$ARCHIVE"
@@ -143,7 +146,7 @@ jobs:
           sha256sum -c "$ARCHIVE.tar.gz.sha256"
           tar -xzf "$ARCHIVE.tar.gz"
           cd ..
-          sh scripts/smoke-test.sh "dist/$ARCHIVE/dukcut"
+          sh scripts/smoke-test.sh --all-codecs "dist/$ARCHIVE/dukcut"
 
   macos:
     name: Build ${{ matrix.target }}
@@ -213,8 +216,11 @@ jobs:
         run: |
           pkgs=""
           command -v pkg-config >/dev/null 2>&1 || pkgs="$pkgs pkgconf"
-          if [ "$FFMPEG_HIT" != true ] && [ "$ARCH" = x86_64 ]; then
-            command -v nasm >/dev/null 2>&1 || pkgs="$pkgs nasm"
+          if [ "$FFMPEG_HIT" != true ]; then
+            command -v cmake >/dev/null 2>&1 || pkgs="$pkgs cmake"
+            if [ "$ARCH" = x86_64 ]; then
+              command -v nasm >/dev/null 2>&1 || pkgs="$pkgs nasm"
+            fi
           fi
           if [ -n "$pkgs" ]; then
             brew install $pkgs
@@ -308,7 +314,7 @@ jobs:
 
       - name: Smoke test
         if: matrix.arch == 'arm64'
-        run: scripts/smoke-test.sh "target/${{ matrix.target }}/dist/dukcut"
+        run: scripts/smoke-test.sh --all-codecs "target/${{ matrix.target }}/dist/dukcut"
 
       - name: Package
         run: scripts/package.sh "target/${{ matrix.target }}/dist/dukcut" "$FFMPEG_PREFIX" "$ARCHIVE"
@@ -347,7 +353,7 @@ jobs:
           shasum -a 256 -c "$ARCHIVE.tar.gz.sha256"
           tar -xzf "$ARCHIVE.tar.gz"
           cd ..
-          sh scripts/smoke-test.sh "dist/$ARCHIVE/dukcut"
+          sh scripts/smoke-test.sh --all-codecs "dist/$ARCHIVE/dukcut"
       - name: Text with the system font
         run: |
           cd "$RUNNER_TEMP"

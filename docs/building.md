@@ -38,13 +38,14 @@ cargo build --release --features whisper
 A build that does not depend on the system's FFmpeg, like the released one:
 
 ```bash
-scripts/build-ffmpeg.sh ~/ffmpeg-static     # static FFmpeg and x264
+scripts/build-ffmpeg.sh ~/ffmpeg-static     # static FFmpeg and codec libraries
 PKG_CONFIG_PATH=~/ffmpeg-static/lib/pkgconfig \
   cargo build --release -p dukcut-cli --features static-ffmpeg
 ```
 
-On macOS, `brew install pkgconf nasm` provides the tools that script needs
-(nasm only on Intel). The static link there also needs
+On macOS, `brew install pkgconf cmake nasm` provides the tools that script needs
+(nasm only on Intel). On Linux, `cmake`, `g++` and `nasm` (on x86_64) are also
+needed for the static codec libraries. The static link on macOS also needs
 `RUSTFLAGS='-C link-arg=-Wl,-dead_strip_dylibs'`, so the binary does not ask
 for the frameworks `ffmpeg-sys-next` names but nothing uses, such as QTKit,
 which recent macOS no longer has. If the link stops at a framework the SDK
@@ -94,7 +95,8 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 The [Release workflow](../.github/workflows/release.yml) builds dukcut against
-static FFmpeg and x264 for each system in the [table of supported systems](installation.md#install): on
+static FFmpeg and its codec libraries (x264, x265, libvpx, SVT-AV1, Opus,
+Vorbis, LAME) for each system in the [table of supported systems](installation.md#install): on
 Linux in a glibc 2.28 (manylinux_2_28) container, on GitHub's x86_64 and arm64
 runners; on macOS on Apple silicon (`macos-15`, cross-compiling x86_64), for
 macOS 11 (`MACOSX_DEPLOYMENT_TARGET=11.0`), checking that the binary links

@@ -143,7 +143,9 @@ incorporate dukcut must share their source code under AGPL-3.0.
 For commercial or proprietary use without AGPL-3.0 obligations, a commercial
 license is available — contact Diego Sanchez (`diegodev18.contact@gmail.com`).
 
-The released binaries statically link FFmpeg (GPLv3) and x264 (GPLv2+), so
+The released binaries statically link FFmpeg (GPLv3), x264 (GPLv2+), x265
+(GPLv2+), libvpx (BSD-3-Clause), SVT-AV1 (BSD-3-Clause-Clear), Opus
+(BSD-3-Clause), libogg/libvorbis (BSD-3-Clause) and LAME (LGPLv2+), so
 they are distributed under the AGPLv3 and GPLv3 terms. Each release archive's
-`licenses` folder holds dukcut's license, FFmpeg's and x264's licenses, and
+`licenses` folder holds dukcut's license, every linked library's license, and
 the exact sources they were built from.

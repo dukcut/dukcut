@@ -612,9 +612,46 @@ jobs:
             Pop-Location
           }
 
+  showcase:
+    name: Render showcase on ${{ matrix.runner }}
+    needs: [linux, macos, windows]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: windows-2025, target: x86_64-pc-windows-gnu }
+    env:
+      ARCHIVE: dukcut-${{ matrix.target }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: dist
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Render with the packaged binary
+        if: runner.os != 'Windows'
+        run: |
+          tar -xzf "dist/$ARCHIVE.tar.gz" -C dist
+          python scripts/check-showcase.py "dist/$ARCHIVE/dukcut"
+      - name: Render with the packaged Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive -Path "dist/$env:ARCHIVE.zip" -DestinationPath dist
+          python scripts/check-showcase.py "dist/$env:ARCHIVE/dukcut.exe"
+
   publish:
     name: Publish release
-    needs: [linux-verify, macos-verify, windows-verify]
+    needs: [linux-verify, macos-verify, windows-verify, showcase]
     if: github.ref_type == 'tag'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10

@@ -88,6 +88,7 @@ dukcut render project.json -o out.mp4
 
 **Start here**
 - [Getting started](docs/getting-started.md): your first video in five minutes
+- [Render a 30-second 3D spot](docs/showcase.md) with a generated soundtrack, animated models and alternate aspect ratios
 - [Installation](docs/installation.md): install, update, supported systems, the agent skill
 - [Working with an agent](docs/working-with-an-agent.md): `dukcut init`, a directory where the agent keeps how you want your videos edited
 

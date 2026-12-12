@@ -260,3 +260,67 @@ el cambio de caché al activar cuatro muestras de obturador. La orientación
 limita el ángulo por eje. La suavidad depende de la trayectoria animada.
 El pez se deforma con pesos de esqueleto. No requiere objetivos de
 deformación y el lector todavía rechaza esos objetivos y las curvas cúbicas.
+
+## Hito 4 — Anuncio integrado y comprobación de paquetes
+
+[¿Hasta dónde llega una idea?](examples/showcase/project.json) dura 30 s
+a 24 fps. La pregunta animada da paso a la órbita, la inmersión, el pez
+articulado y el vehículo. El nombre de dukcut aparece al final. Hay seis
+capítulos, dos fundidos entre escenas y un barrido. El
+[generador](sdk/typescript/examples/showcase.ts) prepara el JSON, el GLB
+y la música original. El [manual](docs/showcase.md) incluye los comandos,
+las dependencias y los límites. Las variantes cambian la cámara y el
+encuadre del pez. La vertical también amplía el campo de visión del planeta
+y lo anima durante la curva del vehículo.
+
+### Mediciones en Linux x86-64 sin pantalla
+
+Binario del paquete de distribución, libx264, CRF 16, dos trabajadores,
+tres hilos de Rayon, proyectos sin piezas previas. Las exportaciones
+coincidieron con otras mediciones. Son observaciones individuales.
+
+| Entrega a 24 fps | Fotogramas | Tiempo del motor |
+|---|---:|---:|
+| Horizontal 960 × 540 | 720 | 93,11 s |
+| Cuadrada 540 × 540 | 720 | 95,40 s |
+| Vertical 540 × 960 | 720 | 88,38 s |
+
+En la horizontal, GNU time registró 93,23 s y 266.984 KiB de RSS máxima
+en frío. Al repetirla, 0,33 s y 51.628 KiB. Se reutilizaron las 23 piezas
+y el audio. La comprobación del proyecto no encontró incidencias. Midió
+−19,9 LUFS y un pico de −10,0 dB.
+
+### Prueba de dos minutos
+
+Al repetir cuatro veces el anuncio, el motor reconoce las piezas iguales
+incluso con la caché persistente desactivada. El proyecto de prueba añade
+un indicador continuo. El plan confirmó 92 piezas y 2.880 fotogramas por
+codificar. En el perfil de desarrollo a escala 0,25 (240 × 136), la
+exportación tardó 95,56 s. Los máximos de RSS muestreados en grupos de
+720 fotogramas fueron 96.992, 103.108, 103.216 y 104.972 KiB. El aumento
+entre extremos fue de 7,8 MiB. Una prueba de dos minutos a esa escala
+no permite descartar fugas a largo plazo o a resoluciones mayores.
+
+### Comparación con los presupuestos de la fase 0
+
+Para repetir la prueba, generar el anuncio en un directorio nuevo, cambiar
+`output.width` y `output.height` a 1920 y 1080 sin usar una variante,
+fijar `RAYON_NUM_THREADS=3` y medir con GNU time un PNG a 0 s y dos
+exportaciones con `render project.json --range 0:10 --workers 2 --json
+--progress -o budget.mp4`. Se usó el ajuste predeterminado de x264.
+El tramo abarca la interfaz, el planeta y el comienzo de la inmersión.
+
+| Medición | Presupuesto inicial | Con otros renders | Sin otros renders |
+|---|---:|---:|---:|
+| Primer PNG | 3 s | 0,37 s | 0,28 s |
+| 240 fotogramas en frío | 120 s | 178,37 s | 162,06 s |
+| RSS máxima en frío | 768 MiB | 688,2 MiB | 693,8 MiB |
+| Fotogramas reutilizados | 240 | 240 | 240 |
+| Segunda exportación | — | 0,30 s | 0,29 s |
+
+El tiempo en frío superó el presupuesto en 42,06 s aun sin otros renders.
+El primer PNG, la memoria y la reutilización quedaron dentro del objetivo.
+El presupuesto se fijó para un panel 2D en desarrollo. Aquí se usó el
+paquete de distribución y otro contenido, por lo que esta comparación no
+mide una regresión del panel. Para investigar el coste conviene aislar
+el sombreado del planeta y la superposición de escenas a los 9 s.

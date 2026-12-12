@@ -115,23 +115,14 @@ const padded = Buffer.concat([
   Buffer.alloc((4 - (json.length % 4)) % 4, 32),
 ]);
 const words = (...v: number[]) => Buffer.from(new Uint32Array(v).buffer);
-writeFileSync(
-  "fish.glb",
-  Buffer.concat([
-    words(
-      0x46546c67,
-      2,
-      28 + padded.length + offset,
-      padded.length,
-      0x4e4f534a,
-    ),
-    padded,
-    words(offset, 0x004e4942),
-    ...parts,
-  ]),
-);
+export const fish = Buffer.concat([
+  words(0x46546c67, 2, 28 + padded.length + offset, padded.length, 0x4e4f534a),
+  padded,
+  words(offset, 0x004e4942),
+  ...parts,
+]);
 
-const project: Project = {
+export const project: Project = {
   version: 1,
   assets: {},
   output: { width: 640, height: 360, fps: 24 },
@@ -220,4 +211,7 @@ const project: Project = {
     },
   ],
 };
-writeFileSync("project.json", JSON.stringify(project, null, 2));
+if (import.meta.main) {
+  writeFileSync("fish.glb", fish);
+  writeFileSync("project.json", JSON.stringify(project, null, 2));
+}

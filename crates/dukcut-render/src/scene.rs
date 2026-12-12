@@ -1,12 +1,15 @@
 //! A scene is resolved to one transparent sprite. Four subpixel samples
 //! share an output pixel. Working depth and fragments live for one band.
 mod geometry;
+mod light;
+mod shadow;
 use crate::{gradient::rgb_to_yuv709, text::Sprite};
 use dukcut_core::{
     project::{Animated, Color},
     timeline::{SceneSource, Texture},
 };
 use glam::{Mat3, Vec2, Vec3, Vec4};
+use light::{Light, Paint, linear, srgb};
 use rayon::prelude::*;
 
 #[derive(Clone, Copy, Default)]
@@ -21,6 +24,7 @@ struct Triangle {
     object: usize,
 }
 struct Surface<'a> {
+    material: Option<Paint<'a>>,
     color: Vec3,
     opacity: f32,
     wire: f32,
@@ -45,25 +49,25 @@ fn geometry(source: &SceneSource, t: f64) -> (Vec<Triangle>, Vec<Surface<'_>>) {
     let mut triangles = Vec::new();
     let mut surfaces = Vec::new();
     for (index, o) in source.scene.objects.iter().enumerate() {
-        let object = surfaces.len();
         let resource = source.resources.get(index);
+        let center = pair(&o.position, t).extend(scalar(&o.depth, t));
+        let rotation =
+            tilt(pair(&o.tilt, t)) * Mat3::from_rotation_z(scalar(&o.rotation, t).to_radians());
+        let size = Vec3::from_array(o.size.map(|v| v as f32));
+        surfaces.push(Surface {
+            material: o.material.as_ref().map(|m| Paint::new(m, t)),
+            color: linear(rgb(&o.color, t)),
+            opacity: scalar(&o.opacity, t).clamp(0., 1.),
+            wire: scalar(&o.wire, t).clamp(0., 1.),
+            line: linear(rgb(&o.wire_color, t)),
+            texture: resource.and_then(|r| r.texture.as_deref()),
+        });
         let mesh = resource.and_then(|r| r.mesh.as_deref()).or(o.mesh.as_ref());
         let mesh = match mesh {
             Some(m) => m,
             None if o.glb.is_some() => continue,
             None => geometry::primitive(o.kind),
         };
-        let center = pair(&o.position, t).extend(scalar(&o.depth, t));
-        let rotation =
-            tilt(pair(&o.tilt, t)) * Mat3::from_rotation_z(scalar(&o.rotation, t).to_radians());
-        let size = Vec3::from_array(o.size.map(|v| v as f32));
-        surfaces.push(Surface {
-            color: rgb(&o.color, t),
-            opacity: scalar(&o.opacity, t).clamp(0., 1.),
-            wire: scalar(&o.wire, t).clamp(0., 1.),
-            line: rgb(&o.wire_color, t),
-            texture: resource.and_then(|r| r.texture.as_deref()),
-        });
         let vertices: Vec<_> = mesh
             .vertices
             .iter()
@@ -90,7 +94,7 @@ fn geometry(source: &SceneSource, t: f64) -> (Vec<Triangle>, Vec<Surface<'_>>) {
             }
             triangles.push(Triangle {
                 vertices: points,
-                object,
+                object: index,
             });
         }
     }
@@ -189,17 +193,25 @@ fn texture(tex: &Texture, uv: Vec2) -> Vec4 {
         * Vec2::new((tex.width - 1) as f32, (tex.height - 1) as f32);
     let [x, y] = xy.to_array().map(|v| v as u32);
     let pixel = |i: u32, j: u32| {
-        Vec4::from_array(
+        let p = Vec4::from_array(
             tex.rgba[(j.min(tex.height - 1) * tex.width + i.min(tex.width - 1)) as usize]
                 .map(f32::from),
-        ) / 255.
+        ) / 255.;
+        (linear(p.truncate()) * p.w).extend(p.w)
     };
     let row = |j| pixel(x, j).lerp(pixel(x + 1, j), xy.x.fract());
-    row(y).lerp(row(y + 1), xy.y.fract())
+    let p = row(y).lerp(row(y + 1), xy.y.fract());
+    (p.truncate() / p.w.max(1e-6)).extend(p.w)
 }
 
 impl Screen {
-    fn sample(&self, point: Vec2, surface: &Surface<'_>, limit: f32) -> Option<(f32, Vec4)> {
+    fn sample(
+        &self,
+        point: Vec2,
+        surface: &Surface<'_>,
+        light: &Light,
+        limit: f32,
+    ) -> Option<(f32, Vec4)> {
         let [a, b, c] = self.xy;
         let mut edges = Vec3::ZERO;
         for (i, (p, q)) in [(b, c), (c, a), (a, b)].into_iter().enumerate() {
@@ -222,7 +234,15 @@ impl Screen {
         let uv = a.uv * w.x + b.uv * w.y + c.uv * w.z;
         let tex = surface.texture.map_or(Vec4::ONE, |tex| texture(tex, uv));
         let wire = (1.2 - (edges / self.edge_len).min_element()).clamp(0., 1.) * surface.wire;
-        let color = (surface.color * tex.truncate()).lerp(surface.line, wire);
+        let shaded = match &surface.material {
+            Some(paint) => {
+                let position = a.p * w.x + b.p * w.y + c.p * w.z;
+                let normal = (a.n * w.x + b.n * w.y + c.n * w.z).normalize_or_zero();
+                paint.shade(light, position, normal, uv, tex.truncate(), surface.color)
+            }
+            None => surface.color * tex.truncate(),
+        };
+        let color = shaded.lerp(surface.line, wire);
         let alpha = surface.opacity * tex.w;
         Some((z, (color * alpha).extend(alpha)))
     }
@@ -234,6 +254,7 @@ fn band(
     pixels: &mut [Vec4],
     triangles: &[Screen],
     surfaces: &[Surface<'_>],
+    light: &Light,
 ) {
     let end = y + pixels.len() / width;
     let mut depth = vec![f32::INFINITY; 4 * pixels.len()];
@@ -252,7 +273,7 @@ fn band(
                         i as f32 + 0.25 + (k % 2) as f32 * 0.5,
                         j as f32 + 0.25 + (k / 2) as f32 * 0.5,
                     );
-                    if let Some((z, color)) = tri.sample(point, surface, depth[index]) {
+                    if let Some((z, color)) = tri.sample(point, surface, light, depth[index]) {
                         if color.w >= 1. {
                             depth[index] = z;
                             samples[index] = color;
@@ -277,16 +298,18 @@ fn band(
 
 pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Sprite {
     let (world, surfaces) = geometry(source, local);
+    let light = Light::new(&source.scene, local, &world, &surfaces);
     let screen = project(source, local, Vec2::new(w as f32, h as f32), &world);
     let mut pixels = vec![Vec4::ZERO; w as usize * h as usize];
     pixels
         .par_chunks_mut(w as usize * 16)
         .enumerate()
-        .for_each(|(i, chunk)| band(i * 16, w as usize, chunk, &screen, &surfaces));
+        .for_each(|(i, chunk)| band(i * 16, w as usize, chunk, &screen, &surfaces, &light));
+    light::glow(&mut pixels, w as usize, light.bloom);
     let (color, alpha): (Vec<_>, Vec<_>) = pixels
         .into_iter()
         .map(|p| {
-            let rgb = p.truncate() / p.w.max(1e-8);
+            let rgb = srgb(p.truncate() / p.w.max(1e-8));
             (
                 rgb_to_yuv709((rgb * 255.).to_array()),
                 (p.w * 255.).round() as u8,

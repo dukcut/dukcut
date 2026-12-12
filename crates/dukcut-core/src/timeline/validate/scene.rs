@@ -13,6 +13,30 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         "objects",
         "use between 1 and 128 objects",
     );
+    if let Some(l) = &scene.lighting {
+        check(
+            l.direction.iter().all(|n| n.is_finite() && n.abs() <= 1e6)
+                && l.direction.iter().any(|n| n.abs() > 1e-6),
+            "lighting/direction",
+            "use a nonzero light direction",
+        );
+        for (name, v) in [
+            ("intensity", &l.intensity),
+            ("ambient", &l.ambient),
+            ("bloom", &l.bloom),
+        ] {
+            check(
+                v.problem().is_none() && v.values().iter().all(|x| (0.0..=16.0).contains(x)),
+                &format!("lighting/{name}"),
+                "use a number or keyframes from 0 to 16",
+            );
+        }
+        for (name, v) in [("color", &l.color), ("sky", &l.sky), ("ground", &l.ground)] {
+            if let Some(msg) = v.problem() {
+                check(false, &format!("lighting/{name}"), msg);
+            }
+        }
+    }
     let c = &scene.camera;
     check(
         c.near > 0.0 && c.near.is_finite(),
@@ -36,6 +60,38 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
     }
     for (i, o) in scene.objects.iter().enumerate() {
         let mut field = |ok, name: &str, msg: &str| check(ok, &format!("objects/{i}/{name}"), msg);
+        if let Some(m) = &o.material {
+            for (name, v, max) in [
+                ("roughness", &m.roughness, 1.),
+                ("metallic", &m.metallic, 1.),
+                ("emission", &m.emission, 16.),
+                ("rim", &m.rim, 16.),
+            ] {
+                field(
+                    v.problem().is_none() && v.values().iter().all(|x| (0.0..=max).contains(x)),
+                    &format!("material/{name}"),
+                    &format!("use a number or keyframes from 0 to {max}"),
+                );
+            }
+            if let Some(msg) = m.rim_color.problem() {
+                field(false, "material/rim_color", msg);
+            }
+            let mut types = Vec::new();
+            field(
+                m.shader.len() <= crate::project::MAX_NODES,
+                "material/shader",
+                "at most 32 shader nodes",
+            );
+            for (j, node) in m.shader.iter().take(crate::project::MAX_NODES).enumerate() {
+                match node.vector(&types) {
+                    Ok(vector) => types.push(vector),
+                    Err(msg) => {
+                        field(false, &format!("material/shader/{j}"), msg);
+                        break;
+                    }
+                }
+            }
+        }
         field(
             o.size.iter().all(|x| *x > 0. && x.is_finite()),
             "size",

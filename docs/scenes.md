@@ -76,3 +76,78 @@ driver startup and inherited memory. These figures cannot predict hardware
 speedups. Production uses Rust on CPU to keep the same renderer in all
 three packages without an adapter, display server or GL dependency.
 Physical GPU, macOS and Windows measurements remain open.
+
+## Materials and lighting
+
+Set `material: {}` on an object to light it. Objects without a material
+keep their original tint and texture. Lighting is evaluated in linear RGB
+with interpolated normals, diffuse and GGX specular contributions. The
+renderer keeps values above white through bloom and converts to SDR once
+when making the transparent scene layer. Wire edges keep their own color.
+
+| Field under `scene.lighting` | Meaning |
+|---|---|
+| `direction` | Fixed vector **toward** the directional light, default [-0.55, -0.7, -0.65] |
+| `color`, `intensity` | Animated light color (white) and strength (1.25) |
+| `ambient` | Animated diffuse fill strength, default 0.12 |
+| `sky`, `ground` | Animated upper and lower colors of the reflection gradient, defaults #a0c4ff and #192134 |
+| `shadows` | Enable a 512 × 512 directional shadow map with nine filter taps. Opaque objects cast, texture alpha cuts at 0.5. Default false |
+| `bloom` | Animated glow from highlights above white, default 0. Intensity, ambient and bloom accept 0 to 16 |
+
+| Field under `scene.objects[].material` | Meaning |
+|---|---|
+| `roughness` | Animated reflection spread from 0 to 1, default 0.5. A minimum of 0.05 keeps highlights finite |
+| `metallic` | Animated metal fraction from 0 to 1, default 0 |
+| `emission` | Animated multiplier of the base color added as light, 0 to 16, default 0 |
+| `rim`, `rim_color` | Animated Fresnel edge strength from 0 to 16 (0) and color (white) |
+| `shader` | Up to 32 ordered operations computing the base color before tint. Empty uses the texture or white |
+
+The reflection gradient approximates a distant environment. It does not
+trace other objects. The shadow map fits all geometry, so very large
+backgrounds reduce shadow resolution. The [mechanism example](../sdk/typescript/examples/mechanism.ts)
+uses box and sphere primitives to show a moving assembly.
+
+### Shader graphs
+
+Each node reads earlier nodes by zero-based index. This makes cycles and
+forward references invalid. The last result is a linear RGB vector or a
+scalar used as gray. The clip's clock drives the graph independently on
+every frame. No external shader compiler or project-supplied code runs.
+
+```json
+"material": {
+  "roughness": 0.4, "rim": 2, "rim_color": "#6bbaff",
+  "shader": [
+    {"op": "uv"},
+    {"op": "value", "value": [{"t": 0, "v": 6}, {"t": 2, "v": 12}]},
+    {"op": "multiply", "a": 0, "b": 1},
+    {"op": "noise", "input": 2},
+    {"op": "color", "color": "#122954"},
+    {"op": "color", "color": "#5cdbca"},
+    {"op": "mix", "a": 4, "b": 5, "amount": 3}
+  ]
+}
+```
+
+| `op` | Inputs and result |
+|---|---|
+| `uv`, `texture` | Vector [u, v, 0] or sampled RGB. Texture alpha still controls coverage |
+| `time`, `fresnel` | Local seconds or the fifth power of one minus the view-normal cosine |
+| `value`, `color` | Animated number in `value` or animated RGB in `color` |
+| `add`, `multiply` | Componentwise `a` and `b`, broadcasting scalars |
+| `sin` | Sine of each component of `input` in radians |
+| `noise` | Smooth deterministic scalar noise at vector `input` |
+| `mix` | Interpolate matching types `a` and `b` by scalar `amount` clamped to 0–1 |
+
+Each operation clamps intermediate components to ±100,000. A negative
+final color is clipped at zero. The 32-node limit applies per material,
+including constants. Shader cost scales with visible samples and overdraw.
+
+Generate either example from the repository root with Bun and a built binary.
+
+```sh
+bun sdk/typescript/examples/globe.ts > globe.json
+target/debug/dukcut render globe.json -o globe.mp4
+bun sdk/typescript/examples/mechanism.ts > mechanism.json
+target/debug/dukcut render mechanism.json -o mechanism.mp4
+```

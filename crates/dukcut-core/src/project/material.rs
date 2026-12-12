@@ -1,0 +1,135 @@
+//! Bounded surface programs. A node can read only earlier results, so the
+//! order in the file is also the execution order.
+use super::{Animated, Color, fixed_zero, white};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Lighting {
+    pub direction: [f64; 3],
+    pub color: Animated<Color>,
+    pub intensity: Animated<f64>,
+    pub ambient: Animated<f64>,
+    pub sky: Animated<Color>,
+    pub ground: Animated<Color>,
+    pub shadows: bool,
+    pub bloom: Animated<f64>,
+}
+impl Default for Lighting {
+    fn default() -> Self {
+        Self {
+            direction: [-0.55, -0.7, -0.65],
+            color: white(),
+            intensity: Animated::Fixed(1.25),
+            ambient: Animated::Fixed(0.12),
+            sky: Animated::Fixed(Color([160, 196, 255])),
+            ground: Animated::Fixed(Color([25, 33, 52])),
+            shadows: false,
+            bloom: fixed_zero(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Material {
+    pub roughness: Animated<f64>,
+    pub metallic: Animated<f64>,
+    pub emission: Animated<f64>,
+    pub rim: Animated<f64>,
+    pub rim_color: Animated<Color>,
+    pub shader: Vec<ShaderNode>,
+}
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            roughness: Animated::Fixed(0.5),
+            metallic: fixed_zero(),
+            emission: fixed_zero(),
+            rim: fixed_zero(),
+            rim_color: white(),
+            shader: vec![],
+        }
+    }
+}
+
+pub const MAX_NODES: usize = 32;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ShaderNode {
+    Uv,
+    Time,
+    Texture,
+    Fresnel,
+    Value { value: Animated<f64> },
+    Color { color: Animated<Color> },
+    Sin { input: usize },
+    Noise { input: usize },
+    Add { a: usize, b: usize },
+    Multiply { a: usize, b: usize },
+    Mix { a: usize, b: usize, amount: usize },
+}
+
+impl ShaderNode {
+    /// Check references and infer whether the output is a vector (true)
+    /// or a scalar (false). Arithmetic broadcasts a scalar on all channels.
+    pub fn vector(&self, previous: &[bool]) -> Result<bool, &'static str> {
+        let ty = |i: usize| {
+            previous
+                .get(i)
+                .copied()
+                .ok_or("inputs must name earlier nodes, starting at zero")
+        };
+        match *self {
+            Self::Uv | Self::Texture => Ok(true),
+            Self::Time | Self::Fresnel => Ok(false),
+            Self::Color { ref color } => color.problem().map_or(Ok(true), Err),
+            Self::Value { ref value } => value.problem().map_or(Ok(false), Err),
+            Self::Sin { input } => ty(input),
+            Self::Noise { input } => {
+                if ty(input)? {
+                    Ok(false)
+                } else {
+                    Err("noise requires vector coordinates")
+                }
+            }
+            Self::Add { a, b } | Self::Multiply { a, b } => Ok(ty(a)? | ty(b)?),
+            Self::Mix { a, b, amount } => {
+                let vector = ty(a)?;
+                if ty(b)? != vector || ty(amount)? {
+                    Err("mix requires matching inputs and a scalar amount")
+                } else {
+                    Ok(vector)
+                }
+            }
+        }
+    }
+}
+
+impl Lighting {
+    pub(super) fn shift(&mut self, s: f64) {
+        self.color.shift(s);
+        self.intensity.shift(s);
+        self.ambient.shift(s);
+        self.sky.shift(s);
+        self.ground.shift(s);
+        self.bloom.shift(s);
+    }
+}
+impl Material {
+    pub(super) fn shift(&mut self, s: f64) {
+        self.roughness.shift(s);
+        self.metallic.shift(s);
+        self.emission.shift(s);
+        self.rim.shift(s);
+        self.rim_color.shift(s);
+        for node in &mut self.shader {
+            match node {
+                ShaderNode::Value { value } => value.shift(s),
+                ShaderNode::Color { color } => color.shift(s),
+                _ => {}
+            }
+        }
+    }
+}

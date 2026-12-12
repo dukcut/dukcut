@@ -13,6 +13,23 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         "objects",
         "use between 1 and 128 objects",
     );
+    check(
+        scene.time_offset.abs() <= 1e9,
+        "time_offset",
+        "expected a finite offset within one billion seconds",
+    );
+    if let Some(f) = &scene.fog {
+        if let Some(msg) = f.color.problem() {
+            check(false, "fog/color", msg);
+        }
+        for (name, v) in [("density", &f.density), ("rays", &f.rays)] {
+            check(
+                v.problem().is_none() && v.values().iter().all(|x| (0.0..=16.).contains(x)),
+                &format!("fog/{name}"),
+                "use 0 to 16",
+            );
+        }
+    }
     if let Some(l) = &scene.lighting {
         check(
             l.direction.iter().all(|n| n.is_finite() && n.abs() <= 1e6)
@@ -60,6 +77,28 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
     }
     for (i, o) in scene.objects.iter().enumerate() {
         let mut field = |ok, name: &str, msg: &str| check(ok, &format!("objects/{i}/{name}"), msg);
+        field(
+            (o.kind == Geometry::Particles) == o.emitter.is_some(),
+            "emitter",
+            "only particles require an emitter",
+        );
+        if let Some(e) = &o.emitter {
+            field(
+                e.rate > 0.
+                    && e.rate <= 10000.
+                    && e.life > 0.
+                    && e.life <= 3600.
+                    && e.rate * e.life <= 4096.
+                    && e.radius > 0.
+                    && e.radius <= 1.
+                    && e.velocity
+                        .iter()
+                        .chain(&e.gravity)
+                        .all(|v| v.abs() <= 10000.),
+                "emitter",
+                "expected positive rate, lifetime and radius with at most 4096 live particles",
+            );
+        }
         if let Some(m) = &o.material {
             for (name, v, max) in [
                 ("roughness", &m.roughness, 1.),

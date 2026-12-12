@@ -162,3 +162,57 @@ fn a_box_casts_a_directional_shadow_on_another_surface() {
     };
     assert!(pixel(true) + 100 < pixel(false));
 }
+
+#[test]
+fn diving_is_seekable_and_piece_boundaries_do_not_depend_on_workers() {
+    use dukcut_engine::stills;
+    use dukcut_media::VideoReader;
+    let dir = workspace("scene_dive");
+    let path = dir.join("dive.json");
+    let project = |seed: u32, offset: f64, rate: f64| {
+        let data = json!({"version":1,"output":{"width":96,"height":54,"fps":4},
+        "tracks":[{"kind":"video","id":"v","clips":[{"id":"sea","start":0,"duration":9,
+        "scene":{"time_offset":offset,"fog":{"color":"#125577","density":0.35,"rays":0.4},
+        "objects":[{"kind":"water","position":[0,-0.25],"size":[4,1,4],"double_sided":true,"material":{}},
+        {"kind":"particles","size":[2,1,1],"emitter":{"seed":seed,"life":3,"rate":rate,"radius":0.045,"velocity":[0,-0.06,0]}}]}}]}]});
+        std::fs::write(&path, data.to_string()).unwrap();
+        load(&path)
+    };
+    let tl = project(1, 0., 60.).unwrap();
+    let at = |tl: &dukcut_core::Timeline, n| stills::frame(tl, n, None).unwrap().pixels;
+    let direct = at(&tl, 32);
+    assert!(direct != at(&project(2, 0., 60.).unwrap(), 32));
+    assert!(direct == at(&project(1, 8., 60.).unwrap(), 0));
+    assert!(project(1, 0., 2000.).is_err());
+    let encode = |workers, frames: std::ops::Range<i64>| {
+        let count = frames.end - frames.start;
+        let output = dir.join("sea.mp4");
+        render(
+            &tl,
+            &output,
+            &RenderOptions {
+                workers: Some(workers),
+                frames: Some(frames),
+                encode: options(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut reader = VideoReader::open(&output).unwrap();
+        let mut pictures = Vec::new();
+        for i in 0..count {
+            let p = reader.frame_at(tl.fps.frame_time(i)).unwrap();
+            pictures.push(
+                p.data(0)
+                    .chunks(p.stride(0))
+                    .take(54)
+                    .flat_map(|row| row[..96].iter().copied())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        pictures
+    };
+    let sequential = encode(1, 0..36);
+    assert!(sequential == encode(2, 0..36));
+    assert!(sequential[32..] == encode(3, 32..36));
+}

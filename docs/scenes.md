@@ -28,7 +28,7 @@ There are 1 to 128 entries in `scene.objects`.
 
 | Object field | Meaning |
 |---|---|
-| `kind` | `sphere`, `box`, `plane`, `mesh` or `glb` |
+| `kind` | `sphere`, `box`, `plane`, `mesh`, `glb`, `water` or `particles` |
 | `size` | Positive XYZ multipliers, default [1, 1, 1]. Unit sphere diameter 1, unit cube side 1, unit plane in XY |
 | `position`, `depth` | Animated [x, y] and z, default zero |
 | `rotation`, `tilt` | Animated degrees about the local origin, applied as clockwise roll, then pitch and yaw |
@@ -151,3 +151,27 @@ target/debug/dukcut render globe.json -o globe.mp4
 bun sdk/typescript/examples/mechanism.ts > mechanism.json
 target/debug/dukcut render mechanism.json -o mechanism.mp4
 ```
+
+## Water and particles
+
+Generate the [dive](../sdk/typescript/examples/dive.ts) with
+`bun sdk/typescript/examples/dive.ts > dive.json`.
+
+- `kind: "water"` creates a 64 × 64 grid in XZ. Four traveling waves
+  displace Y and supply analytic normals. Size X and Z set the extent,
+  Y scales the waves. Use `double_sided: true` to dive beneath the surface
+  and a material for reflections.
+- `kind: "particles"` requires an `emitter`. Set unsigned 32-bit `seed`,
+  positive `rate` (births/second, up to 10,000), `life` (seconds, up to
+  3,600) and `radius` (up to 1 canvas height). At most 4,096 particles
+  may be alive per emitter. The XYZ `velocity` and `gravity` vectors
+  default to zero in canvas heights per second and per second squared.
+  Component magnitudes are limited to 10,000. Object size defines a box
+  around its center. The soft discs face the camera and move with that
+  box. Use object color and opacity. Emission starts prefilled.
+- Optional `scene.fog` fills the background. Animate its `color`,
+  `density` for distance absorption and optional `rays` for stylized
+  screen-space shafts. Both strengths range from 0 to 16.
+- `scene.time_offset` adds seconds to procedural time, including shader
+  time. Splits and trims preserve phase by updating it and moving keys.
+  Wave phase and particle age are evaluated independently at each sample.

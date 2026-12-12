@@ -5,6 +5,7 @@ All notable changes to dukcut are documented in this file.
 ## Unreleased
 
 ### Added
+- Animate seeded particles, water, depth fog and light shafts in 3D scenes.
 - Light scene objects with animated materials, filtered directional shadows, environment gradients, bloom and validated shader graphs.
 - Render [3D scenes](docs/scenes.md) with primitives, indexed meshes, embedded GLB geometry, PNG textures and depth-tested transparency.
 - Project clips and compositions as flat planes with an animated perspective camera, depth, pitch and yaw.

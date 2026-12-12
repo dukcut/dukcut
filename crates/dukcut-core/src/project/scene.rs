@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    #[serde(default)]
+    pub time_offset: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog: Option<Fog>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lighting: Option<super::Lighting>,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -17,6 +21,8 @@ pub struct Scene {
 #[serde(deny_unknown_fields)]
 pub struct Object3d {
     pub kind: Geometry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emitter: Option<Emitter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<super::Material>,
     #[serde(default = "unit")]
@@ -58,6 +64,8 @@ pub enum Geometry {
     Plane,
     Mesh,
     Glb,
+    Water,
+    Particles,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -91,6 +99,12 @@ impl Mesh {
 
 impl Scene {
     pub fn shift_keys(&mut self, seconds: f64) {
+        self.time_offset -= seconds;
+        if let Some(f) = &mut self.fog {
+            f.density.shift(seconds);
+            f.color.shift(seconds);
+            f.rays.shift(seconds);
+        }
         self.camera.shift_keys(seconds);
         if let Some(l) = &mut self.lighting {
             l.shift(seconds);
@@ -117,4 +131,26 @@ impl Camera {
         self.tilt.shift(seconds);
         self.fov.shift(seconds);
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Emitter {
+    pub seed: u32,
+    pub rate: f64,
+    pub life: f64,
+    pub radius: f32,
+    #[serde(default)]
+    pub velocity: [f32; 3],
+    #[serde(default)]
+    pub gravity: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Fog {
+    pub color: Animated<Color>,
+    pub density: Animated<f64>,
+    #[serde(default = "fixed_zero")]
+    pub rays: Animated<f64>,
 }

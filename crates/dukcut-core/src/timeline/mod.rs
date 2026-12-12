@@ -20,6 +20,7 @@ use crate::{Fit, FrameRate, Time, TrackKind};
 
 mod crossing;
 mod resolve;
+pub mod rig;
 #[cfg(test)]
 mod tests;
 mod validate;
@@ -473,7 +474,7 @@ pub struct SceneSource {
 }
 impl std::fmt::Debug for SceneSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("scene-v3")
+        f.debug_tuple("scene-v4")
             .field(&self.scene)
             .field(&self.resources.iter().map(|r| r.digest).collect::<Vec<_>>())
             .finish()
@@ -482,6 +483,7 @@ impl std::fmt::Debug for SceneSource {
 #[derive(Clone, Default)]
 pub struct SceneResource {
     pub mesh: Option<Arc<project::Mesh>>,
+    pub rig: Option<Arc<rig::Rig>>,
     pub texture: Option<Arc<Texture>>,
     pub digest: u64,
     pub paths: Vec<PathBuf>,

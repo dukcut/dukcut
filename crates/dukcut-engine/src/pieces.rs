@@ -426,7 +426,9 @@ fn describe(timeline: &Timeline, clip: &Clip, frame: i64, end: i64) -> Result<St
     // moves, and what moves in its footage, found and smeared by
     // versions of the estimator and the smear.
     if let Some(blur) = &clip.motion_blur
-        && (clip.blurs_motion() || clip.blurs_footage())
+        && (clip.blurs_motion()
+            || clip.blurs_footage()
+            || (matches!(clip.source, Source::Scene(_)) && blur.footage))
     {
         filters.push_str(&format!(" {blur:?}"));
         if clip.blurs_footage() {

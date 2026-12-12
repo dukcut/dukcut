@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
     #[serde(default)]
     pub time_offset: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -21,6 +23,10 @@ pub struct Scene {
 #[serde(deny_unknown_fields)]
 pub struct Object3d {
     pub kind: Geometry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emitter: Option<Emitter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +116,9 @@ impl Scene {
             l.shift(seconds);
         }
         for o in &mut self.objects {
+            if let Some(a) = &mut o.action {
+                a.blend.shift(seconds);
+            }
             if let Some(m) = &mut o.material {
                 m.shift(seconds);
             }
@@ -153,4 +162,32 @@ pub struct Fog {
     pub density: Animated<f64>,
     #[serde(default = "fixed_zero")]
     pub rays: Animated<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Follow {
+    pub target: usize,
+    pub limit: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
+    pub index: usize,
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default)]
+    pub end: Option<f64>,
+    #[serde(default = "normal_speed")]
+    pub speed: f64,
+    #[serde(default)]
+    pub repeat: bool,
+    #[serde(default)]
+    pub blend_with: Option<usize>,
+    #[serde(default = "fixed_zero")]
+    pub blend: Animated<f64>,
+}
+fn normal_speed() -> f64 {
+    1.
 }

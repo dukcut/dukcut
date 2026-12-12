@@ -1214,8 +1214,8 @@ Use 1–128 objects. Each has positive XYZ size, animated XY position and
 depth in canvas heights, tilt [pitch,yaw], rotation in degrees, color,
 opacity, wire strength (0–1), wire_color, optional double_sided and PNG
 texture. Kinds are sphere, box, plane, mesh (supply mesh with vertices,
-triangles, optional normals and uv) or glb (supply glb path to one baked
-static primitive with an embedded buffer and optional PNG). Positive Z
+triangles, optional normals and uv) or glb (supply glb path to one
+triangle primitive with an embedded buffer and optional PNG). Positive Z
 points away. The camera starts at Z = -1.
 
 Set object `material: {}` for lighting. Animate roughness and metallic
@@ -1233,3 +1233,13 @@ double_sided. For `particles` set size to the spawn volume and supply
 `"emitter":{"seed":1,"rate":80,"life":3,"radius":0.01,"velocity":[0,-0.1,0],"gravity":[0,0,0]}`.
 Keep rate × life at most 4096. Optional scene fog takes animated color,
 density and rays (0–16). Scene time_offset shifts procedural seconds.
+
+Parent an object to an earlier zero-based object index with `parent`.
+It inherits position and rotation. Aim the camera with scene
+`"follow":{"target":0,"limit":45}` (tracking angles capped at 0–89°).
+Motion blur samples the whole scene four times unless footage is false.
+GLB accepts a hierarchy, one skin, four weights per vertex and LINEAR
+or STEP translation, rotation and scale tracks. Set object
+`"action":{"index":0,"speed":-1,"repeat":true}` to loop backwards.
+Optional start and end trim source seconds. Use blend_with and animate
+blend from 0 to 1 for a second action. Omit action for the rest pose.

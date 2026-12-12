@@ -737,7 +737,23 @@ export interface Fog {
   rays?: Animated<number>;
 }
 
+export interface Follow {
+  target: number;
+  limit: number;
+}
+
+export interface Action {
+  index: number;
+  start?: number;
+  end?: number;
+  speed?: number;
+  repeat?: boolean;
+  blend_with?: number;
+  blend?: Animated<number>;
+}
+
 export interface Scene {
+  follow?: Follow;
   time_offset?: number;
   fog?: Fog;
   lighting?: Lighting;
@@ -746,6 +762,8 @@ export interface Scene {
 }
 
 export interface Object3d {
+  parent?: number;
+  action?: Action;
   material?: Material;
   kind: "sphere" | "box" | "plane" | "mesh" | "glb" | "water" | "particles";
   emitter?: Emitter;

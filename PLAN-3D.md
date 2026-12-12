@@ -238,3 +238,25 @@ decodificada con uno y dos trabajadores y el rango a partir del segundo
 ocho. También compara el RGB de una consulta directa con la misma fase
 del reloj y otra semilla. Las ondas analíticas, los haces en pantalla y
 la trayectoria balística evitan guardar estados de simulación.
+
+### Fase 6
+
+El [pez articulado](sdk/typescript/examples/swimmer.ts) genera un GLB
+propio con una malla, dos articulaciones y dos acciones que se mezclan.
+El [vehículo](sdk/typescript/examples/drive.ts) sigue un arco con las
+ruedas en coordenadas locales. La cámara se desplaza y apunta al vehículo.
+La [referencia](docs/scenes.md#actions-parents-and-camera-tracking) incluye
+los comandos y los límites de importación.
+
+En el mismo entorno de desarrollo se exportaron 96 fotogramas del pez en
+6,47 s y 72 del vehículo en 32,78 s, a 640 × 360, 24 fps, x264 CRF 16,
+con dos trabajadores y sin reutilizar fotogramas. El vehículo usa sombras.
+Las mediciones corresponden a una ejecución por escena sin desenfoque.
+
+La prueba de esqueleto verifica el pivote y la interpolación de cuaterniones.
+Las pruebas de integración comparan poses al invertir, repetir, mezclar y
+recortar, mantienen un objeto hijo centrado durante el giro y verifican
+el cambio de caché al activar cuatro muestras de obturador. La orientación
+limita el ángulo por eje. La suavidad depende de la trayectoria animada.
+El pez se deforma con pesos de esqueleto. No requiere objetivos de
+deformación y el lector todavía rechaza esos objetivos y las curvas cúbicas.

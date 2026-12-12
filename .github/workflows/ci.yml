@@ -35,6 +35,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - run: python3 scripts/check-repository.py
       - run: shellcheck install.sh skills/install.sh scripts/*.sh
       - name: Check Cargo.toml and SDK versions match
         run: |

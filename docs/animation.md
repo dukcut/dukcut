@@ -102,9 +102,14 @@ a shape or a composition it moves the clip's own picture; on an
 beneath it, the usual way to shake the whole frame on a beat. `{}` is a
 typical shake.
 
-```sh
-dukcut schema | jq '.["$defs"].Shake'
-```
+| Field | Meaning |
+|---|---|
+| `amount` | The most the picture moves each way, across and down alike, as a fraction of the canvas height (like `shadow.offset`; in `position` units that is twice as much down, and twice the height over the width across): `0.02` is about 22 pixels at 1080p. It moves about a third of that on average. `0` to `0.5`, default `0.02`. Can be animated |
+| `frequency` | How fast it moves: about how many times a second it changes direction, as After Effects' `wiggle`. `3` is a handheld sway, `12` a shake, `25` a rattle. `0.1` to `60`, default `12`. Fixed, it cannot be animated |
+| `rotation` | The most it turns each way, in degrees. `0` to `45`, default `0`. Can be animated |
+| `scale` | The most it grows or shrinks, as a fraction of its size: `0.05` zooms between 0.95 and 1.05 times. `0` to `0.5`, default `0`. Can be animated |
+| `seed` | An integer; another one gives another shake of the same character. Default `0` |
+| `phase` | Seconds into the shake at the clip's start, default `0`. Edits set it (see below); there is seldom a reason to write it |
 
 The jolt adds to the clip's `position` and `rotation` and multiplies its
 `scale`, about wherever they put it, with every ease of theirs. Across,
@@ -163,9 +168,10 @@ kinds of motion:
   footage](speed.md#motion-blur-of-footage). It does nothing for pictures,
   text, shapes, compositions and adjustment clips.
 
-```sh
-dukcut schema | jq '.["$defs"].MotionBlur'
-```
+| Field | Meaning |
+|---|---|
+| `shutter` | How long the shutter is open, as a fraction of the time between two frames: `0.5` (the default) is film's 180° shutter, `1` streaks each thing the whole way it moves from one frame to the next, and up to `2` overlaps the frames around it for an exaggerated streak. `0` is no blur. Can be animated: the value at each frame's time applies to that frame |
+| `footage` | Whether motion inside a video's footage is blurred too. Default `true`. It costs a motion estimate per source frame and more (see [Performance](speed.md#performance)); `false` blurs only what the clip moves |
 
 `output.motion_blur` gives every clip on a video track that has no
 `motion_blur` of its own the same setting, so one line turns it on for a
@@ -408,9 +414,15 @@ prompt outside that composition with no plane to keep it in screen space.
 }
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].Plane'
-```
+| Field | Default | Meaning |
+|---|---|---|
+| `plane.depth` | 0 | Distance behind the original canvas, in canvas heights |
+| `plane.tilt` | [0, 0] | Pitch, then yaw in degrees. Positive pitch pushes the bottom away, positive yaw brings the right side closer |
+| `plane.camera.position` | [0, 0] | Camera offset right and down in canvas heights on both axes |
+| `plane.camera.depth` | 0 | Travel forward from one canvas height in front of the original canvas |
+| `plane.camera.tilt` | [0, 0] | Camera pitch and yaw in degrees, with the same axes as the plane |
+| `plane.camera.fov` | ≈53.13 | Vertical field of view in degrees from 1 to 179. The default matches the original framing at depth zero |
+| `plane.camera.near` | 0.01 | Smallest visible distance along the viewing axis in canvas heights. Positive and fixed |
 
 All fields above except `near` accept keyframes in clip-local seconds.
 For parallax, give clips with the same start the same camera and different

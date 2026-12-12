@@ -35,9 +35,13 @@ under `compositions` and played by any number of clips with `composition`:
 
 ## Fields
 
-```sh
-dukcut schema | jq '.["$defs"].Composition'
-```
+| Field | Meaning |
+|---|---|
+| `compositions.<id>.tracks` | Its tracks, bottom to top, written like the project's. Times start at `0`; it lasts until its last clip ends |
+| `compositions.<id>.params` | Words that change from one use to the next, each with its default. `text.content` and `text.highlight` inside show one with `${name}` |
+| `clip.composition` | Id of the composition the clip plays |
+| `clip.params` | Values for its params; the rest keep their defaults |
+| `clip.in` | Offset into the composition where playback begins, default `0` |
 
 ## How it is drawn and heard
 

@@ -85,7 +85,10 @@ instead.
 
 ## Agent skill
 
-The binary bundles the matching skill.
+[`skills/dukcut`](../skills/dukcut) teaches a coding agent to use dukcut: a
+short `SKILL.md` with the workflow, and three reference files the agent
+reads only when it needs them (project format, commands, recipes). Every
+`dukcut` carries the skill of its own version and installs it:
 
 ```bash
 dukcut skills install              # Claude Code, Codex and OpenCode, for your user

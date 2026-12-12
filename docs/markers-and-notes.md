@@ -30,9 +30,13 @@ the rendered file ([Chapters](#chapters) below).
 
 ## Fields
 
-```sh
-dukcut schema | jq '.["$defs"].Marker'
-```
+| Field | Meaning |
+|---|---|
+| `id` | Unique among all markers, those of compositions and clips included. Letters, digits and `_` |
+| `at` | Seconds on the timeline it belongs to; on a clip, seconds of the clip's source (see below). Kept as written, not snapped: wherever it is used, it counts as that many seconds would, so `--at @m` shows the frame on screen at `at` |
+| `duration` | Seconds it spans; `0` (the default) marks a moment |
+| `note` | Free text |
+| `chapter` | The title of a chapter of the rendered file that starts here. Only markers with one become chapters |
 
 Markers live on the project's timeline (`markers`), on a composition's
 (`compositions.<id>.markers`, in its own seconds) or on a clip

@@ -69,9 +69,27 @@ is one file is an error.
  "shape": {"size": [0.5, 0.16], "color": "#101418", "radius": 0.03}}
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].Shape'
-```
+| Field | Meaning |
+|---|---|
+| `shape.kind` | `rect` (default), `ellipse`, `polygon`, `star`, `line`, `arrow` or `path` |
+| `shape.size` | Width and height as fractions of the canvas width and height. For `rect`, `ellipse`, `polygon`, `star` and `path`. Can be animated |
+| `shape.color` | `"#rrggbb"`, default white. Can be animated |
+| `shape.fill_opacity` | Opacity of the interior fill, `0` (clear, outline only) to `1` (default). Can be animated |
+| `shape.gradient` | Fills the shape with a [gradient](#gradients) instead of `color` (not both) |
+| `shape.radius` | Corner rounding of a rectangle, a polygon or a star, as a fraction of the canvas height. Can be animated |
+| `shape.outline` | Width of a border, as a fraction of the canvas height. Can be animated |
+| `shape.outline_color` | Color of the border, default black |
+| `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
+| `shape.width` | Thickness of a `line` or an `arrow`, as a fraction of the canvas height, default `0.01`. Can be animated |
+| `shape.trim_start`, `shape.trim_end` | Where along a `line`, `arrow`, or closed shape's `outline` the stroke begins (`0`, default) and ends (`1`, default). Can be animated for progressive stroke reveals and progress rings |
+| `shape.marker_radius` | Dot at the visible end of a `line`, in canvas heights, 0 to 0.25. Uses the stroke's color and follows its trim |
+| `shape.morph_to`, `shape.morph` | Target SVG path and animated fraction from 0 (original) to 1 (target). Match commands, contours and arc subdivisions. Both use the original view box |
+| `shape.trim_offset` | Shifts the trimmed stroke window along the path (wraps seamlessly around closed outlines for spinning rings). Default `0`. Can be animated |
+| `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
+| `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
+| `shape.fill_rule` | `nonzero` (default) or `evenodd`, as in SVG |
+| `shape.sides` | Sides of a `polygon` (default `6`) or points of a `star` (default `5`), `3` to `100` |
+| `shape.inner` | How far a `star`'s inner corners are from its middle, as a fraction of its points' distance, above `0` and below `1`, default `0.4`: smaller is spikier |
 
 A shape is one color or a gradient: a band behind a caption, a full-canvas
 card, a dot, a badge. Like text it is centered on `position` and takes `scale`, `opacity`,
@@ -123,9 +141,16 @@ canvas; `radius` rounds every corner, the inner ones of a star included, and
 "gradient": {"angle": [{"t": 0, "v": 120}, {"t": 30, "v": 240}], "stops": ["#1e1e2e", "#3a1c71", "#d76d77"]}
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].Gradient'
-```
+| Field | Meaning |
+|---|---|
+| `gradient.kind` | `linear` (default) or `radial` |
+| `gradient.stops` | Two or more colors from the start of the gradient to its end: `"#rrggbb"`, or `{"at": 0.3, "color": "#rrggbb", "opacity": 0.5}`. Stops without `at` are spread evenly between their neighbours (the first at `0`, the last at `1`), as in CSS; two at one place make a hard edge |
+| `stop.at` | Where the stop lies, `0` to `1`, in order. Can be animated |
+| `stop.color` | `"#rrggbb"`. Can be animated |
+| `stop.opacity` | `0` (clear) to `1` (default). Can be animated |
+| `gradient.angle` | Direction of a `linear` gradient in degrees, as CSS `linear-gradient` reads it: the way the gradient goes, clockwise from up. `180` (default) runs from the top (first stop) to the bottom (last), `90` from left to right, `0` from bottom to top, `135` from the top-left corner to the bottom-right one. Can be animated |
+| `gradient.center` | Center of a `radial` gradient as fractions of the box, `[0, 0]` its top-left corner, default `[0.5, 0.5]`. Can be animated |
+| `gradient.radius` | How far from `center` a `radial` gradient reaches its last stop, as a fraction of the box (`0.5` reaches the middle of the sides from the middle); the farthest corner when omitted. The circle is stretched with the box: an ellipse in a box that is not square. Can be animated |
 
 A gradient is laid over the box of what it fills: the shape's (the box
 `size` gives, or the one a polygon, a star or a path fits in; the box
@@ -198,9 +223,25 @@ all work on it. It never changes the sound.
  "visualizer": {"kind": "level", "size": [0.4, 0.4], "inner": 0.7, "color": "#ff5a5f"}}
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].Visualizer'
-```
+| Field | Meaning |
+|---|---|
+| `visualizer.kind` | `bars` (default): the spectrum, one bar per band of frequencies. `waveform`: how loud the sound is along a stretch of time. `level`: how loud it is now, one value |
+| `visualizer.source` | Whose sound: `{"track": "voice"}`, one track of the same timeline, or `{"clip": "interview"}`, one clip as it plays on its track. The whole mix when omitted |
+| `visualizer.size` | Width and height of its box as fractions of the canvas width and height, default `[0.8, 0.25]` |
+| `visualizer.layout` | `bottom`: bars up from the bottom edge (default for `bars`). `center`: up and down from the middle line (default for `waveform`). `radial`: bars outward around a circle; a `level` is a disc (its default) |
+| `visualizer.count` | How many bars, `1` to `512`: default `32` for `bars`, `64` for `waveform`. Not for `level` |
+| `visualizer.gap` | The part of each bar's room left empty, `0` to `0.9`, default `0.3` (`0` for `level`) |
+| `visualizer.round` | Round ends on the bars, default `true` |
+| `visualizer.color` | `"#rrggbb"`, default white. Can be animated |
+| `visualizer.gradient` | A [gradient](#gradients) over the whole box instead of `color` (not both) |
+| `visualizer.low`, `visualizer.high` | The frequencies `bars` show, in Hz, default `50` and `12000`. The bands between are spaced evenly in pitch |
+| `visualizer.floor_db` | The quietest sound that shows, in dB under a full-scale sine, `-120` to `-6`, default `-60`. `bars` and `level` are empty there and full at 0 dB |
+| `visualizer.gain_db` | Makes the sound look louder (or quieter) by this many dB, `-60` to `60`, default `0`. A `waveform` is multiplied by it |
+| `visualizer.attack`, `visualizer.release` | Seconds `bars` and `level` take to rise to a louder sound and to fall back from it, `0` to `2`, default `0.03` and `0.3`, so they move smoothly and do not flicker |
+| `visualizer.seconds` | A scrolling `waveform` of the last this many seconds, the newest at the right, above `0` and at most `60`. Without it the waveform is the whole clip's, fixed, and fills as it plays |
+| `visualizer.played_color` | The color of what a whole-clip `waveform` has played already; `color` when omitted |
+| `visualizer.unplayed_opacity` | How opaque the part of a whole-clip `waveform` still to play is, `0` to `1`, default `0.4` |
+| `visualizer.inner` | Where a `radial` layout starts, as a fraction of its radius, `0` to below `1`, default `0.5`: the bars stand on a circle this large, and a `level` disc is never smaller |
 
 The sound it shows is the sound as heard, with volume, fades, filters and
 ducking, but before the project's `loudness` gain and `limiter`: the picture

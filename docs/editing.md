@@ -41,10 +41,44 @@ dukcut check project.json
 
 ## Edit operations
 
-```sh
-dukcut schema --ops
-dukcut edit --help
+`edit` validates the result before saving; if anything is wrong, nothing is
+written. Its reply lists only what changed:
+
 ```
+~ c1 duration 4.0 -> 3.0
+~ c2..c3 (2 clips) moved -1.000s
+ok  3 tracks, 5 clips, 9.000s, 270 frames, 1920x1080 @ 30 fps
+```
+
+| Operation | Effect |
+|---|---|
+| `add_asset`, `remove_asset` | Register (with its `transcript`, and the `fps` of an image sequence, optionally) or drop a media file; `url` (and `sha256`) in place of `path` for a file [`dukcut fetch`](media-files.md#assets-from-an-address) downloads |
+| `set_asset` | Set asset fields, such as `{"transcript": "talk.mp4.transcript.json"}`, `path`, `url`, `sha256`, `fingerprint`; `null` removes the transcript, `url`, `sha256` or `fingerprint` |
+| `add_track`, `remove_track` | Add a track (on top, or at `index`; to a `composition` when named) or remove one with its clips; a track some clip's `matte` names is not removed until that `matte` is set to `null` |
+| `add_clip` | Add a clip to a track; an id is assigned when omitted |
+| `remove_clip` | Remove a clip; `ripple` closes the gap |
+| `move_clip` | Change a clip's `start` and/or `track` |
+| `trim` | Remove `head`/`tail` seconds from a clip (negative extends); `ripple` keeps what follows adjacent |
+| `split` | Split a clip in two at a timeline time. The cut between the halves is a plain one: no transition, fade, audio `crossfade` or `split` |
+| `set` | Set any fields of a `clip`, or of every clip of a `track`; `null` resets one to its default |
+| `set_track` | Set track fields, such as `duck` or `audio` |
+| `set_output` | Set output fields |
+| `cut` | Delete a time range from every track of the project and close the gap |
+| `cut_ranges` | Delete several `[start, end]` ranges, all given in times from before the edit; overlapping ones are joined and the latest is cut first. A clip cut in several places keeps its id on its first piece, and the others are named in timeline order (`main_2`, `main_3`, …, skipping ids already taken) (see [Transcripts](transcripts.md)) |
+| `cut_silences` | Cut the silences inside what a `track` (or `clips`; by default every track that does not duck) plays, leaving `keep` seconds of each at either side, as `cut_ranges` would (see [Transcripts](transcripts.md#removing-silences)) |
+| `sync` | Line up `clips` that recorded the same moment by their sound: all but the `reference` move (`adjust: "in"` changes what they play instead), to the frame with the rest in `in`; `mute: "others"` silences them; refused below `min_confidence` (0.4) unless `force`; `drift: true` also corrects clock drift with a `speed`. Or `asset`, `with` and `track`: every clip of `asset` gets a clip of `with` on `track` (see [Syncing recordings](sound.md#syncing-recordings)) |
+| `add_composition`, `remove_composition`, `set_composition` | Add an empty composition, remove one no clip plays, set its `params` |
+| `add_style`, `set_style`, `remove_style` | Define a look for text clips, set its fields (every clip using it changes), remove one no clip uses (see [Styles](text-and-captions.md#styles)) |
+| `group` | Move clips into a new composition and leave one clip playing it (see [Compositions](compositions.md)). Refuses adjustment clips and clips with a `blend` mode, which inside it would only see its own clips |
+| `add_marker`, `remove_marker`, `set_marker` | Mark a moment or a stretch under an id, with a `note` and a `chapter` title, on the project, a `composition` or a `clip`; move, lengthen, rename, re-note or re-title one (`""` removes a note or title) (see [Markers and notes](markers-and-notes.md)) |
+| `mark_beats` | Mark the bars (or beats, accents, onsets) of a music clip as markers on it: `bar_3`, `beat_12` (see [Beats](beats.md)) |
+| `snap` | Move the cuts of a track onto the nearest beats of a music clip, as rolling edits (see [Beats](beats.md)) |
+| `punch_in` | Push the picture of the clips of a `track` (or one `clip`) in on a `range`, hold it and bring it back, as `scale` keyframes (see [Animation](animation.md#punch-ins)) |
+| `censor` | Hide a `region` of the picture (a mask on the canvas, its keyframes following what it hides) for a `range` or as long as a `clip` shows: an adjustment clip on a new track on top (or `track`) that pixelates it (`how`: `pixelate`, `blur`, `cover`; `amount`), with its feather added outside (see [Hiding part of the picture](compositing.md#hiding-part-of-the-picture)) |
+| `follow` | Glue a `clip` (or an adjustment clip's mask) to a `point` of the footage of clip `target` at `at`: the point is followed through the footage and written as `position` keys; the notes say where it was lost (see [Following a point](animation.md#following-a-point)) |
+| `stabilize` | Take the shake out of a clip's footage by `strength` (0 to 1, 0.7 by default), as `position`, `rotation` and `scale` keys combined with the clip's own, zoomed in to keep the frame covered (`crop`: `"auto"` or a zoom) (see [Stabilizing](animation.md#stabilizing)) |
+| `reframe` | Keep the subject in the frame of `variant` (its `focus` keys), or without one in the project's canvas (each clip's `position` keys, a `contain` clip made `cover`), shot by shot: held while it stays, panned when it walks, cut when it jumps; `clips` or `track`, `smooth` (0 to 1, 0.5). The notes give each shot's behaviour and confidence and the shots to look at (see [Reframing automatically](variants.md#reframing-automatically)) |
+| `set_project` | Set the project's `note`, `check`, `fonts` or `metadata` |
 
 ### Setting fields
 

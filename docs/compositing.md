@@ -12,9 +12,15 @@ with an adjustment clip, or hide a face or a licence plate.
  "mask": {"kind": "ellipse", "size": [0.5, 0.9], "feather": 0.05}}
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].Mask'
-```
+| Field | Meaning |
+|---|---|
+| `mask.kind` | `rect` (default), `ellipse` or `path` |
+| `mask.size` | Width and height as fractions of the clip's picture, from 0 to 4, default `[1, 1]`. Can be animated: a reveal can grow from `[0, 0]`, which shows nothing |
+| `mask.position` | Center offset from the picture's center: `[1, 1]` is its bottom-right corner. Can be animated |
+| `mask.radius` | Corner rounding of a `rect`, as a fraction of the picture's height. Can be animated |
+| `mask.feather` | Width of a soft edge, as a fraction of the picture's height. Sharp when `0`. Can be animated |
+| `mask.path`, `mask.view`, `mask.fill_rule` | The outline of a `path` mask, as for a [shape](images-and-shapes.md#shapes). It keeps its proportions inside `size` |
+| `mask.invert` | `true` shows what is outside the shape instead: the shape cuts a hole |
 
 A mask shows only the part of what a clip draws that lies inside a shape.
 It is set in the picture's own proportions (after `crop`), so it moves,
@@ -31,9 +37,12 @@ that follows someone. A masked clip is never copied from its source.
  "shadow": {"color": "#000000", "opacity": 0.5, "offset": [0, 0.01], "blur": 0.01}}
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].Shadow'
-```
+| Field | Meaning |
+|---|---|
+| `shadow.color` | `"#rrggbb"`, default black |
+| `shadow.opacity` | `0` to `1`, default `0.5` |
+| `shadow.offset` | `[right, down]` as fractions of the canvas height, default `[0, 0.01]` |
+| `shadow.blur` | How soft its edge is, as a fraction of the canvas height, like the blur radius of a CSS shadow. Default `0.01`; `0` is sharp |
 
 Any clip can cast a shadow. Its shape is what the clip draws: the letters
 of text (and their box or contour), a shape, a picture with its rounded
@@ -49,9 +58,12 @@ as if lit from one side.
  "chroma_key": {"color": "#00b140", "tolerance": 0.15, "softness": 0.1, "spill": 0.5}}
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].ChromaKey'
-```
+| Field | Meaning |
+|---|---|
+| `chroma_key.color` | The screen's color, `"#rrggbb"`. Default `#00b140`, chroma key green; `#0047bb` is a usual blue |
+| `chroma_key.tolerance` | How far a color's chroma may be from the key's and still be removed entirely, `0` to `1`, default `0.15`. Can be animated |
+| `chroma_key.softness` | How much farther colors fade from transparent back to opaque: the soft edge of the matte, `0` (hard) to `1`, default `0.1`. Can be animated |
+| `chroma_key.spill` | How much of the screen's color cast to take out of what is kept, `0` (none) to `1`, default `0.5`. Can be animated |
 
 A chroma key makes the parts of a clip's picture whose color is close to
 `color` transparent, so a person filmed in front of a green screen stands
@@ -80,9 +92,12 @@ never copied from its source.
  "luma_key": {"threshold": 0.05, "softness": 0.6}}
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].LumaKey'
-```
+| Field | Meaning |
+|---|---|
+| `luma_key.keep` | `bright` (default) removes what is dark; `dark` removes what is bright |
+| `luma_key.threshold` | How close to black (with `keep: dark`, to white) a pixel may be and still be removed entirely, `0` to `1`, default `0.1`. Can be animated |
+| `luma_key.softness` | How much farther pixels fade from transparent back to opaque, `0` (hard) to `1`, default `0.2`. Can be animated |
+| `luma_key.unmultiply` | Takes the black (with `keep: dark`, the white) out of the colors of what is left partly transparent. Default `true` |
 
 A luma key makes the dark parts of a clip's picture transparent, or with
 `keep: dark` the bright ones. Brightness is the picture's luma from black
@@ -121,9 +136,11 @@ A keyed clip is never copied from its source.
      "start": 0, "duration": 5, "scale": [{"t": 0, "v": 0.8}, {"t": 5, "v": 1.1}]}]}]}
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].Matte'
-```
+| Field | Meaning |
+|---|---|
+| `matte.track` | Id of a video track of the same timeline (the project's, or the composition the clip is in) whose picture says where the clip shows |
+| `matte.from` | `alpha` (default): the clip shows where the track's picture covers. `luma`: where it is bright, from black (hidden) to white (shown), times where it covers |
+| `matte.invert` | `true` shows the clip where the matte does not let it through instead: the matte cuts a hole |
 
 A track matte shows a clip's picture only where another track draws
 something at the same moment. That track is the matte: its clips are

@@ -31,9 +31,16 @@ Add them under `variants`, by name:
 }
 ```
 
-```sh
-dukcut schema | jq '.["$defs"].Variant'
-```
+| Field | Meaning |
+|---|---|
+| `width`, `height` | The variant's canvas, even numbers of pixels |
+| `fps` | Another frame rate; the project's when omitted |
+| `fit` | `cover` (default) fills the canvas and crops what is left over; `contain` shows the whole picture with `background` around it |
+| `focus` | With `cover`, the point of the project's picture kept in view, `[x, y]` fractions of it: `[0.5, 0.5]` (default) crops evenly, `[0, 0.5]` keeps the left edge, `[1, 0.5]` the right. It can be keyframes, `t` in timeline seconds, which is what [`reframe`](#reframing-automatically) writes |
+| `background` | `"#rrggbb"` or a gradient, shown around the picture with `contain`; the project's background when omitted |
+| `overlay` | Ids of tracks drawn straight onto the variant's canvas instead of being fitted with the rest |
+| `ops` | [Edit operations](editing.md#edit-operations), applied in order to a copy of the project before it is fitted |
+| `note` | Free text. Changes nothing rendered |
 
 The project file is never changed by a variant: its `ops` run in memory each
 time the variant is shown, so later edits of the project reach every

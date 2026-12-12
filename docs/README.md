@@ -4,8 +4,6 @@ dukcut renders video from a JSON project file, and gives you (or a coding
 agent) the commands to edit it, look at it and check it without rendering
 it. If you are new, start with [Getting started](getting-started.md).
 
-Field queries use [jq](https://jqlang.org/). Without it, search the output of `dukcut schema` for the named definition.
-
 ## Start here
 
 | Page | What you'll find |
@@ -19,7 +17,7 @@ Field queries use [jq](https://jqlang.org/). Without it, search the output of `d
 
 | Page | What you'll find |
 |---|---|
-| [Project format](project-format.md) | Clip sources and JSON Schema |
+| [Project format](project-format.md) | The shape of a project and every field |
 | [Text and captions](text-and-captions.md) | Titles, styled words, captions that follow the voice word by word |
 | [Images and shapes](images-and-shapes.md) | Still images and SVG, animated GIF/PNG/WebP, image sequences, shapes, arrows, icons, gradients, sound visualizers (bars, waveform, level) |
 | [Color and effects](color-and-effects.md) | Color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin) |
@@ -54,7 +52,7 @@ Field queries use [jq](https://jqlang.org/). Without it, search the output of `d
 | [Rendering](rendering.md) | Output formats and codecs, fast re-renders, previews and watching, stream copy, benchmarking, source color |
 | [Variants and presets](variants.md) | The same project at another aspect (vertical, square), reframed automatically to follow its subject, and encoder settings and limits for YouTube, Shorts, TikTok, Reels and X |
 | [Generating projects](templates-and-sdk.md) | Making projects from data: templates and the TypeScript SDK |
-| [Commands](commands.md) | CLI help, `--json` answers and exit codes |
+| [Commands](commands.md) | Every command, `--json` answers and exit codes |
 
 ## Contributing
 

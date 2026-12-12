@@ -16,7 +16,6 @@
 // @ts-ignore: provided by bun, which runs these tests.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
@@ -320,16 +319,4 @@ test("results.ts declares the answers of `dukcut schema --answers`", () => {
   const problems: string[] = [];
   compare(fromSchema(root, root, "Answers"), fromType(declared("Answers", resultsFile), "Answers"), "Answers", problems);
   expect(problems).toEqual([]);
-});
-
-test("field lookups in the manual resolve against the installed schema", () => {
-  const docs = join(import.meta.dirname, "../../../docs");
-  const defs = schema().$defs;
-  for (const file of readdirSync(docs).filter((name) => name.endsWith(".md"))) {
-    const page = readFileSync(join(docs, file), "utf8");
-    for (const line of page.split("\n").filter((line) => line.startsWith("dukcut schema | jq "))) {
-      const lookup = /^dukcut schema \| jq '\.\["\$defs"\]\.(\w+)'$/.exec(line);
-      if (!lookup || !Object.hasOwn(defs, lookup[1]!)) throw new Error(file + " " + line);
-    }
-  }
 });

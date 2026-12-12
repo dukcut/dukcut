@@ -48,13 +48,72 @@ are composited far to near over the nearest opaque surface.
 
 ## GLB subset
 
-Export one static mesh with one triangle primitive, at most one node and
-baked transforms. Use one embedded buffer, ordinary nonsparse accessors,
-and optional embedded PNG base color on TEXCOORD_0. No skins, morph targets,
-animation, external resources or required extensions. The importer flips Y
-and Z to convert glTF axes. Specify the tint in dukcut. Other GLB material
-properties are ignored. Files are resolved relative to the project and their
-contents participate in nested render cache keys.
+Export one triangle primitive in one mesh with one mesh node. Static
+meshes may omit nodes. Use one embedded buffer, nonsparse accessors,
+and optional embedded PNG base color on TEXCOORD_0. The importer flips
+Y and Z to convert glTF axes. Specify tint and material in dukcut.
+Other GLB material properties are ignored. Files are resolved relative
+to the project and their contents participate in nested render cache keys.
+
+Use up to 512 nodes in a forest and one skin with at most 256 joints.
+Supply JOINTS_0 and WEIGHTS_0 with four influences per vertex. Weights
+are normalized and missing inverse bind matrices default to identity.
+Use translation, rotation and scale tracks with LINEAR or STEP sampling,
+up to 64 animations and a million keys in total. Rotations interpolate
+along the shortest quaternion arc. Bake cubic curves before exporting.
+Morph targets, external resources and required extensions are unsupported.
+
+### Actions, parents and camera tracking
+
+Set `action` on a GLB object to play an animation. Omitting the field
+shows the rest pose. This example loops seconds 0.2 through 0.8 backwards
+and crossfades from animation zero to animation one over two seconds.
+
+```json
+{
+  "kind": "glb", "glb": "fish.glb",
+  "action": {
+    "index": 0, "start": 0.2, "end": 0.8, "speed": -1, "repeat": true,
+    "blend_with": 1, "blend": [{"t": 0, "v": 0}, {"t": 2, "v": 1}]
+  }
+}
+```
+
+Indices start at zero. The default interval is the full animation,
+speed defaults to 1 (maximum magnitude 1,000), and playback holds the
+last pose unless repeated. Negative speeds start at the end. Both actions
+use the same elapsed clock and settings, with their own duration if end
+is omitted. Blend local poses before applying parents and skinning.
+The blend weight defaults to zero. Scene time_offset preserves playback
+across cuts.
+
+- Set an object's `parent` to an earlier object index. Position, depth
+  and angles become local to its origin and rotation. Size affects the
+  parent's geometry only. Use an invisible object as a pivot.
+- Combine animated XY position and Z depth for a 3D path. Add
+  `"follow":{"target":0,"limit":48}` to the scene to aim the camera at
+  object zero's origin. The limit clamps each tracking angle to ±48°
+  before adding camera tilt. Choose 0–89°. Targets behind the near
+  plane use that plane's depth to avoid a 180° turn. The limit controls
+  angle, not angular velocity. Ease the path to control speed.
+- Enable clip or output `motion_blur` to average four evenly spaced
+  samples of the entire scene in linear light across the shutter.
+  Each sample uses matching camera, material and object times.
+  Set `footage: false` to disable this internal sampling.
+
+The [swimmer](../sdk/typescript/examples/swimmer.ts) builds an original
+skinned fish and two actions. The [drive](../sdk/typescript/examples/drive.ts)
+uses nested wheels and a camera tracking a car on a circular road.
+From the repository root with a debug build, run
+
+```sh
+mkdir -p target/swimmer target/drive
+(cd target/swimmer && bun ../../sdk/typescript/examples/swimmer.ts)
+bun sdk/typescript/examples/drive.ts > target/drive/project.json
+for scene in swimmer drive; do
+  target/debug/dukcut render "target/$scene/project.json" -o "target/$scene/$scene.mp4"
+done
+```
 
 ## Backend check
 

@@ -1,5 +1,6 @@
 //! Resolve local geometry and textures before workers start. All GLB
 //! references must be internal, and a texture override wins over base color.
+mod rig;
 use anyhow::{Context, Result, ensure};
 use dukcut_core::{
     Source, Timeline,
@@ -47,7 +48,8 @@ fn read(o: &Object3d, base: &Path) -> Result<SceneResource> {
         Ok(data)
     };
     if let Some(name) = &o.glb {
-        let (mesh, texture) = glb(&bytes(name)?).with_context(|| format!("load {name}"))?;
+        let (mesh, texture) =
+            glb(&bytes(name)?, o, &mut result.rig).with_context(|| format!("load {name}"))?;
         result.mesh = Some(Arc::new(mesh));
         result.texture = texture.map(Arc::new);
     }
@@ -93,7 +95,11 @@ fn png(data: &[u8]) -> Result<Texture> {
     })
 }
 
-fn glb(data: &[u8]) -> Result<(Mesh, Option<Texture>)> {
+fn glb(
+    data: &[u8],
+    o: &Object3d,
+    rig: &mut Option<Arc<dukcut_core::timeline::rig::Rig>>,
+) -> Result<(Mesh, Option<Texture>)> {
     let file = gltf::Gltf::from_slice(data)?;
     ensure!(
         file.extensions_required().next().is_none(),
@@ -107,19 +113,7 @@ fn glb(data: &[u8]) -> Result<(Mesh, Option<Texture>)> {
             ),
         "expected one embedded buffer"
     );
-    ensure!(
-        file.meshes().len() == 1
-            && file.nodes().len() <= 1
-            && file.animations().len() == 0
-            && file.skins().len() == 0,
-        "expected one static mesh"
-    );
-    for node in file.nodes() {
-        ensure!(
-            node.transform().matrix() == identity_transform(),
-            "bake node transforms before export"
-        );
-    }
+    ensure!(file.meshes().len() == 1, "expected one mesh");
     for view in file.views() {
         ensure!(
             view.offset()
@@ -158,7 +152,7 @@ fn glb(data: &[u8]) -> Result<(Mesh, Option<Texture>)> {
     let prim = mesh.primitives().next().context("missing primitive")?;
     ensure!(
         prim.mode() == gltf::mesh::Mode::Triangles && prim.morph_targets().len() == 0,
-        "expected static triangles"
+        "expected triangles without morph targets"
     );
     let reader = prim.reader(|_| Some(blob));
     let convert = |[x, y, z]: [f32; 3]| [x, -y, -z];
@@ -201,6 +195,7 @@ fn glb(data: &[u8]) -> Result<(Mesh, Option<Texture>)> {
     } else {
         None
     };
+    *rig = rig::load(&file, blob, &prim, mesh.vertices.len(), o.action.as_ref())?.map(Arc::new);
     Ok((mesh, texture))
 }
 fn identity_transform() -> [[f32; 4]; 4] {

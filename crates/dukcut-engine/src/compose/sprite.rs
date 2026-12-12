@@ -185,7 +185,14 @@ impl Compositor<'_> {
             self.widest.remove(&key);
         }
         if let Source::Scene(scene) = &clip.source {
-            let sprite = dukcut_render::scene::draw(scene, local, canvas);
+            let exposure = clip
+                .motion_blur
+                .as_ref()
+                .filter(|b| b.footage)
+                .map_or(0., |b| {
+                    b.shutter_at(local) * fps.frame_time(1).as_secs_f64()
+                });
+            let sprite = dukcut_render::scene::draw(scene, local, canvas, exposure);
             self.sprites.insert(
                 key,
                 (([0; 3], None, None, None, None, None, canvas), sprite),

@@ -216,3 +216,101 @@ fn diving_is_seekable_and_piece_boundaries_do_not_depend_on_workers() {
     assert!(sequential == encode(2, 0..36));
     assert!(sequential[32..] == encode(3, 32..36));
 }
+
+#[test]
+fn skinned_glb_samples_actions_in_both_directions_and_blends_local_poses() {
+    let dir = workspace("skinned_glb");
+    let mut data = Vec::new();
+    for f in [-0.08f32, -0.08, 0., 0.08, -0.08, 0., 0., 0.08, 0.] {
+        data.extend(f.to_le_bytes());
+    }
+    data.extend([1, 0, 0, 0].repeat(3));
+    for f in [0.75f32, 0.25, 0., 0.].repeat(3) {
+        data.extend(f.to_le_bytes());
+    }
+    for f in [0f32, 1., 0., 0., 0., 0.4, 0., 0., 0., 0., 0., -0.4, 0., 0.] {
+        data.extend(f.to_le_bytes());
+    }
+    let animation = |output| json!({"samplers":[{"input":3,"output":output}],"channels":[{"sampler":0,"target":{"node":2,"path":"translation"}}]});
+    let doc = json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":data.len()}],
+        "bufferViews":[{"buffer":0,"byteLength":data.len()}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-0.08,-0.08,0],"max":[0.08,0.08,0]},
+        {"bufferView":0,"byteOffset":36,"componentType":5121,"count":3,"type":"VEC4"},
+        {"bufferView":0,"byteOffset":48,"componentType":5126,"count":3,"type":"VEC4"},
+        {"bufferView":0,"byteOffset":96,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+        {"bufferView":0,"byteOffset":104,"componentType":5126,"count":2,"type":"VEC3"},
+        {"bufferView":0,"byteOffset":128,"componentType":5126,"count":2,"type":"VEC3"}],
+        "nodes":[{"mesh":0,"skin":0},{"children":[2]},{}],"skins":[{"joints":[1,2]}],
+        "animations":[animation(4),animation(5)],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}]}]});
+    let mut header = doc.to_string().into_bytes();
+    header.resize(header.len().next_multiple_of(4), b' ');
+    let mut bytes = Vec::new();
+    for v in [
+        0x46546c67,
+        2,
+        (header.len() + data.len() + 28) as u32,
+        header.len() as u32,
+        0x4e4f534a,
+    ] {
+        bytes.extend(v.to_le_bytes());
+    }
+    bytes.extend(header);
+    bytes.extend((data.len() as u32).to_le_bytes());
+    bytes.extend(0x004e4942u32.to_le_bytes());
+    bytes.extend(data);
+    std::fs::write(dir.join("rig.glb"), bytes).unwrap();
+    let model = |action: Value, offset: f64| {
+        let track = json!({"id":"v","kind":"video","clips":[{"id":"c","start":0,"duration":2,
+        "scene":{"time_offset":offset,"objects":[{"kind":"glb","glb":"rig.glb","action":action}]}}]});
+        load(&write_with_compositions(&dir, "", &track.to_string()))
+    };
+    let forward = model(json!({"index":0}), 0.).unwrap();
+    let frame = |a, t| {
+        dukcut_engine::stills::frame(&model(a, t).unwrap(), 0, None)
+            .unwrap()
+            .pixels
+    };
+    let reference = dukcut_engine::stills::frame(&forward, 10, None).unwrap();
+    assert!(reference.pixel(178, 90)[0] > 240 && reference.pixel(160, 90)[0] < 10);
+    assert!(reference.pixels == frame(json!({"index":0,"speed":-1}), 2. / 3.));
+    assert!(reference.pixels == frame(json!({"index":0,"start":0.25,"end":0.75}), 1. / 12.));
+    assert!(reference.pixels == frame(json!({"index":0,"repeat":true}), 4. / 3.));
+    assert!(
+        frame(json!({"index":0,"blend_with":1,"blend":0.5}), 0.5) == frame(json!({"index":0}), 0.)
+    );
+    assert!(model(json!({"index":2}), 0.).is_err());
+    assert!(model(json!({"index":0,"end":2}), 0.).is_err());
+}
+
+#[test]
+fn child_pivots_camera_limits_and_scene_exposure() {
+    let dir = workspace("scene_parent");
+    let scene = |parent, limit, shutter| {
+        let tr = json!({"id":"v","kind":"video","clips":[{"id":"c","start":0,"duration":0.3,
+            "motion_blur":{"shutter":shutter},"scene":{"follow":{"target":1,"limit":limit},
+            "objects":[{"kind":"box","opacity":0,"rotation":[{"t":0,"v":0},{"t":0.2,"v":180}]},
+            {"kind":"sphere","size":[0.06,0.06,0.06],"position":[0.3,0],"parent":parent}]}}]});
+        load(&write_with_compositions(&dir, "", &tr.to_string()))
+    };
+    let tracked = scene(0, 40, 0).unwrap();
+    for n in 0..7 {
+        assert!(colour_at(&tracked, n, 160, 90)[0] > 220);
+    }
+    let fixed = scene(0, 0, 0).unwrap();
+    assert!(colour_at(&fixed, 0, 214, 90)[0] > 220);
+    assert!(colour_at(&fixed, 3, 160, 144)[0] > 220);
+    assert!(colour_at(&fixed, 6, 106, 90)[0] > 220);
+    let blurred = scene(0, 0, 1).unwrap();
+    assert!(colour_at(&blurred, 3, 160, 144)[0] < 210);
+    let opts = RenderOptions {
+        cache: Some(dir.join("cache")),
+        encode: options(),
+        ..Default::default()
+    };
+    let output = dir.join("wheel.mp4");
+    render(&fixed, &output, &opts).unwrap();
+    assert_eq!(render(&blurred, &output, &opts).unwrap().cached, 0);
+    assert!(scene(1, 45, 0).is_err());
+    assert!(scene(0, 95, 0).is_err());
+}

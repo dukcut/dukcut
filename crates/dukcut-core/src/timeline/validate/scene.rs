@@ -30,6 +30,13 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             );
         }
     }
+    if let Some(f) = &scene.follow {
+        check(
+            f.target < scene.objects.len() && (0.0..=89.).contains(&f.limit),
+            "follow",
+            "use a scene object index and a turn limit from 0 to 89 degrees",
+        );
+    }
     if let Some(l) = &scene.lighting {
         check(
             l.direction.iter().all(|n| n.is_finite() && n.abs() <= 1e6)
@@ -97,6 +104,23 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
                         .all(|v| v.abs() <= 10000.),
                 "emitter",
                 "expected positive rate, lifetime and radius with at most 4096 live particles",
+            );
+        }
+        field(
+            o.parent.is_none_or(|p| p < i),
+            "parent",
+            "parent must precede the child",
+        );
+        if let Some(a) = &o.action {
+            field(
+                o.kind == Geometry::Glb
+                    && a.start >= 0.
+                    && a.end.is_none_or(|v| v > a.start)
+                    && a.speed.abs() <= 1000.
+                    && a.blend.problem().is_none()
+                    && a.blend.values().iter().all(|v| (0.0..=1.).contains(v)),
+                "action",
+                "use a GLB animation, increasing time range, speed within ±1000 and blend from 0 to 1",
             );
         }
         if let Some(m) = &o.material {

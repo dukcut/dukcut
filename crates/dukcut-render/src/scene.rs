@@ -3,6 +3,7 @@
 mod geometry;
 mod light;
 mod ocean;
+mod rig;
 mod shadow;
 use crate::{gradient::rgb_to_yuv709, text::Sprite};
 use dukcut_core::{
@@ -47,14 +48,51 @@ fn tilt(a: Vec2) -> Mat3 {
     Mat3::from_rotation_y(a.y.to_radians()) * Mat3::from_rotation_x(a.x.to_radians())
 }
 
-fn geometry(source: &SceneSource, t: f64) -> (Vec<Triangle>, Vec<Surface<'_>>) {
+struct Placement {
+    objects: Vec<(Vec3, Mat3)>,
+    camera: Mat3,
+}
+fn placement(source: &SceneSource, t: f64) -> Placement {
+    let scene = &source.scene;
+    let mut objects: Vec<(Vec3, Mat3)> = Vec::new();
+    for o in &scene.objects {
+        let center = pair(&o.position, t).extend(scalar(&o.depth, t));
+        let rotation =
+            tilt(pair(&o.tilt, t)) * Mat3::from_rotation_z(scalar(&o.rotation, t).to_radians());
+        objects.push(o.parent.map_or((center, rotation), |i| {
+            let (p, r) = objects[i];
+            (p + r * center, r * rotation)
+        }));
+    }
+    let c = &scene.camera;
+    let mut angles = pair(&c.tilt, t);
+    if let Some(f) = &scene.follow {
+        let eye = pair(&c.position, t).extend(scalar(&c.depth, t) - 1.);
+        let d = objects[f.target].0 - eye;
+        // A target behind the camera is projected onto the near plane.
+        // This keeps the yaw continuous when crossing the rear axis.
+        let z = d.z.max(c.near as f32).max(1e-5);
+        let pitch = (-d.y).atan2(d.x.hypot(z)).to_degrees();
+        let yaw = d.x.atan2(z).to_degrees();
+        let limit = Vec2::splat(f.limit as f32);
+        angles += Vec2::new(pitch, yaw).clamp(-limit, limit);
+    }
+    Placement {
+        objects,
+        camera: tilt(angles),
+    }
+}
+
+fn geometry<'a>(
+    source: &'a SceneSource,
+    t: f64,
+    pose: &Placement,
+) -> (Vec<Triangle>, Vec<Surface<'a>>) {
     let mut triangles = Vec::new();
     let mut surfaces = Vec::new();
     for (index, o) in source.scene.objects.iter().enumerate() {
         let resource = source.resources.get(index);
-        let center = pair(&o.position, t).extend(scalar(&o.depth, t));
-        let rotation =
-            tilt(pair(&o.tilt, t)) * Mat3::from_rotation_z(scalar(&o.rotation, t).to_radians());
+        let (center, rotation) = pose.objects[index];
         let size = Vec3::from_array(o.size.map(|v| v as f32));
         surfaces.push(Surface {
             particle: o.emitter.is_some(),
@@ -70,15 +108,7 @@ fn geometry(source: &SceneSource, t: f64) -> (Vec<Triangle>, Vec<Surface<'_>>) {
         });
         let clock = t + source.scene.time_offset;
         if let Some(e) = &o.emitter {
-            ocean::particles(
-                &mut triangles,
-                index,
-                e,
-                clock,
-                center,
-                size,
-                tilt(pair(&source.scene.camera.tilt, t)),
-            );
+            ocean::particles(&mut triangles, index, e, clock, center, size, pose.camera);
             continue;
         }
         let water = (o.kind == dukcut_core::project::Geometry::Water).then(|| ocean::water(clock));
@@ -91,16 +121,27 @@ fn geometry(source: &SceneSource, t: f64) -> (Vec<Triangle>, Vec<Surface<'_>>) {
             None if o.glb.is_some() => continue,
             None => geometry::primitive(o.kind),
         };
+        let skin = resource
+            .and_then(|r| r.rig.as_ref())
+            .map(|rig| rig::Skin::new(rig, o.action.as_ref(), t, clock));
         let vertices: Vec<_> = mesh
             .vertices
             .iter()
             .enumerate()
-            .map(|(i, &p)| Vertex {
-                p: center + rotation * (Vec3::from_array(p) * size),
-                n: mesh.normals.get(i).map_or(Vec3::ZERO, |&n| {
-                    (rotation * (Vec3::from_array(n) / size)).normalize_or_zero()
-                }),
-                uv: mesh.uv.get(i).copied().unwrap_or_default().into(),
+            .map(|(i, &p)| {
+                let p = Vec3::from(p);
+                let n = mesh
+                    .normals
+                    .get(i)
+                    .copied()
+                    .map(Vec3::from)
+                    .unwrap_or_default();
+                let (p, n) = skin.as_ref().map_or((p, n), |s| s.deform(i, p, n));
+                Vertex {
+                    p: center + rotation * (p * size),
+                    n: (rotation * (n / size)).normalize_or_zero(),
+                    uv: mesh.uv.get(i).copied().unwrap_or_default().into(),
+                }
             })
             .collect();
         for indices in &mesh.triangles {
@@ -135,10 +176,16 @@ struct Screen {
     object: usize,
 }
 
-fn project(source: &SceneSource, t: f64, size: Vec2, world: &[Triangle]) -> Vec<Screen> {
+fn project(
+    source: &SceneSource,
+    t: f64,
+    size: Vec2,
+    world: &[Triangle],
+    view: Mat3,
+) -> Vec<Screen> {
     let camera = &source.scene.camera;
     let eye = pair(&camera.position, t).extend(scalar(&camera.depth, t) - 1.);
-    let view = tilt(pair(&camera.tilt, t)).transpose();
+
     let near = camera.near as f32;
     let focal = size.y * 0.5 / (scalar(&camera.fov, t).clamp(1., 179.).to_radians() * 0.5).tan();
     let mut screen = Vec::new();
@@ -325,10 +372,17 @@ fn band(
     }
 }
 
-pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Sprite {
-    let (world, surfaces) = geometry(source, local);
+fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Vec<Vec4> {
+    let pose = placement(source, local);
+    let (world, surfaces) = geometry(source, local, &pose);
     let light = Light::new(&source.scene, local, &world, &surfaces);
-    let screen = project(source, local, Vec2::new(w as f32, h as f32), &world);
+    let screen = project(
+        source,
+        local,
+        Vec2::new(w as f32, h as f32),
+        &world,
+        pose.camera.transpose(),
+    );
     let mut pixels = vec![Vec4::ZERO; w as usize * h as usize];
     pixels
         .par_chunks_mut(w as usize * 16)
@@ -338,6 +392,28 @@ pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Sprite {
         fog.background(&mut pixels, w, h);
     }
     light::glow(&mut pixels, w as usize, light.bloom);
+    pixels
+}
+
+pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32), exposure: f64) -> Sprite {
+    let sample = |i| {
+        moment(
+            source,
+            (local + exposure * ((i as f64 + 0.5) / 4. - 0.5)).max(0.),
+            (w, h),
+        )
+    };
+    let mut pixels = sample(0);
+    if exposure > 0. {
+        for i in 1..4 {
+            for (p, q) in pixels.iter_mut().zip(sample(i)) {
+                *p += q;
+            }
+        }
+        for p in &mut pixels {
+            *p *= 0.25;
+        }
+    }
     let (color, alpha): (Vec<_>, Vec<_>) = pixels
         .into_iter()
         .map(|p| {

@@ -12,8 +12,6 @@ ARCHIVE = re.compile(
 
 
 def archived(path):
-    if path == Path("PLAN-3D.md"):
-        return False
     if any(ARCHIVE.search(part) for part in path.parts[:-1]):
         return True
     return path.suffix.lower() in {".md", ".mdx", ".txt", ".markdown"} and bool(

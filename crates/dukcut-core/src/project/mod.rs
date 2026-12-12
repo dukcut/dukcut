@@ -16,6 +16,8 @@ mod check;
 mod clip;
 mod color;
 mod look;
+mod material;
+pub use material::{Lighting, MAX_NODES, Material, ShaderNode};
 mod matte;
 mod motion_blur;
 mod number;

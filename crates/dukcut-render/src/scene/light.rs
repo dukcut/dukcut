@@ -1,0 +1,242 @@
+//! Lighting and shader graphs operate in linear RGB. Decode uniform inputs
+//! once per frame. The HDR result stays unclipped until after bloom.
+use super::{Surface, Triangle, pair, rgb, scalar, shadow};
+use dukcut_core::project::{Lighting, MAX_NODES, Material, Scene, ShaderNode};
+use glam::{Vec2, Vec3, Vec4};
+
+pub(super) fn linear(v: Vec3) -> Vec3 {
+    v.map(|x| {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+pub(super) fn srgb(v: Vec3) -> Vec3 {
+    v.clamp(Vec3::ZERO, Vec3::ONE).map(|x| {
+        if x <= 0.0031308 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1. / 2.4) - 0.055
+        }
+    })
+}
+
+pub(super) struct Light {
+    eye: Vec3,
+    direction: Vec3,
+    color: Vec3,
+    ambient: f32,
+    sky: Vec3,
+    ground: Vec3,
+    pub bloom: f32,
+    shadows: Option<shadow::Map>,
+}
+impl Light {
+    pub fn new(scene: &Scene, t: f64, world: &[Triangle], surfaces: &[Surface<'_>]) -> Self {
+        let default = Lighting::default();
+        let l = scene.lighting.as_ref().unwrap_or(&default);
+        let direction = Vec3::from_array(l.direction.map(|x| x as f32)).normalize();
+        let camera = &scene.camera;
+        Self {
+            eye: pair(&camera.position, t).extend(scalar(&camera.depth, t) - 1.),
+            color: linear(rgb(&l.color, t)) * scalar(&l.intensity, t).clamp(0., 16.),
+            direction,
+            ambient: scalar(&l.ambient, t).clamp(0., 16.),
+            sky: linear(rgb(&l.sky, t)),
+            ground: linear(rgb(&l.ground, t)),
+            bloom: scalar(&l.bloom, t).clamp(0., 16.),
+            shadows: l
+                .shadows
+                .then(|| shadow::Map::new(direction, world, surfaces)),
+        }
+    }
+}
+
+pub(super) struct Paint<'a> {
+    rough: f32,
+    metal: f32,
+    emission: f32,
+    rim: Vec3,
+    nodes: Vec<(&'a ShaderNode, Vec3)>,
+}
+impl<'a> Paint<'a> {
+    pub fn new(m: &'a Material, t: f64) -> Self {
+        let nodes = m
+            .shader
+            .iter()
+            .map(|node| {
+                let constant = match node {
+                    ShaderNode::Color { color } => linear(rgb(color, t)),
+                    ShaderNode::Value { value } => Vec3::splat(scalar(value, t)),
+                    ShaderNode::Time => Vec3::splat(t as f32),
+                    _ => Vec3::ZERO,
+                };
+                (node, constant)
+            })
+            .collect();
+        Self {
+            rough: scalar(&m.roughness, t).clamp(0.05, 1.),
+            metal: scalar(&m.metallic, t).clamp(0., 1.),
+            emission: scalar(&m.emission, t).clamp(0., 16.),
+            rim: linear(rgb(&m.rim_color, t)) * scalar(&m.rim, t).clamp(0., 16.),
+            nodes,
+        }
+    }
+
+    fn program(&self, uv: Vec2, texture: Vec3, fresnel: f32) -> Vec3 {
+        if self.nodes.is_empty() {
+            return texture;
+        }
+        let mut slots = [Vec3::ZERO; MAX_NODES];
+        for (index, &(node, k)) in self.nodes.iter().enumerate() {
+            let value = match *node {
+                ShaderNode::Uv => uv.extend(0.),
+                ShaderNode::Texture => texture,
+                ShaderNode::Fresnel => Vec3::splat(fresnel),
+                ShaderNode::Value { .. } | ShaderNode::Color { .. } | ShaderNode::Time => k,
+                ShaderNode::Sin { input } => slots[input].map(f32::sin),
+                ShaderNode::Noise { input } => Vec3::splat(noise(slots[input])),
+                ShaderNode::Add { a, b } => slots[a] + slots[b],
+                ShaderNode::Multiply { a, b } => slots[a] * slots[b],
+                ShaderNode::Mix { a, b, amount } => {
+                    slots[a].lerp(slots[b], slots[amount].x.clamp(0., 1.))
+                }
+            };
+            slots[index] = value.clamp(Vec3::splat(-1e5), Vec3::splat(1e5));
+        }
+        slots[self.nodes.len() - 1].max(Vec3::ZERO)
+    }
+
+    pub fn shade(
+        &self,
+        l: &Light,
+        position: Vec3,
+        normal: Vec3,
+        uv: Vec2,
+        tex: Vec3,
+        tint: Vec3,
+    ) -> Vec3 {
+        let view = (l.eye - position).normalize_or_zero();
+        let n = if normal.dot(view) < 0. {
+            -normal
+        } else {
+            normal
+        };
+        let nv = n.dot(view).clamp(0., 1.);
+        let nl = n.dot(l.direction).max(0.);
+        let fresnel = (1. - nv).powi(5);
+        let base = tint * self.program(uv, tex, fresnel);
+        let f0 = Vec3::splat(0.04).lerp(base, self.metal);
+        let half = (view + l.direction).normalize_or_zero();
+        let nh = n.dot(half).clamp(0., 1.);
+        let vh = view.dot(half).clamp(0., 1.);
+        let f = f0 + (Vec3::ONE - f0) * (1. - vh).powi(5);
+        // GGX with Schlick visibility and a Lambert diffuse term.
+        let a2 = self.rough.powi(4);
+        let d = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.) + 1.).powi(2)).max(1e-8);
+        let k = (self.rough + 1.).powi(2) / 8.;
+        let g = |cos: f32| cos / (cos * (1. - k) + k);
+        let spec = f * (d * g(nv) * g(nl) / (4. * nl * nv).max(1e-5));
+        let shadow = l
+            .shadows
+            .as_ref()
+            .map_or(1., |map| map.visibility(position, nl));
+        let diffuse = base * (1. - self.metal);
+        let direct = ((Vec3::ONE - f) * diffuse + spec) * l.color * nl * shadow;
+        let reflected = 2. * nv * n - view;
+        let env = l
+            .ground
+            .lerp(l.sky, 0.5 - 0.5 * reflected.y * (1. - self.rough));
+        direct
+            + diffuse * l.ambient
+            + env * (f0 + (Vec3::ONE - f0) * fresnel) * (1. - 0.7 * self.rough)
+            + base * self.emission
+            + self.rim * fresnel
+    }
+}
+
+// Smooth, deterministic lattice noise. The third component can carry time.
+fn noise(p: Vec3) -> f32 {
+    let base = p.floor().as_ivec3();
+    let q = p - p.floor();
+    let s = q * q * (Vec3::splat(3.) - 2. * q);
+    let mut sum = 0.;
+    for i in 0..8 {
+        let b = glam::IVec3::new(i & 1, (i >> 1) & 1, i >> 2);
+        let [x, y, z] = (base + b).as_uvec3().to_array();
+        let mut hash =
+            x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ z.wrapping_mul(83492791);
+        hash = (hash ^ (hash >> 16)).wrapping_mul(0x7feb352d);
+        let weight = Vec3::ONE - (s - b.as_vec3()).abs();
+        sum += weight.x * weight.y * weight.z * (hash as f32 / u32::MAX as f32);
+    }
+    sum
+}
+
+/// Two separable box passes over the premultiplied excess above white.
+pub(super) fn glow(pixels: &mut [Vec4], w: usize, strength: f32) {
+    if strength <= 0. {
+        return;
+    }
+    let h = pixels.len() / w;
+    let radius = (h / 40).max(1);
+    let mut bright: Vec<Vec3> = pixels
+        .iter()
+        .map(|p| {
+            let rgb = p.truncate();
+            rgb * ((rgb.max_element() - p.w).max(0.) / rgb.max_element().max(1e-6))
+        })
+        .collect();
+    let mut tmp = vec![Vec3::ZERO; pixels.len()];
+    for _ in 0..2 {
+        for (count, len, step, stride) in [(h, w, 1, w), (w, h, w, 1)] {
+            for j in 0..count {
+                let at = |i: usize| j * stride + i * step;
+                let mut sum = Vec3::ZERO;
+                for i in 0..len + radius {
+                    if i < len {
+                        sum += bright[at(i)];
+                    }
+                    if i > radius * 2 {
+                        sum -= bright[at(i - 2 * radius - 1)];
+                    }
+                    if i >= radius {
+                        tmp[at(i - radius)] = sum / (2 * radius + 1) as f32;
+                    }
+                }
+            }
+            std::mem::swap(&mut bright, &mut tmp);
+        }
+    }
+    for (pixel, glow) in pixels.iter_mut().zip(bright) {
+        let added = glow.max(Vec3::ZERO) * strength;
+        let coverage = added.max_element().min(1.);
+        *pixel += added.extend((1. - pixel.w) * coverage);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn transfer_round_trips_the_ramp_and_clips_only_for_output() {
+        for level in 0..=255 {
+            let encoded = Vec3::splat(level as f32 / 255.);
+            assert!(srgb(linear(encoded)).abs_diff_eq(encoded, 1e-5));
+        }
+        assert!(srgb(Vec3::splat(5.)).abs_diff_eq(Vec3::ONE, 1e-5));
+    }
+    #[test]
+    fn fresnel_and_noise_depend_on_their_inputs() {
+        let material = Material {
+            shader: vec![ShaderNode::Fresnel],
+            ..Default::default()
+        };
+        let p = Paint::new(&material, 1.);
+        assert_eq!(p.program(Vec2::ZERO, Vec3::ZERO, 0.75), Vec3::splat(0.75));
+        assert_ne!(noise(Vec3::X), noise(Vec3::Y));
+        assert_eq!(noise(Vec3::Y), noise(Vec3::Y));
+    }
+}

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighting: Option<super::Lighting>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub camera: Camera,
     pub objects: Vec<Object3d>,
@@ -15,6 +17,8 @@ pub struct Scene {
 #[serde(deny_unknown_fields)]
 pub struct Object3d {
     pub kind: Geometry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<super::Material>,
     #[serde(default = "unit")]
     pub size: [f64; 3],
     #[serde(default = "fixed_origin")]
@@ -88,7 +92,13 @@ impl Mesh {
 impl Scene {
     pub fn shift_keys(&mut self, seconds: f64) {
         self.camera.shift_keys(seconds);
+        if let Some(l) = &mut self.lighting {
+            l.shift(seconds);
+        }
         for o in &mut self.objects {
+            if let Some(m) = &mut o.material {
+                m.shift(seconds);
+            }
             o.position.shift(seconds);
             o.depth.shift(seconds);
             o.tilt.shift(seconds);

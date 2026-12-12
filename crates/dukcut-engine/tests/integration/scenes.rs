@@ -108,3 +108,57 @@ fn embedded_glb_is_loaded_and_required_extensions_are_rejected() {
     write(&doc);
     assert_eq!(load(&path).unwrap_err()[0].code, "asset_unreadable");
 }
+
+#[test]
+fn invalid_programs_fail_before_rendering() {
+    let dir = workspace("scene_invalid_shader");
+    for shader in [
+        json!([{"op":"sin","input":0}]),
+        json!([{"op":"time"},{"op":"noise","input":0}]),
+        json!([{"op":"uv"},{"op":"mix","a":0,"b":0,"amount":0}]),
+        json!(vec![json!({"op":"time"}); 33]),
+    ] {
+        let objects = vec![json!({"kind":"box","material":{"shader":shader}})];
+        let path = write_with_compositions(&dir, "", &track(objects));
+        let issues = load(&path).unwrap_err();
+        assert!(
+            issues[0]
+                .path
+                .starts_with("/tracks/0/clips/0/scene/objects/0/material/shader")
+        );
+    }
+}
+
+#[test]
+fn a_shader_uses_clip_time_and_linear_emission_blooms_outside_geometry() {
+    let dir = workspace("scene_emission");
+    let mut clip:Value=serde_json::from_str(&track(vec![json!({
+        "kind":"plane","size":[0.2,0.2,1.0],
+        "material":{"emission":8,"shader":[{"op":"time"},{"op":"value","value":5},{"op":"multiply","a":0,"b":1}]}
+    })])).unwrap();
+    clip["clips"][0]["scene"]["lighting"] =
+        json!({"bloom":1.,"intensity":0.,"ambient":0.,"sky":"#000000","ground":"#000000"});
+    let timeline = load(&write_with_compositions(&dir, "", &clip.to_string())).unwrap();
+    assert!(colour_at(&timeline, 0, 160, 90)[0] < 3);
+    assert!(colour_at(&timeline, 4, 160, 90)[0] > 248);
+    assert!(colour_at(&timeline, 4, 181, 90)[0] > 60);
+    assert!(colour_at(&timeline, 4, 210, 90)[0] < 3);
+}
+
+#[test]
+fn a_box_casts_a_directional_shadow_on_another_surface() {
+    let dir = workspace("scene_shadow");
+    let clip: Value = serde_json::from_str(&track(vec![
+        json!({"kind":"plane","size":[1.5,1.,1.],"depth":0.3,"material":{}}),
+        json!({"kind":"box","size":[0.15,0.15,0.15]}),
+    ]))
+    .unwrap();
+    let pixel = |shadows: bool| {
+        let mut scene = clip["clips"][0]["scene"].clone();
+        scene["lighting"] = json!({"direction":[-1.,0.,-1.],"shadows":shadows,"ambient":0.01});
+        let track = json!({"id":"s","kind":"video","clips":[{"id":"c","scene":scene,"start":0,"duration":1}]});
+        let timeline = load(&write_with_compositions(&dir, "", &track.to_string())).unwrap();
+        colour_at(&timeline, 0, 201, 90)[0]
+    };
+    assert!(pixel(true) + 100 < pixel(false));
+}

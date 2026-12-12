@@ -1217,3 +1217,13 @@ texture. Kinds are sphere, box, plane, mesh (supply mesh with vertices,
 triangles, optional normals and uv) or glb (supply glb path to one baked
 static primitive with an embedded buffer and optional PNG). Positive Z
 points away. The camera starts at Z = -1.
+
+Set object `material: {}` for lighting. Animate roughness and metallic
+(0–1), emission and rim (0–16) and rim_color. At scene level `lighting`
+takes a fixed direction toward the light, shadows (boolean), animated
+color, sky, ground, intensity, ambient and bloom. A material shader is an
+ordered list of at most 32 nodes with an `op`. Use uv, texture, time,
+fresnel, value or color sources, sin or noise with input, add or multiply
+with a and b, and mix with a, b and a scalar amount. References are indices
+of earlier nodes starting at zero. Noise needs a vector. The final result
+sets the base color. Example: `"shader":[{"op":"uv"},{"op":"noise","input":0}]`.

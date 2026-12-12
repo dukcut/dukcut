@@ -182,3 +182,44 @@ de cámara se evalúan una vez por fotograma. El desenfoque de movimiento
 cubre las transformaciones 2D existentes. Las rutas SVG deben compartir
 comandos y subdivisiones de arco. Los modelos con volumen, las luces y el
 búfer de profundidad quedan para los hitos siguientes.
+
+## Hito 2 — Escenas y materiales nativos
+
+Las fases 3 y 4 se pueden probar con los ejemplos de
+[planeta](sdk/typescript/examples/globe.ts) y
+[mecanismo](sdk/typescript/examples/mechanism.ts). La
+[referencia de escenas](docs/scenes.md) documenta el formato, el subconjunto
+estático de GLB, las restricciones de los grafos y la prueba de profundidad
+frente a OpenGL. Los dos ejemplos se exportaron a 960 × 540 y 24 fps,
+con 120 y 72 fotogramas respectivamente.
+
+### Coste de composición
+
+Desde la raíz, con Bun y el binario compilado, ejecutar
+`python3 scripts/scene-cost.py target/debug/dukcut`. La prueba usa doce
+fotogramas del planeta entre 2 y 2,5 s a 320 × 180, sin caché, con un
+trabajador y un hilo de Rayon. Se alterna el orden de las variantes.
+Medianas de cinco ejecuciones en Linux x86-64 con el perfil de desarrollo
+mientras se ejecutaban otras pruebas.
+
+| Funciones activadas de forma acumulativa | ms por fotograma |
+|---|---:|
+| Geometría y retícula | 39,17 |
+| Más iluminación | 44,58 |
+| Más grafo de material | 100,75 |
+| Más sombras | 154,92 |
+| Más resplandor | 180,75 |
+
+Las diferencias aproximan el coste de activar cada función en esta escena.
+La carga concurrente puede alterar las diferencias entre filas. El grafo
+y las sombras son candidatos para repetir la medición en modo release
+con la máquina libre.
+
+### Límites de la comparación
+
+Se mantiene el renderizado en CPU. La prueba de triángulos con OpenGL
+sin pantalla dio 0,12 niveles de error medio máximo por canal frente al
+límite de 1. Mesa usó llvmpipe en esta máquina. Quedan pendientes las
+mediciones con GPU física, el empaquetado y la comparación en macOS y
+Windows. La prueba de OpenGL cubre geometría y profundidad. Los materiales
+y el resplandor se verifican con pruebas de píxeles en CPU.

@@ -689,12 +689,47 @@ export type Transition =
    */
   | { kind: "spin"; duration: number; angle?: number; shutter?: number };
 
+export interface Lighting {
+  direction?: [number, number, number];
+  color?: Animated<Color>;
+  intensity?: Animated<number>;
+  ambient?: Animated<number>;
+  sky?: Animated<Color>;
+  ground?: Animated<Color>;
+  shadows?: boolean;
+  bloom?: Animated<number>;
+}
+
+export interface Material {
+  roughness?: Animated<number>;
+  metallic?: Animated<number>;
+  emission?: Animated<number>;
+  rim?: Animated<number>;
+  rim_color?: Animated<Color>;
+  shader?: ShaderNode[];
+}
+
+export type ShaderNode =
+  | { op: "uv" }
+  | { op: "time" }
+  | { op: "texture" }
+  | { op: "fresnel" }
+  | { op: "value"; value: Animated<number> }
+  | { op: "color"; color: Animated<Color> }
+  | { op: "sin"; input: number }
+  | { op: "noise"; input: number }
+  | { op: "add"; a: number; b: number }
+  | { op: "multiply"; a: number; b: number }
+  | { op: "mix"; a: number; b: number; amount: number };
+
 export interface Scene {
+  lighting?: Lighting;
   camera?: Camera;
   objects: Object3d[];
 }
 
 export interface Object3d {
+  material?: Material;
   kind: "sphere" | "box" | "plane" | "mesh" | "glb";
   size?: [number, number, number];
   position?: Animated<[number, number]>;

@@ -473,7 +473,7 @@ pub struct SceneSource {
 }
 impl std::fmt::Debug for SceneSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("scene-v1")
+        f.debug_tuple("scene-v2")
             .field(&self.scene)
             .field(&self.resources.iter().map(|r| r.digest).collect::<Vec<_>>())
             .finish()

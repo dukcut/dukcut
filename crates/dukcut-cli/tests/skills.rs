@@ -62,19 +62,12 @@ fn source() -> PathBuf {
 
 /// Whether `copy` holds the same files as the repository's skill.
 fn same_as_source(copy: &Path) {
-    for name in [
-        "SKILL.md",
-        "references/commands.md",
-        "references/project-format.md",
-        "references/recipes.md",
-    ] {
-        assert_eq!(
-            fs::read(copy.join(name)).unwrap(),
-            fs::read(source().join(name)).unwrap(),
-            "{name} in {}",
-            copy.display()
-        );
-    }
+    assert_eq!(
+        fs::read(copy.join("SKILL.md")).unwrap(),
+        fs::read(source().join("SKILL.md")).unwrap(),
+        "{}",
+        copy.display()
+    );
 }
 
 #[test]
@@ -135,6 +128,7 @@ fn update_replaces_the_copies_there_are_and_leaves_links() {
     // An older skill: a changed file, and one it no longer has.
     let claude = home.join(".claude/skills/dukcut");
     fs::write(claude.join("SKILL.md"), "an older skill").unwrap();
+    fs::create_dir(claude.join("references")).unwrap();
     fs::write(claude.join("references/gone.md"), "gone").unwrap();
     // One linked to a checkout, which must not be written through.
     let checkout = home.join("checkout");

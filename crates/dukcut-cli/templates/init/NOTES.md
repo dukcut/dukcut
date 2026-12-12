@@ -20,9 +20,3 @@ The files in `media/` and what is in each.
 What the user decided for this video only, newest first, with the date.
 
 - None yet.
-
-## Open
-
-What is left to do.
-
-- Everything.

@@ -1,25 +1,5 @@
 # dukcut
-Blazing-fast, AI-native programmatic video rendering engine.
-
-A video is a JSON file: tracks of clips that play footage, text, shapes and
-sound. dukcut renders it, and gives you, or a coding agent, the commands to
-edit it one operation at a time, look at single frames and check it for
-mistakes without rendering it.
-
-- **Made for agents.** Every command answers in `--json`, edits are
-  validated, applied all or nothing and undoable, and `dukcut check`
-  measures what is easy to miss: black frames, unreadable text, clicks,
-  cuts in the middle of a word. An agent that can see or hear reviews the
-  render itself.
-- **Fast re-renders.** MP4 and MOV render in parallel, cached pieces, and
-  untouched footage is copied rather than re-encoded, so after an edit only
-  what changed is encoded again.
-- **A full editor in a file.** Word-by-word captions, shapes, masks, color
-  grading and LUTs, chroma key, blend modes, keyframes, transitions, speed
-  ramps, reusable compositions, ducking and loudness, and visualizers
-  (bars, waveform, a pulsing level) that follow the sound.
-- **Knows speech and music.** Transcripts on the timeline to cut by words,
-  and beat detection to cut on the beat.
+Edit, check and render video from JSON with a CLI or TypeScript.
 
 ## Install
 
@@ -53,7 +33,7 @@ bun add dukcut
 ```
 
 See [TypeScript SDK](docs/templates-and-sdk.md#typescript-sdk) and
-[`sdk/typescript`](sdk/typescript) for usage and examples.
+[`sdk/typescript`](sdk/typescript/README.md) for usage and examples.
 
 ## Quick start
 
@@ -84,49 +64,13 @@ dukcut render project.json -o out.mp4
 
 [Getting started](docs/getting-started.md) walks through it step by step.
 
-## Documentation
+[Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)
 
-**Start here**
-- [Getting started](docs/getting-started.md): your first video in five minutes
-- [Render a 30-second 3D spot](docs/showcase.md) with a generated soundtrack, animated models and alternate aspect ratios
-- [Installation](docs/installation.md): install, update, supported systems, the agent skill
-- [Working with an agent](docs/working-with-an-agent.md): `dukcut init`, a directory where the agent keeps how you want your videos edited
-
-**The project file**
-- [Project format](docs/project-format.md): the shape of a project and every field
-- [Text and captions](docs/text-and-captions.md): titles, styled words, captions word by word
-- [Images and shapes](docs/images-and-shapes.md): images, SVG, animated GIF/PNG/WebP, image sequences, shapes, arrows, gradients, sound visualizers
-- [Color and effects](docs/color-and-effects.md): color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin)
-- [Compositing](docs/compositing.md): masks, shadows, chroma key, blend modes, adjustment clips, hiding a face or a plate
-- [Animation](docs/animation.md): keyframes, eases, camera shake and motion blur
-- [Transitions](docs/transitions.md): dissolve, dip, wipe, slide, push, zoom, whip, spin
-- [Speed](docs/speed.md): slow and fast motion, freeze frames, reverse, speed ramps, motion blur of footage
-- [Compositions](docs/compositions.md): reusable blocks of clips
-- [Sound](docs/sound.md): ducking, loudness, limiter, filters, EQ, gate, compressor, denoise, delay, reverb, multichannel sources and audio streams, mono output
-
-**Working on a project**
-- [Editing a project](docs/editing.md): edit operations, undo, describe, frames and contact sheets
-- [Checking](docs/checking.md): every rule `dukcut check` applies
-- [Markers and notes](docs/markers-and-notes.md): named moments that survive edits
-- [Media files](docs/media-files.md): assets downloaded from an address, files that moved found again
-
-**Speech and music**
-- [Transcripts](docs/transcripts.md): speech recognition, words on the timeline, cutting by words, who speaks, subtitles and their translation
-- [Beats](docs/beats.md): tempo, beats and bars, cutting on the beat
-
-**Output and automation**
-- [Rendering](docs/rendering.md): formats and codecs, fast re-renders, previews and watching, stream copy, benchmarking, source color
-- [Variants and presets](docs/variants.md): the same project at another aspect, reframed to follow its subject, and settings and limits for YouTube, Shorts, TikTok, Reels and X
-- [Generating projects](docs/templates-and-sdk.md): templates and the TypeScript SDK
-- [Commands](docs/commands.md): every command, `--json` answers and exit codes
-
-**Contributing**
-- [Contributing](CONTRIBUTING.md): how to contribute, run checks and open a pull request
-- [Building from source](docs/building.md): build, run the checks, make a release
+[Render the 30-second 3D showcase](docs/showcase.md) in horizontal, square or vertical format.
 
 ## Agent skill
 
-[`skills/dukcut`](skills/dukcut) teaches a coding agent (Claude Code, Codex,
+[`skills/dukcut`](skills/dukcut/SKILL.md) teaches a coding agent (Claude Code, Codex,
 OpenCode and others) to use dukcut:
 
 ```bash

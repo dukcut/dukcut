@@ -6,10 +6,6 @@
 
 <!-- Closes #... (if applicable) -->
 
-## Checklist
+## Verification
 
-- [ ] `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings` pass
-- [ ] `cargo test --workspace --locked` passes
-- [ ] `scripts/smoke-test.sh` and `shellcheck` pass (if scripts or CLI changed)
-- [ ] `sdk/typescript` types, `docs/`, and `skills/dukcut/` updated (if project format, `--json` output, or CLI changed)
-- [ ] Tests added or updated for the change
+<!-- Which test would fail without this change? -->

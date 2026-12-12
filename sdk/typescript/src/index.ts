@@ -973,7 +973,7 @@ export class Dukcut {
 
   /** Renders the frame at `at` (seconds, or a marker such as `"@hook_end"`) to a PNG file. */
   frame(project: string, at: At, output: string, options: { width?: number; variant?: string } = {}): Promise<FrameResult> {
-    return this.ask<FrameResult>(["frame", project, "--at", at, "-o", output, ...(options.width ? ["--width", options.width] : []), ...variantFlag(options.variant)]);
+    return this.ask<FrameResult>(["frame", project, "--at", at, "-o", output, ...(options.width !== undefined ? ["--width", options.width] : []), ...variantFlag(options.variant)]);
   }
 
   /** Renders a contact sheet: many labelled frames in one PNG file; with `markers`, one at each marker, labelled with its id. */
@@ -984,11 +984,11 @@ export class Dukcut {
   ): Promise<SheetResult> {
     const flags = [
       ...variantFlag(options.variant),
-      ...(options.count ? ["--count", options.count] : []),
+      ...(options.count !== undefined ? ["--count", options.count] : []),
       ...(options.cuts ? ["--cuts"] : []),
       ...(options.markers ? ["--markers"] : []),
-      ...(options.columns ? ["--columns", options.columns] : []),
-      ...(options.width ? ["--width", options.width] : []),
+      ...(options.columns !== undefined ? ["--columns", options.columns] : []),
+      ...(options.width !== undefined ? ["--width", options.width] : []),
       ...rangeFlag(options.range),
     ];
     return this.ask<SheetResult>(["sheet", project, "-o", output, ...flags]);

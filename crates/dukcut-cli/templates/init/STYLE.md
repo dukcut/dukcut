@@ -1,6 +1,6 @@
 # Style
 
-How the videos of this project are edited. It holds for every video; what
+How the videos of this project are edited. It holds for every video. What
 is particular to one video is in its `NOTES.md`. The agent keeps this file
 up to date, in English, as decisions are made (see `AGENTS.md`).
 

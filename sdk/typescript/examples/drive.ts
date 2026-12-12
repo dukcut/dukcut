@@ -108,7 +108,7 @@ objects.push({
   color: "#649391",
   material: {},
 });
-const project: Project = {
+export const project: Project = {
   version: 1,
   assets: {},
   output: { width: 640, height: 360, fps: 24, background: "#78aba7" },
@@ -144,4 +144,4 @@ const project: Project = {
     },
   ],
 };
-console.log(JSON.stringify(project, null, 2));
+if (import.meta.main) console.log(JSON.stringify(project, null, 2));

@@ -1,6 +1,6 @@
 import type { Project } from "../src/index.js";
 
-const project: Project = {
+export const project: Project = {
   version: 1,
   assets: {},
   output: { width: 960, height: 540, fps: 24, background: "#030818" },
@@ -89,4 +89,4 @@ const project: Project = {
     },
   ],
 };
-console.log(JSON.stringify(project, null, 2));
+if (import.meta.main) console.log(JSON.stringify(project, null, 2));

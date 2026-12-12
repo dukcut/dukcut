@@ -9,6 +9,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | Page | What you'll find |
 |---|---|
 | [Getting started](getting-started.md) | Your first video in five minutes: write, render, look, edit, check |
+| [Native 3D showcase](showcase.md) | Build and verify a 30-second spot with six chapters and three aspect ratios |
 | [Installation](installation.md) | Install, update, supported systems, the agent skill |
 | [Working with an agent](working-with-an-agent.md) | `dukcut init`: a directory for one video or many, where the agent keeps how you want them edited |
 

@@ -5,6 +5,7 @@ All notable changes to dukcut are documented in this file.
 ## Unreleased
 
 ### Added
+- Reproduce a [30-second native 3D spot](docs/showcase.md) from JSON and TypeScript, with packaged CLI checks and a two-minute stress project.
 - Animate GLB skeletons and local object hierarchies, track targets and sample scene motion across the shutter.
 - Animate seeded particles, water, depth fog and light shafts in 3D scenes.
 - Light scene objects with animated materials, filtered directional shadows, environment gradients, bloom and validated shader graphs.

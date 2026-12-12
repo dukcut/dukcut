@@ -722,7 +722,24 @@ export type ShaderNode =
   | { op: "multiply"; a: number; b: number }
   | { op: "mix"; a: number; b: number; amount: number };
 
+export interface Emitter {
+  seed: number;
+  rate: number;
+  life: number;
+  radius: number;
+  velocity?: [number, number, number];
+  gravity?: [number, number, number];
+}
+
+export interface Fog {
+  color: Animated<Color>;
+  density: Animated<number>;
+  rays?: Animated<number>;
+}
+
 export interface Scene {
+  time_offset?: number;
+  fog?: Fog;
   lighting?: Lighting;
   camera?: Camera;
   objects: Object3d[];
@@ -730,7 +747,8 @@ export interface Scene {
 
 export interface Object3d {
   material?: Material;
-  kind: "sphere" | "box" | "plane" | "mesh" | "glb";
+  kind: "sphere" | "box" | "plane" | "mesh" | "glb" | "water" | "particles";
+  emitter?: Emitter;
   size?: [number, number, number];
   position?: Animated<[number, number]>;
   depth?: Animated<number>;

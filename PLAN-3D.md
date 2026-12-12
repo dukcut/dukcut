@@ -223,3 +223,18 @@ límite de 1. Mesa usó llvmpipe en esta máquina. Quedan pendientes las
 mediciones con GPU física, el empaquetado y la comparación en macOS y
 Windows. La prueba de OpenGL cubre geometría y profundidad. Los materiales
 y el resplandor se verifican con pruebas de píxeles en CPU.
+
+## Hito 3 — Entornos y animación
+
+### Fase 5
+
+El [ejemplo de inmersión](sdk/typescript/examples/dive.ts) cruza el
+agua con la cámara y muestra 1.450 partículas. En Linux x86-64 sin
+pantalla, perfil de desarrollo, dos trabajadores y tres hilos de Rayon,
+exportar 216 fotogramas a 640 × 360, 24 fps, x264 CRF 16 sin caché tardó
+50,09 s de pared y usó 137.684 KiB de memoria residente máxima. Había
+compilaciones simultáneas. La prueba de integración compara la luminancia
+decodificada con uno y dos trabajadores y el rango a partir del segundo
+ocho. También compara el RGB de una consulta directa con la misma fase
+del reloj y otra semilla. Las ondas analíticas, los haces en pantalla y
+la trayectoria balística evitan guardar estados de simulación.

@@ -1227,3 +1227,9 @@ fresnel, value or color sources, sin or noise with input, add or multiply
 with a and b, and mix with a, b and a scalar amount. References are indices
 of earlier nodes starting at zero. Noise needs a vector. The final result
 sets the base color. Example: `"shader":[{"op":"uv"},{"op":"noise","input":0}]`.
+
+Use kind `water` in XZ with animated wave normals, material and
+double_sided. For `particles` set size to the spawn volume and supply
+`"emitter":{"seed":1,"rate":80,"life":3,"radius":0.01,"velocity":[0,-0.1,0],"gravity":[0,0,0]}`.
+Keep rate × life at most 4096. Optional scene fog takes animated color,
+density and rays (0–16). Scene time_offset shifts procedural seconds.

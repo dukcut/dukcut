@@ -2,6 +2,7 @@
 //! share an output pixel. Working depth and fragments live for one band.
 mod geometry;
 mod light;
+mod ocean;
 mod shadow;
 use crate::{gradient::rgb_to_yuv709, text::Sprite};
 use dukcut_core::{
@@ -24,6 +25,7 @@ struct Triangle {
     object: usize,
 }
 struct Surface<'a> {
+    particle: bool,
     material: Option<Paint<'a>>,
     color: Vec3,
     opacity: f32,
@@ -55,14 +57,35 @@ fn geometry(source: &SceneSource, t: f64) -> (Vec<Triangle>, Vec<Surface<'_>>) {
             tilt(pair(&o.tilt, t)) * Mat3::from_rotation_z(scalar(&o.rotation, t).to_radians());
         let size = Vec3::from_array(o.size.map(|v| v as f32));
         surfaces.push(Surface {
-            material: o.material.as_ref().map(|m| Paint::new(m, t)),
+            particle: o.emitter.is_some(),
+            material: o
+                .material
+                .as_ref()
+                .map(|m| Paint::new(m, t, source.scene.time_offset)),
             color: linear(rgb(&o.color, t)),
             opacity: scalar(&o.opacity, t).clamp(0., 1.),
             wire: scalar(&o.wire, t).clamp(0., 1.),
             line: linear(rgb(&o.wire_color, t)),
             texture: resource.and_then(|r| r.texture.as_deref()),
         });
-        let mesh = resource.and_then(|r| r.mesh.as_deref()).or(o.mesh.as_ref());
+        let clock = t + source.scene.time_offset;
+        if let Some(e) = &o.emitter {
+            ocean::particles(
+                &mut triangles,
+                index,
+                e,
+                clock,
+                center,
+                size,
+                tilt(pair(&source.scene.camera.tilt, t)),
+            );
+            continue;
+        }
+        let water = (o.kind == dukcut_core::project::Geometry::Water).then(|| ocean::water(clock));
+        let mesh = water
+            .as_ref()
+            .or_else(|| resource.and_then(|r| r.mesh.as_deref()))
+            .or(o.mesh.as_ref());
         let mesh = match mesh {
             Some(m) => m,
             None if o.glb.is_some() => continue,
@@ -243,7 +266,13 @@ impl Screen {
             None => surface.color * tex.truncate(),
         };
         let color = shaded.lerp(surface.line, wire);
-        let alpha = surface.opacity * tex.w;
+        let color = light.fog.as_ref().map_or(color, |f| f.scatter(color, z));
+        let mut alpha = surface.opacity * tex.w;
+        if surface.particle {
+            alpha *= (1. - (uv * 2. - Vec2::ONE).length_squared())
+                .max(0.)
+                .powi(2);
+        }
         Some((z, (color * alpha).extend(alpha)))
     }
 }
@@ -305,6 +334,9 @@ pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Sprite {
         .par_chunks_mut(w as usize * 16)
         .enumerate()
         .for_each(|(i, chunk)| band(i * 16, w as usize, chunk, &screen, &surfaces, &light));
+    if let Some(fog) = &light.fog {
+        fog.background(&mut pixels, w, h);
+    }
     light::glow(&mut pixels, w as usize, light.bloom);
     let (color, alpha): (Vec<_>, Vec<_>) = pixels
         .into_iter()

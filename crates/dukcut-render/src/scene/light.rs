@@ -24,6 +24,7 @@ pub(super) fn srgb(v: Vec3) -> Vec3 {
 }
 
 pub(super) struct Light {
+    pub fog: Option<super::ocean::Mist>,
     eye: Vec3,
     direction: Vec3,
     color: Vec3,
@@ -40,6 +41,10 @@ impl Light {
         let direction = Vec3::from_array(l.direction.map(|x| x as f32)).normalize();
         let camera = &scene.camera;
         Self {
+            fog: scene
+                .fog
+                .as_ref()
+                .map(|f| super::ocean::Mist::new(f, t, scene.time_offset)),
             eye: pair(&camera.position, t).extend(scalar(&camera.depth, t) - 1.),
             color: linear(rgb(&l.color, t)) * scalar(&l.intensity, t).clamp(0., 16.),
             direction,
@@ -62,7 +67,7 @@ pub(super) struct Paint<'a> {
     nodes: Vec<(&'a ShaderNode, Vec3)>,
 }
 impl<'a> Paint<'a> {
-    pub fn new(m: &'a Material, t: f64) -> Self {
+    pub fn new(m: &'a Material, t: f64, offset: f64) -> Self {
         let nodes = m
             .shader
             .iter()
@@ -70,7 +75,7 @@ impl<'a> Paint<'a> {
                 let constant = match node {
                     ShaderNode::Color { color } => linear(rgb(color, t)),
                     ShaderNode::Value { value } => Vec3::splat(scalar(value, t)),
-                    ShaderNode::Time => Vec3::splat(t as f32),
+                    ShaderNode::Time => Vec3::splat((t + offset) as f32),
                     _ => Vec3::ZERO,
                 };
                 (node, constant)
@@ -234,7 +239,7 @@ mod tests {
             shader: vec![ShaderNode::Fresnel],
             ..Default::default()
         };
-        let p = Paint::new(&material, 1.);
+        let p = Paint::new(&material, 1., 0.);
         assert_eq!(p.program(Vec2::ZERO, Vec3::ZERO, 0.75), Vec3::splat(0.75));
         assert_ne!(noise(Vec3::X), noise(Vec3::Y));
         assert_eq!(noise(Vec3::Y), noise(Vec3::Y));

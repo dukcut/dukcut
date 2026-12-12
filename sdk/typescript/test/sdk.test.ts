@@ -523,7 +523,8 @@ test("schema and skills wrappers return typed JSON answers", async () => {
 
 test("the showcase generator reproduces the published project and its local assets", async () => {
   const folder = join(dir, "showcase");
-  execFileSync(process.execPath, [join(import.meta.dirname, "../examples/showcase.ts"), folder]);
+  await mkdir(folder);
+  execFileSync(process.execPath, [join(import.meta.dirname, "../examples/showcase.ts"), "."], { cwd: folder });
   const project = join(folder, "project.json");
   const published = join(import.meta.dirname, "../../../examples/showcase/project.json");
   expect(JSON.parse(await readFile(project, "utf8"))).toEqual(JSON.parse(await readFile(published, "utf8")));

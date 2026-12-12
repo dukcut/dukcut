@@ -1,5 +1,5 @@
 // bun sdk/typescript/examples/showcase.ts target/showcase
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Clip, Project, Track } from "../src/index.js";
 import { project as globe } from "./globe.js";
@@ -329,7 +329,7 @@ export function showcase(copies = 1): Project {
 
 if (import.meta.main) {
   const dir = process.argv[2] ?? "target/showcase";
-  mkdirSync(dir, { recursive: true });
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "score.wav"), score());
   writeFileSync(join(dir, "fish.glb"), fish);
   for (const [name, n] of [

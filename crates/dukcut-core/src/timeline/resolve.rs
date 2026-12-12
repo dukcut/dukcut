@@ -437,7 +437,28 @@ fn resolve_clip<'p>(
 
     let start_frame = Time::from_secs_f64(clip.start).round_to_frame(output.fps);
     let end_frame = Time::from_secs_f64(clip.start + clip.duration).round_to_frame(output.fps);
-    let source = if let Some(id) = &clip.composition {
+    let source = if let Some(scene) = &clip.scene {
+        if clip.composition.is_some()
+            || clip.adjustment.is_some()
+            || clip.asset.is_some()
+            || clip.visualizer.is_some()
+            || clip.text.is_some()
+            || clip.shape.is_some()
+        {
+            env.issues.push(invalid_clip(clip, at.path));
+            return None;
+        }
+        if kind != TrackKind::Video {
+            env.issues
+                .push(at.issue("missing_stream", "scene", "a scene requires a video track"));
+        }
+        env.issues.extend(super::validate::scene_issues(scene, at));
+        Source::Scene(Box::new(super::SceneSource {
+            scene: scene.clone(),
+            resources: Vec::new(),
+            path: at.path.to_owned(),
+        }))
+    } else if let Some(id) = &clip.composition {
         let values = composition_params(env, clip, id, params, at, before)?;
         nested_source(env, kind, clip, id, &values, at, end_frame - start_frame)?
     } else if clip.adjustment.is_some() {
@@ -598,7 +619,7 @@ fn invalid_clip(clip: &project::Clip, path: &str) -> Issue {
         "invalid_clip",
         path,
         format!(
-            "clip {} needs exactly one of asset, text, shape, visualizer, composition or adjustment",
+            "clip {} needs exactly one of asset, text, shape, scene, visualizer, composition or adjustment",
             clip.id
         ),
     )

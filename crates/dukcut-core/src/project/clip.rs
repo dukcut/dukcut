@@ -20,18 +20,21 @@ pub struct Clip {
     /// Unique among all clips. Stays the same across edits.
     #[serde(default)]
     pub id: String,
-    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`.
+    /// Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `scene`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
-    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`.
+    /// Text to draw. A clip has exactly one of `asset`, `text`, `shape`, `scene`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
-    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`.
+    /// A shape to draw. A clip has exactly one of `asset`, `text`, `shape`, `scene`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
+    /// Objects rendered together with depth testing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<Box<super::Scene>>,
     /// Pictures that follow the sound: a waveform, spectrum bars or a
     /// level, drawn like a shape. A clip has exactly one of `asset`,
-    /// `text`, `shape`, `visualizer`, `composition` and `adjustment`.
+    /// `text`, `shape`, `scene`, `visualizer`, `composition` and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visualizer: Option<Visualizer>,
     /// Id of the composition to play: its clips, drawn and heard as one
@@ -49,7 +52,7 @@ pub struct Clip {
     /// applies its `scale`, `position`, `rotation`, `shake`, `grade` and
     /// `effects` to everything drawn beneath it, inside its `mask`, mixed in by its
     /// `opacity` and fades. A clip has
-    /// exactly one of `asset`, `text`, `shape`, `visualizer`, `composition`
+    /// exactly one of `asset`, `text`, `shape`, `scene`, `visualizer`, `composition`
     /// and `adjustment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjustment: Option<Adjustment>,
@@ -287,10 +290,10 @@ impl Clip {
         if let Some(plane) = &mut self.plane {
             plane.depth.shift(seconds);
             plane.tilt.shift(seconds);
-            plane.camera.position.shift(seconds);
-            plane.camera.depth.shift(seconds);
-            plane.camera.tilt.shift(seconds);
-            plane.camera.fov.shift(seconds);
+            plane.camera.shift_keys(seconds);
+        }
+        if let Some(scene) = &mut self.scene {
+            scene.shift_keys(seconds);
         }
         self.gain_db.shift(seconds);
         self.audio.pan.shift(seconds);

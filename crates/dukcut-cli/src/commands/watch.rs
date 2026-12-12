@@ -116,6 +116,9 @@ fn named_files(value: &serde_json::Value, base: &Path, files: &mut Vec<PathBuf>)
 fn played_files(timeline: &Timeline, files: &mut Vec<PathBuf>) {
     for clip in timeline.tracks.iter().flat_map(|track| &track.clips) {
         match &clip.source {
+            Source::Scene(s) => {
+                files.extend(s.resources.iter().flat_map(|r| r.paths.iter().cloned()))
+            }
             Source::Media(media) => files.push(media.path.clone()),
             Source::Text {
                 font, word_fonts, ..

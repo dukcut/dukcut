@@ -10,7 +10,9 @@ mod clip;
 mod crossfade;
 mod drawn;
 mod matte;
+mod scene;
 mod transition;
+pub(super) use scene::scene_issues;
 mod visualizer;
 
 pub(super) use audio::{audio_issues, mixing_issues};

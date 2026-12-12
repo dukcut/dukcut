@@ -245,6 +245,7 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         let Some((old_track, old_clip)) = before.get(&clip.id) else {
             flush(&mut moved, &mut lines);
             let what = match (&clip.asset, &clip.text, &clip.shape) {
+                _ if clip.scene.is_some() => "a scene".into(),
                 _ if clip.adjustment.is_some() => "an adjustment".into(),
                 _ if clip.composition.is_some() => format!(
                     "composition {} from {:.3}",
@@ -781,6 +782,7 @@ fn playing(timeline: &Timeline, frame: i64, heard: bool) -> Vec<String> {
                         ),
                         None => format!("{:?} {font:?} {word_fonts:?}", text.without_times()),
                     },
+                    Source::Scene(scene) => format!("{scene:?}"),
                     Source::Shape(shape) => format!("{shape:?}"),
                     // What it draws follows the sound; see `changed_frames`.
                     Source::Visualizer(visualizer) => format!("{visualizer:?}"),

@@ -15,6 +15,7 @@ workspace = true
 whisper = ["dep:whisper-rs"]
 
 [dependencies]
+gltf = {version = "1.4", default-features = false, features = ["utils"]}
 anyhow.workspace = true
 dukcut-core.workspace = true
 dukcut-media.workspace = true

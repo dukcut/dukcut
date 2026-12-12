@@ -49,6 +49,7 @@ mod punch;
 mod reframe;
 mod render;
 mod reverse;
+mod scenes;
 mod shake;
 mod shapes;
 mod sound;

@@ -635,9 +635,10 @@ fn audible(
                     *nested.timeline = audible(&nested.timeline, files);
                 }
                 // Silent, whatever they show.
-                Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) => {
-                    clip.source = Source::Adjustment
-                }
+                Source::Text { .. }
+                | Source::Scene(_)
+                | Source::Shape(_)
+                | Source::Visualizer(_) => clip.source = Source::Adjustment,
                 Source::Adjustment => {}
             }
         }

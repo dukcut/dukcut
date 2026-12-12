@@ -82,7 +82,7 @@ impl<'a> Compositor<'a> {
             Source::Composition(nested) => {
                 self.draw_composition(at, nested, &placing, surface, cleared)
             }
-            Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) => {
+            Source::Text { .. } | Source::Scene(_) | Source::Shape(_) | Source::Visualizer(_) => {
                 self.draw_sprite(at, &placing, surface, cleared)
             }
             Source::Adjustment => {
@@ -442,7 +442,7 @@ pub(crate) fn drawn_larger(
     let composition = match &clip.source {
         Source::Composition(nested) if nested.fitted && !nested.sharp => return false,
         Source::Composition(nested) => Some(composition_canvas(nested, size)),
-        Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) => None,
+        Source::Text { .. } | Source::Scene(_) | Source::Shape(_) | Source::Visualizer(_) => None,
         Source::Media(_) | Source::Adjustment => return false,
     };
     frames.into_iter().any(|frame| {

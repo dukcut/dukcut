@@ -454,12 +454,42 @@ pub enum Source {
         word_fonts: Vec<Option<Font>>,
     },
     Shape(Shape),
+    Scene(Box<SceneSource>),
     /// Pictures of a sound: a waveform, bars or a level.
     Visualizer(Visualizer),
     Composition(Nested),
     /// Nothing of its own: the clip's grade and effects change what is
     /// drawn beneath it.
     Adjustment,
+}
+
+/// Loaded once by the engine. The key includes file contents, never the
+/// location of a clip in the timeline or a dump of its texture pixels.
+#[derive(Clone)]
+pub struct SceneSource {
+    pub scene: Box<project::Scene>,
+    pub resources: Vec<SceneResource>,
+    pub path: String,
+}
+impl std::fmt::Debug for SceneSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("scene-v1")
+            .field(&self.scene)
+            .field(&self.resources.iter().map(|r| r.digest).collect::<Vec<_>>())
+            .finish()
+    }
+}
+#[derive(Clone, Default)]
+pub struct SceneResource {
+    pub mesh: Option<Arc<project::Mesh>>,
+    pub texture: Option<Arc<Texture>>,
+    pub digest: u64,
+    pub paths: Vec<PathBuf>,
+}
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<[u8; 4]>,
 }
 
 /// A visualizer clip's settings and the sound it shows.
@@ -700,6 +730,7 @@ impl Clip {
         match &self.source {
             Source::Media(media) => Some(media),
             Source::Text { .. }
+            | Source::Scene(_)
             | Source::Shape(_)
             | Source::Visualizer(_)
             | Source::Composition(_)
@@ -722,7 +753,9 @@ impl Clip {
         match &self.source {
             Source::Media(media) => media.picture.is_some(),
             Source::Composition(nested) => nested.picture,
-            Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) => true,
+            Source::Text { .. } | Source::Scene(_) | Source::Shape(_) | Source::Visualizer(_) => {
+                true
+            }
             Source::Adjustment => false,
         }
     }
@@ -814,9 +847,11 @@ impl Clip {
         match &self.source {
             Source::Media(media) => media.audio,
             Source::Composition(nested) => nested.audio,
-            Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) | Source::Adjustment => {
-                false
-            }
+            Source::Text { .. }
+            | Source::Scene(_)
+            | Source::Shape(_)
+            | Source::Visualizer(_)
+            | Source::Adjustment => false,
         }
     }
 
@@ -1099,6 +1134,7 @@ impl Clip {
             && match &self.source {
                 Source::Media(_) | Source::Composition(_) | Source::Adjustment => true,
                 Source::Text { text, .. } => text.color.fixed().is_some(),
+                Source::Scene(_) => false,
                 Source::Shape(shape) => shape.is_fixed(),
                 // It follows the sound.
                 Source::Visualizer(_) => false,

@@ -109,7 +109,11 @@ impl<'a> Sound<'a> {
                 Sound::Nested(Box::new(Mixer::new(&nested.timeline)))
             }
             (
-                Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) | Source::Adjustment,
+                Source::Text { .. }
+                | Source::Scene(_)
+                | Source::Shape(_)
+                | Source::Visualizer(_)
+                | Source::Adjustment,
                 _,
             ) => {
                 unreachable!("text, shapes and adjustments play no audio")

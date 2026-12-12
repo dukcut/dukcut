@@ -21,6 +21,7 @@ it. If you are new, start with [Getting started](getting-started.md).
 | [Images and shapes](images-and-shapes.md) | Still images and SVG, animated GIF/PNG/WebP, image sequences, shapes, arrows, icons, gradients, sound visualizers (bars, waveform, level) |
 | [Color and effects](color-and-effects.md) | Color correction, curves, LUTs, lens distortion, RGB split, glow, sharpen, vignette, and blurs (out of focus, directional, zoom, spin) |
 | [Compositing](compositing.md) | Masks, shadows, chroma key, blend modes, adjustment clips, hiding part of the picture |
+| [3D scenes](scenes.md) | Camera, meshes, GLB, textures, wireframes and depth |
 | [Animation](animation.md) | Keyframes, eases, camera shake and motion blur |
 | [Transitions](transitions.md) | Dissolves, dips, wipes, slides and pushes; zooms, whip pans and spins |
 | [Speed](speed.md) | Slow motion, fast motion, freeze frames, reverse, speed ramps, loops, motion blur of footage |

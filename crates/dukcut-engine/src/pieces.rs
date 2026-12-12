@@ -333,6 +333,7 @@ fn describe(timeline: &Timeline, clip: &Clip, frame: i64, end: i64) -> Result<St
             };
             format!("{described} text {drawn}")
         }
+        Source::Scene(scene) => format!("{scene:?}"),
         Source::Shape(shape) => format!("{shape:?}"),
         // The sound it shows is around these frames of the timeline (see
         // `heard`), and a waveform of the whole clip shows how far into

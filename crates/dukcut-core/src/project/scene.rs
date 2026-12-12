@@ -1,0 +1,110 @@
+//! A clip whose objects share a camera and depth buffer.
+use super::{Animated, Camera, Color, fixed_one, fixed_origin, fixed_zero, is_default, white};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Scene {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub camera: Camera,
+    pub objects: Vec<Object3d>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Object3d {
+    pub kind: Geometry,
+    #[serde(default = "unit")]
+    pub size: [f64; 3],
+    #[serde(default = "fixed_origin")]
+    pub position: Animated<[f64; 2]>,
+    #[serde(default = "fixed_zero")]
+    pub depth: Animated<f64>,
+    #[serde(default = "fixed_origin")]
+    pub tilt: Animated<[f64; 2]>,
+    #[serde(default = "fixed_zero")]
+    pub rotation: Animated<f64>,
+    #[serde(default = "white")]
+    pub color: Animated<Color>,
+    #[serde(default = "fixed_one")]
+    pub opacity: Animated<f64>,
+    #[serde(default = "fixed_zero")]
+    pub wire: Animated<f64>,
+    #[serde(default = "white")]
+    pub wire_color: Animated<Color>,
+    #[serde(default)]
+    pub double_sided: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<Mesh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glb: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+}
+fn unit() -> [f64; 3] {
+    [1.; 3]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Geometry {
+    Sphere,
+    Box,
+    Plane,
+    Mesh,
+    Glb,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mesh {
+    pub vertices: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+    #[serde(default)]
+    pub normals: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub uv: Vec<[f32; 2]>,
+}
+
+impl Mesh {
+    pub fn valid(&self) -> bool {
+        let n = self.vertices.len();
+        (3..=300_000).contains(&n)
+            && (1..=100_000).contains(&self.triangles.len())
+            && self.triangles.iter().flatten().all(|&i| (i as usize) < n)
+            && (self.normals.is_empty() || self.normals.len() == n)
+            && (self.uv.is_empty() || self.uv.len() == n)
+            && self
+                .vertices
+                .iter()
+                .flatten()
+                .chain(self.normals.iter().flatten())
+                .chain(self.uv.iter().flatten())
+                .all(|x| x.is_finite())
+    }
+}
+
+impl Scene {
+    pub fn shift_keys(&mut self, seconds: f64) {
+        self.camera.shift_keys(seconds);
+        for o in &mut self.objects {
+            o.position.shift(seconds);
+            o.depth.shift(seconds);
+            o.tilt.shift(seconds);
+            o.rotation.shift(seconds);
+            o.color.shift(seconds);
+            o.opacity.shift(seconds);
+            o.wire.shift(seconds);
+            o.wire_color.shift(seconds);
+        }
+    }
+}
+impl Camera {
+    pub(super) fn shift_keys(&mut self, seconds: f64) {
+        self.position.shift(seconds);
+        self.depth.shift(seconds);
+        self.tilt.shift(seconds);
+        self.fov.shift(seconds);
+    }
+}

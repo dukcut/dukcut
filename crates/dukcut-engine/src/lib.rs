@@ -21,6 +21,7 @@ pub mod preset;
 pub mod preview;
 pub mod progress;
 mod render;
+mod scene;
 mod sound;
 mod space;
 pub mod speakers;
@@ -97,6 +98,7 @@ fn resolve_raw(
         Ok(info)
     })
     .map_err(|issues| missing_files(project, path, issues))?;
+    scene::load(&mut timeline, base)?;
     find_fonts(&mut timeline);
     let needs_system_font = timeline
         .all_clips()
@@ -255,8 +257,11 @@ fn play_drawn(
                     )?;
                 }
             }
-            Source::Text { .. } | Source::Shape(_) | Source::Visualizer(_) | Source::Adjustment => {
-            }
+            Source::Text { .. }
+            | Source::Scene(_)
+            | Source::Shape(_)
+            | Source::Visualizer(_)
+            | Source::Adjustment => {}
         }
     }
     Ok(())

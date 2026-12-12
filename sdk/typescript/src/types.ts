@@ -689,6 +689,35 @@ export type Transition =
    */
   | { kind: "spin"; duration: number; angle?: number; shutter?: number };
 
+export interface Scene {
+  camera?: Camera;
+  objects: Object3d[];
+}
+
+export interface Object3d {
+  kind: "sphere" | "box" | "plane" | "mesh" | "glb";
+  size?: [number, number, number];
+  position?: Animated<[number, number]>;
+  depth?: Animated<number>;
+  tilt?: Animated<[number, number]>;
+  rotation?: Animated<number>;
+  color?: Animated<Color>;
+  opacity?: Animated<number>;
+  wire?: Animated<number>;
+  wire_color?: Animated<Color>;
+  double_sided?: boolean;
+  mesh?: Mesh;
+  glb?: string;
+  texture?: string;
+}
+
+export interface Mesh {
+  vertices: [number, number, number][];
+  triangles: [number, number, number][];
+  normals?: [number, number, number][];
+  uv?: [number, number][];
+}
+
 export interface Camera {
   position?: Animated<[number, number]>;
   depth?: Animated<number>;
@@ -738,6 +767,7 @@ export interface Placement {
 }
 
 export interface Clip extends Placement {
+  scene?: Scene;
   /** Id of the asset to play. A clip has exactly one of `asset`, `text`, `shape`, `visualizer`, `composition` and `adjustment`. */
   asset?: string;
   text?: Text;

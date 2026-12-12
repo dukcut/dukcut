@@ -10,6 +10,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+dukcut-core.workspace = true
+glam = "0.30"
 anyhow.workspace = true
 fontdb = "0.24"
 fontdue = "0.9"

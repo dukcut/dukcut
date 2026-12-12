@@ -149,7 +149,7 @@ word, put its clip on a track of its own with the `delay`.
 | Field | Meaning |
 |---|---|
 | `id` | Unique among all clips of the project, those inside compositions included |
-| `asset` / `text` / `shape` / `visualizer` / `composition` / `adjustment` | What it shows (a `visualizer` draws the sound, see [Sound visualizers](#sound-visualizers)), or `"adjustment": {}` for a clip that changes what is beneath it (see [Adjustment clips](#adjustment-clips)). Exactly one of the six |
+| `asset` / `text` / `shape` / `scene` / `visualizer` / `composition` / `adjustment` | What it shows (a `visualizer` draws the sound, see [Sound visualizers](#sound-visualizers)), or `"adjustment": {}` for a clip that changes what is beneath it (see [Adjustment clips](#adjustment-clips)). Exactly one of the seven |
 | `params` | Values for the params of the composition it plays. Compositions only |
 | `start` | Where the clip begins on the timeline |
 | `in` | Offset into the asset or composition where playback begins, default `0`. A clip played backwards ends on it |
@@ -1205,3 +1205,15 @@ file's own seconds. `dukcut transcribe` writes it; an asset names it with
 
 A transcript that cannot be read is `transcript_unreadable`, one that is
 not valid `invalid_transcript`, both at `/assets/<id>/transcript`.
+
+## 3D scenes
+
+Use a video clip with `"scene":{"objects":[{"kind":"sphere","size":[0.7,0.7,0.7],"wire":0.5}]}`.
+One scene shares a depth buffer and an optional `camera` as for planes.
+Use 1–128 objects. Each has positive XYZ size, animated XY position and
+depth in canvas heights, tilt [pitch,yaw], rotation in degrees, color,
+opacity, wire strength (0–1), wire_color, optional double_sided and PNG
+texture. Kinds are sphere, box, plane, mesh (supply mesh with vertices,
+triangles, optional normals and uv) or glb (supply glb path to one baked
+static primitive with an embedded buffer and optional PNG). Positive Z
+points away. The camera starts at Z = -1.

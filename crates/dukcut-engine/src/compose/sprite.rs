@@ -131,6 +131,7 @@ fn extent(clip: &Clip, size: (u32, u32), fps: FrameRate) -> Result<f32> {
             let picture = text_picture(text, [255; 3], &fonts, size, fps)?;
             [picture.width as f32, picture.height as f32]
         }
+        Source::Scene(_) => [size.0 as f32, size.1 as f32],
         Source::Shape(shape) => match shape.kind {
             ShapeKind::Line | ShapeKind::Arrow => {
                 let max_width = shape.width.swept().into_iter().fold(0.0, f64::max).max(0.0);
@@ -182,6 +183,14 @@ impl Compositor<'_> {
             self.captions.remove(&key);
             self.units.remove(&key);
             self.widest.remove(&key);
+        }
+        if let Source::Scene(scene) = &clip.source {
+            let sprite = dukcut_render::scene::draw(scene, local, canvas);
+            self.sprites.insert(
+                key,
+                (([0; 3], None, None, None, None, None, canvas), sprite),
+            );
+            return Ok(());
         }
         if let Source::Visualizer(visualizer) = &clip.source {
             return self

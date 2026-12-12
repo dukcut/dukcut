@@ -377,6 +377,7 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
             }
         }
         Source::Text { text, .. } => text_summary(text),
+        Source::Scene(s) => format!("scene ({} objects)", s.scene.objects.len()),
         Source::Shape(shape) => shape_summary(shape),
         Source::Visualizer(visualizer) => visualizer_summary(&visualizer.look),
         Source::Composition(nested) => format!(
@@ -1207,7 +1208,10 @@ fn playing(out: &mut String, timeline: &Timeline, frame: i64, indent: &str) -> b
                     Source::Text { text, .. } => Some(&text.color),
                     Source::Shape(shape) => Some(&shape.color),
                     Source::Visualizer(visualizer) => Some(&visualizer.look.color),
-                    Source::Media(_) | Source::Composition(_) | Source::Adjustment => None,
+                    Source::Scene(_)
+                    | Source::Media(_)
+                    | Source::Composition(_)
+                    | Source::Adjustment => None,
                 };
                 if let Some((None, Some(tint))) = tint.map(|tint| (tint.fixed(), tint.at(local))) {
                     write!(now, " color={}", String::from(tint)).unwrap();
@@ -1399,6 +1403,7 @@ pub fn clip(timeline: &Timeline, id: &str) -> Option<String> {
                 writeln!(out, "karaoke   {}", karaoke_summary(karaoke)).unwrap();
             }
         }
+        Source::Scene(s) => writeln!(out, "scene     {} objects", s.scene.objects.len()).unwrap(),
         Source::Shape(shape) => writeln!(out, "shape     {}", shape_summary(shape)).unwrap(),
         Source::Visualizer(visualizer) => {
             writeln!(out, "visualizer {}", visualizer_summary(&visualizer.look)).unwrap()

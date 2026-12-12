@@ -10,6 +10,7 @@ mod layout;
 pub mod look;
 pub mod plane;
 pub mod reveal;
+pub mod scene;
 pub mod shape;
 pub mod text;
 pub mod visualizer;

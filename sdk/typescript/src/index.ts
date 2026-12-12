@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
 import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SkillsResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, UpdateResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
-import type { Asset, At, BeatPick, CheckSettings, Clip, Color, Composition, Duck, Issue, Marker, Metadata, Op, Output, Placement, Project, Shape, Summary, TextStyle, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.js";
+import type { Asset, At, BeatPick, CheckSettings, Clip, Color, Composition, Duck, Issue, Marker, Metadata, Op, Output, Placement, Project, Scene, Shape, Summary, TextStyle, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.js";
 
 export type * from "./results.js";
 export type * from "./types.js";
@@ -53,9 +53,13 @@ export class TrackBuilder {
 
   /** Text: `content`, or `""` with `words` to show the words themselves (a caption whose `words` carry times). */
   text(content: string, options: Timing & Placement & Pick<Clip, "matte"> & Omit<Text, "content">): this {
-    const { id, start, duration, scale, position, anchor, opacity, rotation, shake, motion_blur, mask, matte, shadow, grade, effects, fade_in, fade_out, transition, blend, note, ...style } = options;
+    const { id, start, duration, scale, position, anchor, opacity, rotation, plane, shake, motion_blur, mask, matte, shadow, grade, effects, fade_in, fade_out, transition, blend, note, ...style } = options;
     const text = content === "" && style.words?.length ? style : { content, ...style };
-    return this.clip(defined({ id, start, duration, scale, position, anchor, opacity, rotation, shake, motion_blur, mask, matte, shadow, grade, effects, fade_in, fade_out, transition, blend, note, text }));
+    return this.clip(defined({ id, start, duration, scale, position, anchor, opacity, rotation, plane, shake, motion_blur, mask, matte, shadow, grade, effects, fade_in, fade_out, transition, blend, note, text }));
+  }
+
+  scene(scene: Scene, options: Timing & Placement & Pick<Clip, "matte">): this {
+    return this.clip({ scene, ...options });
   }
 
   shape(shape: Shape, options: Timing & Placement & Pick<Clip, "matte">): this {

@@ -5,6 +5,7 @@ All notable changes to dukcut are documented in this file.
 ## Unreleased
 
 ### Added
+- Render [3D scenes](docs/scenes.md) with primitives, indexed meshes, embedded GLB geometry, PNG textures and depth-tested transparency.
 - Project clips and compositions as flat planes with an animated perspective camera, depth, pitch and yaw.
 - Animate compatible SVG paths with `shape.morph_to` and `shape.morph`, follow a line reveal with `shape.marker_radius` and show a typewriter caret with `text.animate.cursor`.
 - Generate a [dashboard animation](sdk/typescript/examples/dashboard.ts) from monthly data with the TypeScript SDK.

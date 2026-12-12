@@ -21,6 +21,8 @@ mod motion_blur;
 mod number;
 mod parts;
 mod reveal;
+mod scene;
+pub use scene::{Geometry, Mesh, Object3d, Scene};
 mod shake;
 mod shape;
 mod text;

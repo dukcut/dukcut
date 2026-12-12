@@ -195,6 +195,7 @@ fn collect(
                     }
                 }
                 Source::Text { .. }
+                | Source::Scene(_)
                 | Source::Shape(_)
                 | Source::Visualizer(_)
                 | Source::Adjustment => {}

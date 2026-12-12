@@ -9,29 +9,9 @@ ones on short-form video.
  "text": {"content": "Hello", "size": 0.12, "color": "#ffe066"}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `text.content` | The words. Line breaks are kept; long lines wrap. May be left out when `words` is given |
-| `text.size` | Letter height as a fraction of the canvas height, default `0.06` |
-| `text.color` | `"#rrggbb"`, default white. Can be animated |
-| `text.font` | A font by name, `"Inter Bold"`, or a `.ttf`/`.otf` file relative to the project; a system sans-serif font when omitted (see [Fonts](#fonts)). Characters it lacks come from other installed fonts, emoji from a color one; see [Scripts, fallback and emoji](#scripts-fallback-and-emoji) |
-| `text.align` | `left`, `center` (default) or `right` |
-| `text.max_width` | Widest a line may be, as a fraction of the canvas width, default `0.9` |
-| `text.background` | Color of a box behind the text |
-| `text.background_opacity` | How opaque that box is, default `0.6` |
-| `text.outline` | Width of a contour around the letters, as a fraction of `size` (`0.1` is thick) |
-| `text.outline_color` | Color of the contour, default black |
-| `text.highlight` | A part of `content` drawn in `text.highlight_color` (default `#ffd400`), e.g. the key word of a title |
-| `text.line_height` | Distance between lines as a multiple of `size`, like CSS `line-height`; the font's own when omitted |
-| `text.letter_spacing` | Extra space between letters as a fraction of `size`: `0.05` adds 5%, negative tightens, `-0.5` to `1`, default `0`; see [Spacing, shadow and digits](#spacing-shadow-and-digits) |
-| `text.shadow` | A shadow under the letters and their outline: `true` for a soft drop shadow, an object for its look, `false` for none |
-| `text.digits` | `tabular` (every digit 0-9 as wide) or `proportional` (the font's own widths); tabular when the text has a `number`, proportional otherwise |
-| `text.words` | Parts of the text with a style of their own and, for captions, the time each is said; see below |
-| `text.karaoke` | How timed `words` look as they are said; see [Captions word by word](#captions-word-by-word) |
-| `text.style` | Id of one of the project's `styles`, whose fields apply where the text leaves them out; see [Styles](#styles) |
-| `text.number` | A number, fixed or animated, written where `content` says `{#}`: a counter, a percentage, a countdown, a timer; see [Numbers that count](#numbers-that-count) |
-| `text.animate.cursor` | Draw a caret in the text color during a forward typewriter entrance, e.g. `{"in":"typewriter","cursor":true}` inside `animate` |
-| `text.animate` | How its letters, words or lines come in and go out, one after another: `{"in": "typewriter"}`; see [Animating text](#animating-text) |
+```sh
+dukcut schema | jq '.["$defs"].Text'
+```
 
 Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
 and animation like any other clip. It is drawn for the size it is shown at,
@@ -221,12 +201,9 @@ caption's word boxes all follow the spaced letters. It cannot be animated.
 `shadow` draws a shadow under the letters and their outline (emoji
 included), from their shape together, in one pass:
 
-| Field | Meaning |
-|---|---|
-| `shadow.color` | `"#rrggbb"`, default black |
-| `shadow.opacity` | `0` to `1`, default `0.6` |
-| `shadow.offset` | `[right, down]` as fractions of `size`, each `-1` to `1`, rounded to whole pixels, default `[0.05, 0.05]` |
-| `shadow.blur` | How far its edge fades, as a fraction of `size`, like the blur radius of a CSS shadow, `0` (a hard, exact copy) to `1`, default `0.1` |
+```sh
+dukcut schema | jq '.["$defs"].TextShadow'
+```
 
 `"shadow": true` (or `{}`) is that soft drop shadow; `false` turns off a
 style's. With `offset` `[0, 0]` it is a glow: `{"color": "#00e5ff",
@@ -265,14 +242,9 @@ before it, matched exactly:
          "words": [{"text": "BIG", "color": "#ff3b30", "size": 1.4, "background": "#000000"}]}
 ```
 
-| Field | Meaning |
-|---|---|
-| `word.text` | The part, as written in `content` |
-| `word.color` | Its letters' color |
-| `word.size` | Its letter height as a multiple of the text's `size`, `0.25` to `4`, default `1` |
-| `word.background` | Color of a rounded box behind just this part |
-| `word.font` | Its own font, named like `text.font`: `"Inter Black"`, `"DejaVu Serif Italic"`, or a file; the text's font when omitted. See [Mixing fonts, colors and sizes](#mixing-fonts-colors-and-sizes) |
-| `word.start`, `word.end` | Seconds from the start of the clip when it is said (captions, below) |
+```sh
+dukcut schema | jq '.["$defs"].Word'
+```
 
 Without `content` the text is the words one after the other, a space
 between two; a word whose text ends with a line break (`"world\n"`) ends
@@ -351,16 +323,9 @@ or a running timer is one clip:
 | Timer | left out | `{"value": [{"t": 0, "v": 0}, {"t": 90, "v": 90}], "form": "mm:ss", "round": "down"}` | `00:00` … `01:30` |
 | European | `"{#} €"` | `{"value": 12500.5, "separator": ".", "decimal_mark": ",", "decimals": 2}` | `12.500,50 €` |
 
-| Field | Meaning |
-|---|---|
-| `value` | The number: fixed, or keyframes with eases. Seconds with a time `form` |
-| `decimals` | Digits after the decimal mark, all written (`2` shows `3.50`), default `0`, at most `6`. In `compact`, those of the shortened value; in a time form, of the seconds |
-| `separator` | Between groups of three digits: `","` for `12,500`, `"."` for `12.500`, `" "` for `12 500`. None by default |
-| `decimal_mark` | Before the decimals, default `"."` |
-| `pad` | The fewest digits of the whole part, zeros in front: `3` shows `007`. In a time form, of its first field |
-| `sign` | `auto` (default): a minus below zero; `always`: a plus above zero too. Zero has no sign |
-| `form` | `plain` (default); `compact`: `K`, `M`, `B`, `T` from a thousand on (`1.2K`), the whole value below; `mm:ss` (minutes not cut at an hour) or `h:mm:ss`, the value being seconds |
-| `round` | `nearest` (default, halves away from zero), `down` or `up` |
+```sh
+dukcut schema | jq '.["$defs"].Number'
+```
 
 The value is brought to the digits shown by `round`, and between two keys
 whose ease does not overshoot it never shows past them: a count easing to
@@ -420,19 +385,9 @@ rising line by line. Each is a preset, or an object with its fields:
 | `rise` | `fade` with `"offset": [0, 0.5]`: each word rises half its size into place |
 | `pop` | `fade` with `"duration": 0.6, "ease": "out_back", "scale": 0`: each word grows past its size and back |
 
-| Field | Meaning |
-|---|---|
-| `preset` | The preset whose fields apply where the object leaves them out; `fade` when there is none |
-| `by` | `letter`, `word` (what lies between spaces, punctuation included) or `line` |
-| `duration` | Seconds the whole entrance (or exit) takes, from the first unit starting to move to the last in place |
-| `stagger` | How much of `duration` goes to starting the units one after another, `0` to `1`. At `0` they all move together for the whole `duration`; at `1` each appears at once, in turn. Each unit moves for `duration × (1 − stagger)`, and the starts are spread evenly over the rest |
-| `order` | Which unit moves first: `forward` (reading order), `backward`, `center` (from the middle out) or `random`. `forward` for `in`, `backward` for `out` |
-| `seed` | Which `random` order, default `0`: the same seed gives the same order on every render |
-| `ease` | How each unit moves over its time, any [ease](animation.md#eases); overshooting ones (`out_back`, `out_elastic`, a spring) go past the place and come back |
-| `opacity` | The opacity a unit comes from, `0` to `1`; `1` keeps it opaque |
-| `offset` | `[right, down]` a unit comes from, in multiples of `size`, each `-4` to `4` |
-| `scale` | The size a unit grows from, as a multiple of its own, `0` to `4`, about its middle |
-| `rotation` | Degrees clockwise a unit turns from, `-360` to `360`, about its middle |
+```sh
+dukcut schema | jq '.["$defs"].TextAnimate'
+```
 
 The rule for timing is the whole entrance's `duration`, not a time per
 unit, so a text takes as long whatever its length, and the clip's time is
@@ -483,16 +438,9 @@ their own way.
           "karaoke": {"active_color": "#ffffff", "active_background": "#7c3aed", "active_scale": 1.1}}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `karaoke.active_color` | Letters of the word being said, over any `color` of its own, default `#ffd400` |
-| `karaoke.active_background` | Color of a rounded box behind the word being said (the "pill") |
-| `karaoke.active_scale` | Size of the word being said, `0.5` to `2`, default `1`; it grows about its middle |
-| `karaoke.spoken_color` | Letters of the words already said; the text's `color` when omitted |
-| `karaoke.unspoken_color` | Letters of the words still to come; the text's `color` when omitted |
-| `karaoke.unspoken_opacity` | Opacity of the words still to come, default `1`; `0` builds the line up word by word |
-| `karaoke.entrance` | `none` (default), `pop` (grows from half its size with a little overshoot) or `fade`: how each word comes in when it starts; words with an entrance are hidden until then |
-| `karaoke.entrance_duration` | Seconds the entrance takes, default `0.15` |
+```sh
+dukcut schema | jq '.["$defs"].Karaoke'
+```
 
 `"karaoke": {}` draws the word being said in yellow and the rest in the
 text's color. Build-up captions: `{"unspoken_opacity": 0}`, or `{"entrance":

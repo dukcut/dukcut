@@ -18,18 +18,9 @@ value can be animated.
 text or shapes. Its settings are defined on R'G'B' and apply in this order,
 the basic corrections first, then the curves, then the LUT:
 
-| Field | Meaning |
-|---|---|
-| `grade.brightness` | Added to every component, `-1` to `1`, default `0`: `0.1` lightens everything by a tenth of the way from black to white |
-| `grade.contrast` | Spreads the components away from mid gray (above `1`) or draws them in, `0` to `4`, default `1`; `0` is flat gray |
-| `grade.gamma` | Lightens the mid tones (above `1`) or darkens them, keeping black and white, `0.1` to `10`, default `1`. Changes brightness only |
-| `grade.saturation` | `0` is black and white, `2` twice as vivid, up to `4`; default `1`. Brightness stays |
-| `grade.hue` | Turns every color around the color wheel, in degrees: `120` takes red toward green and green toward blue. Default `0` |
-| `grade.temperature` | White balance, `-1` (cooler, toward blue) to `1` (warmer, toward orange), default `0`. Black stays black, the shift grows toward white, and brightness is kept |
-| `grade.tint` | White balance on the other axis, `-1` (toward green) to `1` (toward magenta), default `0` |
-| `grade.curves` | Tone curves: `master` on R', G' and B' alike, then `r`, `g` and `b` on each (see below). Can be animated |
-| `grade.lut.path` | A `.cube` LUT file, relative to the project file, applied last (see below) |
-| `grade.lut.intensity` | How much of the LUT's change to apply, `0` to `1`, default `1`. Can be animated |
+```sh
+dukcut schema | jq '.["$defs"].Grade'
+```
 
 ## Curves and LUTs
 
@@ -121,21 +112,9 @@ their tables, which make a typical one (`"grain": {}` is fine film
 grain); their strength (`amount`, or `angle` for `spin_blur`) at `0`
 turns them off.
 
-| Field | Meaning |
-|---|---|
-| `effects.lens` | Lens distortion, `-1` to `1`, default `0`: see [Lens](#lens) |
-| `effects.rgb_split` | Red and blue pulled apart: see [RGB split](#rgb-split) |
-| `effects.sharpen` | Crisper fine detail, `0` to `4`: `0.5` is gentle, `1` strong. Works on the source's own pixels, before scaling |
-| `effects.glow` | Light bleeding from bright parts: see [Glow](#glow) |
-| `effects.vignette` | Darkens the picture toward its corners, `0` to `1`: `1` turns them black |
-| `effects.blur` | Softens like a lens out of focus, `0` to `0.5`, as a fraction of the canvas height at scale `1`: the units of `shadow.blur`, so `0.01` is slight and `0.05` heavy. It grows with `scale` |
-| `effects.directional_blur` | Streaks along one direction: see [Directional blur](#directional-blur) |
-| `effects.zoom_blur` | Streaks outward from a point: see [Zoom blur](#zoom-blur) |
-| `effects.spin_blur` | Whirls about a point: see [Spin blur](#spin-blur) |
-| `effects.pixelate` | A mosaic of flat blocks, `0` to `0.5`: the side of a block as a fraction of the canvas height at scale `1`, like `blur`. See [Pixelate](#pixelate) |
-| `effects.glitch` | Bands torn sideways and damaged blocks, in a pattern that jumps every few frames: see [Glitch](#glitch) |
-| `effects.scan_lines` | Every other band of lines darker, as on a CRT or a VHS tape, `0` to `1`: see [Scan lines](#scan-lines) |
-| `effects.grain` | Film grain, different on every frame: see [Grain](#grain) |
+```sh
+dukcut schema | jq '.["$defs"].Effects'
+```
 
 Every value can be animated, so a clip can fade to black and white or come
 into focus:
@@ -168,9 +147,9 @@ hide a face, a plate or a screen, see
 "effects": {"lens": [{"t": 0, "v": 0.4, "ease": "out_cubic"}, {"t": 0.3, "v": 0}]}
 ```
 
-| Field | Meaning |
-|---|---|
-| `effects.lens` | `-1` to `1`, default `0`. Positive is barrel distortion, a bulge: the middle grows and straight lines bow outward, as through a fisheye; `0.3` is a clear punch. Negative is pincushion, a pinch: the middle shrinks and lines bow inward |
+```sh
+dukcut schema | jq '.["$defs"].Effects'
+```
 
 Distances are measured from the middle of the picture as a fraction of half
 its diagonal, so circles stay circles, and the picture is read bilinearly.
@@ -198,10 +177,9 @@ come a little nearer, and the middle ones shrink.
 "effects": {"rgb_split": {"amount": 0.006, "angle": 30}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `rgb_split.amount` | How far red and blue each move, `0` to `0.1` of the canvas height, default `0.005`: `0.004` is a subtle fringe, `0.02` a hard hit |
-| `rgb_split.angle` | The direction red moves, in degrees clockwise from pointing right, default `0`. Blue moves the opposite way; green stays |
+```sh
+dukcut schema | jq '.["$defs"].RgbSplit'
+```
 
 Red and blue end `2 × amount` apart, so a white edge gets a red fringe on
 one side and a blue one on the other, with yellow and cyan just inside. The
@@ -217,11 +195,9 @@ opaque as the most opaque of the three places it reads.
 "effects": {"glow": {"amount": 0.8, "radius": 0.04, "threshold": 0.7}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `glow.amount` | How strong the light is, `0` to `4`, default `0.6` |
-| `glow.radius` | How far it spreads, `0` to `0.5` of the canvas height, as `blur` does, default `0.03` |
-| `glow.threshold` | How bright a pixel's brightest R'G'B' component must be to give off light, `0` to `1`, default `0.6`. At `0` the whole picture glows; at `1` nothing does |
+```sh
+dukcut schema | jq '.["$defs"].Glow'
+```
 
 Each pixel gives off its own color, scaled so that its brightest component
 is how far that was above `threshold`, as a fraction of the way to white:
@@ -240,10 +216,9 @@ back smoothly, which its own blur hides.
 "effects": {"directional_blur": {"amount": 0.08, "angle": 0}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `directional_blur.amount` | The length of the streak, `0` to `0.5` of the canvas height, default `0.05` |
-| `directional_blur.angle` | Its direction in degrees clockwise from pointing right, default `0`: `0` streaks across, `90` up and down, `45` along the diagonal from top left to bottom right |
+```sh
+dukcut schema | jq '.["$defs"].DirectionalBlur'
+```
 
 Each point becomes the mean of the picture over a segment `amount` long,
 centred on it: a box, as a moving camera's shutter makes, not a Gaussian.
@@ -255,10 +230,9 @@ The cost does not depend on the length.
 "effects": {"zoom_blur": {"amount": 0.25, "center": [0, 0]}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `zoom_blur.amount` | How far toward the center each point streaks, as a fraction of its distance from it, `0` to `1`, default `0.2`: at `0.2` a point at the edge streaks a fifth of the way in |
-| `zoom_blur.center` | Where the center is, from the middle of the picture, `-1` to `1` each way, default `[0, 0]`. Can be animated |
+```sh
+dukcut schema | jq '.["$defs"].ZoomBlur'
+```
 
 Each point becomes the mean of the picture along the segment from it toward
 the center, so detail streaks outward and the center itself stays sharp.
@@ -274,10 +248,9 @@ its own size.
 "effects": {"spin_blur": {"angle": 12, "center": [0, 0]}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `spin_blur.angle` | Degrees of arc each point sweeps, half each way, `0` to `90`, default `8`: `8` is a quick turn, `30` a fast spin |
-| `spin_blur.center` | The point it turns about, from the middle of the picture, `-1` to `1` each way, default `[0, 0]`. Can be animated |
+```sh
+dukcut schema | jq '.["$defs"].SpinBlur'
+```
 
 Each point becomes the mean of the picture along an arc about the center,
 so the center stays sharp and the edges whirl. As for the zoom blur, each
@@ -290,9 +263,9 @@ longest.
 "effects": {"pixelate": 0.04}
 ```
 
-| Field | Meaning |
-|---|---|
-| `effects.pixelate` | The side of a block, `0` to `0.5` of the canvas height at scale `1`, default `0`: `0.02` is a fine mosaic, `0.04` hides a face that fills a third of the frame's height. Can be animated |
+```sh
+dukcut schema | jq '.["$defs"].Effects'
+```
 
 The picture becomes square blocks, each the mean of the picture it
 covers (luma and chroma alike, rounded), so a block does not flicker the
@@ -314,14 +287,9 @@ them, neither of which shows what they hide.
 "effects": {"grain": {}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `effects.grain.amount` | How strong, `0` to `1`, default `0.3`: `0.15` is barely there, `0.3` fine film grain, `0.6` heavy, `1` very coarse. The noise's standard deviation in the midtones is `14 × amount` code values of luma, of 219 from black to white |
-| `effects.grain.size` | How large a grain is, `0` to `0.02` of the canvas height at scale `1`, like `blur`, default `0.002` (about two pixels at 1080p, four at 4K, so both look alike). `0` makes every pixel of the picture its own grain, as a sensor's noise |
-| `effects.grain.chroma` | How much of it is color, `0` to `1`, default `0`: `0` is grain in brightness only, as film's; `1` colored specks as strong as the bright ones, as a phone's in the dark |
-| `effects.grain.response` | How much less of it there is in blacks and whites than in the midtones, `0` to `1`, default `0.8`: `0` puts as much everywhere, `1` none in pure black or white |
-| `effects.grain.seed` | Another number gives other grain of the same character, default `0` |
-| `effects.grain.phase` | Seconds into the noise at the clip's start, default `0`. Edits that trim the clip's start or split it set it, so every frame keeps its grain; leave it out |
+```sh
+dukcut schema | jq '.["$defs"].Grain'
+```
 
 The numbers can be animated. Grain is noise on a grid of `size`, read
 smoothly between its points, moved on every frame so no grid shows; its
@@ -351,14 +319,9 @@ Over a whole video, give it a higher `--crf`, or a lower `amount`.
 "effects": {"glitch": {"amount": 0.5}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `effects.glitch.amount` | How much damage, `0` to `1`, default `0.5`: `0.15` is a flicker of bad signal, `0.5` a clear glitch, `1` a wreck. At `0` the picture is exactly as without it |
-| `effects.glitch.hold` | Frames each pattern is held before the next, `1` to `60`, default `2`: `1` changes it every frame, `2` or `3` stutters as real glitches do. Not animatable |
-| `effects.glitch.split` | How far red and blue part on a torn band, `0` to `1`, as a share of how far the band moves, default `0.5`: `0` tears without color fringes |
-| `effects.glitch.blocks` | How many blocks are damaged, `0` to `1`, along with `amount`, default `0.5`: `0` tears bands only |
-| `effects.glitch.seed` | Another number gives another pattern, default `0` |
-| `effects.glitch.phase` | As for `grain`: set by edits, leave it out |
+```sh
+dukcut schema | jq '.["$defs"].Glitch'
+```
 
 Each pattern tears up to 12 horizontal bands of the picture (from 1% to
 8% of the canvas height tall) sideways by up to a fifth of the canvas
@@ -390,9 +353,9 @@ hides what it covers: it is drawn on what the glitch made.
 "effects": {"scan_lines": 0.3}
 ```
 
-| Field | Meaning |
-|---|---|
-| `effects.scan_lines` | How dark every other band of lines is, `0` to `1`, default `0`: `0.3` is a faint texture, `1` takes half the light out of the dark ones. Can be animated |
+```sh
+dukcut schema | jq '.["$defs"].Effects'
+```
 
 The bands are 1/540 of the canvas height at scale `1` tall (two pixels at
 1080p, four at 4K), never under one pixel. Only brightness changes.

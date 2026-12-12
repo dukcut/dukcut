@@ -26,18 +26,9 @@ canvas height at depth zero and the default field of view. All object
 coordinates use X right, Y down and Z away. The origin is the frame center.
 There are 1 to 128 entries in `scene.objects`.
 
-| Object field | Meaning |
-|---|---|
-| `kind` | `sphere`, `box`, `plane`, `mesh`, `glb`, `water` or `particles` |
-| `size` | Positive XYZ multipliers, default [1, 1, 1]. Unit sphere diameter 1, unit cube side 1, unit plane in XY |
-| `position`, `depth` | Animated [x, y] and z, default zero |
-| `rotation`, `tilt` | Animated degrees about the local origin, applied as clockwise roll, then pitch and yaw |
-| `color`, `opacity` | Animated tint (white) and coverage multiplier (1), from 0 to 1 |
-| `wire`, `wire_color` | Animated edge strength (0 to 1) and color (white). Evaluated on the surface without a second depth layer |
-| `double_sided` | Draw back faces too, default false |
-| `texture` | Project-relative PNG, up to 16 megapixels. Overrides the GLB base texture |
-| `mesh` | Required only for `mesh`. XYZ `vertices`, index triples in `triangles`, optional XYZ `normals` and UV pairs in `uv` per vertex |
-| `glb` | Required only for `glb`. Project-relative binary glTF file |
+```sh
+dukcut schema | jq '.["$defs"].Object3d'
+```
 
 Triangles use zero-based indices, counterclockwise on screen when front-facing.
 Mesh limits are 300,000 vertices and 100,000 triangles. Textured meshes need UVs,
@@ -144,22 +135,13 @@ with interpolated normals, diffuse and GGX specular contributions. The
 renderer keeps values above white through bloom and converts to SDR once
 when making the transparent scene layer. Wire edges keep their own color.
 
-| Field under `scene.lighting` | Meaning |
-|---|---|
-| `direction` | Fixed vector **toward** the directional light, default [-0.55, -0.7, -0.65] |
-| `color`, `intensity` | Animated light color (white) and strength (1.25) |
-| `ambient` | Animated diffuse fill strength, default 0.12 |
-| `sky`, `ground` | Animated upper and lower colors of the reflection gradient, defaults #a0c4ff and #192134 |
-| `shadows` | Enable a 512 × 512 directional shadow map with nine filter taps. Opaque objects cast, texture alpha cuts at 0.5. Default false |
-| `bloom` | Animated glow from highlights above white, default 0. Intensity, ambient and bloom accept 0 to 16 |
+```sh
+dukcut schema | jq '.["$defs"].Lighting'
+```
 
-| Field under `scene.objects[].material` | Meaning |
-|---|---|
-| `roughness` | Animated reflection spread from 0 to 1, default 0.5. A minimum of 0.05 keeps highlights finite |
-| `metallic` | Animated metal fraction from 0 to 1, default 0 |
-| `emission` | Animated multiplier of the base color added as light, 0 to 16, default 0 |
-| `rim`, `rim_color` | Animated Fresnel edge strength from 0 to 16 (0) and color (white) |
-| `shader` | Up to 32 ordered operations computing the base color before tint. Empty uses the texture or white |
+```sh
+dukcut schema | jq '.["$defs"].Material'
+```
 
 The reflection gradient approximates a distant environment. It does not
 trace other objects. The shadow map fits all geometry, so very large

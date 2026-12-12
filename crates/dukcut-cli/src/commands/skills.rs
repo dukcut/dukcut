@@ -13,24 +13,10 @@ use crate::output::{self, SkillCopy, SkillsAnswer, Yes};
 
 /// The skill's files, by their path in its directory. Built in, so the
 /// skill a dukcut installs documents that dukcut's commands.
-const FILES: [(&str, &str); 4] = [
-    (
-        "SKILL.md",
-        include_str!("../../../../skills/dukcut/SKILL.md"),
-    ),
-    (
-        "references/commands.md",
-        include_str!("../../../../skills/dukcut/references/commands.md"),
-    ),
-    (
-        "references/project-format.md",
-        include_str!("../../../../skills/dukcut/references/project-format.md"),
-    ),
-    (
-        "references/recipes.md",
-        include_str!("../../../../skills/dukcut/references/recipes.md"),
-    ),
-];
+const FILES: [(&str, &str); 1] = [(
+    "SKILL.md",
+    include_str!("../../../../skills/dukcut/SKILL.md"),
+)];
 
 /// The skill's directory in each skills directory.
 const NAME: &str = "dukcut";

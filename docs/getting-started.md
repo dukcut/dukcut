@@ -143,7 +143,7 @@ to the project file.
   [Transitions](transitions.md), [Sound](sound.md): the building blocks of
   a real edit.
 - [Transcripts](transcripts.md): cut talk by its words, and caption it.
-- [Commands](commands.md): every command, and `--json` for scripts and
+- [Commands](commands.md): CLI help and `--json` for scripts and
   agents.
 - [Working with an agent](working-with-an-agent.md): let a coding agent
   drive dukcut for you, in a directory made by `dukcut init`.

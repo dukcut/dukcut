@@ -22,14 +22,9 @@ A track with `duck` is lowered by `amount_db` while the tracks
 in `under` play louder than `threshold_db`. It follows their actual level, so
 the music also comes back up in a long pause inside a voice clip.
 
-| Field | Meaning |
-|---|---|
-| `duck.under` | Ids of the tracks whose sound lowers this one |
-| `duck.amount_db` | How much lower, default `-12` |
-| `duck.threshold_db` | RMS level in dBFS (over about 10 ms) above which they count as playing, default `-40` |
-| `duck.attack` | Seconds to go down, default `0.1`. It starts this early, so it is fully down when they begin |
-| `duck.hold` | Seconds it stays down after they fall below the threshold, default `0.25` |
-| `duck.release` | Seconds to come back up after that, default `0.5` |
+```sh
+dukcut schema | jq '.["$defs"].Duck'
+```
 
 Triggers are heard before their own ducking, so two tracks may duck under
 each other.
@@ -75,11 +70,10 @@ cut.
  "audio": {"crossfade": 0.02}}
 ```
 
-| Field | Meaning |
-|---|---|
-| `audio.crossfade` | Clips: seconds over which the sound crosses from the clip before to this one, centred on where the sound cuts, whatever the picture does. 0 (default) to 10. Tracks: the same at every hard cut between its clips, see below |
-| `audio.split` | Clips only. Seconds by which this clip's sound starts before its picture (a J-cut): the clip before stops being heard that much earlier. Negative, the clip before goes on being heard under this one's picture (an L-cut). −30 to 30, default 0 |
-| `audio.curve` | Clips only. The shape of the sound's `fade_in` and `fade_out`, and of the crossfade into this clip (its `crossfade`, or its transition's): `linear`, `equal_power`, `s_curve`, `exp` or `log` |
+```sh
+dukcut schema | jq '.["$defs"].ClipAudio'
+dukcut schema | jq '.["$defs"].TrackAudio'
+```
 
 The sound cuts at the picture's cut moved back by `split`, and crosses over
 around that moment: half of the crossfade before it, half after. Each clip
@@ -286,19 +280,10 @@ that clip on a track of its own.
 
 ### Settings
 
-| Field | Meaning |
-|---|---|
-| `audio.denoise` | Clips that play an asset only. Lowers a steady background noise, see below |
-| `audio.channels` | Clips only. `stereo` (default) as recorded; `left` or `right` plays that channel on both sides (a microphone recorded on one channel); `mono` the average of both; `swap` exchanges them. Or channels of the source by number or name, see [Picking channels](#picking-channels) |
-| `audio.stream` | Clips that play an asset only. Which audio stream of the file plays, from 1; the main one when omitted, see [Audio streams](#audio-streams) |
-| `audio.pan` | Clips only. Balance from `-1` (left only) to `1` (right only), default `0`. The side panned toward stays as it is; the other is lowered along a quarter sine, 3 dB down at ±0.5 and silent at ±1. A stereo source loses the far channel at ±1; use `channels` first to keep both. Can be animated |
-| `audio.highpass` | Cuts below this frequency in Hz (rumble, handling noise): a 12 dB/octave Butterworth, −3 dB at the cutoff |
-| `audio.lowpass` | Cuts above this frequency in Hz (hiss), likewise |
-| `audio.eq` | A list of bands, each `{"kind", "freq", "gain_db", "q"}`: `kind` is `peak` (default), `low_shelf` or `high_shelf`; `gain_db` −24 to 24; `q` 0.05 to 20, default 0.707 |
-| `audio.gate` | A noise gate, see below |
-| `audio.compressor` | A compressor, see below |
-| `audio.delay` | Tracks only. Echoes, see below |
-| `audio.reverb` | Tracks only. A reverb, see below |
+```sh
+dukcut schema | jq '.["$defs"].ClipAudio'
+dukcut schema | jq '.["$defs"].TrackAudio'
+```
 
 Frequencies must be above 0 and below half of `output.sample_rate`; filters
 are standard biquads (RBJ Audio EQ Cookbook) computed at that rate.
@@ -329,10 +314,9 @@ Takes a steady background noise out of a recording: room hiss, a fan, air
 conditioning, hum, the hiss of a cheap microphone. The gate only quiets the
 pauses; denoise also cleans what is under the words.
 
-| Field | Meaning |
-|---|---|
-| `denoise.amount` | From `0` (off) to `1`, default `0.5`. The noise comes down by up to `amount` × 40 dB: 20 dB at the default |
-| `denoise.profile` | `[start, end]`, a stretch of the source in its own seconds that holds only the noise (at least 0.05 s). When omitted the noise is measured on the quietest tenth of the source |
+```sh
+dukcut schema | jq '.["$defs"].Denoise'
+```
 
 It is a spectral denoiser: the sound is cut into 21 ms frames overlapping
 by 75% (Hann windows; 1024 samples at 48 kHz), each frame's frequencies get
@@ -380,12 +364,9 @@ background, music.
 Echoes: the sound comes back after `time` seconds, and again every `time`
 seconds, each echo `feedback` times as loud as the one before.
 
-| Field | Meaning |
-|---|---|
-| `delay.time` | Seconds between echoes, from `0.01` to `5`, default `0.25` |
-| `delay.feedback` | Each echo's level next to the one before, from `0` (a single echo) to `0.95`, default `0.35` |
-| `delay.mix` | From `0` (only the dry sound) to `1` (only the echoes), default `0.3`: the dry sound plays at `1 - mix`, the first echo at `mix` |
-| `delay.ping_pong` | `true`: both channels together echo left, then right, then left. Default `false`: each channel echoes on its own side |
+```sh
+dukcut schema | jq '.["$defs"].Delay'
+```
 
 ### Reverb
 
@@ -396,12 +377,9 @@ its length so the reverb dies away by 60 dB in `decay` seconds. Nothing in
 it is random or modulated: the same sound gives the same samples. `{}` is a
 small room, subtle on a voice.
 
-| Field | Meaning |
-|---|---|
-| `reverb.mix` | From `0` (only the dry sound) to `1` (only the reverb), default `0.15`: the dry sound plays at `1 - mix` |
-| `reverb.decay` | Seconds to die away by 60 dB (RT60), from `0.1` to `10`, default `0.6`: `0.3` a small room, `1` a hall, `3` a cathedral |
-| `reverb.damping` | From `0` (a bright, hard space) to `1` (a dark, soft one), default `0.5`: how much faster the highs die away |
-| `reverb.pre_delay` | Seconds between the dry sound and the start of the reverb, from `0` to `0.5`, default `0.01`; `0.02`–`0.03` keeps a voice in front of its room |
+```sh
+dukcut schema | jq '.["$defs"].Reverb'
+```
 
 ### Tails
 

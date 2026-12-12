@@ -24,6 +24,10 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 
 "$dukcut" --version
+for schema in --ops --answers --transcript; do
+  "$dukcut" schema "$schema" > schema.json
+  test -s schema.json
+done
 
 cat >cards.json <<'EOF'
 {"version": 1, "output": {"width": 320, "height": 180, "fps": 30},
@@ -168,7 +172,7 @@ if command -v cygpath >/dev/null 2>&1; then
   home_dir=$(cygpath -w "$work")
 fi
 HOME=$home_dir USERPROFILE=$home_dir XDG_CONFIG_HOME='' "$dukcut" skills install
-[ -s .claude/skills/dukcut/SKILL.md ] && [ -s .config/opencode/skills/dukcut/references/commands.md ]
+[ -s .claude/skills/dukcut/SKILL.md ] && [ -s .config/opencode/skills/dukcut/SKILL.md ]
 HOME=$home_dir USERPROFILE=$home_dir XDG_CONFIG_HOME='' "$dukcut" skills update
 
 # A directory laid out for an agent, whose first project is valid: it has

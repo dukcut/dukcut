@@ -236,11 +236,16 @@ export function showcase(copies = 1): Project {
               focus: [
                 { t: 0, v: [0.5, 0.5] },
                 { t: 15, v: [0.5, 0.5] },
-                { t: 17, v: [0.3, 0.5] },
-                { t: 20.85, v: [0.68, 0.5] },
+                { t: 17, v: [0.08, 0.5] },
+                { t: 20.85, v: [0.83, 0.5] },
                 { t: 21.15, v: [0.5, 0.5] },
               ],
               ops: [
+                {
+                  op: "set",
+                  clip: "swim0",
+                  fields: { "scene.camera": { fov: 70 } },
+                },
                 {
                   op: "set",
                   clip: "question0",
@@ -265,12 +270,33 @@ export function showcase(copies = 1): Project {
               focus: [
                 { t: 0, v: [0.5, 0.5] },
                 { t: 15, v: [0.5, 0.5] },
-                { t: 17, v: [0.23, 0.5] },
-                { t: 20.85, v: [0.72, 0.5] },
+                { t: 17, v: [0.286, 0.5] },
+                { t: 20.85, v: [0.65, 0.5] },
                 { t: 21.15, v: [0.5, 0.5] },
               ],
               overlay,
               ops: [
+                {
+                  op: "set",
+                  clip: "orbit0",
+                  fields: { "scene.camera.fov": 82 },
+                },
+                {
+                  op: "set",
+                  clip: "swim0",
+                  fields: { "scene.camera": { fov: 94 } },
+                },
+                {
+                  op: "set",
+                  clip: "car0",
+                  fields: {
+                    "scene.camera.fov": [
+                      { t: 0, v: 52 },
+                      { t: 1.5, v: 65 },
+                      { t: 3, v: 52 },
+                    ],
+                  },
+                },
                 {
                   op: "set",
                   clip: "question0",

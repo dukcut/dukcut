@@ -2,6 +2,7 @@
 
 // @ts-ignore: provided by bun, which runs these tests.
 import { beforeAll, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -519,3 +520,13 @@ test("schema and skills wrappers return typed JSON answers", async () => {
   expect(updated.ok).toBe(true);
   expect(updated.skills.some((s) => s.path.includes("skills-project") && s.status === "current")).toBe(true);
 });
+
+test("the showcase generator reproduces the published project and its local assets", async () => {
+  const folder = join(dir, "showcase");
+  execFileSync(process.execPath, [join(import.meta.dirname, "../examples/showcase.ts"), folder]);
+  const project = join(folder, "project.json");
+  const published = join(import.meta.dirname, "../../../examples/showcase/project.json");
+  expect(JSON.parse(await readFile(project, "utf8"))).toEqual(JSON.parse(await readFile(published, "utf8")));
+  expect(await dukcut.validate(project)).toMatchObject({ frames: 720, duration: 30 });
+  expect(await dukcut.validate(join(folder, "stress.json"))).toMatchObject({ frames: 2880, duration: 120 });
+}, 30000);

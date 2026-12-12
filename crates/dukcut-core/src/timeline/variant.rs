@@ -263,6 +263,7 @@ pub fn fit(timeline: Timeline, variant: &Variant, sharp: bool) -> Timeline {
         anchor: Animated::Fixed([0.0, 0.0]),
         opacity: Animated::Fixed(1.0),
         rotation: Animated::Fixed(0.0),
+        plane: None,
         shake: None,
         motion_blur: None,
         mask: None,

@@ -388,6 +388,9 @@ fn describe(timeline: &Timeline, clip: &Clip, frame: i64, end: i64) -> Result<St
     );
     // Only written when they change the picture, so older keys stay valid.
     let mut filters = String::new();
+    if let Some(plane) = &clip.plane {
+        filters.push_str(&format!(" plane {plane:?}"));
+    }
     if clip.anchor != dukcut_core::project::Animated::Fixed([0.0, 0.0]) {
         filters.push_str(&format!(" anchor {:?}", clip.anchor));
     }
@@ -515,6 +518,7 @@ fn looks_steady(clip: &Clip) -> bool {
         && clip.position.fixed().is_some()
         && clip.anchor.fixed().is_some()
         && clip.opacity.fixed().is_some()
+        && clip.plane.as_ref().is_none_or(|p| p.is_fixed())
         && clip.rotation.fixed().is_some()
         && clip.shake.is_none()
         && clip.shutter_is_fixed()
@@ -711,6 +715,18 @@ impl Drop for Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_motion_and_morph_progress_change_piece_keys() {
+        let plane = keys(r#", "plane":{"tilt":[{"t":0,"v":[0,0]},{"t":4,"v":[5,20]}]}"#);
+        assert_ne!(plane, keys(""));
+        assert_ne!(plane[0], plane[1]);
+        let morph = keys_of(
+            r#", "kind":"path","path":"M0 0 L10 0 L10 10 Z","morph_to":"M0 0 L5 0 L10 10 Z","morph":[{"t":0,"v":0},{"t":4,"v":1}]"#,
+            "",
+        );
+        assert_ne!(morph[0], morph[1]);
+    }
 
     /// The cache keys of a 4 s timeline holding one shape clip with `fields`.
     fn keys(fields: &str) -> Vec<String> {

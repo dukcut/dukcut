@@ -14,6 +14,9 @@ use super::{Curve, Ease};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextAnimate {
+    /// Draw a caret during a typewriter entrance.
+    #[serde(default, skip_serializing_if = "super::is_default")]
+    pub cursor: bool,
     /// How the units come in, from the start of the clip: a preset
     /// (`"typewriter"`, `"pop"`, `"rise"`, `"fade"`) or an object.
     #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
@@ -455,7 +458,8 @@ impl TextAnimate {
     /// preset and the same written out share their pieces.
     pub fn key(&self) -> String {
         format!(
-            "in {:?} out {:?}",
+            "{}in {:?} out {:?}",
+            if self.cursor { "cursor " } else { "" },
             self.enter.as_ref().map(Reveal::moves),
             self.out.as_ref().map(Reveal::moves)
         )

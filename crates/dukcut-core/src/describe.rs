@@ -208,7 +208,11 @@ fn animate_summary(text: &crate::project::Text) -> String {
         .into_iter()
         .filter_map(|(name, reveal)| reveal.as_ref().map(|r| format!("{name} {}", r.summary())))
         .collect();
-    format!(" animate {}", parts.join(", "))
+    format!(
+        " animate {}{}",
+        parts.join(", "),
+        if animate.cursor { " cursor" } else { "" }
+    )
 }
 
 /// `letter_spacing 0.05, shadow #000000 0.6 offset 0.05,0.05 blur 0.1,
@@ -431,6 +435,19 @@ fn animations(clip: &Clip) -> Vec<String> {
     if let Some(crop) = &clip.crop {
         found.push(("crop".into(), keys(crop, numbers)));
     }
+    if let Some(plane) = &clip.plane {
+        found.extend([
+            ("plane depth".into(), keys(&plane.depth, numbers)),
+            ("plane tilt".into(), keys(&plane.tilt, numbers)),
+            (
+                "camera position".into(),
+                keys(&plane.camera.position, numbers),
+            ),
+            ("camera depth".into(), keys(&plane.camera.depth, numbers)),
+            ("camera tilt".into(), keys(&plane.camera.tilt, numbers)),
+            ("camera fov".into(), keys(&plane.camera.fov, numbers)),
+        ]);
+    }
     for (name, value) in clip.shake.iter().flat_map(|shake| shake.values()) {
         found.push((format!("shake {name}"), keys(value, numbers)));
     }
@@ -454,6 +471,7 @@ fn animations(clip: &Clip) -> Vec<String> {
         ));
         found.push(("shape radius".into(), keys(&shape.radius, numbers)));
         found.push(("shape outline".into(), keys(&shape.outline, numbers)));
+        found.push(("shape morph".into(), keys(&shape.morph, numbers)));
         found.push(("shape width".into(), keys(&shape.width, numbers)));
         found.push(("shape trim_start".into(), keys(&shape.trim_start, numbers)));
         found.push(("shape trim_end".into(), keys(&shape.trim_end, numbers)));

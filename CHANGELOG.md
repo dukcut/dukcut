@@ -2,6 +2,13 @@
 
 All notable changes to dukcut are documented in this file.
 
+## Unreleased
+
+### Added
+- Project clips and compositions as flat planes with an animated perspective camera, depth, pitch and yaw.
+- Animate compatible SVG paths with `shape.morph_to` and `shape.morph`, follow a line reveal with `shape.marker_radius` and show a typewriter caret with `text.animate.cursor`.
+- Generate a [dashboard animation](sdk/typescript/examples/dashboard.ts) from monthly data with the TypeScript SDK.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added

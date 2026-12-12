@@ -57,7 +57,7 @@ type Drawn = (
     Option<gradient::Gradient>,
     Option<sprite::ShapeState>,
     Option<String>,
-    Option<Vec<reveal::Pose>>,
+    Option<sprite::UnitFrame>,
     (u32, u32),
 );
 
@@ -735,6 +735,36 @@ impl Background {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perspective_frames_are_independent_of_seek_and_piece_boundaries() {
+        use crate::stills::Canvas;
+        let json = r#"{"version":1,"output":{"width":160,"height":90,"fps":24},
+            "tracks":[{"id":"v","kind":"video","clips":[{"id":"c","start":0,"duration":4,
+              "plane":{"tilt":[15,25],"camera":{"depth":[{"t":0,"v":0},{"t":4,"v":1.1}]}},
+              "shape":{"size":[0.5,0.5]},"mask":{"kind":"ellipse","size":[0.8,0.8]}}]}]}"#;
+        let project = dukcut_core::Project::parse(json).unwrap();
+        let timeline =
+            dukcut_core::resolve(&project, std::path::Path::new("."), &mut |_| unreachable!())
+                .unwrap();
+        let draw = |start, end| {
+            let mut canvas = Canvas::for_timeline(&timeline, None);
+            let mut compositor = canvas.compositor(&timeline);
+            for frame in start..=end {
+                canvas.draw(&mut compositor, frame).unwrap();
+            }
+            canvas.planes
+        };
+        for frame in [47, 48, 49, 86] {
+            let full = draw(0, frame);
+            assert_eq!(full, draw(frame, frame));
+            assert_eq!(full, draw(42, frame));
+            if frame == 48 {
+                assert!(full[0].contains(&235));
+                assert!(full[0].contains(&16));
+            }
+        }
+    }
 
     #[test]
     fn compositions_in_one_drawn_larger_are_drawn_within_what_it_leaves() {

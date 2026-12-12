@@ -124,6 +124,7 @@ pub(crate) fn tabulate(text: &str, glyphs: &mut [Shaped], end: usize, widest: f3
 /// A glyph in its place: the top-left corner of its picture, in whole pixels.
 #[derive(Clone)]
 pub(crate) struct Placed<U> {
+    pub(crate) rtl: bool,
     pub(crate) x: f32,
     pub(crate) y: f32,
     pub(crate) width: usize,
@@ -527,6 +528,7 @@ pub(crate) fn lay_out_in<U: Copy>(
                 let size = settings.size * scale_of(g.piece);
                 let raster = font::raster(&g.face, g.glyph, size);
                 glyphs.push(Placed {
+                    rtl: paragraph.bidi.levels[g.cluster].is_rtl(),
                     x: (pen + g.offset[0] * scale).round() + raster.left as f32,
                     y: (baseline_y - g.offset[1] * scale).round() + raster.top as f32,
                     width: raster.width,

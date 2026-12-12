@@ -7,6 +7,7 @@ use dukcut_core::timeline::{Nested, look_range};
 use dukcut_core::{Clip, Fit, FrameRate, Media, Playing, Source, Timeline};
 use dukcut_render::cpu::{self, Rect, Yuv420Mut};
 use dukcut_render::look::{self, Curves, Grade, Look, Lut, Picture, Tone};
+use dukcut_render::plane::Projection;
 use dukcut_render::{Yuv420, shape};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -126,6 +127,7 @@ impl<'a> Compositor<'a> {
             anchor,
             background: self.background.clone(),
             brush: Brush {
+                projection: projection(clip, local, anchor),
                 shift: at.shift,
                 shadow: shadow_at(clip, scale, opacity, size),
                 angle,
@@ -398,6 +400,28 @@ impl<'a> Compositor<'a> {
     }
 }
 
+fn projection(clip: &Clip, local: f64, anchor: [f32; 2]) -> Option<Projection> {
+    let plane = clip.plane.as_ref()?;
+    let camera = &plane.camera;
+    let degrees = |v: f64| v.to_radians() as f32;
+    Some(Projection {
+        tilt: plane.tilt.at(local)?.map(degrees),
+        camera_tilt: camera.tilt.at(local)?.map(degrees),
+        camera_xy: camera.position.at(local)?.map(|n| n as f32),
+        distance: (1.0 + plane.depth.at(local)? - camera.depth.at(local)?) as f32,
+        near: camera.near as f32,
+        focal: 0.5 / (degrees(camera.fov.at(local)?.clamp(1.0, 179.0)) * 0.5).tan(),
+        anchor,
+    })
+}
+
+// Estimate the scale at the plane center. The existing sprite and composition
+// budgets still limit raster size when the camera moves close.
+fn magnification(clip: &Clip, local: f64) -> f32 {
+    projection(clip, local, [0.; 2])
+        .map_or(1., |p| (p.focal / p.distance.max(p.near)).clamp(1., 4.))
+}
+
 /// The largest axis magnitude a clip at `scale` is shown at during its frame,
 /// when the shutter of its motion blur `sweep`s it along.
 fn largest(scale: [f32; 2], sweep: Option<&Sweep>) -> f32 {
@@ -425,7 +449,7 @@ pub(crate) fn drawn_larger(
         let local = clip.local_seconds(frame, fps);
         let scale = Sample::of(clip.pose_at(local, size)).scale;
         let sweep = Sweep::of(clip, local, fps.frame_time(1).as_secs_f64(), size);
-        let max_scale = largest(scale, sweep.as_ref());
+        let max_scale = largest(scale, sweep.as_ref()) * magnification(clip, local);
         match composition {
             Some(canvas) => shown_larger(clip, [max_scale, max_scale], local, canvas, size) > SHARP,
             None => max_scale * super::sprite::inner_scale(clip, frame, fps) > SHARP,
@@ -463,6 +487,7 @@ fn shown_larger(
 /// How one clip's layer goes onto the canvas.
 #[derive(Clone, Copy)]
 pub(super) struct Brush {
+    projection: Option<Projection>,
     /// Pixels the layer is moved by.
     shift: [f32; 2],
     shadow: Option<cpu::Shadow>,
@@ -487,6 +512,18 @@ impl Brush {
         blending: &mut Blending,
         matte: Option<(&[u8], &mut Blending)>,
     ) {
+        if let Some(projection) = self.projection {
+            let size = (surface.picture.width, surface.picture.height);
+            if let Some((sprite, placed)) = projection.project(layer, rect, self.angle, size) {
+                let flat = Brush {
+                    projection: None,
+                    angle: 0.0,
+                    ..*self
+                };
+                flat.paint(surface, &sprite.layer(), placed, white, blending, matte);
+            }
+            return;
+        }
         let rect = Rect {
             x: rect.x + self.shift[0],
             y: rect.y + self.shift[1],
@@ -794,7 +831,7 @@ impl Placing<'_> {
     /// The largest axis scale the clip is shown at during its frame: at the
     /// frame's time, and while the shutter of its motion blur is open.
     pub(super) fn largest(&self) -> f32 {
-        largest(self.scale, self.sweep.as_ref())
+        largest(self.scale, self.sweep.as_ref()) * magnification(self.clip, self.local)
     }
 
     /// For a clip that plays a composition drawn on a canvas of `canvas`,
@@ -881,6 +918,7 @@ impl Placing<'_> {
         let whole = Brush {
             shift: [0.0; 2],
             shadow: None,
+            projection: None,
             angle: 0.0,
             opacity: 1.0,
             blend: brush.blend,
@@ -907,6 +945,7 @@ impl Placing<'_> {
             })
             .is_none();
         still
+            && clip.plane.is_none()
             && !nested.fitted
             && self.scale == [1.0, 1.0]
             && self.position == [0.0, 0.0]
@@ -1048,7 +1087,8 @@ impl Placing<'_> {
             widened(rect, (width, height), grown)
         };
         let samples = self.samples(rect_at);
-        let covers = rect_at(self.sample()) == canvas
+        let covers = clip.plane.is_none()
+            && rect_at(self.sample()) == canvas
             && samples.is_none()
             && brush.shift == [0.0, 0.0]
             && brush.opacity >= 1.0
@@ -1069,7 +1109,8 @@ impl Placing<'_> {
     /// visible region, flips an axis, or depends on full-frame coordinates.
     fn can_window(&self) -> bool {
         let clip = self.clip;
-        if self.brush.shadow.is_some()
+        if clip.plane.is_some()
+            || self.brush.shadow.is_some()
             || radius_at(clip, self.local) > 0.0
             || clip.mask.is_some()
             || self.scale[0] <= 0.0
@@ -1287,6 +1328,7 @@ fn has_full_canvas_clip(timeline: &Timeline, frame: i64) -> bool {
         match track.playing(frame) {
             None => {}
             Some(Playing::Transition { .. }) => return true,
+            Some(Playing::Clip(_, clip)) if clip.plane.is_some() => return true,
             Some(Playing::Clip(_, clip)) => match &clip.source {
                 Source::Adjustment => return true,
                 Source::Composition(nested) => {

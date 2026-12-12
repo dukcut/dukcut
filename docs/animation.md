@@ -6,7 +6,8 @@ motion between them.
 
 `scale`, `position`, `anchor`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
 `gain_db`, `audio.pan`, `text.color`, the `value` of a text's
-[`number`](text-and-captions.md#numbers-that-count), `shape.color`, `shape.fill_opacity`, `shape.size`, `shape.radius`, `shape.outline`, `shape.width`, `shape.trim_start`, `shape.trim_end`, `shape.trim_offset`, every
+[`number`](text-and-captions.md#numbers-that-count), `shape.color`, `shape.fill_opacity`, `shape.size`, `shape.radius`, `shape.outline`, `shape.width`, `shape.trim_start`, `shape.trim_end`, `shape.trim_offset`, `shape.morph`, `plane.depth`, `plane.tilt`,
+`plane.camera.position`, `plane.camera.depth`, `plane.camera.tilt`, `plane.camera.fov`, every
 number and color of a [gradient](images-and-shapes.md#gradients) (a shape's,
 a visualizer's or `output.background`'s: `angle`, `center`, `radius`, and the
 `at`, `color` and `opacity` of its stops), the `size`, `position`, `radius` and
@@ -392,3 +393,56 @@ got frame by frame (see [Captions word by word](text-and-captions.md#captions-wo
 ---
 
 [← Compositing](compositing.md) · [Contents](README.md) · [Transitions →](transitions.md)
+
+## Perspective planes
+
+Put a `plane` on a clip to tilt its picture or move a camera past it. Put
+one on a composition to move all its contents together. Leave a title or a
+prompt outside that composition with no plane to keep it in screen space.
+
+```json
+{
+  "id": "panel", "composition": "chart", "start": 0, "duration": 4,
+  "plane": {
+    "depth": 0.2,
+    "tilt": [{"t": 0, "v": [8, -22]}, {"t": 3, "v": [0, 0]}],
+    "camera": {
+      "position": [{"t": 0, "v": [-0.1, 0]}, {"t": 3, "v": [0.1, 0]}],
+      "depth": 0.1, "fov": 50, "near": 0.02
+    }
+  }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `plane.depth` | 0 | Distance behind the original canvas, in canvas heights |
+| `plane.tilt` | [0, 0] | Pitch, then yaw in degrees. Positive pitch pushes the bottom away, positive yaw brings the right side closer |
+| `plane.camera.position` | [0, 0] | Camera offset right and down in canvas heights on both axes |
+| `plane.camera.depth` | 0 | Travel forward from one canvas height in front of the original canvas |
+| `plane.camera.tilt` | [0, 0] | Camera pitch and yaw in degrees, with the same axes as the plane |
+| `plane.camera.fov` | ≈53.13 | Vertical field of view in degrees from 1 to 179. The default matches the original framing at depth zero |
+| `plane.camera.near` | 0.01 | Smallest visible distance along the viewing axis in canvas heights. Positive and fixed |
+
+All fields above except `near` accept keyframes in clip-local seconds.
+For parallax, give clips with the same start the same camera and different
+depths. The SDK can reuse one camera object. A nested composition renders
+its own layers first, then projects the result as one flat picture.
+
+Clip placement uses the usual canvas coordinates. Scale and clockwise
+rotation precede tilt about the anchor. Masks travel with the texture,
+track mattes cut the projected picture, and later tracks cover earlier
+ones even where two planes intersect. There is no depth sorting.
+Adjustment clips cannot carry a plane. Camera and tilt are sampled once
+per frame. Motion blur still samples the clip's ordinary 2D transforms.
+
+The [dashboard example](../sdk/typescript/examples/dashboard.ts) generates
+a complete project. From the repository root, with a built binary:
+
+```sh
+bun sdk/typescript/examples/dashboard.ts > dashboard.json
+target/debug/dukcut render dashboard.json -o dashboard.mp4
+```
+
+Use `--control` on the Bun command for the same design without the camera,
+cursor, line marker and icon morph.

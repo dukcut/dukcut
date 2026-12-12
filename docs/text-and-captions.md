@@ -30,6 +30,7 @@ ones on short-form video.
 | `text.karaoke` | How timed `words` look as they are said; see [Captions word by word](#captions-word-by-word) |
 | `text.style` | Id of one of the project's `styles`, whose fields apply where the text leaves them out; see [Styles](#styles) |
 | `text.number` | A number, fixed or animated, written where `content` says `{#}`: a counter, a percentage, a countdown, a timer; see [Numbers that count](#numbers-that-count) |
+| `text.animate.cursor` | Draw a caret in the text color during a forward typewriter entrance, e.g. `{"in":"typewriter","cursor":true}` inside `animate` |
 | `text.animate` | How its letters, words or lines come in and go out, one after another: `{"in": "typewriter"}`; see [Animating text](#animating-text) |
 
 Text is centered on the clip's `position` and takes `scale`, `opacity`, fades
@@ -460,7 +461,9 @@ The clip's own `position`, `scale`, `opacity` keyframes and fades still
 apply over the whole text. `animate` cannot be used with `words` (captions
 come in word by word with [`karaoke.entrance`](#captions-word-by-word)) or
 with `number` (bring a number in with the clip's own keyframes). A style
-can carry `animate`. A typewriter cursor is not drawn. `describe` shows
+can carry `animate`. With `"cursor": true` alongside `"in": "typewriter"`, a caret
+follows the last visible cluster in reading order, including on wrapped
+lines and in right-to-left text. It disappears when the entrance ends. `describe` shows
 `animate in typewriter, out rise by line 0.6s`; `dukcut check` counts the
 time to read a text from when it is all in place to when it starts to go
 out (`text_too_brief`).

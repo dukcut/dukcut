@@ -293,6 +293,7 @@ fn jumps(timeline: &Timeline, scope: &Scope, track: &Track, findings: &mut Vec<F
             && a.position == b.position
             && a.anchor == b.anchor
             && a.crop == b.crop
+            && a.plane == b.plane
             && a.rotation == b.rotation
             && a.fit == b.fit;
         if jump > tolerance

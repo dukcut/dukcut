@@ -83,6 +83,10 @@ impl Scanner<'_> {
 /// relative), with curves and arcs cut into short straight edges. Every
 /// outline is closed, as it is when a path is filled.
 pub fn parse(data: &str) -> Result<Vec<Contour>, String> {
+    parse_with(data, &mut |_, _| {})
+}
+
+fn parse_with(data: &str, record: &mut impl FnMut(u8, usize)) -> Result<Vec<Contour>, String> {
     let mut scanner = Scanner {
         bytes: data.as_bytes(),
         at: 0,
@@ -135,6 +139,7 @@ pub fn parse(data: &str) -> Result<Vec<Contour>, String> {
         if kind != b'M' && current.is_empty() {
             return Err("a path must begin with M".into());
         }
+        let before = current.len();
         let mut mirrored = None;
         match kind {
             b'M' => {
@@ -211,10 +216,28 @@ pub fn parse(data: &str) -> Result<Vec<Contour>, String> {
                 at = to;
             }
         }
+        record(kind, current.len().saturating_sub(before));
         control = mirrored;
     }
     finish(&mut contours, &mut current);
     Ok(contours)
+}
+
+/// Matching commands and tessellation keep corresponding vertices paired.
+pub fn compatible(from: &str, to: &str) -> Result<(), String> {
+    let signature = |data: &str| {
+        let mut commands = Vec::new();
+        parse_with(data, &mut |kind, n| commands.push((kind, n)))?;
+        Ok::<_, String>(commands)
+    };
+    let (a, b) = (signature(from)?, signature(to)?);
+    if let Some(i) = (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i)) {
+        return Err(format!(
+            "incompatible SVG segment {}: match commands and arc subdivisions",
+            i + 1
+        ));
+    }
+    Ok(())
 }
 
 /// Adds an elliptical arc from `from` to `to`, as SVG defines it by its

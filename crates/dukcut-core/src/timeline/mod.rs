@@ -378,6 +378,7 @@ pub struct Clip {
     pub opacity: Animated<f64>,
     /// Degrees clockwise about the picture's center.
     pub rotation: Animated<f64>,
+    pub plane: Option<Box<crate::project::Plane>>,
     /// How its picture jitters; `None` when it never moves it.
     pub shake: Option<Shake>,
     /// How what moves during a frame is blurred: the clip's own or the
@@ -1070,6 +1071,7 @@ impl Clip {
             && self.position.fixed().is_some()
             && self.anchor.fixed().is_some()
             && self.opacity.fixed().is_some()
+            && self.plane.as_ref().is_none_or(|p| p.is_fixed())
             && self.rotation.fixed().is_some()
             && self.shake.is_none()
             && self.shutter_is_fixed()

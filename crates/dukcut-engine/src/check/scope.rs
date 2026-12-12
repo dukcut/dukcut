@@ -66,6 +66,7 @@ pub(super) fn placed<'t>(
                     let as_it_is = !nested.fitted
                         && clip.scale.fixed().is_some_and(dukcut_core::Scale::is_one)
                         && clip.position == Animated::Fixed([0.0, 0.0])
+                        && clip.plane.is_none()
                         && clip.rotation == Animated::Fixed(0.0)
                         && clip.shake.is_none()
                         && clip.crop.is_none();

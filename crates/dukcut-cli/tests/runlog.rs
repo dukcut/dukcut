@@ -335,7 +335,7 @@ fn a_cancelled_render_keeps_its_pieces_and_leaves_no_output() {
     // slow the machine.
     for line in printed.by_ref() {
         let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
-        if line["event"] == "progress" && line["done"].as_f64().unwrap() >= 120.0 {
+        if line["event"] == "progress" && line["done"].as_f64().is_some_and(|done| done >= 120.0) {
             break;
         }
         assert_ne!(line["event"], "done", "it finished before it was stopped");
@@ -466,7 +466,8 @@ fn watch_reports_each_renders_progress_and_a_signal_stops_it_cleanly() {
     let mut printed = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
     for line in printed.by_ref() {
         let line = parse(line);
-        if line["event"] == "progress" && line["done"].as_f64().unwrap() >= 60.0 {
+        // While planning, a progress heartbeat can still have a null frame count.
+        if line["event"] == "progress" && line["done"].as_f64().is_some_and(|done| done >= 60.0) {
             break;
         }
         assert_ne!(

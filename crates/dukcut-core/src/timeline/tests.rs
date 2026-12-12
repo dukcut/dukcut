@@ -3013,3 +3013,27 @@ fn animated_shape_geometry_fill_opacity_and_trim_are_validated() {
         assert_eq!(issues[0].code, "invalid_value", "{bad}: {issues:?}");
     }
 }
+
+#[test]
+fn motion_graphics_report_the_offending_field_and_segment() {
+    let result=check(r#"[{"id":"v","kind":"video","clips":[
+        {"id":"a1","start":0,"duration":2,"shape":{"kind":"path","size":[1,1],"path":"M0 0 L1 0 L0 1 Z","morph_to":"M0 0 Q1 1 1 0 L0 1 Z","marker_radius":0.1},
+         "plane":{"camera":{"near":0,"fov":180}}},
+        {"id":"a2","start":2,"duration":2,"text":{"content":"Hello","animate":{"in":"rise","cursor":true}}}
+    ]}]"#).unwrap_err();
+    for path in [
+        "0/shape/morph_to",
+        "0/shape/marker_radius",
+        "0/plane/camera/fov",
+        "0/plane/camera/near",
+        "1/text/animate/cursor",
+    ] {
+        let issue = result
+            .iter()
+            .find(|issue| issue.path == format!("/tracks/0/clips/{path}"))
+            .unwrap_or_else(|| panic!("{path}: {result:?}"));
+        if path.ends_with("morph_to") {
+            assert!(issue.message.contains("segment 2"));
+        }
+    }
+}

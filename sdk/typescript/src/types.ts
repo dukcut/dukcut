@@ -120,6 +120,7 @@ export interface Text {
 
 /** How a text comes in (`in`) and goes out (`out`) unit by unit. */
 export interface TextAnimate {
+  cursor?: boolean;
   /** From the start of the clip. */
   in?: TextReveal;
   /** Ending on the clip's last frame; written like `in`, it plays the entrance backward. */
@@ -282,6 +283,9 @@ export interface Shape {
   trim_end?: Animated<number>;
   /** Shifts the trimmed stroke window along the path (wraps around closed outlines). Default 0. Can be animated. */
   trim_offset?: Animated<number>;
+  morph_to?: string;
+  morph?: Animated<number>;
+  marker_radius?: number;
   /** SVG path data (the `d` of a `<path>`) that a `path` fills. */
   path?: string;
   /** The part of the path's coordinates that `size` holds: `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted. */
@@ -685,8 +689,23 @@ export type Transition =
    */
   | { kind: "spin"; duration: number; angle?: number; shutter?: number };
 
+export interface Camera {
+  position?: Animated<[number, number]>;
+  depth?: Animated<number>;
+  tilt?: Animated<[number, number]>;
+  fov?: Animated<number>;
+  near?: number;
+}
+
+export interface Plane {
+  depth?: Animated<number>;
+  tilt?: Animated<[number, number]>;
+  camera?: Camera;
+}
+
 /** What every clip can set, whatever it shows. */
 export interface Placement {
+  plane?: Plane;
   /** Unique among all clips. Made up when omitted. */
   id?: string;
   /** Size multiplier, or `[x, y]` per axis; negative values mirror that axis. */

@@ -311,3 +311,64 @@ fn shape_trim_reveals_lines_arrows_and_hollow_rings_and_animates_geometry() {
     );
     assert!(dark(end_box.pixel(42, 47)), "corner cut by animated radius");
 }
+
+#[test]
+fn camera_parallax_and_near_clipping_leave_the_overlay_in_place() {
+    let dir = workspace("plane_parallax");
+    let square = r#"{"size":[0.05,0.1]}"#;
+    let near = track(
+        "near",
+        square,
+        [0., 0.],
+        r#","plane":{"camera":{"position":[0.25,0]}}"#,
+    );
+    let far = track(
+        "far",
+        square,
+        [0., 0.],
+        r#","plane":{"depth":1,"camera":{"position":[0.25,0]}}"#,
+    );
+    let hidden = track(
+        "behind",
+        square,
+        [0.03, 0.],
+        r#","plane":{"depth":-0.95,"camera":{"near":0.1}}"#,
+    );
+    let hud = track("hud", square, [0., 0.], "");
+    let timeline = load_with_compositions(&dir, "", &[near, far, hidden, hud].join(","));
+    let image = stills::frame(&timeline, 0, None).unwrap();
+    for x in [115, 138, 160] {
+        assert_eq!(image.pixel(x, 90)[0], 255);
+    }
+    for x in [96, 146, 256] {
+        assert_eq!(image.pixel(x, 90)[0], 0);
+    }
+}
+
+#[test]
+fn morph_uses_one_view_and_line_marker_uses_the_trimmed_endpoint() {
+    let dir = workspace("morph_and_marker");
+    let path = track(
+        "morph",
+        r#"{"kind":"path","size":[0.5,0.5],"view":[0,0,160,90],
+        "path":"M0 0 H20 V20 H0 Z","morph_to":"M140 0 H160 V20 H140 Z",
+        "morph":[{"t":0,"v":0},{"t":0.8,"v":1}]}"#,
+        [0., 0.],
+        "",
+    );
+    let line = track(
+        "series",
+        r#"{"kind":"line","points":[[-0.5,0],[0,0],[0,0.88888889]],"width":0.01,"marker_radius":0.05,"trim_end":0.75}"#,
+        [0., 0.],
+        "",
+    );
+    let timeline = load_with_compositions(&dir, "", &[path, line].join(","));
+    for (frame, center) in [(0, 90), (12, 160), (24, 230)] {
+        let image = stills::frame(&timeline, frame, None).unwrap();
+        for x in [90, 160, 230] {
+            assert_eq!(image.pixel(x, 55)[0], if x == center { 255 } else { 0 });
+        }
+        assert_eq!(image.pixel(166, 130)[0], 255);
+        assert_eq!(image.pixel(166, 118)[0], 0);
+    }
+}

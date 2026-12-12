@@ -96,6 +96,34 @@ pub(in crate::timeline) fn shape_issues(shape: &Shape, at: ClipAt) -> Vec<Issue>
             );
         }
     }
+    if shape.marker_radius != 0.0
+        && (shape.kind != ShapeKind::Line || !(0.0..=0.25).contains(&shape.marker_radius))
+    {
+        push(
+            "invalid_value",
+            "marker_radius",
+            "use a line and a radius from 0 to 0.25",
+            None,
+        );
+    }
+    if let Some(target) = &shape.morph_to {
+        if let Some(from) = shape.path.as_deref() {
+            if let Some(problem) = crate::path::problem(target, shape.view)
+                .or_else(|| crate::path::compatible(from, target).err())
+            {
+                push("invalid_value", "morph_to", &problem, None);
+            }
+        } else {
+            push("invalid_value", "morph_to", "requires a path", None);
+        }
+    } else if shape.morph.fixed() != Some(0.0) {
+        push("invalid_value", "morph", "requires morph_to", None);
+    }
+    if let Some(problem) = shape.morph.problem() {
+        push("invalid_animation", "morph", problem, None);
+    } else if !shape.morph.values().iter().all(|x| (0.0..=1.0).contains(x)) {
+        push("invalid_value", "morph", "use a fraction from 0 to 1", None);
+    }
     match (&shape.path, shape.kind == ShapeKind::Path) {
         (Some(data), true) => {
             if let Some(problem) = crate::path::problem(data, shape.view) {
@@ -366,6 +394,21 @@ fn animate_issues(
 /// JSON pointer `path`, said of `who`.
 fn animate_value_issues(animate: &project::TextAnimate, path: &str, who: &str) -> Vec<Issue> {
     let mut issues = Vec::new();
+    if animate.cursor
+        && !animate.enter.as_ref().is_some_and(|r| {
+            let m = r.moves();
+            m.by == project::Unit::Letter
+                && m.stagger == 1.0
+                && m.opacity == 0.0
+                && m.order.unwrap_or(project::Order::Forward) == project::Order::Forward
+        })
+    {
+        issues.push(Issue::new(
+            "invalid_value",
+            format!("{path}/animate/cursor"),
+            format!("{who}: cursor requires a forward typewriter entrance"),
+        ));
+    }
     for (name, reveal) in [("in", &animate.enter), ("out", &animate.out)] {
         if let Some((field, message)) = reveal.as_ref().and_then(|r| r.problem()) {
             issues.push(

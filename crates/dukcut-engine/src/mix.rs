@@ -608,6 +608,7 @@ fn audible(
             clip.position = Animated::Fixed([0.0, 0.0]);
             clip.anchor = Animated::Fixed([0.0, 0.0]);
             clip.opacity = Animated::Fixed(1.0);
+            clip.plane = None;
             clip.rotation = Animated::Fixed(0.0);
             clip.shake = None;
             clip.motion_blur = None;

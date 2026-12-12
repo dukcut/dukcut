@@ -116,6 +116,9 @@ pub struct Clip {
     /// Turns the picture about its own center, in degrees clockwise. Can be animated.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub rotation: Animated<f64>,
+    /// Project this clip through a perspective camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane: Option<Box<Plane>>,
     /// Jitters the picture like a shaken camera, about where `position`,
     /// `rotation` and `scale` put it; on an adjustment clip, everything
     /// beneath it. `{}` is a typical shake.
@@ -281,6 +284,14 @@ impl Clip {
         self.anchor.shift(seconds);
         self.opacity.shift(seconds);
         self.rotation.shift(seconds);
+        if let Some(plane) = &mut self.plane {
+            plane.depth.shift(seconds);
+            plane.tilt.shift(seconds);
+            plane.camera.position.shift(seconds);
+            plane.camera.depth.shift(seconds);
+            plane.camera.tilt.shift(seconds);
+            plane.camera.fov.shift(seconds);
+        }
         self.gain_db.shift(seconds);
         self.audio.pan.shift(seconds);
         self.speed.shift(seconds);
@@ -461,4 +472,51 @@ pub enum Fit {
     Cover,
     /// Exactly the canvas size, ignoring aspect ratio.
     Stretch,
+}
+
+/// A flat picture in perspective, with distances in canvas heights.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plane {
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub depth: Animated<f64>,
+    /// Pitch and yaw in degrees.
+    #[serde(default = "fixed_origin", skip_serializing_if = "is_fixed_origin")]
+    pub tilt: Animated<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub camera: Camera,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Camera {
+    pub position: Animated<[f64; 2]>,
+    pub depth: Animated<f64>,
+    pub tilt: Animated<[f64; 2]>,
+    /// Vertical field of view in degrees.
+    pub fov: Animated<f64>,
+    pub near: f64,
+}
+
+impl Plane {
+    pub fn is_fixed(&self) -> bool {
+        self.depth.fixed().is_some()
+            && self.tilt.fixed().is_some()
+            && self.camera.position.fixed().is_some()
+            && self.camera.depth.fixed().is_some()
+            && self.camera.tilt.fixed().is_some()
+            && self.camera.fov.fixed().is_some()
+    }
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            position: fixed_origin(),
+            depth: fixed_zero(),
+            tilt: fixed_origin(),
+            fov: Animated::Fixed(2.0 * 0.5_f64.atan().to_degrees()),
+            near: 0.01,
+        }
+    }
 }

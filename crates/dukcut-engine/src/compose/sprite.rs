@@ -19,6 +19,14 @@ use super::clip::{ClipAt, centered};
 use super::mask::{contained, mapped, outlines};
 use crate::listen::Hearing;
 
+/// Everything about a reveal that may change between two cached sprites.
+#[derive(Clone, PartialEq)]
+pub(super) struct UnitFrame {
+    poses: Vec<reveal::Pose>,
+    room: [u32; 2],
+    cursor: bool,
+}
+
 /// Up to this scale a text, shape or visualizer clip is drawn for the canvas
 /// as it is, and enlarged where it is placed: a pop that overshoots its size
 /// by a few percent is not drawn again for so little.
@@ -220,15 +228,7 @@ impl Compositor<'_> {
                 .with_context(|| format!("clip {}", clip.id))?,
             _ => None,
         };
-        let drawn = (
-            color,
-            words,
-            fill,
-            geom,
-            shown,
-            moving.as_ref().map(|(poses, _)| poses.clone()),
-            canvas,
-        );
+        let drawn = (color, words, fill, geom, shown, moving.clone(), canvas);
         if let Entry::Occupied(slot) = self.sprites.entry(key)
             && slot.get().0 == drawn
         {
@@ -236,8 +236,13 @@ impl Compositor<'_> {
         }
         let sprite = match &clip.source {
             // Put together from its units, each where it is now.
-            Source::Text { .. } if let Some((poses, room)) = &moving => {
-                self.units[&key].1.draw(poses, *room)
+            Source::Text { text, .. } if let Some(frame) = &moving => {
+                let cursor = frame
+                    .cursor
+                    .then_some(((text.size * canvas.1 as f64) as f32, color));
+                self.units[&key]
+                    .1
+                    .draw_with_cursor(&frame.poses, frame.room, cursor)
             }
             // Laid out once; then only put together again. With a
             // number, laid out again for each value it shows.
@@ -381,7 +386,7 @@ impl Compositor<'_> {
         font: Option<(&Path, u32)>,
         color: [u8; 3],
         size: (u32, u32),
-    ) -> Result<Option<(Vec<reveal::Pose>, [u32; 2])>> {
+    ) -> Result<Option<UnitFrame>> {
         let Some(animate) = text.animation() else {
             return Ok(None);
         };
@@ -411,7 +416,8 @@ impl Compositor<'_> {
         let Some((_, poses)) = animate.poses(phase, |_| units.len()) else {
             return Ok(None);
         };
-        if poses.iter().all(|pose| *pose == UnitPose::REST) {
+        let cursor = animate.cursor && matches!(phase, Phase::In(_));
+        if !cursor && poses.iter().all(|pose| *pose == UnitPose::REST) {
             return Ok(None);
         }
         let em = text.size * size.1 as f64;
@@ -431,7 +437,16 @@ impl Compositor<'_> {
             largest as f32,
             moves.rotation != 0.0,
         );
-        Ok(Some((poses, room)))
+        let room = if cursor {
+            room.map(|n| n.max((em.ceil() as u32).div_ceil(2) * 2))
+        } else {
+            room
+        };
+        Ok(Some(UnitFrame {
+            poses,
+            room,
+            cursor,
+        }))
     }
 }
 
@@ -544,6 +559,7 @@ pub(super) struct ShapeState {
     pub width: f64,
     pub trim_start: f64,
     pub trim_end: f64,
+    pub morph: f64,
     pub trim_offset: f64,
 }
 
@@ -556,6 +572,7 @@ fn shape_state(shape: &Shape, local: f64) -> ShapeState {
         outline: shape.outline.at(local).unwrap_or(0.0).max(0.0),
         width: shape.width.at(local).unwrap_or(0.01).max(0.0),
         trim_start: shape.trim_start.at(local).unwrap_or(0.0).clamp(0.0, 1.0),
+        morph: shape.morph.at(local).unwrap_or_default().clamp(0.0, 1.0),
         trim_end: shape.trim_end.at(local).unwrap_or(1.0).clamp(0.0, 1.0),
         trim_offset: shape.trim_offset.at(local).unwrap_or(0.0),
     }
@@ -661,7 +678,9 @@ fn line_points_at(shape: &Shape, width: f64, canvas: (u32, u32)) -> (Vec<[f32; 2
 /// both even.
 fn line_box_at(shape: &Shape, width: f64, canvas: (u32, u32)) -> ([f32; 2], (u32, u32)) {
     let (points, thickness) = line_points_at(shape, width, canvas);
-    let margin = shape::margin(thickness, shape.kind == ShapeKind::Arrow) + 1.0;
+    let margin = shape::margin(thickness, shape.kind == ShapeKind::Arrow)
+        .max(shape.marker_radius as f32 * canvas.1 as f32)
+        + 1.0;
     let low = |i: usize| points.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
     let high = |i: usize| points.iter().map(|p| p[i]).fold(f32::MIN, f32::max);
     let corner = [0, 1].map(|i| ((low(i) - margin) / 2.0).floor() * 2.0);
@@ -753,17 +772,30 @@ fn shape_sprite(
                 *point = [point[0] - corner[0], point[1] - corner[1]];
             }
             let head = shape.kind == ShapeKind::Arrow;
-            let depths = if trimmed {
+            let sub;
+            let stroke = if trimmed {
                 let s = (trim_start + trim_offset).clamp(0.0, 1.0);
                 let e = (trim_end + trim_offset).clamp(0.0, 1.0);
-                let sub = shape::trim_open(&points, s, e);
+                sub = shape::trim_open(&points, s, e);
                 if sub.len() < 2 {
                     return shape::empty_sprite(w, h);
                 }
-                shape::stroke_depths(w, h, &sub, thickness, head)
+                &sub
             } else {
-                shape::stroke_depths(w, h, &points, thickness, head)
+                &points
             };
+            let mut depths = shape::stroke_depths(w, h, stroke, thickness, head);
+            if shape.marker_radius > 0.0
+                && let Some(&[x, y]) = stroke.last()
+            {
+                let radius = shape.marker_radius as f32 * canvas.1 as f32;
+                for j in (y - radius - 1.0) as u32..h.min((y + radius + 1.0) as u32) {
+                    for i in (x - radius - 1.0) as u32..w.min((x + radius + 1.0) as u32) {
+                        let d = &mut depths[(j * w + i) as usize];
+                        *d = d.max(radius - (i as f32 + 0.5 - x).hypot(j as f32 + 0.5 - y));
+                    }
+                }
+            }
             if opaque_fill {
                 return painted(w, h, &depths);
             }
@@ -774,7 +806,21 @@ fn shape_sprite(
             if width <= 0.0 || height <= 0.0 {
                 return shape::empty_sprite(2, 2);
             }
-            let (contours, view) = outlines(shape.path.as_deref(), shape.view);
+            let (mut contours, view) = outlines(shape.path.as_deref(), shape.view);
+            if state.morph > 0.0
+                && let Some(target) = shape.morph_to.as_deref()
+            {
+                let (other, _) = outlines(Some(target), Some(view));
+                for (a, b) in contours
+                    .iter_mut()
+                    .flatten()
+                    .zip(other.into_iter().flatten())
+                {
+                    for i in 0..2 {
+                        a[i] = a[i] * (1.0 - state.morph) + b[i] * state.morph;
+                    }
+                }
+            }
             let (w, h) = contained(view, width, height);
             let [x, y] = [w, h].map(shape::middle);
             let (sw, sh) = (shape::room(w, x), shape::room(h, y));

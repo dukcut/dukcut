@@ -165,6 +165,7 @@ word, put its clip on a track of its own with the `delay`.
 | `position` | Center offset from the canvas center. Can be animated |
 | `anchor` | Pivot for `scale` and `rotation`, relative to the picture's center: `[-1, -1]` top-left, `[0, 0]` center (default), `[1, 1]` bottom-right. Can be animated |
 | `opacity` | `0` to `1`, default `1`. Can be animated |
+| `plane` | Perspective for a picture or composition. Animate `depth` (positive away), `tilt` (pitch and yaw in degrees) and `camera` fields `position` (x right, y down), `depth` (positive forward), `tilt` and `fov` (vertical degrees, 1–179, default 53.13). Distances are in canvas heights. Camera starts one height back. Fixed `camera.near` is positive, default 0.01. Track order controls overlap. Omit on screen overlays |
 | `rotation` | Turns the picture about its `anchor` (center by default), in degrees clockwise (`-8` tilts it left), default `0`. Can be animated |
 | `shake` | Jitters the picture like a shaken camera, about where `position`, `rotation` and `scale` put it; on an adjustment clip, everything beneath it. `{}` is a typical shake. See [Shake](#shake) |
 | `motion_blur` | Streaks what moves during each frame, as a camera's shutter would: what the clip moves (on an adjustment clip, everything beneath it) and what moves in a video's footage. `{}` for both at a half-frame shutter; replaces `output.motion_blur`, `{"shutter": 0}` turns it off. See [Motion blur](#motion-blur) |
@@ -311,6 +312,7 @@ Replacing a file renders again. `fps` on a single file is `invalid_value`.
 | `text.karaoke` | How timed `words` look as they are said (below) |
 | `text.style` | Id of one of the project's `styles`: its fields apply where the text leaves them out (below) |
 | `text.number` | A number, fixed or animated, written where `content` says `{#}` (below) |
+| `text.animate.cursor` | Draw a caret in the text color during a forward typewriter entrance, e.g. `{"in":"typewriter","cursor":true}` inside `animate` |
 | `text.animate` | Letters, words or lines that come in (`in`) and go out (`out`) one after another (below) |
 
 The whole block of text is centered on `position`, whatever `align` is. Text
@@ -491,6 +493,8 @@ Define a look once and use it on any text clip, those in compositions too:
 | `shape.points` | The points a `line` or an `arrow` goes through, two or more, in the coordinates of `position`: `[-1, -1]` is the top-left corner of the canvas, `[1, 1]` the bottom-right one |
 | `shape.width` | Thickness of a `line` or an `arrow`, as a fraction of the canvas height, default `0.01`. Can be animated |
 | `shape.trim_start`, `shape.trim_end` | Where along a `line`, `arrow`, or closed shape's `outline` the stroke starts (`0`, default) and ends (`1`, default). Can be animated for progressive stroke reveals and progress rings |
+| `shape.marker_radius` | Dot at the visible end of a `line`, in canvas heights, 0 to 0.25. Uses the stroke's color and follows its trim |
+| `shape.morph_to`, `shape.morph` | Target SVG path and animated fraction from 0 (original) to 1 (target). Match commands, contours and arc subdivisions. Both use the original view box |
 | `shape.trim_offset` | Shifts the trimmed stroke window along the path (wraps around closed outlines). Default `0`. Can be animated |
 | `shape.path` | What a `path` draws: SVG path data, the `d` of a `<path>` |
 | `shape.view` | The part of the path's own coordinates that `size` holds, `[x, y, width, height]`, like an SVG `viewBox`. The box around the path when omitted |
@@ -1000,7 +1004,8 @@ intro, an end card) or to move, fade or filter several clips together.
 `scale`, `position`, `anchor`, `opacity`, `rotation`, `crop`, `radius`, `speed`,
 `gain_db`, `audio.pan`, `text.color`, `shape.color`, `shape.fill_opacity`,
 `shape.size`, `shape.radius`, `shape.outline`, `shape.width`, `shape.trim_start`,
-`shape.trim_end`, `shape.trim_offset`, a shape's
+`shape.trim_end`, `shape.trim_offset`, `shape.morph`, `plane.depth`, `plane.tilt`,
+`plane.camera.position`, `plane.camera.depth`, `plane.camera.tilt`, `plane.camera.fov`, a shape's
 `gradient.angle` and its stops' `color` and `opacity`, the `size`,
 `position`, `radius` and `feather` of a `mask`, every value of `grade` (`grade.lut.intensity`
 included, the points of `grade.curves` not) and `effects` (every number of

@@ -57,6 +57,7 @@ pub struct Units {
 
 /// One unit's picture and where its top-left corner is in the whole.
 struct Part {
+    caret: [f32; 2],
     sprite: Sprite,
     x: usize,
     y: usize,
@@ -151,7 +152,21 @@ pub fn split(style: &Style<'_>, by: Split) -> Result<Units> {
                 w: right.saturating_sub(x).max(2),
                 h: bottom.saturating_sub(y).max(2),
             };
+            let first = mine[0];
+            let line = drawing
+                .layout
+                .lines
+                .iter()
+                .find(|line| line.glyphs.contains(&first))
+                .unwrap();
+            let baseline = drawing.corner(first)[1] as f32 + line.baseline_y - glyphs[first].y;
+            let edge = if glyphs[first].rtl {
+                low[0] - 1
+            } else {
+                high[0] + 1
+            };
             Part {
+                caret: [edge as f32, baseline],
                 sprite: drawing.paint(window, &|index| ids[index] == id, false),
                 x,
                 y,
@@ -205,6 +220,16 @@ impl Units {
     /// The text with each unit as `poses` (by reading order) says, its box
     /// in place, on a picture `room` larger on each side than the whole.
     pub fn draw(&self, poses: &[Pose], room: [u32; 2]) -> Sprite {
+        self.draw_with_cursor(poses, room, None)
+    }
+
+    /// Optional caret in the text color, aligned to the last visible cluster.
+    pub fn draw_with_cursor(
+        &self,
+        poses: &[Pose],
+        room: [u32; 2],
+        cursor: Option<(f32, [u8; 3])>,
+    ) -> Sprite {
         let (width, height) = (self.width + 2 * room[0], self.height + 2 * room[1]);
         let (w, h) = (width as usize, height as usize);
         let quarter = (w / 2) * (h / 2);
@@ -216,7 +241,7 @@ impl Units {
             vec![128u8; quarter],
         ];
         let mut cover = [vec![0u8; w * h], vec![0u8; quarter], vec![0u8; quarter]];
-        let white = vec![255u8; self.most_pixels()];
+        let white = vec![255u8; self.most_pixels().max(4)];
         let strides = [width, width / 2, width / 2];
         let mut put = |sprite: &Sprite, rect: Rect, angle: f32, opacity: f32| {
             let layer = sprite.layer();
@@ -263,6 +288,23 @@ impl Units {
                 height: size[1] * pose.scale,
             };
             put(&part.sprite, rect, pose.angle, pose.opacity);
+        }
+        if let Some((em, color)) = cursor
+            && let Some((part, _)) = self.parts.iter().zip(poses).rfind(|(_, p)| p.opacity > 0.0)
+        {
+            let caret = Sprite::solid(2, 2, color, vec![255; 4]);
+            let width = (em * 0.055).max(1.0);
+            put(
+                &caret,
+                Rect {
+                    x: room[0] as f32 + part.caret[0] - width * 0.5,
+                    y: room[1] as f32 + part.caret[1] - 0.8 * em,
+                    width,
+                    height: em,
+                },
+                0.0,
+                1.0,
+            );
         }
         own_colors(&mut picture, &cover);
         let [alpha, _, _] = cover;
@@ -316,6 +358,25 @@ mod tests {
         (0..sprite.width)
             .filter(|&x| (0..sprite.height).any(|y| sprite.alpha_at(x, y) > 128))
             .collect()
+    }
+
+    #[test]
+    fn cursor_tracks_clusters_in_reading_order_and_changes_lines() {
+        if !has_system_font() {
+            return;
+        }
+        let units = split(&style("Wi fi\nאב"), Split::Letter).unwrap();
+        let parts = &units.parts;
+        assert!(parts[0].caret[0] < parts[1].caret[0]);
+        let last = parts.len() - 1;
+        assert!(parts[last].caret[0] < parts[last - 1].caret[0]);
+        assert!(parts[last].caret[1] > parts[0].caret[1]);
+        for (i, part) in parts.iter().enumerate() {
+            let poses = vec![Pose::REST; i + 1];
+            let sprite = units.draw_with_cursor(&poses, [32, 32], Some((30., [255; 3])));
+            let [x, y] = part.caret;
+            assert!(sprite.alpha_at((x + 32.) as u32, (y + 22.) as u32) > 100);
+        }
     }
 
     #[test]

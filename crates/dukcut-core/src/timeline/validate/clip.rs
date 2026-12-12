@@ -98,6 +98,50 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
         all(clip.rotation.values(), |_| true),
         "finite",
     );
+    if let Some(plane) = &clip.plane {
+        let camera = &plane.camera;
+        for (field, value) in [
+            ("plane/depth", &plane.depth),
+            ("plane/camera/depth", &camera.depth),
+        ] {
+            animated(
+                field,
+                value.problem(),
+                all(value.values(), |_| true),
+                "finite",
+            );
+        }
+        for (field, value) in [
+            ("plane/tilt", &plane.tilt),
+            ("plane/camera/tilt", &camera.tilt),
+            ("plane/camera/position", &camera.position),
+        ] {
+            animated(
+                field,
+                value.problem(),
+                value.values().iter().flatten().all(|n| n.is_finite()),
+                "finite",
+            );
+        }
+        animated(
+            "plane/camera/fov",
+            camera.fov.problem(),
+            all(camera.fov.values(), |n| (1.0..=179.0).contains(&n)),
+            "1 to 179 degrees",
+        );
+        animated(
+            "plane/camera/near",
+            None,
+            camera.near.is_finite() && camera.near > 0.0,
+            "positive",
+        );
+        animated(
+            "plane",
+            None,
+            clip.adjustment.is_none(),
+            "on a picture, not an adjustment",
+        );
+    }
     let position_ok = clip
         .position
         .values()

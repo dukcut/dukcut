@@ -70,6 +70,14 @@ pub struct Shape {
     /// What a `path` draws: SVG path data, the `d` of a `<path>`, filled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Target SVG path and interpolation fraction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub morph_to: Option<String>,
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub morph: Animated<f64>,
+    /// Radius of a dot at the end of a line, in canvas heights.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub marker_radius: f64,
     /// The part of the path's own coordinates that `size` holds, as
     /// `[x, y, width, height]`, like the `viewBox` of an SVG. The box
     /// around the path when omitted.
@@ -119,6 +127,12 @@ impl std::fmt::Debug for Shape {
             .field("path", &self.path)
             .field("view", &self.view)
             .field("fill_rule", &self.fill_rule);
+        if let Some(target) = &self.morph_to {
+            out.field("morph_to", target).field("morph", &self.morph);
+        }
+        if self.marker_radius != 0.0 {
+            out.field("marker_radius", &self.marker_radius);
+        }
         if let Some(gradient) = &self.gradient {
             out.field("gradient", gradient);
         }
@@ -156,6 +170,7 @@ impl Shape {
             && self.width.fixed().is_some()
             && self.trim_start.fixed().is_some()
             && self.trim_end.fixed().is_some()
+            && self.morph.fixed().is_some()
             && self.trim_offset.fixed().is_some()
     }
 
@@ -180,6 +195,7 @@ impl Shape {
         self.trim_start.shift(seconds);
         self.trim_end.shift(seconds);
         self.trim_offset.shift(seconds);
+        self.morph.shift(seconds);
     }
 
     /// Whether `color` was set to something other than its default.

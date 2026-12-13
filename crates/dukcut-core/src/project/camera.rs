@@ -1,4 +1,5 @@
 //! Camera motion shared by projected layers and native 3D scenes.
+use super::is_default;
 use super::{Animated, Camera};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,9 @@ pub struct Orbit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Focus {
+    /// Aperture blades. 0 is circular, 3–16 is polygonal.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub blades: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distance: Option<Animated<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

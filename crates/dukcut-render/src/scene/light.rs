@@ -24,6 +24,7 @@ pub(super) fn srgb(v: Vec3) -> Vec3 {
 }
 
 struct Sky {
+    scattering: f32,
     horizon: Vec3,
     density: f32,
     sun: f32,
@@ -42,6 +43,7 @@ pub(super) struct Cache {
 }
 
 struct Indirect {
+    glossy: Vec<Vec2>,
     spacing: f32,
     adaptive: f32,
     radius: f32,
@@ -111,13 +113,30 @@ impl<'a> Light<'a> {
         let (Some(tree), Some(settings)) = (&self.tree, &self.indirect) else {
             return (1., Vec3::ZERO, env);
         };
-        if settings.reflections > 0.
-            && rough < 1.
-            && let Some(hit) = tree.cast(origin, reflected, settings.radius, false)
-        {
-            let light = self.radiance(&hit, origin + reflected * hit.distance, reflected);
-            let fade = ((1. - hit.distance / settings.radius) * 5.).clamp(0., 1.);
-            env = env.lerp(light, settings.reflections * (1. - rough * rough) * fade);
+        if settings.reflections > 0. && rough < 1. {
+            let trace = |ray: Vec3| {
+                let Some(hit) = tree.cast(origin, ray, settings.radius, false) else {
+                    return env;
+                };
+                let light = self.radiance(&hit, origin + ray * hit.distance, ray);
+                let fade = ((1. - hit.distance / settings.radius) * 5.).clamp(0., 1.);
+                env.lerp(light, settings.reflections * (1. - rough * rough) * fade)
+            };
+            env = if settings.glossy.len() < 2 {
+                trace(reflected)
+            } else {
+                let (u, v) = reflected.any_orthonormal_pair();
+                let mut sum = Vec3::ZERO;
+                let mut count = 0.;
+                for d in &settings.glossy {
+                    let ray = (reflected + (u * d.x + v * d.y) * rough.powi(2)).normalize();
+                    if ray.dot(n) > 0. {
+                        sum += trace(ray);
+                        count += 1.;
+                    }
+                }
+                if count > 0. { sum / count } else { env }
+            };
         }
         if settings.directions.is_empty() {
             return (1., Vec3::ZERO, env);
@@ -193,6 +212,31 @@ impl<'a> Light<'a> {
         sky + self.color * a.sun * (disc + halo)
     }
 
+    // Integrate the visible directional light along the camera ray.
+    // Equal transmission intervals concentrate steps near the viewer.
+    fn scatter(&self, a: &Sky, ray: Vec3, loss: f32) -> Vec3 {
+        if a.scattering == 0. || loss <= 0. || a.density <= 0. {
+            return Vec3::ZERO;
+        }
+        let mut visibility = 1.;
+        if let Some(map) = self.shadows {
+            visibility = 0.;
+            for j in 0..8 {
+                let t = -(-(j as f32 + 0.5) * loss / 8.).ln_1p() / a.density;
+                visibility += map.air(self.eye + ray * t) / 8.;
+            }
+        }
+        let phase = 0.12 + 0.88 * ray.dot(self.direction).max(0.).powi(4);
+        self.color * (a.scattering * phase * visibility * loss)
+    }
+
+    pub fn background(&self, ray: Vec3) -> Vec3 {
+        let sky = self.sky_color(ray, 0.);
+        self.atmosphere
+            .as_ref()
+            .map_or(sky, |a| sky + self.scatter(a, ray, 1.))
+    }
+
     pub fn haze(&self, color: Vec3, position: Vec3) -> Vec3 {
         let Some(a) = &self.atmosphere else {
             return color;
@@ -200,10 +244,9 @@ impl<'a> Light<'a> {
         let delta = position - self.eye;
         let distance = delta.length();
         let transmission = (-distance * a.density).exp();
-        color.lerp(
-            self.sky_color(delta / distance.max(1e-8), 0.),
-            1. - transmission,
-        )
+        let ray = delta / distance.max(1e-8);
+        color.lerp(self.sky_color(ray, 0.), 1. - transmission)
+            + self.scatter(a, ray, 1. - transmission)
     }
 
     pub fn new(
@@ -242,6 +285,12 @@ impl<'a> Light<'a> {
                     })
                     .collect();
                 Indirect {
+                    glossy: (0..i.reflection_samples)
+                        .map(|j| {
+                            let r = (j as f32 + 0.5) / i.reflection_samples as f32;
+                            Vec2::from_angle(j as f32 * 2.3999631) * r.sqrt()
+                        })
+                        .collect(),
                     spacing: i.spacing as f32,
                     adaptive: i.adaptive as f32,
                     radius: i.radius as f32,
@@ -289,6 +338,7 @@ impl<'a> Light<'a> {
             tree,
             indirect,
             atmosphere: l.atmosphere.as_ref().map(|a| Sky {
+                scattering: a.scattering as f32,
                 horizon: linear(rgb(&a.horizon, t)),
                 density: scalar(&a.density, t).clamp(0., 16.),
                 sun: scalar(&a.sun, t).clamp(0., 16.),
@@ -315,9 +365,9 @@ impl<'a> Light<'a> {
             ground: linear(rgb(&l.ground, t)),
             bloom: scalar(&l.bloom, t).clamp(0., 16.),
             shadows: l.shadows.then(|| {
-                &*cache
-                    .shadows
-                    .get_or_insert_with(|| shadow::Map::new(direction, world, surfaces))
+                &*cache.shadows.get_or_insert_with(|| {
+                    shadow::Map::new(direction, world, surfaces, l.shadow_softness as f32)
+                })
             }),
         }
     }

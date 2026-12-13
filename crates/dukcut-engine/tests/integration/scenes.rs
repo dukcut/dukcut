@@ -614,3 +614,72 @@ fn warm_scene_cache_matches_independent_frames_across_seeks_and_lod_changes() {
         scene["lighting"]["indirect"][key] = json!(0);
     }
 }
+
+#[test]
+fn cinematic_sampling_is_seekable_and_bounded() {
+    let dir = workspace("cinematic");
+    let scene = json!({"pixel_shading":true,"temporal_samples":3,
+        "focus":{"target":0,"blades":5,"f_stop":1,"samples":4},
+        "camera":{"position":[{"t":0,"v":[0,0]},{"t":1,"v":[0.5,0]}]},
+        "objects":[{"kind":"box","size":[0.4,0.4,0.2],"material":{"roughness":0.6,"metallic":1}},
+            {"kind":"plane","size":[2,2,1],"depth":0.8,"material":{}}],
+        "lighting":{"shadows":true,"shadow_softness":2,
+            "atmosphere":{"density":0.25,"horizon":"#202020","scattering":1},
+            "indirect":{"radius":3,"reflections":1,"reflection_samples":4}}});
+    let read = |s: &Value| {
+        let input = json!({"id":"v","kind":"video","clips":[{"id":"cinema","start":0,"duration":1,"scene":s}]});
+        load(&write_with_compositions(&dir, "", &input.to_string()))
+    };
+    let timeline = read(&scene).unwrap();
+    let dukcut_core::Source::Scene(source) = &timeline.tracks[0].clips[0].source else {
+        panic!()
+    };
+    let mut cache = dukcut_render::scene::Cache::default();
+    let frame = cache.draw(source, 0.4, (64, 36), 0.1);
+    let other = cache.draw(source, 0.7, (64, 36), 0.1);
+    assert_ne!(frame.layer().planes, other.layer().planes);
+    assert_eq!(
+        frame.layer().planes,
+        cache.draw(source, 0.4, (64, 36), 0.1).layer().planes
+    );
+    assert_ne!(
+        frame.layer().planes,
+        cache.draw(source, 0.4, (64, 36), 0.).layer().planes
+    );
+    for (path, bad) in [
+        ("/temporal_samples", 17),
+        ("/focus/blades", 2),
+        ("/lighting/atmosphere/scattering", 5),
+        ("/lighting/shadow_softness", -1),
+        ("/lighting/indirect/reflection_samples", 17),
+    ] {
+        let mut invalid = scene.clone();
+        *invalid.pointer_mut(path).unwrap() = json!(bad);
+        assert!(read(&invalid).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn glossy_reflections_spread_a_small_emitter_and_air_adds_light() {
+    let dir = workspace("glossy");
+    let sample = |s: &Value| {
+        let input = json!({"id":"v","kind":"video","clips":[{"id":"cinema","start":0,"duration":1,"scene":s}]});
+        let timeline = load(&write_with_compositions(&dir, "", &input.to_string())).unwrap();
+        colour_at(&timeline, 0, 160, 90)[0]
+    };
+    let mut scene = json!({"pixel_shading":true,"objects":[
+        {"kind":"plane","size":[0.2,0.2,1],"material":{"roughness":0.65,"metallic":1}},
+        {"kind":"plane","size":[0.12,0.12,1],"depth":-1.2,"color":"#ff0000"}],
+        "lighting":{"sky":"#000000","ground":"#000000","ambient":0,"intensity":0,
+        "indirect":{"radius":5,"reflections":1}}});
+    let mirror = sample(&scene);
+    scene["lighting"]["indirect"]["reflection_samples"] = json!(8);
+    assert!(mirror > sample(&scene) + 50);
+    scene["objects"][0]["color"] = json!("#000000");
+    scene["objects"][0]["material"] = Value::Null;
+    scene["lighting"]["intensity"] = json!(2);
+    scene["lighting"]["atmosphere"] = json!({"horizon":"#000000","density":0.5});
+    let dark = sample(&scene);
+    scene["lighting"]["atmosphere"]["scattering"] = json!(1);
+    assert!(sample(&scene) > dark + 20);
+}

@@ -18,6 +18,11 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         "time_offset",
         "expected a finite offset within one billion seconds",
     );
+    check(
+        scene.temporal_samples == 0 || (2..=16).contains(&scene.temporal_samples),
+        "temporal_samples",
+        "Joint shutter and subpixel samples. 0 disables, 2–16 enables.",
+    );
     if let Some(f) = &scene.fog {
         if let Some(msg) = f.color.problem() {
             check(false, "fog/color", msg);
@@ -34,6 +39,11 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         check(false, &format!("camera/{field}"), msg);
     }
     if let Some(f) = &scene.focus {
+        check(
+            f.blades == 0 || (3..=16).contains(&f.blades),
+            "focus/blades",
+            "Aperture blades. 0 is circular, 3–16 is polygonal.",
+        );
         check(
             f.distance.is_some() != f.target.is_some()
                 && f.target.is_none_or(|i| i < scene.objects.len()),
@@ -77,7 +87,17 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         );
     }
     if let Some(l) = &scene.lighting {
+        check(
+            (0.0..=8.).contains(&l.shadow_softness),
+            "lighting/shadow_softness",
+            "Directional shadow filter radius in atlas texels, 0–8.",
+        );
         if let Some(i) = &l.indirect {
+            check(
+                i.reflection_samples <= 16,
+                "lighting/indirect/reflection_samples",
+                "Glossy rays per shading point, 0 or 1 keeps mirror tracing, maximum 16.",
+            );
             check(
                 i.spacing == 0. || (1e-5..=1e6).contains(&i.spacing),
                 "lighting/indirect/spacing",
@@ -111,6 +131,11 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             }
         }
         if let Some(a) = &l.atmosphere {
+            check(
+                (0.0..=4.).contains(&a.scattering),
+                "lighting/atmosphere/scattering",
+                "Single scattering strength in air, 0–4.",
+            );
             check(
                 scene.fog.is_none(),
                 "lighting/atmosphere",

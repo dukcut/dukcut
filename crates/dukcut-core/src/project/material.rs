@@ -1,12 +1,15 @@
 //! Bounded surface programs. A node can read only earlier results, so the
 //! order in the file is also the execution order.
-use super::{Animated, Color, fixed_zero, white};
+use super::{Animated, Color, fixed_zero, is_default, white};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Lighting {
+    /// Directional shadow filter radius in atlas texels, 0–8.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shadow_softness: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indirect: Option<Indirect>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -28,6 +31,9 @@ pub struct Lighting {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Atmosphere {
+    /// Single scattering strength in air, 0–4.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub scattering: f64,
     pub horizon: Animated<Color>,
     pub density: Animated<f64>,
     #[serde(default = "fixed_zero")]
@@ -37,6 +43,9 @@ pub struct Atmosphere {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Indirect {
+    /// Glossy rays per shading point, 0 or 1 keeps mirror tracing, maximum 16.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reflection_samples: u8,
     #[serde(default)]
     pub spacing: f64,
     #[serde(default)]
@@ -79,6 +88,7 @@ impl Default for Lighting {
             ambient: Animated::Fixed(0.12),
             sky: Animated::Fixed(Color([160, 196, 255])),
             ground: Animated::Fixed(Color([25, 33, 52])),
+            shadow_softness: 0.,
             shadows: false,
             bloom: fixed_zero(),
             bloom_threshold: Animated::Fixed(1.),

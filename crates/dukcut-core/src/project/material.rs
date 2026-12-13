@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default, deny_unknown_fields)]
 pub struct Lighting {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub indirect: Option<Indirect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub atmosphere: Option<Atmosphere>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<PointLight>,
@@ -34,7 +36,26 @@ pub struct Atmosphere {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Indirect {
+    #[serde(default = "fixed_zero")]
+    pub occlusion: Animated<f64>,
+    #[serde(default = "fixed_zero")]
+    pub bounce: Animated<f64>,
+    #[serde(default = "fixed_zero")]
+    pub reflections: Animated<f64>,
+    pub radius: f64,
+    #[serde(default = "default_samples")]
+    pub samples: u8,
+}
+fn default_samples() -> u8 {
+    6
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PointLight {
+    #[serde(default)]
+    pub shadows: bool,
     pub position: Animated<[f64; 2]>,
     pub depth: Animated<f64>,
     pub color: Animated<Color>,
@@ -45,6 +66,7 @@ pub struct PointLight {
 impl Default for Lighting {
     fn default() -> Self {
         Self {
+            indirect: None,
             atmosphere: None,
             points: vec![],
             direction: [-0.55, -0.7, -0.65],
@@ -140,6 +162,11 @@ impl ShaderNode {
 
 impl Lighting {
     pub(super) fn shift(&mut self, s: f64) {
+        if let Some(i) = &mut self.indirect {
+            i.occlusion.shift(s);
+            i.bounce.shift(s);
+            i.reflections.shift(s);
+        }
         if let Some(a) = &mut self.atmosphere {
             a.horizon.shift(s);
             a.density.shift(s);

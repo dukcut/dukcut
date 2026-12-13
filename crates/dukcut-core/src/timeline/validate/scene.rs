@@ -77,6 +77,29 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         );
     }
     if let Some(l) = &scene.lighting {
+        if let Some(i) = &l.indirect {
+            check(
+                (1e-5..=1e6).contains(&i.radius),
+                "lighting/indirect/radius",
+                "use a radius between 0.00001 and 1000000",
+            );
+            check(
+                (1..=32).contains(&i.samples),
+                "lighting/indirect/samples",
+                "use 1 to 32 hemisphere samples",
+            );
+            for (name, v, max) in [
+                ("occlusion", &i.occlusion, 1.),
+                ("bounce", &i.bounce, 4.),
+                ("reflections", &i.reflections, 1.),
+            ] {
+                check(
+                    v.problem().is_none() && v.values().iter().all(|n| (0.0..=max).contains(n)),
+                    &format!("lighting/indirect/{name}"),
+                    &format!("use values from 0 to {max}"),
+                );
+            }
+        }
         if let Some(a) = &l.atmosphere {
             check(
                 scene.fog.is_none(),

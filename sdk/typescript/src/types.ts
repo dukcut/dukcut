@@ -695,7 +695,16 @@ export interface Atmosphere {
   sun?: Animated<number>;
 }
 
+export interface Indirect {
+  occlusion?: Animated<number>;
+  bounce?: Animated<number>;
+  reflections?: Animated<number>;
+  radius: number;
+  samples?: number;
+}
+
 export interface PointLight {
+  shadows?: boolean;
   position: Animated<[number, number]>;
   depth: Animated<number>;
   color: Animated<Color>;
@@ -704,6 +713,7 @@ export interface PointLight {
 }
 
 export interface Lighting {
+  indirect?: Indirect;
   atmosphere?: Atmosphere;
   points?: PointLight[];
   direction?: [number, number, number];

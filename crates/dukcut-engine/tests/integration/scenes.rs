@@ -532,3 +532,53 @@ fn external_material_maps_use_linear_channels_and_require_uvs() {
     obj["mesh"] = json!({"vertices":[[-1,1,0],[1,1,0],[0,-1,0]],"triangles":[[0,1,2]]});
     assert!(read(&scene).is_err());
 }
+
+#[test]
+fn offscreen_geometry_casts_local_shadows_and_returns_indirect_light() {
+    let dir = workspace("secondary");
+    let read = |scene: &Value| {
+        let input = json!({"id":"v","kind":"video","clips":[{"id":"lit","start":0,"duration":1,"scene":scene}]});
+        load(&write_with_compositions(&dir, "", &input.to_string()))
+    };
+    let sample = |scene: &Value| colour_at(&read(scene).unwrap(), 0, 160, 90);
+    let mut scene = json!({"pixel_shading":true,"objects":[
+        {"kind":"plane","size":[0.25,0.25,1],"material":{"roughness":0.1}},
+        {"kind":"plane","size":[20,20,1],"depth":-1.2,"color":"#ff0000"}],
+        "lighting":{"sky":"#000000","ground":"#000000","ambient":0,"intensity":0,
+        "indirect":{"radius":5,"bounce":1,"samples":8}}});
+    let [r, g, b] = sample(&scene);
+    assert!(r > 130 && g < 10 && b < 10, "{r} {g} {b}");
+    scene["lighting"]["indirect"] = json!({"radius":1,"bounce":1});
+    assert!(sample(&scene)[0] < 10);
+    scene["lighting"]["ambient"] = json!(1);
+    scene["lighting"]["indirect"] = json!({"radius":20,"occlusion":1});
+    assert!(sample(&scene)[0] < 140);
+    scene["objects"][0]["material"]["metallic"] = json!(1);
+    scene["lighting"]["indirect"] =
+        json!({"radius":5,"reflections":[{"t":0,"v":1},{"t":0.1,"v":0}]});
+    let mirror = read(&scene).unwrap();
+    let reflected = colour_at(&mirror, 0, 160, 90);
+    assert!(reflected[0] > 210 && reflected[1] < 10);
+    assert!(colour_at(&mirror, 5, 160, 90)[0] < 10);
+    assert_eq!(reflected, colour_at(&mirror, 0, 160, 90));
+    for bad in [
+        json!({"radius":0}),
+        json!({"radius":1,"samples":33}),
+        json!({"radius":1,"occlusion":2}),
+        json!({"radius":1,"bounce":5}),
+        json!({"radius":1,"reflections":-1}),
+    ] {
+        scene["lighting"]["indirect"] = bad;
+        assert!(read(&scene).is_err());
+    }
+    scene["objects"][0]["material"] = json!({"roughness":1});
+    scene["objects"][1] =
+        json!({"kind":"box","size":[0.1,0.1,0.1],"position":[0.25,0],"depth":-0.25});
+    scene["lighting"] = json!({"sky":"#000000","ground":"#000000","ambient":0,"intensity":0,
+        "points":[{"position":[0.5,0],"depth":-0.5,"color":"#ffffff","radius":2,"intensity":8}]});
+    assert!(sample(&scene)[0] > 210);
+    scene["lighting"]["points"][0]["shadows"] = json!(true);
+    assert!(sample(&scene)[0] < 10);
+    scene["objects"][1]["opacity"] = json!(0.3);
+    assert!(sample(&scene)[0] > 210);
+}

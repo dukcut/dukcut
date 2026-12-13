@@ -29,11 +29,22 @@ struct Sky {
     sun: f32,
 }
 struct Point {
+    shadows: bool,
     position: Vec3,
     color: Vec3,
     inv_radius2: f32,
 }
-pub(super) struct Light {
+struct Indirect {
+    radius: f32,
+    occlusion: f32,
+    bounce: f32,
+    reflections: f32,
+    directions: Vec<Vec3>,
+}
+
+pub(super) struct Light<'a> {
+    tree: Option<super::trace::Tree<'a>>,
+    indirect: Option<Indirect>,
     atmosphere: Option<Sky>,
     points: Vec<Point>,
     pub fog: Option<super::ocean::Mist>,
@@ -46,7 +57,74 @@ pub(super) struct Light {
     pub bloom: f32,
     shadows: Option<shadow::Map>,
 }
-impl Light {
+impl<'a> Light<'a> {
+    // Estimate outgoing radiance once at the secondary hit. Keep secondary
+    // materials diffuse and never recurse into reflections or local shadows.
+    fn radiance(&self, hit: &super::trace::Hit<'_>, position: Vec3, dir: Vec3) -> Vec3 {
+        let tint = hit.surface.color;
+        let Some(paint) = &hit.surface.material else {
+            return tint * hit.color;
+        };
+        let n = hit.normal;
+        let base = tint * paint.program(hit.uv, hit.color, (1. + n.dot(dir)).clamp(0., 1.).powi(5));
+        let nl = n.dot(self.direction).max(0.);
+        let visibility = self
+            .shadows
+            .as_ref()
+            .map_or(1., |m| m.visibility(position, nl));
+        let mut irradiance = Vec3::splat(self.ambient) + self.color * nl * visibility;
+        for p in &self.points {
+            let delta = p.position - position;
+            let u = delta.length_squared() * p.inv_radius2;
+            if u < 1. {
+                irradiance += p.color
+                    * n.dot(delta.normalize_or_zero()).max(0.)
+                    * ((1. - u).powi(2) / (1. + 25. * u));
+            }
+        }
+        base * (irradiance * (1. - paint.factors(hit.uv).1) + Vec3::splat(paint.emission))
+    }
+
+    fn indirect_light(
+        &self,
+        origin: Vec3,
+        n: Vec3,
+        reflected: Vec3,
+        rough: f32,
+    ) -> (f32, Vec3, Vec3) {
+        let mut env = self.sky_color(reflected, rough);
+        let mut fill = Vec3::ZERO;
+        let mut blocked = 0.;
+        let (Some(tree), Some(settings)) = (&self.tree, &self.indirect) else {
+            return (1., fill, env);
+        };
+        if settings.reflections > 0.
+            && rough < 1.
+            && let Some(hit) = tree.cast(origin, reflected, settings.radius, false)
+        {
+            let light = self.radiance(&hit, origin + reflected * hit.distance, reflected);
+            let fade = ((1. - hit.distance / settings.radius) * 5.).clamp(0., 1.);
+            env = env.lerp(light, settings.reflections * (1. - rough * rough) * fade);
+        }
+        if !settings.directions.is_empty() {
+            let (u, v) = n.any_orthonormal_pair();
+            for sample in &settings.directions {
+                let ray = u * sample.x + v * sample.y + n * sample.z;
+                if let Some(hit) = tree.cast(origin, ray, settings.radius, false) {
+                    let weight = 1. - hit.distance / settings.radius;
+                    blocked += weight;
+                    if settings.bounce > 0. {
+                        fill += self.radiance(&hit, origin + ray * hit.distance, ray) * weight;
+                    }
+                }
+            }
+            let count = settings.directions.len() as f32;
+            blocked *= settings.occlusion / count;
+            fill *= settings.bounce / count;
+        }
+        (1. - blocked, fill, env)
+    }
+
     pub fn has_sky(&self) -> bool {
         self.atmosphere.is_some()
     }
@@ -82,13 +160,45 @@ impl Light {
         scene: &Scene,
         t: f64,
         eye: Vec3,
-        world: &[Triangle],
-        surfaces: &[Surface<'_>],
+        world: &'a [Triangle],
+        surfaces: &'a [Surface<'a>],
     ) -> Self {
         let default = Lighting::default();
         let l = scene.lighting.as_ref().unwrap_or(&default);
         let direction = Vec3::from_array(l.direction.map(|x| x as f32)).normalize();
+        let indirect = l
+            .indirect
+            .as_ref()
+            .map(|i| {
+                let bounce = scalar(&i.bounce, t).clamp(0., 4.);
+                let occlusion = scalar(&i.occlusion, t).clamp(0., 1.);
+                let reflections = scalar(&i.reflections, t).clamp(0., 1.);
+                let samples = if bounce > 0. || occlusion > 0. {
+                    i.samples
+                } else {
+                    0
+                };
+                // Fixed cosine-weighted spiral, independent of scheduling and time.
+                let directions = (0..samples)
+                    .map(|j| {
+                        let r = (j as f32 + 0.5) / samples as f32;
+                        (Vec2::from_angle(j as f32 * 2.3999631) * r.sqrt()).extend((1. - r).sqrt())
+                    })
+                    .collect();
+                Indirect {
+                    radius: i.radius as f32,
+                    occlusion,
+                    bounce,
+                    reflections,
+                    directions,
+                }
+            })
+            .filter(|i| i.reflections > 0. || !i.directions.is_empty());
+        let tree = (indirect.is_some() || l.points.iter().any(|p| p.shadows))
+            .then(|| super::trace::Tree::new(world, surfaces));
         Self {
+            tree,
+            indirect,
             atmosphere: l.atmosphere.as_ref().map(|a| Sky {
                 horizon: linear(rgb(&a.horizon, t)),
                 density: scalar(&a.density, t).clamp(0., 16.),
@@ -98,6 +208,7 @@ impl Light {
                 .points
                 .iter()
                 .map(|p| Point {
+                    shadows: p.shadows,
                     position: super::pair(&p.position, t).extend(scalar(&p.depth, t)),
                     color: linear(rgb(&p.color, t)) * scalar(&p.intensity, t).clamp(0., 256.),
                     inv_radius2: 1. / (p.radius as f32).powi(2),
@@ -233,6 +344,7 @@ impl<'a> Paint<'a> {
             .as_ref()
             .map_or(1., |map| map.visibility(position, nl));
         let mut direct = illuminate(l.direction, l.color, nl) * shadow;
+        let origin = position + n * (position.abs().max_element().max(1.) * 2e-5);
         for point in &l.points {
             let offset = point.position - position;
             let d2 = offset.length_squared();
@@ -243,16 +355,27 @@ impl<'a> Paint<'a> {
             let direction = offset / d2.sqrt();
             let cosine = n.dot(direction);
             if cosine > 0. {
+                if point.shadows
+                    && let Some(tree) = &l.tree
+                {
+                    let ray = point.position - origin;
+                    if tree
+                        .cast(origin, ray.normalize_or_zero(), ray.length(), true)
+                        .is_some()
+                    {
+                        continue;
+                    }
+                }
                 // Bounded inverse-square falloff with a smooth cutoff at the radius.
                 let attenuation = (1. - u).powi(2) / (1. + 25. * u);
                 direct += illuminate(direction, point.color * attenuation, cosine);
             }
         }
         let reflected = 2. * nv * n - view;
-        let env = l.sky_color(reflected, rough);
+        let (ao, fill, env) = l.indirect_light(origin, n, reflected, rough);
         direct
-            + diffuse * l.ambient
-            + env * (f0 + (Vec3::ONE - f0) * fresnel) * (1. - 0.7 * rough)
+            + diffuse * (Vec3::splat(l.ambient * ao) + fill)
+            + env * (f0 + (Vec3::ONE - f0) * fresnel) * (1. - 0.7 * rough) * ao
             + base * self.emission
             + self.rim * fresnel
     }

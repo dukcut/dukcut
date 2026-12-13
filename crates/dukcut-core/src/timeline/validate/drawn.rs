@@ -108,15 +108,21 @@ pub(in crate::timeline) fn shape_issues(shape: &Shape, at: ClipAt) -> Vec<Issue>
     }
     if let Some(target) = &shape.morph_to {
         if let Some(from) = shape.path.as_deref() {
-            if let Some(problem) = crate::path::problem(target, shape.view)
-                .or_else(|| crate::path::compatible(from, target).err())
-            {
+            if let Some(problem) = crate::path::problem(target, shape.view).or_else(|| {
+                if shape.morph_auto {
+                    let mut a = crate::path::parse(from).ok()?;
+                    let mut b = crate::path::parse(target).ok()?;
+                    crate::path::match_contours(&mut a, &mut b).err()
+                } else {
+                    crate::path::compatible(from, target).err()
+                }
+            }) {
                 push("invalid_value", "morph_to", &problem, None);
             }
         } else {
             push("invalid_value", "morph_to", "requires a path", None);
         }
-    } else if shape.morph.fixed() != Some(0.0) {
+    } else if shape.morph_auto || shape.morph.fixed() != Some(0.0) {
         push("invalid_value", "morph", "requires morph_to", None);
     }
     if let Some(problem) = shape.morph.problem() {
@@ -394,6 +400,23 @@ fn animate_issues(
 /// JSON pointer `path`, said of `who`.
 fn animate_value_issues(animate: &project::TextAnimate, path: &str, who: &str) -> Vec<Issue> {
     let mut issues = Vec::new();
+    if let Some(w) = &animate.wave {
+        for (key, valid) in [
+            ("period", (0.001..=3600.).contains(&w.period)),
+            ("delay", (-60.0..=60.).contains(&w.delay)),
+            ("offset", w.offset.iter().all(|x| x.abs() <= 4.)),
+            ("rotation", w.rotation.abs() <= 360.),
+            ("scale", (0.0..=1.).contains(&w.scale)),
+        ] {
+            if !valid {
+                issues.push(Issue::new(
+                    "invalid_value",
+                    format!("{path}/animate/wave/{key}"),
+                    format!("{who}: invalid wave {key}"),
+                ));
+            }
+        }
+    }
     if animate.cursor
         && !animate.enter.as_ref().is_some_and(|r| {
             let m = r.moves();

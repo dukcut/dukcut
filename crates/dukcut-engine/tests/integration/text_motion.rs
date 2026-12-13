@@ -156,3 +156,19 @@ fn a_rising_line_is_below_its_place_on_the_way_and_in_it_at_the_end() {
     assert!((3..=4).contains(&drop), "{drop}");
     assert!(frame(&rising, 10) == at_rest);
 }
+
+#[test]
+fn wave_moves_at_rest_and_returns_to_the_same_position_after_a_cycle() {
+    if !has_font() {
+        return;
+    }
+    let dir = workspace("text-wave");
+    let t = timeline(
+        &dir,
+        "wave",
+        2.,
+        r#""content":"AB","animate":{"wave":{"by":"letter","period":1,"delay":0.1,"offset":[0,0.45],"rotation":8,"scale":0.12}}"#,
+    );
+    assert_ne!(rows(&frame(&t, 2)), rows(&frame(&t, 7)));
+    assert_eq!(rows(&frame(&t, 2)), rows(&frame(&t, 12)));
+}

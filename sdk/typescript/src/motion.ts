@@ -157,3 +157,69 @@ export function sequence(start: number, clips: (Omit<Clip, "start" | "duration">
     return timed;
   });
 }
+
+/** Turn timeline beats or onsets into local scalar keys. Close hits share
+ * the space between them, with a single return to base between peaks. */
+export function beatPulse(events: readonly { time: number; strength: number }[], options: {
+  start?: number; duration: number; base?: number; peak?: number; attack?: number; release?: number;
+}): Key<number>[] {
+  const { start = 0, duration, base = 1, peak = 1.15, attack = 0.05, release = 0.24 } = options;
+  if (![start, duration, base, peak, attack, release, start + duration].every(Number.isFinite)
+    || start < 0 || duration <= 0 || attack <= 0 || release <= 0)
+    throw new Error("Invalid pulse timing or range");
+  const hits = new Map<number, number>();
+  for (const { time, strength } of events) {
+    if (!Number.isFinite(time) || !(strength >= 0 && strength <= 1))
+      throw new Error("Expected finite beat times and strengths from 0 to 1");
+    if (time >= start && time < start + duration && strength > 0)
+      hits.set(time - start, Math.max(hits.get(time - start) ?? 0, strength));
+  }
+  const sorted = [...hits].sort(([a], [b]) => a - b);
+  const keys: Key<number>[] = [];
+  const add = (t: number, v: number, ease: Ease) => {
+    if (keys.at(-1)?.t === t) keys.pop();
+    keys.push({ t, v, ease });
+  };
+  add(0, base, "linear");
+  sorted.forEach(([t, strength], i) => {
+    const prev = sorted[i - 1]?.[0], next = sorted[i + 1]?.[0];
+    const left = prev === undefined ? 0 : (prev + t) / 2;
+    const right = next === undefined ? duration : (t + next) / 2;
+    add(Math.max(left, t - attack), base, "in_sine");
+    add(t, base + strength * (peak - base), "out_cubic");
+    add(Math.min(right, t + release), base, "linear");
+  });
+  if (!sorted.length) add(duration, base, "linear");
+  return keys;
+}
+
+export interface Silhouette {
+  path: string;
+  color: string;
+  position: Point;
+  size: Point;
+  rotation?: number;
+}
+
+/** Carry a single filled silhouette between two poses in a common SVG view. */
+export function morph(from: Silhouette, to: Silhouette, options: {
+  id: string; start: number; duration: number; view: [number, number, number, number];
+  ease?: Ease; holdIn?: number; holdOut?: number;
+}): Clip {
+  const { id, start, duration, view, ease = "in_out_cubic", holdIn = 0, holdOut = 0 } = options;
+  if (![start, duration, holdIn, holdOut, ...view].every(Number.isFinite) || start < 0
+    || holdIn < 0 || holdOut < 0 || holdIn + holdOut >= duration || view[2] <= 0 || view[3] <= 0)
+    throw new Error("Invalid morph timing or view");
+  for (const pose of [from, to]) {
+    if (!pose.path.trim() || !pose.color.match(/^#[0-9a-f]{6}$/i)
+      || ![...pose.position, ...pose.size, pose.rotation ?? 0].every(Number.isFinite)
+      || pose.size.some(v => v <= 0)) throw new Error("Invalid silhouette");
+  }
+  const keys = <T>(a: T, b: T): Key<T>[] => [
+    { t: holdIn, v: a, ease }, { t: duration - holdOut, v: b },
+  ];
+  return { id, start, duration, position: keys(from.position, to.position),
+    rotation: keys(from.rotation ?? 0, to.rotation ?? 0),
+    shape: { kind: "path", path: from.path, morph_to: to.path, morph_auto: true,
+      view, morph: keys(0, 1), size: keys(from.size, to.size), color: keys(from.color, to.color) } };
+}

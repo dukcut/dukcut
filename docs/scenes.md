@@ -427,6 +427,28 @@ target/release/dukcut frame target/phase9/baseline.json --at 5 -o target/phase9/
 target/release/dukcut frame target/phase9/project.json --at 5 -o target/phase9/after.png
 ```
 
+### Deforming geometry
+
+Add `deform` to a scene object to bend a subdivided mesh. The example
+below sends a wave along local X and twists the result around local Y.
+
+```json
+"deform": {
+  "amplitude": 0.12, "frequency": 1.25,
+  "phase": [{"t":0,"v":0},{"t":6,"v":-3}],
+  "twist": [{"t":0,"v":-50},{"t":3,"v":70},{"t":6,"v":-50}]
+}
+```
+
+All four fields accept keyframes. `amplitude` displaces Z in local units
+(±100), `frequency` is cycles per local X unit (±1000, default 1),
+`phase` is turns (±1000000), and `twist` is degrees per local Y unit
+(±3600). Other defaults are zero. Deformation runs after skinning and
+before size, rotation and placement. It transforms normals and rebuilds
+geometry for every pose, including shadow and reflection geometry.
+Use enough vertices to sample the bends. A four-corner plane stays coarse.
+Particle emitters cannot use this setting.
+
 ### Glass, coated surfaces and studio light
 
 The [Orrery example](../sdk/typescript/examples/orrery.ts) generates its

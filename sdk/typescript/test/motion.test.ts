@@ -84,3 +84,23 @@ test("shared elements land on a pin and sequences preserve clip timing", () => {
   expect(motion.sequence(1,clips).map(c=>c.start)).toEqual([1,3]);
   expect(motion.sequence(1,clips,0.25).map(c=>c.start)).toEqual([1,1.25]);
 });
+
+test("beat pulses use local times, merge coincident hits and keep keys ordered", () => {
+  const keys = motion.beatPulse([
+    { time: 2.1, strength: 0.25 }, { time: 2, strength: 0.5 },
+    { time: 2.1, strength: 1 }, { time: 3, strength: 1 },
+  ], { start: 2, duration: 1, base: 0, peak: 2, attack: 0.1 });
+  expect(keys.map(k => k.v)).toEqual([1, 0, 2, 0]);
+  expect(keys.every((k, i) => !i || k.t > keys[i - 1]!.t)).toBe(true);
+  expect(() => motion.beatPulse([{ time: 0, strength: 2 }], { duration: 1 })).toThrow();
+});
+
+test("a shape changes contours, color and pose with shared holds", () => {
+  const a: motion.Silhouette = { path: "M0 0H10V10H0Z", size: [0.5, 0.5], color: "#ff3300", position: [0, 0] };
+  const b: motion.Silhouette = { ...a, path: "M0 0L10 0L5 10Z", color: "#33ff00", position: [0.2, 0] };
+  const options = { id: "mark", start: 1, duration: 2, view: [0, 0, 10, 10] as [number, number, number, number], holdIn: 0.5 };
+  const clip = motion.morph(a, b, options);
+  expect(clip.shape?.morph_auto).toBe(true);
+  expect(clip.shape?.morph).toEqual([{ t: 0.5, v: 0, ease: "in_out_cubic" }, { t: 2, v: 1 }]);
+  expect(() => motion.morph(a, b, { ...options, holdOut: 1.5 })).toThrow();
+});

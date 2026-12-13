@@ -243,6 +243,7 @@ fn geometry<'a>(
             }
             // Keep off-camera shadow casters and geometry without a known unit bound.
             if !shadows
+                && o.deform.is_none()
                 && proxy.is_none()
                 && source.scene.focus.is_none()
                 && matches!(
@@ -321,6 +322,7 @@ fn geometry<'a>(
                 let skin = resource
                     .and_then(|r| r.rig.as_ref())
                     .map(|rig| rig::Skin::new(rig, o.action.as_ref(), t, clock));
+                let warp = o.deform.as_ref().map(|d| geometry::Warp::new(d, t));
                 let vertices: Vec<_> = mesh
                     .vertices
                     .iter()
@@ -334,6 +336,7 @@ fn geometry<'a>(
                             .map(Vec3::from)
                             .unwrap_or_default();
                         let (p, n) = skin.as_ref().map_or((p, n), |s| s.deform(i, p, n));
+                        let (p, n) = warp.as_ref().map_or((p, n), |w| w.apply(p, n));
                         Vertex {
                             p: center + rotation * (p * size),
                             n: (rotation * (n / size)).normalize_or_zero(),
@@ -671,6 +674,7 @@ fn moment<'a>(
         && cache.poses == pose.objects
         && !source.scene.objects.iter().any(|o| {
             o.action.is_some()
+                || o.deform.is_some()
                 || o.emitter.is_some()
                 || o.kind == dukcut_core::project::Geometry::Water
         });

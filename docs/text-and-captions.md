@@ -468,6 +468,24 @@ lines and in right-to-left text. It disappears when the entrance ends. `describe
 time to read a text from when it is all in place to when it starts to go
 out (`text_too_brief`).
 
+### A travelling wave
+
+`text.animate.wave` moves units between the entrance and exit. The layout
+stays fixed. A positive delay sends the wave in reading order, a negative
+one reverses it. With an entrance or exit the amplitude ramps at that
+boundary over a quarter cycle or 0.15 seconds, whichever is shorter.
+
+```json
+{"content":"PULSO","animate":{"wave":{"by":"letter","period":1,
+  "delay":0.115,"offset":[0,0.065],"rotation":3.5,"scale":0.045}}}
+```
+
+Choose `letter`, `word` (default) or `line`. The required `period` is
+0.001–3600 seconds. The other fields default to zero. `delay` is seconds
+per unit (−60 to 60), `offset` is a pair of peak displacements in em
+(−4 to 4), `rotation` is degrees (−360 to 360) and `scale` is the swing
+around 1 (0–1). A scale of 0.1 varies between 90% and 110%.
+
 ## Captions word by word
 
 With times on its words and `karaoke`, a text clip follows the voice: the

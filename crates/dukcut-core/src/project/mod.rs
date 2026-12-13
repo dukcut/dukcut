@@ -29,7 +29,8 @@ mod parts;
 mod reveal;
 mod scene;
 pub use scene::{
-    Action, DistanceRange, Emitter, Fog, Follow, Geometry, Instance, Lod, Mesh, Object3d, Scene,
+    Action, Deform, DistanceRange, Emitter, Fog, Follow, Geometry, Instance, Lod, Mesh, Object3d,
+    Scene,
 };
 mod shake;
 mod shape;
@@ -54,7 +55,9 @@ pub use look::{
 pub use matte::{LumaKeep, LumaKey, Matte, MatteFrom};
 pub use motion_blur::{MotionBlur, SHUTTER_RANGE};
 pub use number::{Form, Number, PLACEHOLDER, Round, Sign};
-pub use reveal::{Motion, Moves, Order, Phase, Preset, Reveal, TextAnimate, Unit, UnitPose};
+pub use reveal::{
+    Motion, Moves, Order, Phase, Preset, Reveal, TextAnimate, TextWave, Unit, UnitPose,
+};
 pub use shake::{Jolt, Shake, shake_range};
 pub use shape::{FillRule, Mask, MaskKind, Shape, ShapeKind};
 pub use text::{

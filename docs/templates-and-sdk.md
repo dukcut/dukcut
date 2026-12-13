@@ -381,6 +381,32 @@ const project: Project = {
 - All helpers return regular project data. See [Perspective planes](animation.md#perspective-planes)
   for sorting and shutter behavior.
 
+### Motion timed to audio
+
+[Pulso](../sdk/typescript/examples/pulso.ts) analyzes a six-second music
+clip, then uses the placed beats for SVG size and ribbon displacement.
+The generated project is ordinary editable JSON. Rendering it needs the
+PNG and WAV next to the project and the DejaVu Sans and Mono fonts.
+
+```sh
+export DUKCUT_BIN="$PWD/target/release/dukcut"
+bun sdk/typescript/examples/pulso.ts target/phase14
+"$DUKCUT_BIN" render target/phase14/project.json --crf 15 -o target/phase14/pulso-hd.mp4
+```
+
+- `motion.beatPulse(events, { start, duration, base, peak, attack, release })`
+  accepts the `beats` or `onsets` from `await cli.beats(path, clipId)`.
+  Pass the receiving clip's timeline start and duration. Keys are local
+  seconds. Strength interpolates between base (default 1) and peak (1.15).
+  Attack and release default to 0.05 and 0.24 seconds. Neighbouring
+  events split the gap at its midpoint. Coincident hits use the strongest.
+- `motion.morph(from, to, { id, start, duration, view, holdIn, holdOut, ease })`
+  returns one clip. Each pose supplies SVG `path`, hex `color`, `position`,
+  `size` and optional `rotation`. Both poses share the same `view`.
+  Holds in seconds default to zero. The remaining interval interpolates
+  all channels together with `in_out_cubic` by default. See
+  [automatic contour matching](images-and-shapes.md#morphing-an-svg-path).
+
 ### Capturing an interface
 
 Pass a loaded Playwright page to `web.capture`. The application owns the

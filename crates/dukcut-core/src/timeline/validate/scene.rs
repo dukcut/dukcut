@@ -400,6 +400,25 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             "parent",
             "parent must precede the child",
         );
+        if let Some(d) = &o.deform {
+            field(
+                o.emitter.is_none(),
+                "deform",
+                "particle billboards do not have a deformable mesh",
+            );
+            for (key, v, max) in [
+                ("twist", &d.twist, 3600.),
+                ("amplitude", &d.amplitude, 100.),
+                ("frequency", &d.frequency, 1000.),
+                ("phase", &d.phase, 1e6),
+            ] {
+                field(
+                    v.problem().is_none() && v.values().iter().all(|x| x.abs() <= max),
+                    &format!("deform/{key}"),
+                    &format!("use values from -{max} to {max}"),
+                );
+            }
+        }
         if let Some(a) = &o.action {
             field(
                 o.kind == Geometry::Glb

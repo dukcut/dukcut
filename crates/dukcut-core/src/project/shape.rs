@@ -73,6 +73,8 @@ pub struct Shape {
     /// Target SVG path and interpolation fraction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub morph_to: Option<String>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub morph_auto: bool,
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub morph: Animated<f64>,
     /// Radius of a dot at the end of a line, in canvas heights.
@@ -128,6 +130,9 @@ impl std::fmt::Debug for Shape {
             .field("view", &self.view)
             .field("fill_rule", &self.fill_rule);
         if let Some(target) = &self.morph_to {
+            if self.morph_auto {
+                out.field("morph_auto", &true);
+            }
             out.field("morph_to", target).field("morph", &self.morph);
         }
         if self.marker_radius != 0.0 {

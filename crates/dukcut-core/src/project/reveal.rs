@@ -14,6 +14,9 @@ use super::{Curve, Ease};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextAnimate {
+    /// Continuous motion between entrance and exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wave: Option<TextWave>,
     /// Draw a caret during a typewriter entrance.
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub cursor: bool,
@@ -25,6 +28,22 @@ pub struct TextAnimate {
     /// `in`, played backward when written the same way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out: Option<Reveal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextWave {
+    #[serde(default)]
+    pub by: Unit,
+    pub period: f64,
+    #[serde(default)]
+    pub delay: f64,
+    #[serde(default)]
+    pub offset: [f64; 2],
+    #[serde(default)]
+    pub rotation: f64,
+    #[serde(default)]
+    pub scale: f64,
 }
 
 /// An entrance or an exit: a preset's name, or an object (which may start
@@ -239,6 +258,8 @@ pub enum Phase {
     In(f64),
     /// Seconds before the clip's last frame, in the exit.
     Out(f64),
+    /// Elapsed seconds after the entrance and the edge envelope.
+    Wave(f64, f64),
 }
 
 impl Reveal {
@@ -413,7 +434,40 @@ impl TextAnimate {
         {
             return Phase::Out(before_end.max(0.0));
         }
+        if let Some(w) = &self.wave {
+            let (enter, out) = self.durations();
+            let elapsed = (local - enter).max(0.);
+            let ramp = (w.period * 0.25).min(0.15);
+            let mut gain = 1_f64;
+            if self.enter.is_some() {
+                gain = gain.min(elapsed / ramp);
+            }
+            if self.out.is_some() {
+                gain = gain.min((before_end - out).max(0.) / ramp);
+            }
+            return Phase::Wave(elapsed, gain);
+        }
         Phase::Rest
+    }
+
+    /// Unit grouping and maximum displacement for sprite allocation.
+    pub fn moves_for(&self, phase: Phase) -> Option<Moves> {
+        match phase {
+            Phase::Rest => None,
+            Phase::In(_) => self.enter.as_ref().map(Reveal::moves),
+            Phase::Out(_) => self.out.as_ref().map(Reveal::moves),
+            Phase::Wave(..) => {
+                let w = self.wave.as_ref()?;
+                Some(Moves {
+                    by: w.by,
+                    offset: w.offset,
+                    rotation: w.rotation,
+                    scale: 1. + w.scale,
+                    ease: Ease::Curve(Curve::Linear),
+                    ..Preset::Fade.moves()
+                })
+            }
+        }
     }
 
     /// How each of `count` units of the entrance or the exit `phase` is
@@ -425,6 +479,22 @@ impl TextAnimate {
     ) -> Option<(Unit, Vec<UnitPose>)> {
         let (reveal, seconds, exit) = match phase {
             Phase::Rest => return None,
+            Phase::Wave(t, gain) => {
+                let w = self.wave.as_ref()?;
+                let poses = (0..count(w.by))
+                    .map(|i| {
+                        let s = gain
+                            * (std::f64::consts::TAU * (t - i as f64 * w.delay) / w.period).sin();
+                        UnitPose {
+                            offset: w.offset.map(|v| v * s),
+                            rotation: w.rotation * s,
+                            scale: 1. + w.scale * s,
+                            opacity: 1.,
+                        }
+                    })
+                    .collect();
+                return Some((w.by, poses));
+            }
             Phase::In(seconds) => (self.enter.as_ref()?, seconds, false),
             Phase::Out(seconds) => (self.out.as_ref()?, seconds, true),
         };
@@ -451,17 +521,20 @@ impl TextAnimate {
 
     /// Whether anything moves at all.
     pub fn moves_anything(&self) -> bool {
-        self.enter.is_some() || self.out.is_some()
+        self.enter.is_some() || self.out.is_some() || self.wave.is_some()
     }
 
     /// What it does, for render cache keys: every field of each, so a
     /// preset and the same written out share their pieces.
     pub fn key(&self) -> String {
         format!(
-            "{}in {:?} out {:?}",
+            "{}in {:?} out {:?}{}",
             if self.cursor { "cursor " } else { "" },
             self.enter.as_ref().map(Reveal::moves),
-            self.out.as_ref().map(Reveal::moves)
+            self.out.as_ref().map(Reveal::moves),
+            self.wave
+                .as_ref()
+                .map_or_else(String::new, |w| format!(" wave {w:?}"))
         )
     }
 }

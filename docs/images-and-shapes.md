@@ -309,7 +309,7 @@ screen.
 
 ## Morphing an SVG path
 
-Give both paths the same sequence of commands. Relative and absolute
+By default, give both paths the same sequence of commands. Relative and absolute
 coordinates can be mixed. Curves are sampled into corresponding points
 and the points interpolate in the original path's coordinate system.
 Supply a shared `view` large enough for both shapes. A mismatched command
@@ -323,6 +323,15 @@ or arc subdivision reports the first incompatible segment, counting from 1.
   "morph": [{"t": 0, "v": 0, "ease": "in_out"}, {"t": 1, "v": 1}]
 }
 ```
+
+Set `"morph_auto": true` to transition between silhouettes with different
+commands, such as an arc and a star. Dukcut matches closed contours in
+drawing order, compares 64 possible starting offsets and aligns the two
+perimeters by distance. It keeps the corners of both paths. Use the same
+number of contours (up to 64) with consistent winding across the pair.
+For holes, put the corresponding inner contours in the same order. Complex
+concave shapes can cross themselves during the transition. Use matching
+commands when you want to pick the exact correspondence yourself.
 
 For a chart, use a `line` with `"marker_radius": 0.012` and animate
 `trim_end` from 0 to 1. The dot follows the length of the visible stroke

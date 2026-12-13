@@ -61,7 +61,22 @@ pub struct Lod {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Deform {
+    #[serde(default = "fixed_zero")]
+    pub twist: Animated<f64>,
+    #[serde(default = "fixed_zero")]
+    pub amplitude: Animated<f64>,
+    #[serde(default = "fixed_one")]
+    pub frequency: Animated<f64>,
+    #[serde(default = "fixed_zero")]
+    pub phase: Animated<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Object3d {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deform: Option<Deform>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instances: Vec<Instance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,6 +192,12 @@ impl Scene {
             }
             if let Some(m) = &mut o.material {
                 m.shift(seconds);
+            }
+            if let Some(d) = &mut o.deform {
+                d.twist.shift(seconds);
+                d.amplitude.shift(seconds);
+                d.frequency.shift(seconds);
+                d.phase.shift(seconds);
             }
             o.position.shift(seconds);
             o.depth.shift(seconds);

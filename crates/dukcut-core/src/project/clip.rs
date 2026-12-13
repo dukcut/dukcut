@@ -496,6 +496,13 @@ pub struct Plane {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Camera {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<super::CameraPath>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orbit: Option<super::Orbit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focal_mm: Option<Animated<f64>>,
+    pub sensor_height_mm: f64,
     pub position: Animated<[f64; 2]>,
     pub depth: Animated<f64>,
     pub tilt: Animated<[f64; 2]>,
@@ -508,6 +515,7 @@ impl Plane {
     pub fn is_fixed(&self) -> bool {
         self.depth.fixed().is_some()
             && self.tilt.fixed().is_some()
+            && self.camera.motion_fixed()
             && self.camera.position.fixed().is_some()
             && self.camera.depth.fixed().is_some()
             && self.camera.tilt.fixed().is_some()
@@ -521,6 +529,10 @@ impl Default for Camera {
             position: fixed_origin(),
             depth: fixed_zero(),
             tilt: fixed_origin(),
+            path: None,
+            orbit: None,
+            focal_mm: None,
+            sensor_height_mm: 24.,
             fov: Animated::Fixed(2.0 * 0.5_f64.atan().to_degrees()),
             near: 0.01,
         }

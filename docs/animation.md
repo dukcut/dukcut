@@ -396,6 +396,8 @@ got frame by frame (see [Captions word by word](text-and-captions.md#captions-wo
 
 ## Perspective planes
 
+Planes and native scenes share [physical lenses, Bézier paths and orbits](scenes.md#lens-travel-and-focus).
+
 Put a `plane` on a clip to tilt its picture or move a camera past it. Put
 one on a composition to move all its contents together. Leave a title or a
 prompt outside that composition with no plane to keep it in screen space.

@@ -1,6 +1,6 @@
 //! Lighting and shader graphs operate in linear RGB. Decode uniform inputs
 //! once per frame. The HDR result stays unclipped until after bloom.
-use super::{Surface, Triangle, pair, rgb, scalar, shadow};
+use super::{Surface, Triangle, rgb, scalar, shadow};
 use dukcut_core::project::{Lighting, MAX_NODES, Material, Scene, ShaderNode};
 use glam::{Vec2, Vec3, Vec4};
 
@@ -35,17 +35,22 @@ pub(super) struct Light {
     shadows: Option<shadow::Map>,
 }
 impl Light {
-    pub fn new(scene: &Scene, t: f64, world: &[Triangle], surfaces: &[Surface<'_>]) -> Self {
+    pub fn new(
+        scene: &Scene,
+        t: f64,
+        eye: Vec3,
+        world: &[Triangle],
+        surfaces: &[Surface<'_>],
+    ) -> Self {
         let default = Lighting::default();
         let l = scene.lighting.as_ref().unwrap_or(&default);
         let direction = Vec3::from_array(l.direction.map(|x| x as f32)).normalize();
-        let camera = &scene.camera;
         Self {
             fog: scene
                 .fog
                 .as_ref()
                 .map(|f| super::ocean::Mist::new(f, t, scene.time_offset)),
-            eye: pair(&camera.position, t).extend(scalar(&camera.depth, t) - 1.),
+            eye,
             color: linear(rgb(&l.color, t)) * scalar(&l.intensity, t).clamp(0., 16.),
             direction,
             ambient: scalar(&l.ambient, t).clamp(0., 16.),

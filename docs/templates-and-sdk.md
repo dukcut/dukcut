@@ -360,6 +360,24 @@ const project: Project = {
   1 for camera positions. Sampling follows approximate arc length, with
   optional smooth acceleration and deceleration. `rate` defaults to 30.
   Use just `path.position` to keep the layer upright.
+- `motion.travel(segments, seconds, { rate: 24, smooth: true })` returns a
+  [camera path](scenes.md#lens-travel-and-focus) with XYZ control points.
+  The default rate is 30 and speed is approximately constant. Smooth mode
+  eases into and out of the move. For custom timing, supply your own
+  `progress` keys with cubic or spring easing.
+- Spread `motion.pin([x, y, z], width / height, camera)` onto a clip to
+  place it at a world coordinate. Give the overlay and scene the same
+  start, camera and canvas. A pin is a projected plane, so track order
+  determines occlusion. Scene-only tracking and lens blur do not affect it.
+- Spread `motion.sharedElement({position: [0.5, 0]}, {world: [0, 0, 0.2],
+  scale: 1.5}, {camera, aspect: 16/9, start: 1, end: 2})` onto one clip
+  spanning the transition. Begin with the default camera to match screen
+  coordinates. Times are local seconds. The optional `ease` defaults to
+  `in_out`.
+- `motion.sequence(start, clips, step)` assigns successive start times,
+  separated by `step` seconds or by each clip's duration when omitted.
+  Use separate tracks for overlapping clips. Combine with `text.animate`
+  to stagger words, letters or lines inside each clip.
 - All helpers return regular project data. See [Perspective planes](animation.md#perspective-planes)
   for sorting and shutter behavior.
 

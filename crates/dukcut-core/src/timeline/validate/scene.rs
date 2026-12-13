@@ -30,7 +30,46 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             );
         }
     }
+    if let Some((field, msg)) = scene.camera.motion_problem() {
+        check(false, &format!("camera/{field}"), msg);
+    }
+    if let Some(f) = &scene.focus {
+        check(
+            f.distance.is_some() != f.target.is_some()
+                && f.target.is_none_or(|i| i < scene.objects.len()),
+            "focus",
+            "choose exactly one focus distance or valid object index",
+        );
+        if let Some(v) = &f.distance {
+            check(
+                v.problem().is_none() && v.values().iter().all(|d| (0.00001..=1e6).contains(d)),
+                "focus/distance",
+                "use focus distances from 0.00001 to 1000000",
+            );
+        }
+        check(
+            f.f_stop.problem().is_none()
+                && f.f_stop.values().iter().all(|n| (0.5..=128.).contains(n)),
+            "focus/f_stop",
+            "use an f-number from 0.5 to 128",
+        );
+        check(
+            (2..=32).contains(&f.samples),
+            "focus/samples",
+            "use 2 to 32 lens samples",
+        );
+    }
     if let Some(f) = &scene.follow {
+        check(
+            scene.camera.orbit.is_none(),
+            "follow",
+            "orbit already aims at its target",
+        );
+        check(
+            (0.0..=10.).contains(&f.lag),
+            "follow/lag",
+            "use 0 to 10 seconds",
+        );
         check(
             f.target < scene.objects.len() && (0.0..=89.).contains(&f.limit),
             "follow",

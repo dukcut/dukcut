@@ -12,6 +12,8 @@ use crate::FrameRate;
 
 mod animation;
 mod audio;
+mod camera;
+pub use camera::{CameraPath, CameraPose, Focus, Orbit};
 mod check;
 mod clip;
 mod color;

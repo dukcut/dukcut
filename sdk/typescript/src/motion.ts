@@ -1,5 +1,5 @@
 /** Helpers for ordinary JSON keyframes. All durations are in seconds. */
-import type { Camera, Clip, Key, Plane, Track } from "./types.js";
+import type { Camera, CameraPath, Clip, Cubic3, Ease, Key, Plane, Point3, Track } from "./types.js";
 
 type Point = [number, number];
 export type Cubic = [Point, Point, Point, Point];
@@ -97,4 +97,63 @@ export function carousel(options: Shot & {
       tilt: path.map(({ t, x }) => ({ t, v: [0, -tilt * x] as Point })),
     };
   }));
+}
+
+/** Sample inverse arc length so short segments take less time than long ones. */
+export function travel(segments: Cubic3[], duration: number,
+  { rate = 30, smooth = false }: { rate?: number; smooth?: boolean } = {}): CameraPath {
+  const times = samples(duration, rate);
+  if (!segments.length || segments.length > 256) throw new Error("Expected 1–256 cubic segments");
+  const lengths = [0];
+  let previous = segments[0]![0], length = 0;
+  const steps = Math.max(128, Math.ceil(times.length * 2 / segments.length));
+  for (const [a, b, c, d] of segments) {
+    if (a.some((v, k) => v !== previous[k])) throw new Error("Disconnected Bézier curves");
+    for (let i = 1; i <= steps; i++) {
+      const u = i / steps, s = 1 - u;
+      const axis = (k: 0 | 1 | 2) => s ** 3 * a[k] + 3 * s * u * (s * b[k] + u * c[k]) + u ** 3 * d[k];
+      const p: Point3 = [axis(0), axis(1), axis(2)];
+      length += Math.hypot(...p.map((v, k) => v - previous[k]!));
+      lengths.push(length);
+      previous = p;
+    }
+  }
+  if (!Number.isFinite(length) || !length) throw new Error("Expected a finite path with nonzero length");
+  let i = 1;
+  return { segments, progress: times.map(({ t, u }) => {
+    if (u === 0 || u === 1) return { t, v: u };
+    const at = length * (smooth ? u * u * (3 - 2 * u) : u);
+    while (lengths[i]! < at) i++;
+    const left = lengths[i - 1]!;
+    return { t, v: (i - 1 + (at - left) / (lengths[i]! - left)) / (lengths.length - 1) };
+  }) };
+}
+
+/** Project an overlay at a world coordinate using the scene's camera and local clock. */
+export function pin([x, y, depth]: Point3, aspect: number, camera: Camera) {
+  if (![x, y, depth, aspect].every(Number.isFinite) || aspect <= 0) throw new Error("Invalid pin");
+  return { position: [2 * x / aspect, 2 * y] as Point, plane: { depth, camera } };
+}
+
+/** One continuous layer, from a screen position at the default camera to a world pin. */
+export function sharedElement(from: { position: Point; scale?: number }, to: { world: Point3; scale?: number },
+  options: { camera: Camera; aspect: number; start: number; end: number; ease?: Ease }) {
+  const { start, end, ease = "in_out", camera, aspect } = options;
+  if (!(start >= 0 && end > start && Number.isFinite(end))) throw new Error("Invalid transition interval");
+  const target = pin(to.world, aspect, camera);
+  const keys = <T>(a: T, b: T): Key<T>[] => [{ t: start, v: a, ease }, { t: end, v: b }];
+  return { position: keys(from.position, target.position), scale: keys(from.scale ?? 1, to.scale ?? 1),
+    plane: { depth: keys(0, target.plane.depth), camera } };
+}
+
+/** Stagger clips, or omit step to play them sequentially. */
+export function sequence(start: number, clips: (Omit<Clip, "start" | "duration"> & {duration: number})[], step?: number): Clip[] {
+  if (!Number.isFinite(start) || start < 0 || (step !== undefined && (!Number.isFinite(step) || step < 0)))
+    throw new Error("Invalid sequence timing");
+  return clips.map(clip => {
+    if (!Number.isFinite(clip.duration) || clip.duration <= 0) throw new Error("Invalid duration");
+    const timed = { ...clip, start };
+    start += step ?? clip.duration;
+    return timed;
+  });
 }

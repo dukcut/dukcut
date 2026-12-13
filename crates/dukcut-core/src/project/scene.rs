@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct Scene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<super::Focus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
     #[serde(default)]
     pub time_offset: f64,
@@ -112,6 +114,12 @@ impl Scene {
             f.rays.shift(seconds);
         }
         self.camera.shift_keys(seconds);
+        if let Some(f) = &mut self.focus {
+            f.f_stop.shift(seconds);
+            if let Some(d) = &mut f.distance {
+                d.shift(seconds);
+            }
+        }
         if let Some(l) = &mut self.lighting {
             l.shift(seconds);
         }
@@ -131,14 +139,6 @@ impl Scene {
             o.wire.shift(seconds);
             o.wire_color.shift(seconds);
         }
-    }
-}
-impl Camera {
-    pub(super) fn shift_keys(&mut self, seconds: f64) {
-        self.position.shift(seconds);
-        self.depth.shift(seconds);
-        self.tilt.shift(seconds);
-        self.fov.shift(seconds);
     }
 }
 
@@ -171,6 +171,8 @@ pub struct Fog {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Follow {
+    #[serde(default)]
+    pub lag: f64,
     pub target: usize,
     pub limit: f64,
 }

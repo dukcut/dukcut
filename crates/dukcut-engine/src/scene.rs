@@ -32,7 +32,17 @@ fn load_shared(
                     // The clip supplies its own pose and paint. Identical GLBs
                     // share decoded buffers and animation data across compositions.
                     let key = o.glb.as_ref().map(|name| {
-                        format!("{:?}", (name, &o.texture, &o.action, o.material.is_some()))
+                        format!(
+                            "{:?}",
+                            (
+                                name,
+                                &o.texture,
+                                &o.normal_map,
+                                &o.metallic_roughness,
+                                &o.action,
+                                o.material.is_some()
+                            )
+                        )
                     });
                     if let Some(hit) = key.as_ref().and_then(|k| shared.get(k)) {
                         s.resources.push(hit.clone());
@@ -78,8 +88,23 @@ fn read(o: &Object3d, base: &Path) -> Result<SceneResource> {
             part.texture = Some(texture.clone());
         }
     }
+    for (name, normal) in [(&o.normal_map, true), (&o.metallic_roughness, false)] {
+        if let Some(name) = name {
+            let texture = Arc::new(png(&bytes(name)?).with_context(|| format!("decode {name}"))?);
+            for part in &mut result.parts {
+                let slot = if normal {
+                    &mut part.normal_map
+                } else {
+                    &mut part.metallic_roughness
+                };
+                *slot = Some(texture.clone());
+            }
+        }
+    }
     for part in &result.parts {
-        if (part.texture.is_some() || part.metallic_roughness.is_some())
+        if (part.texture.is_some()
+            || part.normal_map.is_some()
+            || part.metallic_roughness.is_some())
             && let Some(mesh) = part.mesh.as_deref().or(o.mesh.as_ref())
         {
             ensure!(!mesh.uv.is_empty(), "textured meshes require UVs");
@@ -253,6 +278,7 @@ fn glb(data: &[u8], o: &Object3d) -> Result<Vec<ScenePart>> {
                 texture,
                 tint: Some(tint),
                 double_sided: material.double_sided(),
+                normal_map: None,
                 metallic_roughness,
                 pbr: material.index().map(|_| Material {
                     metallic: Animated::Fixed(pbr.metallic_factor().into()),

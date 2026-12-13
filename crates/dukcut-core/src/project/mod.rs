@@ -26,7 +26,9 @@ mod number;
 mod parts;
 mod reveal;
 mod scene;
-pub use scene::{Action, DistanceRange, Emitter, Fog, Follow, Geometry, Mesh, Object3d, Scene};
+pub use scene::{
+    Action, DistanceRange, Emitter, Fog, Follow, Geometry, Instance, Lod, Mesh, Object3d, Scene,
+};
 mod shake;
 mod shape;
 mod text;

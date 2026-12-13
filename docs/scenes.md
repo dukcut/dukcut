@@ -393,6 +393,73 @@ target/release/dukcut validate target/phase7/project.json
 target/release/dukcut render target/phase7/project.json --crf 16 -o target/phase7/meridian.mp4
 ```
 
+### Instances and screen-space detail
+
+`instances` draws multiple copies of a box, plane, sphere or inline mesh.
+An empty or missing array draws the original once. A nonempty array
+replaces it with the listed copies. They share one material, decoded
+textures and source geometry. The CPU transforms visible vertices for
+each copy. Each offset is in the object's local axes, before the parent
+transforms. Object size and instance scale multiply the geometry only.
+Yaw is in degrees about local Y. Animate the object to move the group.
+Parent indices, autofocus and tracking refer to the group origin.
+
+```json
+{
+  "kind": "sphere", "size": [0.1, 0.1, 0.1],
+  "instances": [
+    {"offset": [-0.2, 0, 0]},
+    {"offset": [0.2, 0, 1], "scale": [1, 1.5, 1], "yaw": 30}
+  ],
+  "lod": {"min_pixels": 1, "simplify_below": 40},
+  "material": {"metallic": 0.8, "roughness": 0.3}
+}
+```
+
+- Use up to 4,096 instances per object. The scene budget for instanced
+  geometry is one million triangles and two million vertices, counting
+  the larger of each source and its proxy before culling.
+- Optional `lod` selects detail for each copy independently using the
+  optical center, vertical field of view, view depth and render height.
+  Size is estimated from the largest scaled dimension for primitives
+  (XY for planes), or twice the maximum distance from the origin times
+  the largest scale for inline meshes. Keep mesh origins near the center.
+- Below `min_pixels` omit the copy, including its shadow. Below
+  `simplify_below` use `lod.proxy`, a mesh in the same local coordinates.
+  Spheres default to a 12 × 6 proxy. Other shapes require an explicit
+  proxy for simplification. Textured proxies require UVs. Each threshold
+  defaults to zero (off). A positive simplification threshold must exceed
+  the culling threshold. Switches are discrete, so match silhouettes.
+  Use `visibility` for gradual distance fades.
+
+### Data maps and CPU shading
+
+Set `normal_map` and/or `metallic_roughness` on a scene object alongside
+`material`. Each path names a project-relative PNG up to 16 megapixels.
+Supply UVs for custom meshes. Both maps use linear channels and bilinear
+filtering. The RGB normal map encodes tangent-space XYZ from −1 to 1
+with positive Y along increasing V. Degenerate UVs keep the interpolated
+normal. Green multiplies material roughness and blue multiplies metallic
+in the packed map. Set both material factors to 1 to use its full range.
+The existing `texture` field remains the sRGB base color.
+
+The rasterizer resolves depth before shading opaque samples without a
+base-color texture. Set `scene.pixel_shading` to `true` to shade at the
+pixel center when all four samples see the same eligible triangle.
+The default shades each visible sample separately. Edges retain four
+coverage tests in both modes. Thin highlights and fine shader patterns
+can change with pixel shading. Particles, alpha-blended surfaces and
+base-color textures keep per-sample shading.
+
+The [Arcada example](../sdk/typescript/examples/arcada.ts) builds a gallery
+with instanced arches, lamp spheres, tile maps and a simpler arch proxy.
+
+```sh
+bun sdk/typescript/examples/arcada.ts target/phase8
+target/release/dukcut validate target/phase8/project.json
+target/release/dukcut render target/phase8/project.json --crf 16 -o target/phase8/arcada.mp4
+```
+
 ### Shader graphs
 
 Each node reads earlier nodes by zero-based index. This makes cycles and

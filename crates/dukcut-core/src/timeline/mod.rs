@@ -474,7 +474,7 @@ pub struct SceneSource {
 }
 impl std::fmt::Debug for SceneSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("scene-v5")
+        f.debug_tuple("scene-v6")
             .field(&self.scene)
             .field(&self.resources.iter().map(|r| r.digest).collect::<Vec<_>>())
             .finish()
@@ -492,6 +492,7 @@ pub struct ScenePart {
     pub rig: Option<Arc<rig::Rig>>,
     pub texture: Option<Arc<Texture>>,
     pub pbr: Option<project::Material>,
+    pub normal_map: Option<Arc<Texture>>,
     pub metallic_roughness: Option<Arc<Texture>>,
     pub double_sided: bool,
     pub tint: Option<[f32; 4]>,

@@ -775,6 +775,7 @@ export interface Action {
 }
 
 export interface Scene {
+  pixel_shading?: boolean;
   focus?: Focus;
   follow?: Follow;
   time_offset?: number;
@@ -790,7 +791,23 @@ export interface DistanceRange {
   fade?: number;
 }
 
+export interface Instance {
+  offset: Point3;
+  scale?: Point3;
+  yaw?: number;
+}
+
+export interface Lod {
+  min_pixels?: number;
+  simplify_below?: number;
+  proxy?: Mesh;
+}
+
 export interface Object3d {
+  instances?: Instance[];
+  lod?: Lod;
+  normal_map?: string;
+  metallic_roughness?: string;
   visibility?: DistanceRange;
   parent?: number;
   action?: Action;

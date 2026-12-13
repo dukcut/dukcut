@@ -249,7 +249,15 @@ fn run(cli: &Cli) -> Result<()> {
             dry_run,
         } => options::choose_command(project, dir, option, *dry_run, as_json),
         Command::Check(args) => check::check_command(args, as_json),
-        Command::Render(args) => render::render_command(args, as_json),
+        Command::Render { args, progressive } => {
+            render::render_command(args, as_json, *progressive)
+        }
+        Command::Cycles {
+            source,
+            out,
+            python,
+            options,
+        } => render::cycles(source, out, python, options, as_json),
         Command::Watch(args) => watch::watch_command(args, as_json),
         Command::Bench(args) => bench::bench_command(args, as_json),
         Command::Template {

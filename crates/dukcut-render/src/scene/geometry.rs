@@ -4,7 +4,7 @@ use glam::Vec3;
 use std::sync::LazyLock;
 
 pub(super) fn primitive(kind: Geometry) -> &'static Mesh {
-    static SPHERE: LazyLock<Mesh> = LazyLock::new(sphere);
+    static SPHERE: LazyLock<Mesh> = LazyLock::new(|| sphere(48, 24));
     static PLANE: LazyLock<Mesh> = LazyLock::new(|| faces(false));
     static CUBE: LazyLock<Mesh> = LazyLock::new(|| faces(true));
     match kind {
@@ -44,9 +44,8 @@ fn faces(cube: bool) -> Mesh {
     }
     m
 }
-fn sphere() -> Mesh {
+pub(super) fn sphere(cols: u32, rows: u32) -> Mesh {
     let mut m = empty();
-    let (cols, rows) = (48, 24);
     for j in 0..=rows {
         let v = j as f32 / rows as f32;
         let (y, r) = ((v - 0.5) * std::f32::consts::PI).sin_cos();

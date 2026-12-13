@@ -2,7 +2,7 @@
 import argparse
 import json
 import math
-import tempfile
+import hashlib
 from fractions import Fraction
 from pathlib import Path
 
@@ -37,6 +37,38 @@ def environment(scene, path, strength):
     tree.links.new(env.outputs["Color"], bg.inputs["Color"])
 
 
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def checkpoint(path, data):
+    draft = path.with_suffix(".tmp")
+    draft.write_text(json.dumps(data, indent=2) + "\n")
+    draft.replace(path)
+
+
+def prepare(args):
+    # Resolve Blender's linked files after loading the scene. The digest of
+    # the blend alone cannot detect an edited texture at the same path.
+    files = {args.source.resolve()}
+    if args.hdri:
+        files.add(args.hdri.resolve())
+    for name in bpy.utils.blend_paths(absolute=True, packed=False):
+        if name and Path(name).is_file():
+            files.add(Path(name).resolve())
+    options = {k: str(v) for k, v in vars(args).items() if k not in ("out", "resume")}
+    manifest = {"version": 1, "blender": bpy.app.version_string, "options": options,
+                "inputs": {str(p): digest(p) for p in sorted(files)}}
+    path = args.out / ".cycles.json"
+    if args.out.exists():
+        if not args.resume or not path.is_file() or json.loads(path.read_text()) != manifest:
+            raise ValueError("Unfinished shot exists. Use --resume with identical inputs or a new output.")
+    else:
+        args.out.mkdir()
+        checkpoint(path, manifest)
+
+
 def bake(args):
     bpy.ops.wm.open_mainfile(filepath=str(args.source.resolve(strict=True)), use_scripts=False)
     scene = bpy.context.scene
@@ -52,6 +84,16 @@ def bake(args):
     render = scene.render
     if args.transparent:
         render.film_transparent = True
+    if args.denoise:
+        scene.cycles.use_denoising = True
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+    if args.tiles:
+        scene.cycles.use_auto_tile = True
+        scene.cycles.tile_size = args.tiles
+    if args.region:
+        render.use_border = True
+        render.use_crop_to_border = False
+        render.border_min_x, render.border_min_y, render.border_max_x, render.border_max_y = args.region
     if args.samples:
         scene.cycles.samples = args.samples
     first = scene.frame_start if args.first is None else args.first
@@ -64,7 +106,17 @@ def bake(args):
     settings.file_format = "PNG"
     settings.color_mode = "RGBA"
     settings.color_management = "FOLLOW_SCENE"
+    prepare(args)
+    reused = 0
     for i, frame in enumerate(range(first, last + 1), 1):
+        files = [args.out / f"shot_{i:04}.png"]
+        if args.exr:
+            files.append(args.out / f"linear_{i:04}.exr")
+        stamp = args.out / f".frame_{i:04}.json"
+        if stamp.exists() and all(f.is_file() for f in files):
+            if json.loads(stamp.read_text()) == [digest(f) for f in files]:
+                reused += 1
+                continue
         scene.frame_set(frame)
         bpy.ops.render.render()
         result = bpy.data.images["Render Result"]
@@ -74,7 +126,8 @@ def bake(args):
             result.save_render(str(args.out / f"linear_{i:04}.exr"), scene=scene)
         settings.file_format = "PNG"
         settings.color_depth = "8"
-        result.save_render(str(args.out / f"shot_{i:04}.png"), scene=scene)
+        result.save_render(str(files[0]), scene=scene)
+        checkpoint(stamp, [digest(f) for f in files])
     image = bpy.data.images.load(str(args.out / "shot_0001.png"))
     width, height = image.size
     project = {
@@ -87,8 +140,9 @@ def bake(args):
     }
     if render.film_transparent:
         project["output"]["background"] = "transparent"
-    (args.out / "project.json").write_text(json.dumps(project, indent=2) + "\n")
-    print(json.dumps({"devices": devices, "frames": last-first+1, "view": scene.view_settings.view_transform}))
+    checkpoint(args.out / "project.json", project)
+    return {"devices": devices, "frames": last-first+1, "reused": reused,
+            "view": scene.view_settings.view_transform, "denoise": scene.cycles.use_denoising}
 
 
 def main():
@@ -105,7 +159,17 @@ def main():
     parser.add_argument("--samples", type=int)
     parser.add_argument("--transparent", action="store_true")
     parser.add_argument("--exr", action="store_true")
+    parser.add_argument("--resume", action="store_true", help="Reuse verified frames in the partial directory")
+    parser.add_argument("--denoise", action="store_true", help="Use Open Image Denoise")
+    parser.add_argument("--tiles", type=int, help="Cycles tile size in pixels")
+    parser.add_argument("--region", type=float, nargs=4, metavar=("LEFT","BOTTOM","RIGHT","TOP"))
     args = parser.parse_args()
+    if args.tiles is not None and not 8 <= args.tiles <= 65536:
+        parser.error("--tiles must be between 8 and 65536")
+    if args.region:
+        x, y, right, top = args.region
+        if not (0 <= x < right <= 1 and 0 <= y < top <= 1):
+            parser.error("--region needs ordered bounds between 0 and 1")
     if not math.isfinite(args.strength) or args.strength < 0:
         parser.error("--strength must be finite and nonnegative")
     if args.exposure is not None and not math.isfinite(args.exposure):
@@ -116,10 +180,11 @@ def main():
     if dest.exists():
         parser.error("Output already exists. Choose a new directory.")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
-        args.out = Path(staging)
-        bake(args)
-        args.out.rename(dest)
+    args.out = dest.with_name(dest.name + ".partial")
+    report = bake(args)
+    args.out.rename(dest)
+    report["output"] = str(dest / "project.json")
+    print(json.dumps(report), flush=True)
 
 
 if __name__ == "__main__":

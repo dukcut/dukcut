@@ -205,15 +205,99 @@ pub(crate) fn load(
     Ok((timeline, options))
 }
 
+/// Start the same baker shipped in scripts without requiring a source checkout.
+pub fn cycles(
+    source: &Path,
+    out: &Path,
+    python: &Path,
+    options: &[String],
+    json: bool,
+) -> Result<()> {
+    use anyhow::Context;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(python)
+        .arg("-c")
+        .arg(include_str!("../../../../scripts/bake-cycles.py"))
+        .arg(source)
+        .arg(out)
+        .args(options)
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("start {} with bpy", python.display()))?;
+    let mut report = None;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line?;
+        if let Ok(data) = serde_json::from_str::<output::Baked>(&line) {
+            report = Some(data);
+        } else if !json {
+            eprintln!("{line}");
+        }
+    }
+    anyhow::ensure!(child.wait()?.success(), "Cycles bake failed");
+    let report = report.context("Cycles did not return a project")?;
+    if json {
+        output::print(&report);
+    } else {
+        println!(
+            "baked  {}  {} frames ({} reused)",
+            out.display(),
+            report.frames,
+            report.reused
+        );
+    }
+    Ok(())
+}
+
+fn drafts(timeline: &Timeline, output: &Path, options: &RenderOptions) -> Result<()> {
+    anyhow::ensure!(
+        matches!(
+            dukcut_engine::output_format(output, &options.encode)?,
+            dukcut_engine::OutputFormat::Video { .. }
+        ),
+        "progressive rendering needs a video"
+    );
+    let side = timeline.width.min(timeline.height);
+    for target in [360, 540, 720] {
+        if target >= side {
+            break;
+        }
+        let scale = f64::from(target) / f64::from(side);
+        let (w, h) = dukcut_engine::preview::size(timeline.width, timeline.height, scale);
+        if w.min(h) >= side {
+            continue;
+        }
+        let mut name = output.file_stem().unwrap_or_default().to_os_string();
+        name.push(format!(".draft-{target}."));
+        name.push(output.extension().unwrap_or_default());
+        let draft = output.with_file_name(name);
+        let mut settings = options.clone();
+        settings.scale = scale;
+        if settings.encode.preset.is_none() {
+            settings.encode.preset = Some(PREVIEW_PRESET.into());
+        }
+        let mut scene = timeline.clone();
+        dukcut_engine::preview::draft(&mut scene, target);
+        dukcut_engine::render_with(&scene, &draft, &settings, &crate::progress::Watcher)?;
+        eprintln!("draft  {}  {w}x{h}", draft.display());
+    }
+    Ok(())
+}
+
 /// `dukcut render`.
-pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
+pub fn render_command(args: &RenderArgs, as_json: bool, progressive: bool) -> Result<()> {
     let scale = scale_of(args, 1.0);
     // A format this build cannot write fails before the project is read.
     let (output, encode) = settings(args, scale)?;
     let output = &output;
     let (timeline, options) = load(args, &encode, scale)?;
     crate::progress::signals::catch();
-    let stats = dukcut_engine::render_with(&timeline, output, &options, &crate::progress::Watcher);
+    let stats = (|| {
+        if progressive {
+            drafts(&timeline, output, &options)?;
+        }
+        dukcut_engine::render_with(&timeline, output, &options, &crate::progress::Watcher)
+    })();
     crate::progress::signals::release();
     let stats = stats?;
     crate::progress::clear();
@@ -233,6 +317,7 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
         "encoded_frames": encoded,
         "copied_frames": stats.copied,
         "cached_frames": stats.cached,
+        "scene_cache_hits": stats.scene_cache_hits,
         "duration": round(seconds),
         "elapsed": round(elapsed),
         "realtime": round(seconds / elapsed),
@@ -250,6 +335,7 @@ pub fn render_command(args: &RenderArgs, as_json: bool) -> Result<()> {
             encoded_frames: encoded,
             copied_frames: stats.copied,
             cached_frames: stats.cached,
+            scene_cache_hits: stats.scene_cache_hits,
             duration: seconds,
             elapsed: round(elapsed),
             encoder: stats.encoder.map(str::to_string),

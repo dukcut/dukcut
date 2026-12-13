@@ -32,7 +32,7 @@ pub struct RenderOptions {
     pub cache: Option<PathBuf>,
     /// Most bytes the cache may hold after a render.
     pub cache_limit: u64,
-    /// Pieces to encode at once; one per core when `None`.
+    /// Pieces to encode at once. Automatic for scenes, otherwise one per core.
     pub workers: Option<usize>,
     /// Software (the default) or a hardware video encoder. A hardware one
     /// writes the whole output in one pass, as other codecs are written.
@@ -67,6 +67,8 @@ pub struct RenderStats {
     pub copied: i64,
     /// How many of `frames` were taken from the cache of an earlier render.
     pub cached: i64,
+    /// Scene layers restored while redrawing changed pieces.
+    pub scene_cache_hits: u64,
     pub elapsed: Duration,
     /// Pieces encoded by this render and the workers that encoded them;
     /// both 0 when the output is written in one pass.
@@ -373,6 +375,7 @@ fn render_into(
         frames: frames.end - frames.start,
         copied: 0,
         cached: 0,
+        scene_cache_hits: 0,
         elapsed: started.elapsed(),
         pieces: 0,
         workers: 0,
@@ -484,9 +487,21 @@ fn render_into(
         })
         .sum();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let has_scenes = contains_scenes(timeline);
+    let layers = options
+        .cache
+        .as_ref()
+        .filter(|_| has_scenes && options.cache_limit > 0)
+        .map(|dir| crate::compose::LayerCache::new(dir, options.cache_limit));
     let workers = options
         .workers
-        .unwrap_or(cores)
+        .unwrap_or_else(|| {
+            if has_scenes {
+                scene_workers(timeline, cores)
+            } else {
+                cores
+            }
+        })
         .clamp(1, missing.len().max(1));
     // Each worker takes a run of neighbouring pieces and keeps its decoders
     // open across them, so only the first piece of a run pays for a seek.
@@ -509,6 +524,7 @@ fn render_into(
     let work = |run: Vec<(&Range<i64>, &str)>| -> Result<Timings> {
         let (width, height) = (timeline.width, timeline.height);
         let mut compositor = Compositor::new(timeline)
+            .with_layers(layers.clone())
             .with_decoder_threads(PIECE_THREADS as usize)
             .with_source_scale(shrink);
         let mut timings = Timings::of(timeline);
@@ -768,6 +784,7 @@ fn render_into(
         frames: frames.end - frames.start,
         copied,
         cached,
+        scene_cache_hits: layers.as_ref().map_or(0, crate::compose::LayerCache::hits),
         elapsed: started.elapsed(),
         pieces: missing.len(),
         workers: if missing.is_empty() { 0 } else { workers },
@@ -972,4 +989,33 @@ fn encode_gif(
     timings.picture(started.elapsed(), drawing);
     timings.drew(compositor.spent());
     Ok(timings)
+}
+
+fn contains_scenes(timeline: &Timeline) -> bool {
+    timeline
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .any(|clip| match &clip.source {
+            dukcut_core::Source::Scene(_) => true,
+            dukcut_core::Source::Composition(nested) => contains_scenes(&nested.timeline),
+            _ => false,
+        })
+}
+
+fn scene_workers(timeline: &Timeline, cores: usize) -> usize {
+    // Scene bands already use Rayon. Reserve space for decoders and the OS.
+    let available = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|info| {
+            info.lines()
+                .find_map(|l| l.strip_prefix("MemAvailable:"))?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .map_or(2 << 30, |kb| kb.saturating_mul(1024));
+    let per_worker = 128 * u64::from(timeline.width) * u64::from(timeline.height) + (128 << 20);
+    ((available / 2 / per_worker) as usize).clamp(1, cores.div_ceil(2))
 }

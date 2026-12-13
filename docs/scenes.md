@@ -173,6 +173,34 @@ target/release/dukcut render target/cinema/project.json -o target/cinema/film.mp
   OpenEXR frames for grading outside dukcut. The project uses the PNGs for
   SDR delivery. Use more samples for a final shot to reduce reflection noise.
 
+### Regional rendering and recovery
+
+With the Python environment above, the CLI can launch the bundled baker.
+Put the baker options after the standalone `--`. For example, to check the
+middle of a shot on CPU with Open Image Denoise, use
+
+```sh
+dukcut cycles target/cinema/city.blend target/detail --python target/blender/bin/python -- \
+  --first 1 --last 12 --hdri target/cinema/sunset.hdr --samples 4 \
+  --tiles 128 --region 0.2 0.2 0.8 0.8 --denoise --resume
+```
+
+- `--tiles` sets Cycles' tile size in pixels. `--region` takes normalized
+  left, bottom, right and top coordinates from the lower left. The canvas
+  keeps its dimensions. Use a separate output for a full-frame bake.
+- `--denoise` requests Open Image Denoise in the installed Cycles build.
+  Omit it to preserve the scene's denoising setting.
+- Incomplete work stays in a sibling directory ending in `.partial`.
+  Rerun with `--resume` and the same settings. The baker checks the Blender
+  version, options, scene, HDRI and linked files reported by Blender.
+  Each numbered PNG and optional EXR must match its SHA-256 checkpoint.
+  Missing or damaged outputs are regenerated. Changed inputs require a
+  new output directory. Bake dynamic simulations first so frames can be
+  evaluated independently. Use only one writer per output directory.
+- On success the directory is renamed to its final name. Existing completed
+  directories are never replaced. `dukcut --json cycles ...` reports
+  `frames`, `reused`, devices, view transform and project path.
+
 ## Backend check
 
 The shipped CPU path works without a display or graphics runtime. An

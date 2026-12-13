@@ -49,6 +49,7 @@ export interface Answers {
   choose: EditResult;
   check: CheckResult;
   render: RenderResult;
+  cycles: CyclesResult;
   watch: WatchEvent;
   presets: PresetsResult;
   encoders: EncodersResult;
@@ -253,6 +254,16 @@ export type WatchEvent =
       t?: number;
     };
 
+export interface CyclesResult {
+  ok: true;
+  output: string;
+  frames: number;
+  reused: number;
+  devices: string[];
+  view: string;
+  denoise: boolean;
+}
+
 export interface RenderResult {
   ok: true;
   output: string;
@@ -262,6 +273,8 @@ export interface RenderResult {
   encoded_frames: number;
   copied_frames: number;
   cached_frames: number;
+  /** Scene layers restored inside changed pieces. */
+  scene_cache_hits: number;
   /** Seconds it took. */
   elapsed: number;
   /** The FFmpeg encoder of the video, e.g. `libx264` or `h264_nvenc`; null for a file of sound alone. */

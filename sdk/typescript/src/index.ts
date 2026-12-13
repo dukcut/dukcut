@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SkillsResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, UpdateResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
+import type { CyclesResult, Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SkillsResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, UpdateResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
 import type { Asset, At, BeatPick, CheckSettings, Clip, Color, Composition, Duck, Issue, Marker, Metadata, Op, Output, Placement, Project, Scene, Shape, Summary, TextStyle, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.js";
 
 export * as web from "./web.js";
@@ -393,13 +393,15 @@ export interface RenderOptions {
   scale?: number;
   /** A preview at half size (`--scale 0.5`). Cannot be combined with `scale`. */
   preview?: boolean;
+  /** Produce lower-resolution drafts before the final render. */
+  progressive?: boolean;
   /** Called with every line of progress (`started`, `plan`, `stage`, `progress`, `note`) as the render goes. */
   onProgress?: (event: Event) => void;
   /** Aborting it stops the render (SIGTERM): pieces already encoded stay in the cache, no output is left, and the promise rejects with a `DukcutError` whose `cancelled` is true. */
   signal?: AbortSignal;
 }
 
-export interface WatchOptions extends RenderOptions {
+export interface WatchOptions extends Omit<RenderOptions, "progressive"> {
   /** Also write each changed stretch, with a second around it, to `<output>.changed.mp4`. */
   changed?: boolean;
 }
@@ -1153,9 +1155,39 @@ export class Dukcut {
     return this.ask<TemplateAddResult>(["templates", "add", template, project, ...flags]);
   }
 
+  /** Bake a Blender shot into a new image sequence project with an optional Python executable. */
+  cycles(source: string, out: string, options: {
+    python?: string;
+    first?: number;
+    last?: number;
+    samples?: number;
+    tiles?: number;
+    region?: [number, number, number, number];
+    hdri?: string;
+    strength?: number;
+    exposure?: number;
+    device?: "CPU" | "CUDA" | "OPTIX" | "HIP" | "METAL" | "ONEAPI";
+    view?: "Standard" | "Filmic" | "AgX";
+    denoise?: boolean;
+    resume?: boolean;
+    transparent?: boolean;
+    exr?: boolean;
+  } = {}): Promise<CyclesResult> {
+    const { python, region, ...settings } = options;
+    const flags: (string | number)[] = [];
+    for (const [key, value] of Object.entries(settings)) {
+      if (value === undefined || value === false) continue;
+      flags.push("--" + key);
+      if (value !== true) flags.push(value);
+    }
+    if (region) flags.push("--region", ...region);
+    return this.ask<CyclesResult>(["cycles", source, out, ...(python ? ["--python", python] : []), "--", ...flags]);
+  }
+
   /** Renders to `output` (a file path or a directory, creating missing folders); `null` writes `<project>.mp4` beside the project file (`<project>.<variant>.mp4` for a variant, `<project>.preview.mp4` with `scale` below 1). */
   render(project: string, output: string | null, options: RenderOptions = {}): Promise<RenderResult> {
     const flags = renderFlags(output, options);
+    if (options.progressive) flags.push("--progressive");
     const args = ["render", project, ...flags];
     if (options.onProgress || options.signal) {
       return this.stream(args, options.onProgress, options.signal) as Promise<RenderResult>;

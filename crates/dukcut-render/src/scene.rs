@@ -88,10 +88,36 @@ fn geometry<'a>(
     source: &'a SceneSource,
     t: f64,
     pose: &Placement,
+    canvas: Vec2,
 ) -> (Vec<Triangle>, Vec<Surface<'a>>) {
     let mut triangles = Vec::new();
     let mut surfaces = Vec::new();
+    let camera = &source.scene.camera;
+    let eye = pair(&camera.position, t).extend(scalar(&camera.depth, t) - 1.);
+    let tan_y = (scalar(&camera.fov, t).clamp(1., 179.).to_radians() * 0.5).tan();
+    let tan_x = tan_y * canvas.x / canvas.y;
+    let shadows = source.scene.lighting.as_ref().is_some_and(|l| l.shadows);
     for (index, o) in source.scene.objects.iter().enumerate() {
+        let (center, rotation) = pose.objects[index];
+        let size = Vec3::from_array(o.size.map(|v| v as f32));
+        // Keep off-camera shadow casters and geometry without a known unit bound.
+        if !shadows
+            && matches!(
+                o.kind,
+                dukcut_core::project::Geometry::Sphere
+                    | dukcut_core::project::Geometry::Plane
+                    | dukcut_core::project::Geometry::Box
+            )
+        {
+            let p = pose.camera.transpose() * (center - eye);
+            let radius = size.length() * 0.5 + 1e-5;
+            if p.z + radius < camera.near as f32
+                || p.x.abs() - p.z * tan_x > radius * tan_x.hypot(1.)
+                || p.y.abs() - p.z * tan_y > radius * tan_y.hypot(1.)
+            {
+                continue;
+            }
+        }
         let parts = source
             .resources
             .get(index)
@@ -100,8 +126,7 @@ fn geometry<'a>(
             let resource = parts.get(part);
             let [r, g, b, a] = resource.and_then(|r| r.tint).unwrap_or([1.; 4]);
             let id = surfaces.len();
-            let (center, rotation) = pose.objects[index];
-            let size = Vec3::from_array(o.size.map(|v| v as f32));
+
             surfaces.push(Surface {
                 double_sided: o.double_sided || resource.is_some_and(|r| r.double_sided),
                 particle: o.emitter.is_some(),
@@ -351,7 +376,7 @@ fn band(
     y: usize,
     width: usize,
     pixels: &mut [Vec4],
-    triangles: &[Screen],
+    triangles: &[&Screen],
     surfaces: &[Surface<'_>],
     light: &Light,
 ) {
@@ -397,7 +422,7 @@ fn band(
 
 fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Vec<Vec4> {
     let pose = placement(source, local);
-    let (world, surfaces) = geometry(source, local, &pose);
+    let (world, surfaces) = geometry(source, local, &pose, Vec2::new(w as f32, h as f32));
     let light = Light::new(&source.scene, local, &world, &surfaces);
     let screen = project(
         source,
@@ -407,16 +432,69 @@ fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Vec<Vec4> {
         &surfaces,
         pose.camera.transpose(),
     );
+    // Distribute once, preserving submission order. Limit references for
+    // scenes containing very large overlapping triangles.
+    const ROWS: usize = 16;
+    let mut bins = vec![Vec::new(); (h as usize).div_ceil(ROWS)];
+    let mut wide = Vec::new();
+    let references: usize = screen
+        .iter()
+        .map(|tri| tri.max[1].div_ceil(ROWS) - tri.min[1] / ROWS)
+        .sum();
+    if references > 4_000_000 {
+        wide.extend(&screen);
+    } else {
+        for tri in &screen {
+            for bin in &mut bins[tri.min[1] / ROWS..tri.max[1].div_ceil(ROWS)] {
+                bin.push(tri);
+            }
+        }
+    }
     let mut pixels = vec![Vec4::ZERO; w as usize * h as usize];
     pixels
-        .par_chunks_mut(w as usize * 16)
+        .par_chunks_mut(w as usize * ROWS)
         .enumerate()
-        .for_each(|(i, chunk)| band(i * 16, w as usize, chunk, &screen, &surfaces, &light));
+        .for_each(|(i, chunk)| {
+            band(
+                i * ROWS,
+                w as usize,
+                chunk,
+                if wide.is_empty() { &bins[i] } else { &wide },
+                &surfaces,
+                &light,
+            )
+        });
     if let Some(fog) = &light.fog {
         fog.background(&mut pixels, w, h);
     }
     light::glow(&mut pixels, w as usize, light.bloom);
     pixels
+}
+
+/// Lower tessellation for draft passes only. Keep wireframe topology intact.
+pub fn draft_spheres(source: &mut SceneSource, short_side: u32) {
+    use dukcut_core::project::{Animated, Geometry};
+    use std::sync::Arc;
+    let shape = std::sync::LazyLock::new(|| {
+        Arc::new(if short_side <= 360 {
+            geometry::sphere(20, 10)
+        } else {
+            geometry::sphere(32, 16)
+        })
+    });
+    for (object, resource) in source.scene.objects.iter().zip(&mut source.resources) {
+        if object.kind == Geometry::Sphere
+            && object.wire == Animated::Fixed(0.)
+            && let Some(part) = resource.parts.first_mut()
+        {
+            part.mesh = Some(Arc::clone(&shape));
+            resource.digest ^= if short_side <= 360 {
+                0x445241465431
+            } else {
+                0x445241465432
+            };
+        }
+    }
 }
 
 pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32), exposure: f64) -> Sprite {

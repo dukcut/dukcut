@@ -173,6 +173,18 @@ target/release/dukcut render target/cinema/project.json -o target/cinema/film.mp
   OpenEXR frames for grading outside dukcut. The project uses the PNGs for
   SDR delivery. Use more samples for a final shot to reduce reflection noise.
 
+### Multilayer passes
+
+Add `--passes` after the standalone `--` to export full-float
+`passes_%04d.exr` alongside the PNGs. The active view layer includes
+Combined, Depth, Normal, Vector, IndexOB, AO and Emit. Disable Blender's
+render motion blur for vector export. Unassigned objects receive unused
+pass indices during the bake. Existing indices are retained, so objects
+can share an ID. `passes.json` records the layer and object names.
+Both `--exr` and `--passes` can be enabled and are checked on resume.
+Use [linear EXR finishing](color-and-effects.md#linear-exr-finishing)
+to relight, refocus or grade the resulting sequence.
+
 ### Regional rendering and recovery
 
 With the Python environment above, the CLI can launch the bundled baker.
@@ -237,7 +249,10 @@ when making the transparent scene layer. Wire edges keep their own color.
 | `ambient` | Animated diffuse fill strength, default 0.12 |
 | `sky`, `ground` | Animated upper and lower colors of the reflection gradient, defaults #a0c4ff and #192134 |
 | `shadows` | Enable a 512 × 512 directional shadow map with nine filter taps. Opaque objects cast, texture alpha cuts at 0.5. Default false |
-| `bloom` | Animated glow from highlights above white, default 0. Intensity, ambient and bloom accept 0 to 16 |
+| `bloom` | Animated glow from highlights, default 0. Intensity, ambient and bloom accept 0 to 16 |
+| `bloom_threshold` | Animated linear threshold for bloom, 0–16, default 1 |
+| `exposure` | Animated scene exposure before bloom, −20 to 20 stops, default 0. Each stop doubles RGB and preserves alpha. |
+| `highlight_rolloff` | Animated highlight compression after temporal sampling, 0–1, default 0. A value of 0.25 starts compressing peak intensities above 0.75 while keeping RGB ratios. |
 
 | Field under `scene.objects[].material` | Meaning |
 |---|---|

@@ -698,6 +698,9 @@ export interface Lighting {
   ground?: Animated<Color>;
   shadows?: boolean;
   bloom?: Animated<number>;
+  bloom_threshold?: Animated<number>;
+  exposure?: Animated<number>;
+  highlight_rolloff?: Animated<number>;
 }
 
 export interface Material {

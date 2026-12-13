@@ -15,6 +15,9 @@ pub struct Lighting {
     pub ground: Animated<Color>,
     pub shadows: bool,
     pub bloom: Animated<f64>,
+    pub bloom_threshold: Animated<f64>,
+    pub exposure: Animated<f64>,
+    pub highlight_rolloff: Animated<f64>,
 }
 impl Default for Lighting {
     fn default() -> Self {
@@ -27,6 +30,9 @@ impl Default for Lighting {
             ground: Animated::Fixed(Color([25, 33, 52])),
             shadows: false,
             bloom: fixed_zero(),
+            bloom_threshold: Animated::Fixed(1.),
+            exposure: fixed_zero(),
+            highlight_rolloff: fixed_zero(),
         }
     }
 }
@@ -115,6 +121,9 @@ impl Lighting {
         self.sky.shift(s);
         self.ground.shift(s);
         self.bloom.shift(s);
+        self.bloom_threshold.shift(s);
+        self.exposure.shift(s);
+        self.highlight_rolloff.shift(s);
     }
 }
 impl Material {

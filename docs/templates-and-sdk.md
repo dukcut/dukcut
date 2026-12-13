@@ -177,6 +177,18 @@ The first count on `film` refers to complete video frames. The second
 counts restored native 3D layers during composition. Cycles frames are
 ordinary image assets by this stage.
 
+To export multilayer EXRs, set `passes: true` on the Cycles call.
+Use the SDK's `CompositeRecipe` type when building a JSON recipe.
+The [finishing example](color-and-effects.md#linear-exr-finishing)
+can be run after the Cycles step with
+
+```ts
+const graded = await dukcut.composite("target/finish/harbour.json", "target/finish/harbour", {
+  python: "target/blender/bin/python",
+});
+await dukcut.render(graded.output, "target/finish/graded.mp4");
+```
+
 ## Interface videos
 
 The SDK's `ui` module lays out a tree of components at each state, then

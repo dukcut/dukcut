@@ -1,0 +1,25 @@
+{
+  "first": 1,
+  "last": 48,
+  "fps": 24,
+  "layers": [
+    {
+      "source": "city/passes_%04d.exr",
+      "layer": "ViewLayer",
+      "ao": 0.22,
+      "light": [0.06, -0.12, 0.18],
+      "focus": 30,
+      "radius": 2.6,
+      "shutter": 0.32
+    }
+  ],
+  "view": "AgX",
+  "exposure": 0.35,
+  "threshold": 1.45,
+  "bloom": 0.27,
+  "flare": 0.065,
+  "aberration": 0.65,
+  "grain": 0.012,
+  "lut": "dusk.cube",
+  "lut_mix": 0.75
+}

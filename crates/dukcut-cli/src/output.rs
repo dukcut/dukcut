@@ -81,6 +81,7 @@ pub fn schema() -> Schema {
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
         ("cycles", generator.subschema_for::<Baked>()),
+        ("composite", generator.subschema_for::<Composited>()),
         ("watch", generator.subschema_for::<WatchEvent>()),
         ("presets", generator.subschema_for::<PresetsAnswer>()),
         ("encoders", generator.subschema_for::<EncodersAnswer>()),
@@ -1160,6 +1161,18 @@ pub struct CheckedAudio {
     pub peak_db: f64,
     /// Integrated LUFS before normalization, when there is a target.
     pub before_normalization: Option<f64>,
+}
+
+/// `dukcut composite`.
+#[derive(serde::Deserialize, Serialize, JsonSchema)]
+pub struct Composited {
+    #[serde(skip_deserializing)]
+    pub ok: Yes,
+    pub output: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u64,
+    pub view: String,
 }
 
 /// `dukcut cycles`.

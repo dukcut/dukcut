@@ -467,7 +467,15 @@ fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Vec<Vec4> {
     if let Some(fog) = &light.fog {
         fog.background(&mut pixels, w, h);
     }
-    light::glow(&mut pixels, w as usize, light.bloom);
+    let lighting = source.scene.lighting.as_ref();
+    let gain = lighting.map_or(1., |l| scalar(&l.exposure, local).clamp(-20., 20.).exp2());
+    if gain != 1. {
+        for p in &mut pixels {
+            *p *= Vec4::new(gain, gain, gain, 1.);
+        }
+    }
+    let threshold = lighting.map_or(1., |l| scalar(&l.bloom_threshold, local).clamp(0., 16.));
+    light::glow(&mut pixels, w as usize, light.bloom, threshold);
     pixels
 }
 
@@ -516,10 +524,15 @@ pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32), exposure: f64)
             *p *= 0.25;
         }
     }
+    let rolloff = source
+        .scene
+        .lighting
+        .as_ref()
+        .map_or(0., |l| scalar(&l.highlight_rolloff, local).clamp(0., 1.));
     let (color, alpha): (Vec<_>, Vec<_>) = pixels
         .into_iter()
         .map(|p| {
-            let rgb = srgb(p.truncate() / p.w.max(1e-8));
+            let rgb = srgb(light::rolloff(p.truncate() / p.w.max(1e-8), rolloff));
             (
                 rgb_to_yuv709((rgb * 255.).to_array()),
                 (p.w * 255.).round() as u8,

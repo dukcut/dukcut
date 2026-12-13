@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "output": {"width": 1280, "height": 416, "fps": 24, "background": "#08152A"},
+  "assets": {
+    "before": {"path": "city/shot_%04d.png"},
+    "after": {"path": "harbour/shot_%04d.png"}
+  },
+  "tracks": [
+    {"id": "original", "kind": "video", "clips": [
+      {"id": "base", "asset": "before", "start": 0, "duration": 4, "loop": true,
+       "scale": 0.8653846154, "position": [-0.5, 0.1346153846]}
+    ]},
+    {"id": "final", "kind": "video", "clips": [
+      {"id": "graded", "asset": "after", "start": 0, "duration": 4, "loop": true,
+       "scale": 0.8653846154, "position": [0.5, 0.1346153846]}
+    ]},
+    {"id": "left", "kind": "video", "clips": [
+      {"id": "labelA", "text": {"content": "01    /    CYCLES    ·    AgX", "size": 0.042, "letter_spacing": 0.08, "color": "#EEF4FF"},
+       "position": [-0.5, -0.8653846154], "start": 0, "duration": 4}
+    ]},
+    {"id": "right", "kind": "video", "clips": [
+      {"id": "labelB", "text": {"content": "02    /    DUKCUT    ·    COMPOSICIÓN EXR", "size": 0.042, "letter_spacing": 0.08, "color": "#6BF5CE"},
+       "position": [0.5, -0.8653846154], "start": 0, "duration": 4}
+    ]}
+  ]
+}

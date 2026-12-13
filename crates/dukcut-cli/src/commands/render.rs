@@ -205,6 +205,37 @@ pub(crate) fn load(
     Ok((timeline, options))
 }
 
+pub fn composite(recipe: &Path, out: &Path, python: &Path, json: bool) -> Result<()> {
+    use anyhow::Context;
+    let result = std::process::Command::new(python)
+        .arg("-c")
+        .arg(include_str!("../../../../scripts/composite.py"))
+        .arg(recipe)
+        .arg(out)
+        .output()
+        .with_context(|| format!("start {}", python.display()))?;
+    anyhow::ensure!(
+        result.status.success(),
+        "EXR composition failed: {}",
+        String::from_utf8_lossy(&result.stderr).trim()
+    );
+    let report: output::Composited =
+        serde_json::from_slice(&result.stdout).context("Invalid compositor report")?;
+    if json {
+        output::print(&report);
+    } else {
+        println!(
+            "composited  {}  {} frames, {}x{}, {}",
+            report.output.display(),
+            report.frames,
+            report.width,
+            report.height,
+            report.view
+        );
+    }
+    Ok(())
+}
+
 /// Start the same baker shipped in scripts without requiring a source checkout.
 pub fn cycles(
     source: &Path,

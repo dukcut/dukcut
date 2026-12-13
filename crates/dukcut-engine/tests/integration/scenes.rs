@@ -382,3 +382,24 @@ fn scene_layers_survive_overlays_and_recover_from_damage() {
         0
     );
 }
+
+#[test]
+fn exposure_uses_linear_stops_before_bloom_and_rolloff() {
+    let dir = workspace("scene_exposure");
+    let sample = |lighting: Value| {
+        let mut clip: Value = serde_json::from_str(&track(vec![
+            json!({"kind":"plane","color":"#808080","size":[0.2,0.2,1]}),
+        ]))
+        .unwrap();
+        clip["clips"][0]["scene"]["lighting"] = lighting;
+        load(&write_with_compositions(&dir, "", &clip.to_string()))
+    };
+    let tl = sample(json!({"exposure":[{"t":0,"v":0},{"t":0.1,"v":1}]})).unwrap();
+    assert!((125..=131).contains(&colour_at(&tl, 0, 160, 90)[0]));
+    assert!((173..=179).contains(&colour_at(&tl, 3, 160, 90)[0]));
+    let bright = sample(json!({"bloom":2,"bloom_threshold":0.05})).unwrap();
+    assert!(colour_at(&bright, 0, 179, 90)[0] > 20);
+    assert!(sample(json!({"exposure":21})).is_err());
+    assert!(sample(json!({"highlight_rolloff":1.5})).is_err());
+    assert!(sample(json!({"bloom_threshold":-1})).is_err());
+}

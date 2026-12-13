@@ -23,7 +23,19 @@ pub(super) fn srgb(v: Vec3) -> Vec3 {
     })
 }
 
+struct Sky {
+    horizon: Vec3,
+    density: f32,
+    sun: f32,
+}
+struct Point {
+    position: Vec3,
+    color: Vec3,
+    inv_radius2: f32,
+}
 pub(super) struct Light {
+    atmosphere: Option<Sky>,
+    points: Vec<Point>,
     pub fog: Option<super::ocean::Mist>,
     eye: Vec3,
     direction: Vec3,
@@ -35,6 +47,37 @@ pub(super) struct Light {
     shadows: Option<shadow::Map>,
 }
 impl Light {
+    pub fn has_sky(&self) -> bool {
+        self.atmosphere.is_some()
+    }
+
+    // The same world-space sky illuminates glossy surfaces and uncovered pixels.
+    pub fn sky_color(&self, ray: Vec3, rough: f32) -> Vec3 {
+        let Some(a) = &self.atmosphere else {
+            return self.ground.lerp(self.sky, 0.5 - 0.5 * ray.y * (1. - rough));
+        };
+        let pole = if ray.y < 0. { self.sky } else { self.ground };
+        let sky = a.horizon.lerp(pole, 1. - (-4. * ray.y.abs()).exp());
+        let angle = (1. - ray.dot(self.direction)).max(0.);
+        let width = 0.00012 + rough.powi(4) * 0.12;
+        let disc = (-angle / width).exp() * (0.00012 / width);
+        let halo = 0.07 / (1. + angle * 70.);
+        sky + self.color * a.sun * (disc + halo)
+    }
+
+    pub fn haze(&self, color: Vec3, position: Vec3) -> Vec3 {
+        let Some(a) = &self.atmosphere else {
+            return color;
+        };
+        let delta = position - self.eye;
+        let distance = delta.length();
+        let transmission = (-distance * a.density).exp();
+        color.lerp(
+            self.sky_color(delta / distance.max(1e-8), 0.),
+            1. - transmission,
+        )
+    }
+
     pub fn new(
         scene: &Scene,
         t: f64,
@@ -46,6 +89,20 @@ impl Light {
         let l = scene.lighting.as_ref().unwrap_or(&default);
         let direction = Vec3::from_array(l.direction.map(|x| x as f32)).normalize();
         Self {
+            atmosphere: l.atmosphere.as_ref().map(|a| Sky {
+                horizon: linear(rgb(&a.horizon, t)),
+                density: scalar(&a.density, t).clamp(0., 16.),
+                sun: scalar(&a.sun, t).clamp(0., 16.),
+            }),
+            points: l
+                .points
+                .iter()
+                .map(|p| Point {
+                    position: super::pair(&p.position, t).extend(scalar(&p.depth, t)),
+                    color: linear(rgb(&p.color, t)) * scalar(&p.intensity, t).clamp(0., 256.),
+                    inv_radius2: 1. / (p.radius as f32).powi(2),
+                })
+                .collect(),
             fog: scene
                 .fog
                 .as_ref()
@@ -157,24 +214,42 @@ impl<'a> Paint<'a> {
         let fresnel = (1. - nv).powi(5);
         let base = tint * self.program(uv, tex, fresnel);
         let f0 = Vec3::splat(0.04).lerp(base, metal);
-        let half = (view + l.direction).normalize_or_zero();
-        let nh = n.dot(half).clamp(0., 1.);
-        let vh = view.dot(half).clamp(0., 1.);
-        let f = f0 + (Vec3::ONE - f0) * (1. - vh).powi(5);
-        // GGX with Schlick visibility and a Lambert diffuse term.
-        let a2 = rough.powi(4);
-        let d = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.) + 1.).powi(2)).max(1e-8);
-        let k = (rough + 1.).powi(2) / 8.;
-        let g = |cos: f32| cos / (cos * (1. - k) + k);
-        let spec = f * (d * g(nv) * g(nl) / (4. * nl * nv).max(1e-5));
+        let diffuse = base * (1. - metal);
+        let illuminate = |direction: Vec3, radiance: Vec3, nl: f32| {
+            let half = (view + direction).normalize_or_zero();
+            let nh = n.dot(half).clamp(0., 1.);
+            let vh = view.dot(half).clamp(0., 1.);
+            let f = f0 + (Vec3::ONE - f0) * (1. - vh).powi(5);
+            // GGX with Schlick visibility and a Lambert diffuse term.
+            let a2 = rough.powi(4);
+            let d = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.) + 1.).powi(2)).max(1e-8);
+            let k = (rough + 1.).powi(2) / 8.;
+            let g = |cos: f32| cos / (cos * (1. - k) + k);
+            let spec = f * (d * g(nv) * g(nl) / (4. * nl * nv).max(1e-5));
+            ((Vec3::ONE - f) * diffuse + spec) * radiance * nl
+        };
         let shadow = l
             .shadows
             .as_ref()
             .map_or(1., |map| map.visibility(position, nl));
-        let diffuse = base * (1. - metal);
-        let direct = ((Vec3::ONE - f) * diffuse + spec) * l.color * nl * shadow;
+        let mut direct = illuminate(l.direction, l.color, nl) * shadow;
+        for point in &l.points {
+            let offset = point.position - position;
+            let d2 = offset.length_squared();
+            let u = d2 * point.inv_radius2;
+            if u >= 1. || d2 <= 1e-16 {
+                continue;
+            }
+            let direction = offset / d2.sqrt();
+            let cosine = n.dot(direction);
+            if cosine > 0. {
+                // Bounded inverse-square falloff with a smooth cutoff at the radius.
+                let attenuation = (1. - u).powi(2) / (1. + 25. * u);
+                direct += illuminate(direction, point.color * attenuation, cosine);
+            }
+        }
         let reflected = 2. * nv * n - view;
-        let env = l.ground.lerp(l.sky, 0.5 - 0.5 * reflected.y * (1. - rough));
+        let env = l.sky_color(reflected, rough);
         direct
             + diffuse * l.ambient
             + env * (f0 + (Vec3::ONE - f0) * fresnel) * (1. - 0.7 * rough)

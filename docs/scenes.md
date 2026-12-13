@@ -335,6 +335,64 @@ trace other objects. The shadow map fits all geometry, so very large
 backgrounds reduce shadow resolution. The [mechanism example](../sdk/typescript/examples/mechanism.ts)
 uses box and sphere primitives to show a moving assembly.
 
+### Atmosphere and local lighting
+
+The optional environment below fills uncovered pixels, so the scene is
+opaque. The camera sees the same world-space horizon, sun and halo that
+glossy objects reflect. Roughness broadens the reflected disc. The sun
+follows the existing directional light's direction, color and intensity.
+
+```json
+{
+  "direction": [0.12, -0.15, 1],
+  "sky": "#245887", "ground": "#12192d",
+  "atmosphere": {"horizon": "#ffb784", "density": 0.12, "sun": 4},
+  "points": [
+    {"position": [-0.2, -0.1], "depth": -0.25, "radius": 0.8,
+     "color": "#75cfff", "intensity": [{"t": 0, "v": 0}, {"t": 1, "v": 8}]}
+  ],
+  "highlight_rolloff": 0.6
+}
+```
+
+- Set the above fields inside `scene.lighting`. The horizon color,
+  density (0–16) and sun strength (0–16, default 0) accept keyframes.
+  Transmission is `exp(-density * distance)` along each viewing ray.
+  Use a low density for long shots. Zero leaves the background visible
+  with clear air. Choose either atmosphere or the underwater `scene.fog`.
+- Up to eight `points` add diffuse and specular light to materials.
+  Position (XY), depth (Z), color and peak intensity (0–256) accept keys.
+  Each light has a fixed world-space radius (0.00001–1000000) with
+  smooth falloff to zero. Only the directional source casts shadows.
+  These are analytic effects. Nearby objects do not appear in reflections.
+
+### Detail by distance
+
+Set `"visibility":{"near":0,"far":6,"fade":1}` on a scene object to
+draw it fully until five world units from the camera, ease out over the
+next unit, then skip geometry and shading. Distance uses the transformed
+object origin and the optical center before lens sampling. For a mesh
+covering a large area, split it into districts with local origins.
+
+Use `0 <= near < far <= 1000000`. Fade defaults to zero and can cover
+up to half the interval. A positive near boundary also fades in over
+that distance. Visibility multiplies opacity. It applies separately to
+each child. Assets are still loaded and validated. Keep a base mesh
+visible and add windows, cables or trim closer to the camera to avoid
+coincident faces. As with other transparent objects, fading geometry
+casts directional shadows only at full opacity.
+
+[Meridian](../sdk/typescript/examples/meridian.ts) flies from orbit to
+an avenue in one scene. The street grid, towers and windows have separate
+visibility ranges. The camera descends exponentially, then levels out.
+Generate and render the twelve-second example from the repository root.
+
+```sh
+bun sdk/typescript/examples/meridian.ts target/phase7
+target/release/dukcut validate target/phase7/project.json
+target/release/dukcut render target/phase7/project.json --crf 16 -o target/phase7/meridian.mp4
+```
+
 ### Shader graphs
 
 Each node reads earlier nodes by zero-based index. This makes cycles and

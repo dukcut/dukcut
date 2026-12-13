@@ -439,3 +439,50 @@ fn camera_focus_tracking_and_orbit() {
         assert!(read(&scene).is_err());
     }
 }
+
+#[test]
+fn distance_ranges_use_world_space_and_fade_at_the_far_edge() {
+    let dir = workspace("distance");
+    let sample = |depth: f64, fade: f64| {
+        let input = track(vec![
+            json!({"kind":"plane","opacity":0,"depth":depth}),
+            json!({"kind":"plane","parent":0,"color":"#ffffff","visibility":{"near":0,"far":2,"fade":fade}}),
+        ]);
+        load(&write_with_compositions(&dir, "", &input))
+            .map(|timeline| colour_at(&timeline, 0, 160, 90)[0])
+    };
+    assert!(sample(0., 1.).unwrap() > 240);
+    assert!((100..155).contains(&sample(0.5, 1.).unwrap()));
+    assert!(sample(1., 1.).unwrap() < 10);
+    assert!(sample(0., 1.1).is_err());
+}
+
+#[test]
+fn local_lights_and_sky_respond_to_distance_and_view() {
+    let dir = workspace("atmosphere");
+    let mut scene = json!({
+        "objects":[{"kind":"plane","size":[0.4,0.4,1],"material":{"roughness":1}}],
+        "lighting":{"intensity":0,"ambient":0,"ground":"#000000","sky":"#000000",
+            "points":[{"position":[0,0],"depth":[{"t":0,"v":-0.1},{"t":0.1,"v":-1}],"radius":0.5,"color":"#ff0000","intensity":2}]}
+    });
+    let read = |scene: &Value| {
+        let input = json!({"id":"v","kind":"video","clips":[{"id":"lit","start":0,"duration":1,"scene":scene}]});
+        load(&write_with_compositions(&dir, "", &input.to_string()))
+    };
+    let lamp = read(&scene).unwrap();
+    let [r, g, b] = colour_at(&lamp, 0, 160, 90);
+    assert!(r > 230 && g < 15 && b < 15);
+    assert!(colour_at(&lamp, 4, 160, 90)[0] < 10);
+    scene["lighting"]["points"][0]["radius"] = json!(0);
+    assert!(read(&scene).is_err());
+    scene["lighting"]["points"] = json!([]);
+    scene["lighting"]["sky"] = json!("#0000ff");
+    scene["lighting"]["atmosphere"] = json!({"horizon":"#ff0000","density":4});
+    let sky = read(&scene).unwrap();
+    assert!(colour_at(&sky, 0, 160, 90)[0] > 230);
+    assert!(colour_at(&sky, 0, 160, 8)[2] > 200);
+    scene["camera"] = json!({"tilt":[-60,0]});
+    assert!(colour_at(&read(&scene).unwrap(), 0, 160, 8)[2] < 15);
+    scene["fog"] = json!({"color":"#ffffff","density":0.1});
+    assert!(read(&scene).is_err());
+}

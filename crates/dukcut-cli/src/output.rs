@@ -83,6 +83,7 @@ pub fn schema() -> Schema {
         ("watch", generator.subschema_for::<WatchEvent>()),
         ("presets", generator.subschema_for::<PresetsAnswer>()),
         ("encoders", generator.subschema_for::<EncodersAnswer>()),
+        ("measure", generator.subschema_for::<Measured>()),
         ("fonts", generator.subschema_for::<FontsAnswer>()),
         ("bench", generator.subschema_for::<Benched>()),
         ("template", generator.subschema_for::<Made>()),
@@ -1270,6 +1271,19 @@ pub struct EncoderEntry {
     pub available: bool,
     /// Why not, when it is not available.
     pub reason: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Measured {
+    pub ok: Yes,
+    pub texts: Vec<TextSize>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct TextSize {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// `dukcut fonts`.

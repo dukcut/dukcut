@@ -48,6 +48,31 @@ pub use dukcut_media::{
 pub use dukcut_render::family as fonts;
 pub use render::{RenderOptions, RenderStats, Timings, render, render_with};
 
+/// Dimensions in output pixels of each top-level text sprite before placement.
+/// Use the same fallback fonts, wrapping and widest counter as the compositor.
+pub fn measure_text(timeline: &Timeline) -> anyhow::Result<Vec<(&str, u32, u32)>> {
+    let mut sizes = Vec::new();
+    for clip in timeline.tracks.iter().flat_map(|track| &track.clips) {
+        if let Source::Text {
+            text,
+            font,
+            word_fonts,
+        } = &clip.source
+        {
+            let sprite = compose::text_picture(
+                text,
+                [255; 3],
+                &compose::Fonts::of(font, word_fonts),
+                (timeline.width, timeline.height),
+                timeline.fps,
+            )
+            .with_context(|| format!("cannot measure text {}", clip.id))?;
+            sizes.push((clip.id.as_str(), sprite.width, sprite.height));
+        }
+    }
+    Ok(sizes)
+}
+
 /// Reads and parses the project file at `path`.
 pub fn read(path: &Path) -> Result<Project, Vec<Issue>> {
     let text = std::fs::read_to_string(path).map_err(|error| {

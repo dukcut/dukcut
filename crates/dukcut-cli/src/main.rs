@@ -269,6 +269,7 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Templates(command) => templates::templates_command(command, as_json),
         Command::Presets => info::presets_command(as_json),
         Command::Encoders => info::encoders_command(as_json),
+        Command::Measure { project } => info::measure_command(project, as_json),
         Command::Fonts { query, project } => {
             info::fonts_command(query.as_deref(), project.as_deref(), as_json)
         }

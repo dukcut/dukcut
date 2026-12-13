@@ -33,6 +33,7 @@ Every command at a glance, with a link to where it is explained.
 | `watch PROJECT [-o OUT]` | Render a preview (`--scale 0.5` unless given) and again after every change to the project or a file it uses, printing each render and which stretch changed (one JSON object per line with `--json`); `--changed` also writes that stretch to its own file; an invalid project is reported and the watch goes on | [Watching](rendering.md#watching) |
 | `presets` | The export presets `--for` takes, with their settings and limits | [Export presets](variants.md#export-presets) |
 | `encoders` | The video encoders this dukcut has, software and hardware, and whether each hardware one works on this machine | [Hardware encoders](rendering.md#hardware-encoders) |
+| `measure PROJECT` | Text sprite dimensions before placement in pixels. Use `-` to read a project from stdin | [Interface videos](templates-and-sdk.md#interface-videos) |
 | `fonts [QUERY] [--project P]` | The fonts a text can name by family, with their weights, styles and files, the project's own first; with QUERY, the face a name finds and what of it is missing, or the closest family names | [Fonts](text-and-captions.md#fonts) |
 | `bench [PROJECT]` | How fast a project renders, and where the time goes; a standard project without one | [Benchmarking](rendering.md#benchmarking) |
 | `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |

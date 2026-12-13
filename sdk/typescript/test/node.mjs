@@ -103,3 +103,12 @@ describe("dukcut Node.js runtime", () => {
     assert.equal(schema.title, "Answers");
   });
 });
+
+test("the built UI module works with a measured, reusable button", async () => {
+  const ui = await import("dukcut/ui");
+  const { button } = ui.kit(18);
+  const output = { width: 640, height: 360, fps: 24 };
+  const boxes = ui.layout(output, button("submit", "Submit", { width: 200 }), { bin });
+  assert.equal(boxes.get("submit").x, 220);
+  assert.ok(boxes.get("submit").text.width > 0);
+});

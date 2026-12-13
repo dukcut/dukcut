@@ -11,6 +11,7 @@ import { writeFile } from "node:fs/promises";
 import type { Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SkillsResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, UpdateResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
 import type { Asset, At, BeatPick, CheckSettings, Clip, Color, Composition, Duck, Issue, Marker, Metadata, Op, Output, Placement, Project, Scene, Shape, Summary, TextStyle, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.js";
 
+export * as ui from "./ui.js";
 export type * from "./results.js";
 export type * from "./types.js";
 
@@ -933,6 +934,11 @@ export class Dukcut {
   /** The export presets `render` and `check` take with `for`: what each sets and the limits of its platform. */
   async presets(): Promise<Preset[]> {
     return (await this.ask<PresetsResult>(["presets"])).presets;
+  }
+
+  /** Top-level text sprite dimensions in pixels before scale and placement. */
+  async measure(project: string): Promise<import("./results.js").TextSize[]> {
+    return (await this.ask<import("./results.js").MeasureResult>(["measure", project])).texts;
   }
 
   /** The fonts a text can name by family, the project's first when `project` is given: every face with its weight, style and file. */

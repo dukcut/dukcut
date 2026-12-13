@@ -468,6 +468,9 @@ pub enum Command {
         #[arg(long)]
         project: Option<PathBuf>,
     },
+    /// Measure top-level text clips in pixels before scale and placement.
+    /// Use - to read project JSON from stdin, relative to the working directory.
+    Measure { project: PathBuf },
     /// Print the JSON Schema of the project format.
     Schema {
         /// Print the schema of edit operations instead.

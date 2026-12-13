@@ -154,6 +154,114 @@ await dukcut.edit(path, [{ op: "mark_beats", clip: "song" }, { op: "snap", track
 `cd sdk/typescript && bun install && bun run build && bun test && npm run test:node`
 builds the package and runs its Bun and Node.js tests against `target/release/dukcut`.
 
+## Interface videos
+
+The SDK's `ui` module lays out a tree of components at each state, then
+writes an ordinary version 1 project. Layout measures the actual fonts
+with `dukcut measure`. Use a matching CLI build and the same fonts when
+generating and rendering. The resulting JSON can be edited or rendered
+without running TypeScript again.
+
+From the repository root with Bun and the built binary on PATH, try the
+[30-second product walkthrough](../sdk/typescript/examples/product.ts).
+
+```sh
+bun sdk/typescript/examples/product.ts es wide > demo.json
+dukcut check demo.json
+dukcut render demo.json -o demo.mp4
+bun sdk/typescript/examples/product.ts en tall > vertical.json
+bun sdk/typescript/examples/product.ts es square payments.json > square.json
+```
+
+The optional third argument is a JSON array such as
+`[{"name":"Studio","category":1,"amount":320}]`. Use category 0 for
+office, 1 for equipment or 2 for travel and amounts in whole US dollars.
+The example uses DejaVu Sans and DejaVu Sans Bold. Supply the same
+faces on other machines to reproduce line breaks.
+
+A component can be a function of any typed data. This one changes a
+button after a click. The cursor targets the button's final center.
+
+```ts
+import { ui } from "dukcut";
+import { writeFileSync } from "node:fs";
+
+const { card, button, prompt } = ui.kit(30, { accent: "#583cc9" });
+const screen = (saved: boolean) => card("panel", [
+  prompt("message", "Group the payments by category."),
+  button("save", saved ? "Saved" : "Save", saved ? { background: "#17603e" } : {}),
+], { width: 840 });
+
+const project = ui.compile({
+  output: { width: 1280, height: 720, fps: 24, background: "#edeaf7" },
+  duration: 6,
+  states: [{ at: 0, root: screen(false) }, { at: 4, root: screen(true) }],
+  cursor: { stops: [{ at: 2, target: [1100, 600] }, { at: 3.7, target: "save", click: true }] },
+});
+writeFileSync("demo.json", JSON.stringify(project));
+```
+
+### Layout
+
+- `ui.layout(output, root, options)` returns a map from unique ids to
+  rectangles in pixels from the top left. The root is centered. Boxes
+  fill the available width and take their content's height by default.
+  Use `width`, `height`, `padding` (one number or a vertical/horizontal
+  pair), `gap`, `radius` and `border.width` in pixels. A box's `shadow`
+  uses the project's usual canvas fractions.
+- `ui.column(box, children)` stacks children. `ui.row(box, children)`
+  divides space left after fixed widths and gaps by each child's
+  `grow` weight (default 1). `ui.grid(box, columns, children)` uses
+  equal columns and the tallest cell in each row. Use `align` across
+  the main axis and `justify` along it, with `start`, `center`, `end`
+  or, for justification, `between`.
+- `ui.label(id, content, size, options)` takes a font size in pixels.
+  Set `minSize` to fit a line before wrapping. `style` accepts native
+  text settings including font, spacing, line height, styled words,
+  tabular digits and entrance animation. The measured sprite includes
+  the text's outline, padding and shadow. An overflow raises an error
+  naming the component so you can adjust its constraints.
+- `ui.scroll(box, offset, children)` is a fixed-height vertical viewport.
+  Offset is clamped to the available content. Use `"end"` for the bottom.
+  Change it between states
+  to scroll. A shared track matte clips the contents. Nested viewports
+  are unsupported.
+- `ui.kit(bodySize, theme)` returns factories for cards, buttons, typed
+  prompts, chats and tables. `table(id, rows, weights)` takes rows of
+  `{ id, cells: string[] }` with one weight per column. Keep row ids
+  stable across data changes. For conversations, `chat({ id, width, height }, messages)`
+  takes `{ id, content, side: "left" | "right" }` entries. Append messages in
+  each successive state to keep the latest bubble in view.
+
+### Timing and measurement
+
+The first state starts at zero. Give subsequent states increasing
+`at` times in seconds. Reusing an id animates position, box dimensions,
+corner radius and fill over `transition` seconds (default up to 0.4).
+Set `ease` to a project easing curve. Replaced text enters at the
+new size. Identical text keeps its place in the animation without
+retyping. Use `delay` in seconds on new nodes or
+`ui.stagger(children, 0.1)` for successive entrances. The delay of a
+new child includes its ancestors' delays. Leave enough time for the
+transition and any text animations before the next state.
+
+Cursor stops use absolute seconds, with a component id or pixel pair
+as the target. A click needs 0.24 seconds before the following stop
+or `until`. To hold the pointer in place, repeat a target at a later time.
+
+Layout runs the CLI synchronously in batches. Pass `bin`, `cwd` and
+`fonts` to `ui.compile` or as the third argument to `ui.layout` for
+an explicit executable, project directory and font list. By default
+the CLI comes from `DUKCUT_BIN` or PATH. Generate again for each
+aspect ratio or locale so text wraps at the final resolution.
+
+For independent measurement use `dukcut measure project.json --json`
+or `await new Dukcut().measure("project.json")`. Each top-level text
+clip contributes its id, width and height in output pixels before
+placement or scale. Counters reserve their widest value. With
+`dukcut measure -`, stdin supplies the project and paths are relative
+to the working directory.
+
 <!-- nav -->
 
 ---

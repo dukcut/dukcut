@@ -30,6 +30,15 @@ npm install dukcut
 bun add dukcut
 ```
 
+## Interface videos
+
+Use `import { ui } from "dukcut"` or `import * as ui from "dukcut/ui"`
+for measured text, responsive rows,
+columns and grids, scrollable tables, coordinated state changes and a
+cursor with clicks. See the [guide](../../docs/templates-and-sdk.md#interface-videos)
+and [product walkthrough](examples/product.ts). This requires a CLI build
+that supports `dukcut measure`.
+
 ## Quick start
 
 ```ts

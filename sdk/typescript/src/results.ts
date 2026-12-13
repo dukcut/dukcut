@@ -3,6 +3,17 @@
 
 import type { BeatPick, Issue, Project, Rhythm, Summary } from "./types.js";
 
+export interface TextSize {
+  id: string;
+  width: number;
+  height: number;
+}
+
+export interface MeasureResult {
+  ok: true;
+  texts: TextSize[];
+}
+
 /** Every answer, by the command (and flag) that gives it, as `dukcut schema --answers` lists them. */
 export interface Answers {
   init: InitResult;
@@ -41,6 +52,7 @@ export interface Answers {
   watch: WatchEvent;
   presets: PresetsResult;
   encoders: EncodersResult;
+  measure: MeasureResult;
   fonts: FontsResult;
   bench: BenchResult;
   template: TemplateResult;

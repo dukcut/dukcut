@@ -192,7 +192,21 @@ impl Compositor<'_> {
                 .map_or(0., |b| {
                     b.shutter_at(local) * fps.frame_time(1).as_secs_f64()
                 });
-            let sprite = dukcut_render::scene::draw(scene, local, canvas, exposure);
+            let draw = || dukcut_render::scene::draw(scene, local, canvas, exposure);
+            let sprite = if let Some(cache) = &self.layers {
+                let scene_key = self
+                    .scene_keys
+                    .entry((at.track, at.index))
+                    .or_insert_with(|| crate::pieces::hash(&format!("{scene:?}")));
+                let id = crate::pieces::hash(&format!(
+                    "layer1 {scene_key} {canvas:?} {} {}",
+                    local.to_bits(),
+                    exposure.to_bits()
+                ));
+                cache.sprite(&id, canvas, draw)
+            } else {
+                draw()
+            };
             self.sprites.insert(
                 key,
                 (([0; 3], None, None, None, None, None, canvas), sprite),

@@ -154,6 +154,29 @@ await dukcut.edit(path, [{ op: "mark_beats", clip: "song" }, { op: "snap", track
 `cd sdk/typescript && bun install && bun run build && bun test && npm run test:node`
 builds the package and runs its Bun and Node.js tests against `target/release/dukcut`.
 
+## Progressive rendering and Blender
+
+Use [progressive drafts](rendering.md#previews) to inspect a smaller copy
+while the final render runs. To render a Blender file first, install
+[the optional Cycles environment](scenes.md#cycles-shots). The output is a
+standalone project. Its numbered PNG sequence can also be used in other edits.
+
+```ts
+const dukcut = new Dukcut();
+const shot = await dukcut.cycles("target/cinema/city.blend", "target/shot", {
+  python: "target/blender/bin/python",
+  hdri: "target/cinema/sunset.hdr",
+  tiles: 128, denoise: true, resume: true,
+});
+console.log(shot.frames, shot.reused);
+const film = await dukcut.render(shot.output, "target/shot.mp4", { progressive: true });
+console.log(film.cached_frames, film.scene_cache_hits);
+```
+
+The first count on `film` refers to complete video frames. The second
+counts restored native 3D layers during composition. Cycles frames are
+ordinary image assets by this stage.
+
 ## Interface videos
 
 The SDK's `ui` module lays out a tree of components at each state, then

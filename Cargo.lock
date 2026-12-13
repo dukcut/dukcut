@@ -354,9 +354,11 @@ name = "dukcut-engine"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "dukcut-core",
  "dukcut-media",
  "dukcut-render",
+ "flate2",
  "gltf",
  "png",
  "rayon",

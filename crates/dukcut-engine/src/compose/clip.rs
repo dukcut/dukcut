@@ -257,6 +257,7 @@ impl<'a> Compositor<'a> {
                     background: self.background.clone(),
                     decoder_threads: self.decoder_threads,
                     source_scale: self.source_scale,
+                    layers: self.layers.clone(),
                     ..Compositor::new(&nested.timeline)
                 },
                 picture: Default::default(),

@@ -16,11 +16,28 @@ use std::{
 };
 
 pub fn load(timeline: &mut Timeline, base: &Path) -> Result<(), Vec<Issue>> {
+    load_shared(timeline, base, &mut std::collections::HashMap::new())
+}
+
+fn load_shared(
+    timeline: &mut Timeline,
+    base: &Path,
+    shared: &mut std::collections::HashMap<String, SceneResource>,
+) -> Result<(), Vec<Issue>> {
     for clip in timeline.tracks.iter_mut().flat_map(|t| &mut t.clips) {
         match &mut clip.source {
-            Source::Composition(nested) => load(&mut nested.timeline, base)?,
+            Source::Composition(nested) => load_shared(&mut nested.timeline, base, shared)?,
             Source::Scene(s) => {
                 for (i, o) in s.scene.objects.iter().enumerate() {
+                    // The clip supplies its own pose and paint. Identical GLBs
+                    // share decoded buffers and animation data across compositions.
+                    let key = o.glb.as_ref().map(|name| {
+                        format!("{:?}", (name, &o.texture, &o.action, o.material.is_some()))
+                    });
+                    if let Some(hit) = key.as_ref().and_then(|k| shared.get(k)) {
+                        s.resources.push(hit.clone());
+                        continue;
+                    }
                     let resource = read(o, base).map_err(|e| {
                         vec![Issue::new(
                             "asset_unreadable",
@@ -28,6 +45,9 @@ pub fn load(timeline: &mut Timeline, base: &Path) -> Result<(), Vec<Issue>> {
                             format!("{e:#}"),
                         )]
                     })?;
+                    if let Some(key) = key {
+                        shared.insert(key, resource.clone());
+                    }
                     s.resources.push(resource);
                 }
             }

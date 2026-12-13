@@ -9,6 +9,8 @@ mod adjust;
 mod blur;
 mod clip;
 mod crossing;
+mod layers;
+pub(crate) use layers::LayerCache;
 mod mask;
 mod matte;
 mod mixer;
@@ -110,6 +112,8 @@ pub struct Compositor<'a> {
     /// The fraction of their own size sources are read at: below 1 for a
     /// timeline scaled down from a larger one (see `crate::preview`).
     source_scale: f64,
+    layers: Option<LayerCache>,
+    scene_keys: HashMap<(usize, usize), String>,
     /// How many times the pixels of the canvas it draws on a picture drawn
     /// for a larger one may have: [`sprite::BUDGET`], less inside a
     /// composition drawn for a larger canvas, which used up part of it.
@@ -294,9 +298,16 @@ impl<'a> Compositor<'a> {
             scratch: Scratch::default(),
             decoder_threads: 0,
             source_scale: 1.0,
+            layers: None,
+            scene_keys: HashMap::new(),
             budget: sprite::BUDGET,
             spent: Spent::of(timeline),
         }
+    }
+
+    pub(crate) fn with_layers(mut self, layers: Option<LayerCache>) -> Self {
+        self.layers = layers;
+        self
     }
 
     /// Where the time drawing frames has gone so far.

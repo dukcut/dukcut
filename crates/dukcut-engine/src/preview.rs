@@ -11,6 +11,17 @@
 
 use dukcut_core::{Source, Timeline};
 
+/// Reduce sphere detail only on a copy made for a progressive preview.
+pub fn draft(timeline: &mut Timeline, short_side: u32) {
+    for clip in timeline.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        match &mut clip.source {
+            Source::Scene(scene) => dukcut_render::scene::draft_spheres(scene, short_side),
+            Source::Composition(nested) => draft(&mut nested.timeline, short_side),
+            _ => {}
+        }
+    }
+}
+
 /// The canvas of a `width`×`height` timeline drawn at `scale`: even on
 /// both sides and of the very same aspect when there is such a size within
 /// 5% of the one asked for (1920×1080 has one every 32×18 pixels), the

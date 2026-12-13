@@ -80,6 +80,7 @@ pub fn schema() -> Schema {
         ("choose", generator.subschema_for::<Edited>()),
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
+        ("cycles", generator.subschema_for::<Baked>()),
         ("watch", generator.subschema_for::<WatchEvent>()),
         ("presets", generator.subschema_for::<PresetsAnswer>()),
         ("encoders", generator.subschema_for::<EncodersAnswer>()),
@@ -133,6 +134,7 @@ pub fn schema() -> Schema {
 }
 
 /// `true`, the `ok` of an answer that succeeded.
+#[derive(Default)]
 pub struct Yes;
 
 impl Serialize for Yes {
@@ -1160,6 +1162,19 @@ pub struct CheckedAudio {
     pub before_normalization: Option<f64>,
 }
 
+/// `dukcut cycles`.
+#[derive(serde::Deserialize, Serialize, JsonSchema)]
+pub struct Baked {
+    #[serde(skip_deserializing)]
+    pub ok: Yes,
+    pub output: PathBuf,
+    pub frames: u64,
+    pub reused: u64,
+    pub devices: Vec<String>,
+    pub view: String,
+    pub denoise: bool,
+}
+
 /// `dukcut render`.
 #[derive(Serialize, JsonSchema)]
 pub struct Rendered {
@@ -1169,6 +1184,7 @@ pub struct Rendered {
     pub encoded_frames: i64,
     pub copied_frames: i64,
     pub cached_frames: i64,
+    pub scene_cache_hits: u64,
     /// Seconds of video made.
     pub duration: f64,
     /// Seconds it took, to the millisecond.

@@ -395,7 +395,24 @@ pub enum Command {
     ///
     /// The extension picks the format: .mp4, .mov, .mkv, .webm, .gif, or
     /// .wav, .flac, .m4a, .mp3, .opus, .ogg for the sound alone.
-    Render(RenderArgs),
+    Render {
+        #[command(flatten)]
+        args: RenderArgs,
+        /// Write 360p, 540p and 720p drafts below the final short side before encoding the final video.
+        #[arg(long,conflicts_with_all=["scale","preview"])]
+        progressive: bool,
+    },
+    /// Render a Blender file to a new dukcut image sequence project.
+    /// Pass bake options after -- (for example -- --resume --denoise --tiles 256).
+    Cycles {
+        source: PathBuf,
+        out: PathBuf,
+        /// Python with bpy installed.
+        #[arg(long, default_value = "python3")]
+        python: PathBuf,
+        #[arg(last = true, allow_hyphen_values = true)]
+        options: Vec<String>,
+    },
     /// Render a project again each time it or a file it uses changes.
     ///
     /// Takes the flags of `render`, at --scale 0.5 unless --scale is

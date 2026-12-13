@@ -267,6 +267,24 @@ impl Sprite {
         }
     }
 
+    /// Restore tightly packed YUV420 planes and a full-size alpha plane.
+    pub fn try_from_planes(
+        width: u32,
+        height: u32,
+        planes: [Vec<u8>; 3],
+        alpha: Vec<u8>,
+    ) -> Option<Self> {
+        let n = width.checked_mul(height)? as usize;
+        (n > 0
+            && width.is_multiple_of(2)
+            && height.is_multiple_of(2)
+            && alpha.len() == n
+            && planes[0].len() == n
+            && planes[1].len() == n / 4
+            && planes[2].len() == n / 4)
+            .then(|| Self::from_planes(width, height, planes, alpha))
+    }
+
     pub fn layer(&self) -> Yuv420<'_> {
         let [y, u, v] = &self.planes;
         Yuv420 {

@@ -90,8 +90,8 @@ ProRes, VP9, AV1 from libaom (used when SVT-AV1 is missing), a
 
 Rendering H.264, HEVC or AV1 to `.mp4`, `.mov` or `.m4v` (as
 [Output formats](#output-formats) lists) works in pieces of at most two
-seconds, each starting at a keyframe. Pieces are encoded in parallel, one per
-core, and kept in `.dukcut/cache` next to the project. Each piece's encoder
+seconds, each starting at a keyframe. Pieces are encoded in parallel
+and kept in `.dukcut/cache` next to the project. Each piece's encoder
 runs on a fixed number of threads, so the same project makes the same bytes
 on any machine with the same FFmpeg build.
 
@@ -131,7 +131,59 @@ The cache is trimmed to 2 GB after each render, least recently used first.
 `--no-cache` renders without reading or keeping it, and `--workers N` limits
 how many pieces are encoded at once.
 
+### Reuse a 3D background after editing a title
+
+In a piece-based render, each native scene also gets a lossless cache
+entry per sampled time and canvas size. The key includes the scene,
+loaded resource digests and shutter exposure. Entries store the YUV
+planes and alpha before clip placement, effects, transitions and overlay
+tracks. Keep the title and the scene on separate tracks. Editing the title
+will then redraw only the composite over the cached scene. Objects within
+one scene still share depth, lighting and shadows, so changing one object
+invalidates that scene. Identical GLB references with matching overrides
+share decoded geometry and textures within the project load.
+
+`dukcut render project.json --json` reports `scene_cache_hits` for scene
+layers restored inside changed pieces. A fully cached piece skips this
+step, so `cached_frames` can be high while `scene_cache_hits` is zero.
+The renderer checks the uncompressed size and checksum before using a
+layer. Missing or damaged entries are redrawn. New layer writes per run
+are limited to half the cache budget and share the existing eviction policy.
+`--no-cache` bypasses both levels. Direct, single-pass encoding bypasses
+this scene cache as well.
+
+The CPU rasterizer skips off-screen unit primitives when shadows are disabled.
+It groups visible triangles into 16-row bands, retaining a fallback for heavy
+overlap. Scene renders default to at most half the logical cores, rounded
+up, since each scene also parallelizes across bands. The worker estimate
+uses half of available Linux memory (a 2 GiB availability estimate elsewhere),
+128 MiB overhead per worker and 128 bytes per canvas pixel. It is a scheduling
+estimate, not a memory limit. Use `--workers 1` for large scenes on small machines.
+
 ## Previews
+
+Use `--progressive` to review a long job while it is rendering. The CLI
+writes separate drafts at 360, 540 and 720 pixels on the short side,
+skipping sizes at or above the final canvas. The usual even-size rounding
+applies. At 1080p, the command below produces `film.draft-360.mp4`,
+`film.draft-540.mp4`, `film.draft-720.mp4` and finally `film.mp4`.
+
+```sh
+dukcut render project.json --progressive -o film.mp4
+```
+
+Each draft is a separate render and costs extra time. Completed drafts
+and cached pieces survive cancellation. Run the same command again to
+reuse them. Drafts reduce tessellation on solid spheres and preserve
+wireframes. The final pass uses full geometry. For a single preview use
+`--preview` or `--scale` instead. In TypeScript pass `{ progressive: true }`
+to `render`. The JSON render summary describes the final pass.
+
+From the repository root, run
+`python3 scripts/check-scene-cache.py target/release/dukcut target/scene-check`
+with a fresh output directory to compare a title edit with an uncached
+render byte for byte.
+
 
 `--scale S` renders the same video at `S` of its size, `0 < S ≤ 1`, to look
 at while working on it; `--preview` is `--scale 0.5`. Without `-o` it goes

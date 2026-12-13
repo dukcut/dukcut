@@ -337,3 +337,48 @@ fn child_pivots_camera_limits_and_scene_exposure() {
     assert!(scene(1, 45, 0).is_err());
     assert!(scene(0, 95, 0).is_err());
 }
+
+#[test]
+fn scene_layers_survive_overlays_and_recover_from_damage() {
+    let dir = workspace("scene_layers");
+    let opts = RenderOptions {
+        encode: options(),
+        cache: Some(dir.join("cache")),
+        ..Default::default()
+    };
+    let draw = |color: &str, depth: f64, options: &RenderOptions| {
+        let scene = track(vec![
+            json!({"kind":"sphere","depth":depth,"size":[0.55,0.55,0.55],
+            "material":{},"position":[{"t":0,"v":[0,0]},{"t":0.2,"v":[0.1,0]}]}),
+        ]);
+        let overlay = json!({"id":"overlay","kind":"video","clips":[{"id":"badge","start":0,"duration":0.2,
+            "shape":{"size":[0.15,0.1],"color":color}}]});
+        let path = write_with_compositions(&dir, "", &format!("{scene},{overlay}"));
+        render(&load(&path).unwrap(), &dir.join("out.mp4"), options).unwrap()
+    };
+    assert_eq!(draw("#ffffff", 0., &opts).scene_cache_hits, 0);
+    let changed = draw("#ff0000", 0., &opts);
+    assert_eq!(changed.cached, 0);
+    assert_eq!(changed.scene_cache_hits, 6);
+    let layer = std::fs::read_dir(opts.cache.as_ref().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "layer"))
+        .unwrap();
+    std::fs::write(layer, b"damaged").unwrap();
+    assert_eq!(draw("#00ff00", 0., &opts).scene_cache_hits, 5);
+    assert_eq!(draw("#0000ff", 0., &opts).scene_cache_hits, 6);
+    assert_eq!(draw("#0000ff", 0.1, &opts).scene_cache_hits, 0);
+    assert_eq!(
+        draw(
+            "#0000ff",
+            0.,
+            &RenderOptions {
+                cache: None,
+                ..opts
+            }
+        )
+        .scene_cache_hits,
+        0
+    );
+}

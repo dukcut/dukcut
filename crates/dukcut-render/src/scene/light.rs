@@ -3,6 +3,7 @@
 use super::{Surface, Triangle, rgb, scalar, shadow};
 use dukcut_core::project::{Lighting, MAX_NODES, Material, Scene, ShaderNode};
 use glam::{Vec2, Vec3, Vec4};
+use rayon::prelude::*;
 
 pub(super) fn linear(v: Vec3) -> Vec3 {
     v.map(|x| {
@@ -24,6 +25,7 @@ pub(super) fn srgb(v: Vec3) -> Vec3 {
 }
 
 struct Sky {
+    air_steps: u8,
     scattering: f32,
     horizon: Vec3,
     density: f32,
@@ -44,6 +46,7 @@ pub(super) struct Cache {
 
 struct Indirect {
     glossy: Vec<Vec2>,
+    tolerance: f32,
     spacing: f32,
     adaptive: f32,
     radius: f32,
@@ -128,11 +131,21 @@ impl<'a> Light<'a> {
                 let (u, v) = reflected.any_orthonormal_pair();
                 let mut sum = Vec3::ZERO;
                 let mut count = 0.;
+                let mut low = Vec3::splat(f32::INFINITY);
+                let mut high = Vec3::splat(f32::NEG_INFINITY);
                 for d in &settings.glossy {
                     let ray = (reflected + (u * d.x + v * d.y) * rough.powi(2)).normalize();
                     if ray.dot(n) > 0. {
-                        sum += trace(ray);
+                        let color = trace(ray);
+                        sum += color;
                         count += 1.;
+                        if settings.tolerance > 0. {
+                            low = low.min(color);
+                            high = high.max(color);
+                            if count >= 2. && (high - low).max_element() <= settings.tolerance {
+                                break;
+                            }
+                        }
                     }
                 }
                 if count > 0. { sum / count } else { env }
@@ -221,9 +234,10 @@ impl<'a> Light<'a> {
         let mut visibility = 1.;
         if let Some(map) = self.shadows {
             visibility = 0.;
-            for j in 0..8 {
-                let t = -(-(j as f32 + 0.5) * loss / 8.).ln_1p() / a.density;
-                visibility += map.air(self.eye + ray * t) / 8.;
+            let steps = f32::from(a.air_steps);
+            for j in 0..a.air_steps {
+                let t = -(-(j as f32 + 0.5) * loss / steps).ln_1p() / a.density;
+                visibility += map.air(self.eye + ray * t) / steps;
             }
         }
         let phase = 0.12 + 0.88 * ray.dot(self.direction).max(0.).powi(4);
@@ -285,8 +299,19 @@ impl<'a> Light<'a> {
                     })
                     .collect();
                 Indirect {
+                    tolerance: i.reflection_tolerance as f32,
                     glossy: (0..i.reflection_samples)
                         .map(|j| {
+                            // Compare the inner and outer cone before dropping rays.
+                            let j = if i.reflection_tolerance > 0. {
+                                if j.is_multiple_of(2) {
+                                    j / 2
+                                } else {
+                                    i.reflection_samples - 1 - j / 2
+                                }
+                            } else {
+                                j
+                            };
                             let r = (j as f32 + 0.5) / i.reflection_samples as f32;
                             Vec2::from_angle(j as f32 * 2.3999631) * r.sqrt()
                         })
@@ -338,6 +363,11 @@ impl<'a> Light<'a> {
             tree,
             indirect,
             atmosphere: l.atmosphere.as_ref().map(|a| Sky {
+                air_steps: if a.scattering_samples == 0 {
+                    8
+                } else {
+                    a.scattering_samples
+                },
                 scattering: a.scattering as f32,
                 horizon: linear(rgb(&a.horizon, t)),
                 density: scalar(&a.density, t).clamp(0., 16.),
@@ -561,7 +591,7 @@ pub(super) fn glow(pixels: &mut [Vec4], w: usize, strength: f32, threshold: f32)
     let h = pixels.len() / w;
     let radius = (h / 40).max(1);
     let mut bright: Vec<Vec3> = pixels
-        .iter()
+        .par_iter()
         .map(|p| {
             let rgb = p.truncate();
             rgb * ((rgb.max_element() - threshold * p.w).max(0.) / rgb.max_element().max(1e-6))
@@ -588,11 +618,11 @@ pub(super) fn glow(pixels: &mut [Vec4], w: usize, strength: f32, threshold: f32)
             std::mem::swap(&mut bright, &mut tmp);
         }
     }
-    for (pixel, glow) in pixels.iter_mut().zip(bright) {
+    pixels.par_iter_mut().zip(bright).for_each(|(pixel, glow)| {
         let added = glow.max(Vec3::ZERO) * strength;
         let coverage = added.max_element().min(1.);
         *pixel += added.extend((1. - pixel.w) * coverage);
-    }
+    });
 }
 
 #[cfg(test)]

@@ -646,14 +646,33 @@ fn cinematic_sampling_is_seekable_and_bounded() {
         frame.layer().planes,
         cache.draw(source, 0.4, (64, 36), 0.).layer().planes
     );
+    let mut adaptive = scene.clone();
+    adaptive["temporal_tolerance"] = json!(0.02);
+    adaptive["lighting"]["indirect"]["reflection_tolerance"] = json!(0.03);
+    adaptive["lighting"]["atmosphere"]["scattering_samples"] = json!(4);
+    let optimized = read(&adaptive).unwrap();
+    let dukcut_core::Source::Scene(fast) = &optimized.tracks[0].clips[0].source else {
+        panic!()
+    };
+    let mut warm = dukcut_render::scene::Cache::default();
+    for t in [0.4, 0.75, 0.4] {
+        let current = warm.draw(fast, t, (66, 38), 0.1);
+        let cold = dukcut_render::scene::draw(fast, t, (66, 38), 0.1);
+        assert_eq!(current.layer().planes, cold.layer().planes);
+        assert_eq!(current.layer().alpha, cold.layer().alpha);
+    }
     for (path, bad) in [
+        ("/temporal_samples", 0),
+        ("/temporal_tolerance", 2),
+        ("/lighting/indirect/reflection_tolerance", -1),
+        ("/lighting/atmosphere/scattering_samples", 17),
         ("/temporal_samples", 17),
         ("/focus/blades", 2),
         ("/lighting/atmosphere/scattering", 5),
         ("/lighting/shadow_softness", -1),
         ("/lighting/indirect/reflection_samples", 17),
     ] {
-        let mut invalid = scene.clone();
+        let mut invalid = adaptive.clone();
         *invalid.pointer_mut(path).unwrap() = json!(bad);
         assert!(read(&invalid).is_err(), "{path}");
     }

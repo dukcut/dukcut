@@ -690,6 +690,8 @@ export type Transition =
   | { kind: "spin"; duration: number; angle?: number; shutter?: number };
 
 export interface Atmosphere {
+  /** Shadow samples per atmospheric ray, 1–16. Zero selects eight. */
+  scattering_samples?: number;
   /** Single scattering strength in air, 0–4. */
   scattering?: number;
   horizon: Animated<Color>;
@@ -698,6 +700,8 @@ export interface Atmosphere {
 }
 
 export interface Indirect {
+  /** Linear RGB tolerance for early termination of glossy rays, 0–1. Zero disables. */
+  reflection_tolerance?: number;
   /** Glossy rays per shading point, 0 or 1 keeps mirror tracing, maximum 16. */
   reflection_samples?: number;
   /** Surface probe spacing in world units. Zero samples each shading point. */
@@ -795,6 +799,8 @@ export interface Action {
 }
 
 export interface Scene {
+  /** Linear RGBA tolerance for selective shutter and lens sampling, 0–1. Zero disables. */
+  temporal_tolerance?: number;
   /** Joint shutter and subpixel samples. 0 disables, 2–16 enables. */
   temporal_samples?: number;
   pixel_shading?: boolean;

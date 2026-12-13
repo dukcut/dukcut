@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    /// Linear RGBA tolerance for selective shutter and lens sampling, 0–1. Zero disables.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub temporal_tolerance: f64,
     /// Joint shutter and subpixel samples. 0 disables, 2–16 enables.
     #[serde(default, skip_serializing_if = "is_default")]
     pub temporal_samples: u8,

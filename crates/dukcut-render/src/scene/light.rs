@@ -34,7 +34,16 @@ struct Point {
     color: Vec3,
     inv_radius2: f32,
 }
+#[derive(Default)]
+pub(super) struct Cache {
+    index: Option<super::trace::Index>,
+    shadows: Option<shadow::Map>,
+    probes: super::probes::Grid,
+}
+
 struct Indirect {
+    spacing: f32,
+    adaptive: f32,
     radius: f32,
     occlusion: f32,
     bounce: f32,
@@ -55,7 +64,11 @@ pub(super) struct Light<'a> {
     sky: Vec3,
     ground: Vec3,
     pub bloom: f32,
-    shadows: Option<shadow::Map>,
+    shadows: Option<&'a shadow::Map>,
+    probes: &'a super::probes::Grid,
+}
+fn offset(position: Vec3, n: Vec3) -> Vec3 {
+    position + n * (position.abs().max_element().max(1.) * 2e-5)
 }
 impl<'a> Light<'a> {
     // Estimate outgoing radiance once at the secondary hit. Keep secondary
@@ -87,16 +100,16 @@ impl<'a> Light<'a> {
 
     fn indirect_light(
         &self,
-        origin: Vec3,
+        triangle: usize,
+        position: Vec3,
         n: Vec3,
         reflected: Vec3,
         rough: f32,
     ) -> (f32, Vec3, Vec3) {
         let mut env = self.sky_color(reflected, rough);
-        let mut fill = Vec3::ZERO;
-        let mut blocked = 0.;
+        let origin = offset(position, n);
         let (Some(tree), Some(settings)) = (&self.tree, &self.indirect) else {
-            return (1., fill, env);
+            return (1., Vec3::ZERO, env);
         };
         if settings.reflections > 0.
             && rough < 1.
@@ -106,23 +119,60 @@ impl<'a> Light<'a> {
             let fade = ((1. - hit.distance / settings.radius) * 5.).clamp(0., 1.);
             env = env.lerp(light, settings.reflections * (1. - rough * rough) * fade);
         }
-        if !settings.directions.is_empty() {
+        if settings.directions.is_empty() {
+            return (1., Vec3::ZERO, env);
+        }
+        let integrate = |p: Vec3, n: Vec3| {
+            let origin = offset(p, n);
             let (u, v) = n.any_orthonormal_pair();
+            let mut sum = Vec4::ZERO;
+            let mut m2 = Vec4::ZERO;
+            let mut count = 0.;
             for sample in &settings.directions {
                 let ray = u * sample.x + v * sample.y + n * sample.z;
+                let mut value = Vec4::ZERO;
                 if let Some(hit) = tree.cast(origin, ray, settings.radius, false) {
                     let weight = 1. - hit.distance / settings.radius;
-                    blocked += weight;
                     if settings.bounce > 0. {
-                        fill += self.radiance(&hit, origin + ray * hit.distance, ray) * weight;
+                        value = (self.radiance(&hit, origin + ray * hit.distance, ray) * weight)
+                            .extend(weight);
+                    } else {
+                        value.w = weight;
+                    }
+                }
+                let previous = sum;
+                sum += value;
+                count += 1.;
+                // Welford variance for RGB and occlusion. The prefix is
+                // deterministic, including when different workers fill a cell.
+                if settings.adaptive > 0. && count > 1. {
+                    m2 += (value - previous / (count - 1.)) * (value - sum / count);
+                    if count >= 4.
+                        && m2.max_element() <= settings.adaptive.powi(2) * count * (count - 1.)
+                    {
+                        break;
                     }
                 }
             }
-            let count = settings.directions.len() as f32;
-            blocked *= settings.occlusion / count;
-            fill *= settings.bounce / count;
-        }
-        (1. - blocked, fill, env)
+            sum / count
+        };
+        let result = if settings.spacing > 0. {
+            self.probes.sample(
+                triangle,
+                &tree.world[triangle],
+                settings.spacing,
+                position,
+                n,
+                integrate,
+            )
+        } else {
+            integrate(position, n)
+        };
+        (
+            1. - result.w * settings.occlusion,
+            result.truncate() * settings.bounce,
+            env,
+        )
     }
 
     pub fn has_sky(&self) -> bool {
@@ -162,6 +212,7 @@ impl<'a> Light<'a> {
         eye: Vec3,
         world: &'a [Triangle],
         surfaces: &'a [Surface<'a>],
+        cache: &'a mut Cache,
     ) -> Self {
         let default = Lighting::default();
         let l = scene.lighting.as_ref().unwrap_or(&default);
@@ -181,11 +232,18 @@ impl<'a> Light<'a> {
                 // Fixed cosine-weighted spiral, independent of scheduling and time.
                 let directions = (0..samples)
                     .map(|j| {
-                        let r = (j as f32 + 0.5) / samples as f32;
+                        let r = if i.adaptive > 0. {
+                            // Radical inverse gives short prefixes full radial coverage.
+                            (j + 1).reverse_bits() as f32 / 256.
+                        } else {
+                            (j as f32 + 0.5) / samples as f32
+                        };
                         (Vec2::from_angle(j as f32 * 2.3999631) * r.sqrt()).extend((1. - r).sqrt())
                     })
                     .collect();
                 Indirect {
+                    spacing: i.spacing as f32,
+                    adaptive: i.adaptive as f32,
                     radius: i.radius as f32,
                     occlusion,
                     bounce,
@@ -195,8 +253,39 @@ impl<'a> Light<'a> {
             })
             .filter(|i| i.reflections > 0. || !i.directions.is_empty());
         let tree = (indirect.is_some() || l.points.iter().any(|p| p.shadows))
-            .then(|| super::trace::Tree::new(world, surfaces));
+            .then(|| super::trace::Tree::new(world, surfaces, &mut cache.index));
+        if indirect
+            .as_ref()
+            .is_some_and(|i| i.spacing > 0. && !i.directions.is_empty())
+        {
+            // Only inputs used by secondary radiance belong here. Camera,
+            // exposure and glossy terms are evaluated fresh at every pixel.
+            let mut key = vec![
+                rgb(&l.color, t),
+                Vec3::new(
+                    scalar(&l.intensity, t),
+                    scalar(&l.ambient, t),
+                    indirect.as_ref().unwrap().bounce,
+                ),
+            ];
+            for p in &l.points {
+                key.extend([
+                    super::pair(&p.position, t).extend(scalar(&p.depth, t)),
+                    rgb(&p.color, t),
+                    Vec3::splat(scalar(&p.intensity, t)),
+                ]);
+            }
+            for s in surfaces {
+                key.push(s.color);
+                if let Some(p) = &s.material {
+                    key.push(Vec3::new(p.metal, p.emission, 0.));
+                    key.extend(p.nodes.iter().map(|(_, v)| *v));
+                }
+            }
+            cache.probes.prepare(key);
+        }
         Self {
+            probes: &cache.probes,
             tree,
             indirect,
             atmosphere: l.atmosphere.as_ref().map(|a| Sky {
@@ -225,9 +314,11 @@ impl<'a> Light<'a> {
             sky: linear(rgb(&l.sky, t)),
             ground: linear(rgb(&l.ground, t)),
             bloom: scalar(&l.bloom, t).clamp(0., 16.),
-            shadows: l
-                .shadows
-                .then(|| shadow::Map::new(direction, world, surfaces)),
+            shadows: l.shadows.then(|| {
+                &*cache
+                    .shadows
+                    .get_or_insert_with(|| shadow::Map::new(direction, world, surfaces))
+            }),
         }
     }
 }
@@ -311,8 +402,9 @@ impl<'a> Paint<'a> {
         normal: Vec3,
         uv: Vec2,
         tex: Vec3,
-        tint: Vec3,
+        surface: (Vec3, usize),
     ) -> Vec3 {
+        let (tint, triangle) = surface;
         let (rough, metal) = self.factors(uv);
         let view = (l.eye - position).normalize_or_zero();
         let n = if normal.dot(view) < 0. {
@@ -344,7 +436,7 @@ impl<'a> Paint<'a> {
             .as_ref()
             .map_or(1., |map| map.visibility(position, nl));
         let mut direct = illuminate(l.direction, l.color, nl) * shadow;
-        let origin = position + n * (position.abs().max_element().max(1.) * 2e-5);
+        let origin = offset(position, n);
         for point in &l.points {
             let offset = point.position - position;
             let d2 = offset.length_squared();
@@ -372,7 +464,7 @@ impl<'a> Paint<'a> {
             }
         }
         let reflected = 2. * nv * n - view;
-        let (ao, fill, env) = l.indirect_light(origin, n, reflected, rough);
+        let (ao, fill, env) = l.indirect_light(triangle, position, n, reflected, rough);
         direct
             + diffuse * (Vec3::splat(l.ambient * ao) + fill)
             + env * (f0 + (Vec3::ONE - f0) * fresnel) * (1. - 0.7 * rough) * ao

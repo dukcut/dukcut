@@ -3,6 +3,7 @@
 mod geometry;
 mod light;
 mod ocean;
+mod probes;
 mod rig;
 mod shadow;
 mod trace;
@@ -130,12 +131,34 @@ fn placement(source: &SceneSource, t: f64, pupil: Vec2) -> Placement {
     }
 }
 
+/// Reuse only the most recent immutable source in this compositor. Nothing
+/// depends on the order of calls or on another worker's previous frames.
+#[derive(Default)]
+pub struct Cache<'a> {
+    source: Option<&'a SceneSource>,
+    poses: Vec<(Vec3, Mat3)>,
+    parts: Vec<PartKey>,
+    world: Vec<Triangle>,
+    lighting: light::Cache,
+}
+
+#[derive(PartialEq)]
+struct PartKey {
+    object: usize,
+    copy: usize,
+    part: usize,
+    proxy: bool,
+    opaque: bool,
+}
+
 fn geometry<'a>(
     source: &'a SceneSource,
     t: f64,
     pose: &Placement,
     canvas: Vec2,
-) -> (Vec<Triangle>, Vec<Surface<'a>>) {
+    reuse: bool,
+) -> (Vec<Triangle>, Vec<Surface<'a>>, Vec<PartKey>) {
+    let mut parts_used = Vec::new();
     let mut triangles = Vec::new();
     let mut surfaces = Vec::new();
     let camera = &source.scene.camera;
@@ -263,6 +286,16 @@ fn geometry<'a>(
                     texture: resource.and_then(|r| r.texture.as_deref()),
                     normal_map: resource.and_then(|r| r.normal_map.as_deref()),
                 });
+                parts_used.push(PartKey {
+                    object: index,
+                    copy,
+                    part,
+                    proxy: proxy.is_some(),
+                    opaque: surfaces[id].opacity >= 1.,
+                });
+                if reuse {
+                    continue;
+                }
                 let clock = t + source.scene.time_offset;
                 if let Some(e) = &o.emitter {
                     ocean::particles(&mut triangles, id, e, clock, center, size, pose.camera);
@@ -322,10 +355,11 @@ fn geometry<'a>(
             }
         }
     }
-    (triangles, surfaces)
+    (triangles, surfaces, parts_used)
 }
 
 struct Screen {
+    triangle: usize,
     vertex: [Vertex; 3],
     xy: [Vec2; 3],
     inv_z: Vec3,
@@ -350,7 +384,7 @@ fn project(
     let near = camera.near as f32;
     let focal = size.y * 0.5 / (pose.fov.to_radians() * 0.5).tan();
     let mut screen = Vec::new();
-    for tri in world {
+    for (triangle, tri) in world.iter().enumerate() {
         let [a, b, c] = tri.vertices.map(|v| v.p);
         if !surfaces[tri.object].double_sided && (b - a).cross(c - a).dot(eye - a) <= 0. {
             continue;
@@ -406,6 +440,7 @@ fn project(
                 continue;
             }
             screen.push(Screen {
+                triangle,
                 vertex,
                 xy,
                 inv_z: camera.map(|p| 1. / p.z.max(near)).into(),
@@ -476,7 +511,14 @@ impl Screen {
                 let normal = surface
                     .normal_map
                     .map_or(normal, |map| mapped_normal(map, uv, normal, self.vertex));
-                paint.shade(light, position, normal, uv, tex.truncate(), surface.color)
+                paint.shade(
+                    light,
+                    position,
+                    normal,
+                    uv,
+                    tex.truncate(),
+                    (surface.color, self.triangle),
+                )
             }
             None => surface.color * tex.truncate(),
         };
@@ -597,17 +639,43 @@ fn band(
     }
 }
 
-fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32), pupil: Vec2) -> Vec<Vec4> {
+fn moment<'a>(
+    cache: &mut Cache<'a>,
+    source: &'a SceneSource,
+    local: f64,
+    (w, h): (u32, u32),
+    pupil: Vec2,
+) -> Vec<Vec4> {
     let pose = placement(source, local, pupil);
-    let (world, surfaces) = geometry(source, local, &pose, Vec2::new(w as f32, h as f32));
-    let light = Light::new(&source.scene, local, pose.eye, &world, &surfaces);
-    let screen = project(
-        source,
-        &pose,
-        Vec2::new(w as f32, h as f32),
-        &world,
+    let canvas = Vec2::new(w as f32, h as f32);
+    let reuse = cache.source.is_some_and(|s| std::ptr::eq(s, source))
+        && cache.poses == pose.objects
+        && !source.scene.objects.iter().any(|o| {
+            o.action.is_some()
+                || o.emitter.is_some()
+                || o.kind == dukcut_core::project::Geometry::Water
+        });
+    // Resolve camera-dependent LOD, coverage and culling even on a warm cache.
+    let (mut world, mut surfaces, mut parts) = geometry(source, local, &pose, canvas, reuse);
+    if !reuse || cache.parts != parts {
+        if reuse {
+            (world, surfaces, parts) = geometry(source, local, &pose, canvas, false);
+        }
+        cache.source = Some(source);
+        cache.poses.clone_from(&pose.objects);
+        cache.parts = parts;
+        cache.world = world;
+        cache.lighting = light::Cache::default();
+    }
+    let light = Light::new(
+        &source.scene,
+        local,
+        pose.eye,
+        &cache.world,
         &surfaces,
+        &mut cache.lighting,
     );
+    let screen = project(source, &pose, canvas, &cache.world, &surfaces);
     // Distribute once, preserving submission order. Limit references for
     // scenes containing very large overlapping triangles.
     const ROWS: usize = 16;
@@ -700,55 +768,67 @@ pub fn draft_spheres(source: &mut SceneSource, short_side: u32) {
 }
 
 pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32), exposure: f64) -> Sprite {
-    let lens = source
-        .scene
-        .focus
-        .as_ref()
-        .map_or(1, |f| f.samples as usize);
-    let times = if exposure > 0. { 4 } else { 1 };
-    let sample = |i: usize| {
-        let j = i % lens;
-        // Opposite pairs cancel centroid drift. Odd counts include the centre.
-        let pupil = if j / 2 == lens / 2 {
-            Vec2::ZERO
-        } else {
-            let r = ((j / 2) as f32 + 0.5) / (lens / 2) as f32;
-            Vec2::from_angle((j / 2) as f32 * 2.3999631)
-                * r.sqrt()
-                * if j.is_multiple_of(2) { 1. } else { -1. }
+    Cache::default().draw(source, local, (w, h), exposure)
+}
+impl<'a> Cache<'a> {
+    pub fn draw(
+        &mut self,
+        source: &'a SceneSource,
+        local: f64,
+        (w, h): (u32, u32),
+        exposure: f64,
+    ) -> Sprite {
+        let lens = source
+            .scene
+            .focus
+            .as_ref()
+            .map_or(1, |f| f.samples as usize);
+        let times = if exposure > 0. { 4 } else { 1 };
+        let mut sample = |i: usize| {
+            let j = i % lens;
+            // Opposite pairs cancel centroid drift. Odd counts include the centre.
+            let pupil = if j / 2 == lens / 2 {
+                Vec2::ZERO
+            } else {
+                let r = ((j / 2) as f32 + 0.5) / (lens / 2) as f32;
+                Vec2::from_angle((j / 2) as f32 * 2.3999631)
+                    * r.sqrt()
+                    * if j.is_multiple_of(2) { 1. } else { -1. }
+            };
+            moment(
+                self,
+                source,
+                (local + exposure * (((i / lens) as f64 + 0.5) / times as f64 - 0.5)).max(0.),
+                (w, h),
+                pupil,
+            )
         };
-        moment(
-            source,
-            (local + exposure * (((i / lens) as f64 + 0.5) / times as f64 - 0.5)).max(0.),
-            (w, h),
-            pupil,
-        )
-    };
-    let mut pixels = sample(0);
-    if lens * times > 1 {
-        for i in 1..lens * times {
-            for (p, q) in pixels.iter_mut().zip(sample(i)) {
-                *p += q;
+        let mut pixels = sample(0);
+        if lens * times > 1 {
+            for i in 1..lens * times {
+                for (p, q) in pixels.iter_mut().zip(sample(i)) {
+                    *p += q;
+                }
+            }
+            for p in &mut pixels {
+                *p /= (lens * times) as f32;
             }
         }
-        for p in &mut pixels {
-            *p /= (lens * times) as f32;
-        }
+        let rolloff = source
+            .scene
+            .lighting
+            .as_ref()
+            .map_or(0., |l| scalar(&l.highlight_rolloff, local).clamp(0., 1.));
+        let (color, alpha): (Vec<_>, Vec<_>) = pixels
+            .into_iter()
+            .map(|p| {
+                let rgb = srgb(light::rolloff(p.truncate() / p.w.max(1e-8), rolloff));
+                (
+                    rgb_to_yuv709((rgb * 255.).to_array()),
+                    (p.w * 255.).round() as u8,
+                )
+            })
+            .unzip();
+        Sprite::from_colors_dithered(w, h, &color, alpha, [16., 128., 128.])
     }
-    let rolloff = source
-        .scene
-        .lighting
-        .as_ref()
-        .map_or(0., |l| scalar(&l.highlight_rolloff, local).clamp(0., 1.));
-    let (color, alpha): (Vec<_>, Vec<_>) = pixels
-        .into_iter()
-        .map(|p| {
-            let rgb = srgb(light::rolloff(p.truncate() / p.w.max(1e-8), rolloff));
-            (
-                rgb_to_yuv709((rgb * 255.).to_array()),
-                (p.w * 255.).round() as u8,
-            )
-        })
-        .unzip();
-    Sprite::from_colors_dithered(w, h, &color, alpha, [16., 128., 128.])
 }

@@ -79,6 +79,16 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
     if let Some(l) = &scene.lighting {
         if let Some(i) = &l.indirect {
             check(
+                i.spacing == 0. || (1e-5..=1e6).contains(&i.spacing),
+                "lighting/indirect/spacing",
+                "use 0 or a spacing between 0.00001 and 1000000 world units",
+            );
+            check(
+                (0.0..=1.).contains(&i.adaptive),
+                "lighting/indirect/adaptive",
+                "use an adaptive tolerance from 0 to 1",
+            );
+            check(
                 (1e-5..=1e6).contains(&i.radius),
                 "lighting/indirect/radius",
                 "use a radius between 0.00001 and 1000000",

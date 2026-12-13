@@ -421,12 +421,7 @@ impl Compositor<'_> {
             return Ok(None);
         };
         let phase = at.clip.text_phase(at.frame, self.timeline.fps);
-        let reveal = match phase {
-            Phase::Rest => return Ok(None),
-            Phase::In(_) => animate.enter.as_ref(),
-            Phase::Out(_) => animate.out.as_ref(),
-        };
-        let Some(moves) = reveal.map(|reveal| reveal.moves()) else {
+        let Some(moves) = animate.moves_for(phase) else {
             return Ok(None);
         };
         let split = match moves.by {
@@ -511,12 +506,9 @@ pub(super) fn inner_scale(clip: &Clip, frame: i64, fps: FrameRate) -> f32 {
     let Some(animate) = text.animation() else {
         return 1.0;
     };
-    let reveal = match clip.text_phase(frame, fps) {
-        Phase::Rest => None,
-        Phase::In(_) => animate.enter.as_ref(),
-        Phase::Out(_) => animate.out.as_ref(),
-    };
-    reveal.map_or(1.0, |reveal| reveal_reach(&reveal.moves()).1 as f32)
+    animate
+        .moves_for(clip.text_phase(frame, fps))
+        .map_or(1.0, |moves| reveal_reach(&moves).1 as f32)
 }
 
 /// The widest picture a text clip shows over its clip: with its number at
@@ -840,7 +832,11 @@ fn shape_sprite(
             if state.morph > 0.0
                 && let Some(target) = shape.morph_to.as_deref()
             {
-                let (other, _) = outlines(Some(target), Some(view));
+                let (mut other, _) = outlines(Some(target), Some(view));
+                if shape.morph_auto {
+                    dukcut_core::path::match_contours(&mut contours, &mut other)
+                        .expect("validated SVG morph");
+                }
                 for (a, b) in contours
                     .iter_mut()
                     .flatten()

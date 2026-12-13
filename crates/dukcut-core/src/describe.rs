@@ -204,10 +204,13 @@ fn animate_summary(text: &crate::project::Text) -> String {
     let Some(animate) = text.animation() else {
         return String::new();
     };
-    let parts: Vec<String> = [("in", &animate.enter), ("out", &animate.out)]
+    let mut parts: Vec<String> = [("in", &animate.enter), ("out", &animate.out)]
         .into_iter()
         .filter_map(|(name, reveal)| reveal.as_ref().map(|r| format!("{name} {}", r.summary())))
         .collect();
+    if let Some(w) = &animate.wave {
+        parts.push(format!("wave every {}s", w.period));
+    }
     format!(
         " animate {}{}",
         parts.join(", "),

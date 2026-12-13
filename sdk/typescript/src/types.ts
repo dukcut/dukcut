@@ -119,7 +119,19 @@ export interface Text {
 }
 
 /** How a text comes in (`in`) and goes out (`out`) unit by unit. */
+export interface TextWave {
+  by?: "letter" | "word" | "line";
+  /** Seconds per cycle and phase delay in seconds per unit. */
+  period: number;
+  delay?: number;
+  /** Peak displacements in em units, clockwise degrees and relative scale. */
+  offset?: [number, number];
+  rotation?: number;
+  scale?: number;
+}
+
 export interface TextAnimate {
+  wave?: TextWave;
   cursor?: boolean;
   /** From the start of the clip. */
   in?: TextReveal;
@@ -284,6 +296,8 @@ export interface Shape {
   /** Shifts the trimmed stroke window along the path (wraps around closed outlines). Default 0. Can be animated. */
   trim_offset?: Animated<number>;
   morph_to?: string;
+  /** Match closed contours by arc length, even with different SVG commands. */
+  morph_auto?: boolean;
   morph?: Animated<number>;
   marker_radius?: number;
   /** SVG path data (the `d` of a `<path>`) that a `path` fills. */
@@ -850,7 +864,19 @@ export interface Lod {
   proxy?: Mesh;
 }
 
+export interface Deform {
+  /** Degrees around Y per unit of local height. */
+  twist?: Animated<number>;
+  /** Sinusoidal displacement along local Z, before twist. */
+  amplitude?: Animated<number>;
+  /** Cycles per local X unit, default 1. */
+  frequency?: Animated<number>;
+  /** Phase in turns. */
+  phase?: Animated<number>;
+}
+
 export interface Object3d {
+  deform?: Deform;
   instances?: Instance[];
   lod?: Lod;
   normal_map?: string;

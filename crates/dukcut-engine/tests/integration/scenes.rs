@@ -780,3 +780,25 @@ fn brushed_highlights_follow_uv_axes_and_coat_adds_a_second_lobe() {
     };
     assert!(coat(1.) > coat(0.) + 5);
 }
+
+#[test]
+fn deforming_mesh_is_seekable_even_when_the_object_pose_is_static() {
+    let dir = workspace("deforming");
+    let mut o = json!({"kind":"sphere","size":[0.55,0.55,0.55],"material":{},
+        "deform":{"twist":90,"amplitude":0.16,"frequency":2,"phase":[{"t":0,"v":0},{"t":0.2,"v":0.5}]}});
+    let read = |o: &Value| load(&write_with_compositions(&dir, "", &track(vec![o.clone()])));
+    let timeline = read(&o).unwrap();
+    let dukcut_core::Source::Scene(source) = &timeline.tracks[0].clips[0].source else {
+        panic!()
+    };
+    let mut cache = dukcut_render::scene::Cache::default();
+    let a = cache.draw(source, 0., (96, 54), 0.);
+    let b = cache.draw(source, 0.1, (96, 54), 0.);
+    assert_ne!(a.layer().planes, b.layer().planes);
+    assert_eq!(
+        a.layer().planes,
+        cache.draw(source, 0., (96, 54), 0.).layer().planes
+    );
+    o["deform"]["frequency"] = json!(1001);
+    assert!(read(&o).is_err());
+}

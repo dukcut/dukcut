@@ -12,7 +12,7 @@ import type {
 import { score } from "./score.js";
 
 // Linear data maps. The floor alternates stone panels and narrow brass inlays.
-function png(sample: (u: number, v: number) => Point3) {
+export function png(sample: (u: number, v: number) => Point3) {
   const size = 256;
   function word(n: number) {
     const b = Buffer.alloc(4);

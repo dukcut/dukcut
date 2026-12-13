@@ -70,3 +70,30 @@ pub(super) fn sphere(cols: u32, rows: u32) -> Mesh {
     }
     m
 }
+
+pub(super) struct Warp {
+    twist: f32,
+    amplitude: f32,
+    frequency: f32,
+    phase: f32,
+}
+impl Warp {
+    pub fn new(d: &dukcut_core::project::Deform, t: f64) -> Self {
+        Self {
+            twist: super::scalar(&d.twist, t).to_radians(),
+            amplitude: super::scalar(&d.amplitude, t),
+            frequency: std::f32::consts::TAU * super::scalar(&d.frequency, t),
+            phase: std::f32::consts::TAU * super::scalar(&d.phase, t),
+        }
+    }
+    pub fn apply(&self, mut p: Vec3, mut n: Vec3) -> (Vec3, Vec3) {
+        // Apply the inverse transpose of each deformation's Jacobian to
+        // the normal. Zero normals still request a flat face in geometry().
+        let (s, c) = (self.frequency * p.x + self.phase).sin_cos();
+        p.z += self.amplitude * s;
+        n.x -= n.z * self.amplitude * self.frequency * c;
+        n.y -= self.twist * (p.z * n.x - p.x * n.z);
+        let r = glam::Mat3::from_rotation_y(self.twist * p.y);
+        (r * p, r * n)
+    }
+}

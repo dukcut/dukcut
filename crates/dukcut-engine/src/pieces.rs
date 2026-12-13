@@ -497,6 +497,9 @@ fn moving_runs(fps: FrameRate, clip: &Clip, frame: i64, end: i64) -> Option<Stri
     for at in frame..end {
         let phase = match clip.text_phase(at, fps) {
             Phase::Rest => "rest".to_string(),
+            Phase::Wave(..) => {
+                format!("wave {} {}", at - clip.start_frame, clip.end_frame - 1 - at)
+            }
             Phase::In(_) => format!("in {}", at - clip.start_frame),
             Phase::Out(_) => format!("out {}", clip.end_frame - 1 - at),
         };

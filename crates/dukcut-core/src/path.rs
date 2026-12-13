@@ -1,6 +1,8 @@
 //! SVG path data, the `d` attribute of a `<path>`, as outlines made of
 //! straight edges.
 
+mod match_contours;
+pub use match_contours::match_contours;
 use std::f64::consts::PI;
 
 /// The corners of one outline, in the path's own coordinates. Its last

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    #[serde(default)]
+    pub pixel_shading: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<super::Focus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,7 +34,36 @@ pub struct DistanceRange {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Instance {
+    pub offset: [f64; 3],
+    #[serde(default = "unit")]
+    pub scale: [f64; 3],
+    #[serde(default)]
+    pub yaw: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Lod {
+    #[serde(default)]
+    pub min_pixels: f64,
+    #[serde(default)]
+    pub simplify_below: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Mesh>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Object3d {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<Instance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lod: Option<Lod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic_roughness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_map: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility: Option<DistanceRange>,
     pub kind: Geometry,

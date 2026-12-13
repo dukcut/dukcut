@@ -190,6 +190,8 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             check(false, &format!("camera/{field}"), msg);
         }
     }
+    let mut instance_triangles = 0usize;
+    let mut instance_vertices = 0usize;
     for (i, o) in scene.objects.iter().enumerate() {
         let mut field = |ok, name: &str, msg: &str| check(ok, &format!("objects/{i}/{name}"), msg);
         field(
@@ -197,6 +199,82 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             "emitter",
             "only particles require an emitter",
         );
+        if o.normal_map.is_some() || o.metallic_roughness.is_some() {
+            field(
+                o.material.is_some(),
+                "material",
+                "external PBR maps require a material",
+            );
+        }
+        if !o.instances.is_empty() || o.lod.is_some() {
+            field(
+                matches!(
+                    o.kind,
+                    Geometry::Mesh | Geometry::Plane | Geometry::Box | Geometry::Sphere
+                ),
+                "kind",
+                "instances and LOD support meshes, spheres, boxes and planes",
+            );
+        }
+        if !o.instances.is_empty() {
+            let (mut verts, mut tris) = match o.kind {
+                Geometry::Sphere => (49 * 25, 48 * 46),
+                Geometry::Mesh => o
+                    .mesh
+                    .as_ref()
+                    .map_or((0, 0), |m| (m.vertices.len(), m.triangles.len())),
+                Geometry::Plane => (4, 2),
+                _ => (24, 12),
+            };
+            if let Some(proxy) = o.lod.as_ref().and_then(|l| l.proxy.as_ref()) {
+                verts = verts.max(proxy.vertices.len());
+                tris = tris.max(proxy.triangles.len());
+            }
+            instance_triangles =
+                instance_triangles.saturating_add(tris.saturating_mul(o.instances.len()));
+            instance_vertices =
+                instance_vertices.saturating_add(verts.saturating_mul(o.instances.len()));
+            field(
+                o.instances.len() <= 4096
+                    && instance_triangles <= 1_000_000
+                    && instance_vertices <= 2_000_000,
+                "instances",
+                "use up to 4096 instances per object and up to a million instanced triangles and two million instanced vertices per scene",
+            );
+            field(
+                o.instances.iter().all(|i| {
+                    i.offset.iter().all(|v| v.abs() <= 1e6)
+                        && i.scale.iter().all(|v| *v > 0. && *v <= 1e6)
+                        && i.yaw.abs() <= 1e6
+                }),
+                "instances",
+                "expected finite transforms with positive scales up to 1000000",
+            );
+        }
+        if let Some(l) = &o.lod {
+            field(
+                (0.0..=1e6).contains(&l.min_pixels)
+                    && (0.0..=1e6).contains(&l.simplify_below)
+                    && (l.simplify_below == 0. || l.simplify_below > l.min_pixels),
+                "lod",
+                "use nonnegative pixel thresholds up to 1000000 with simplification above the culling threshold",
+            );
+            field(
+                match &l.proxy {
+                    Some(m) => {
+                        l.simplify_below > 0.
+                            && m.valid()
+                            && (!m.uv.is_empty()
+                                || (o.texture.is_none()
+                                    && o.normal_map.is_none()
+                                    && o.metallic_roughness.is_none()))
+                    }
+                    None => l.simplify_below == 0. || o.kind == Geometry::Sphere,
+                },
+                "lod/proxy",
+                "simplification requires a valid proxy mesh with UVs for textures, or an automatic sphere",
+            );
+        }
         if let Some(v) = &o.visibility {
             field(
                 v.near >= 0.

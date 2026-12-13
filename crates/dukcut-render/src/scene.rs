@@ -34,6 +34,7 @@ struct Surface<'a> {
     wire: f32,
     line: Vec3,
     texture: Option<&'a Texture>,
+    normal_map: Option<&'a Texture>,
 }
 
 fn scalar(value: &Animated<f64>, time: f64) -> f32 {
@@ -142,132 +143,178 @@ fn geometry<'a>(
     let tan_x = tan_y * canvas.x / canvas.y;
     let shadows = source.scene.lighting.as_ref().is_some_and(|l| l.shadows);
     for (index, o) in source.scene.objects.iter().enumerate() {
-        let (center, rotation) = pose.objects[index];
-        let mut visibility = 1.;
-        if let Some(range) = &o.visibility {
-            // All aperture samples use the optical centre for detail selection.
-            let d = f64::from(pose.center_eye.distance(center));
-            if d < range.near || d >= range.far {
-                continue;
-            }
-            if range.fade > 0. {
-                let edge = if range.near == 0. {
-                    range.far - d
-                } else {
-                    (d - range.near).min(range.far - d)
-                };
-                let u = (edge / range.fade).clamp(0., 1.) as f32;
-                visibility = u * u * (3. - 2. * u);
-                if visibility == 0. {
-                    continue;
-                }
-            }
-        }
-        let size = Vec3::from_array(o.size.map(|v| v as f32));
-        // Keep off-camera shadow casters and geometry without a known unit bound.
-        if !shadows
-            && source.scene.focus.is_none()
-            && matches!(
-                o.kind,
-                dukcut_core::project::Geometry::Sphere
-                    | dukcut_core::project::Geometry::Plane
-                    | dukcut_core::project::Geometry::Box
-            )
-        {
-            let p = pose.camera.transpose() * (center - eye);
-            let radius = size.length() * 0.5 + 1e-5;
-            if p.z + radius < camera.near as f32
-                || p.x.abs() - p.z * tan_x > radius * tan_x.hypot(1.)
-                || p.y.abs() - p.z * tan_y > radius * tan_y.hypot(1.)
-            {
-                continue;
-            }
-        }
-        let parts = source
-            .resources
-            .get(index)
-            .map_or(&[][..], |r| r.parts.as_slice());
-        for part in 0..parts.len().max(1) {
-            let resource = parts.get(part);
-            let [r, g, b, a] = resource.and_then(|r| r.tint).unwrap_or([1.; 4]);
-            let id = surfaces.len();
-
-            surfaces.push(Surface {
-                double_sided: o.double_sided || resource.is_some_and(|r| r.double_sided),
-                particle: o.emitter.is_some(),
-                material: o
-                    .material
-                    .as_ref()
-                    .or_else(|| resource.and_then(|r| r.pbr.as_ref()))
-                    .map(|m| {
-                        Paint::new(
-                            m,
-                            t,
-                            source.scene.time_offset,
-                            resource.and_then(|r| r.metallic_roughness.as_deref()),
-                        )
-                    }),
-                color: linear(rgb(&o.color, t)) * Vec3::new(r, g, b),
-                opacity: scalar(&o.opacity, t).clamp(0., 1.) * a * visibility,
-                wire: scalar(&o.wire, t).clamp(0., 1.),
-                line: linear(rgb(&o.wire_color, t)),
-                texture: resource.and_then(|r| r.texture.as_deref()),
-            });
-            let clock = t + source.scene.time_offset;
-            if let Some(e) = &o.emitter {
-                ocean::particles(&mut triangles, id, e, clock, center, size, pose.camera);
-                continue;
-            }
-            let water =
-                (o.kind == dukcut_core::project::Geometry::Water).then(|| ocean::water(clock));
-            let mesh = water
-                .as_ref()
-                .or_else(|| resource.and_then(|r| r.mesh.as_deref()))
-                .or(o.mesh.as_ref());
-            let mesh = match mesh {
-                Some(m) => m,
-                None if o.glb.is_some() => continue,
-                None => geometry::primitive(o.kind),
+        let (origin, basis) = pose.objects[index];
+        // One conservative local bounding radius for all copies of this mesh.
+        let diameter = o.lod.as_ref().map(|_| {
+            o.mesh.as_ref().map_or(1., |m| {
+                2. * m
+                    .vertices
+                    .iter()
+                    .map(|v| Vec3::from(*v).length_squared())
+                    .fold(0., f32::max)
+                    .sqrt()
+            })
+        });
+        for copy in 0..o.instances.len().max(1) {
+            let mut size = Vec3::from_array(o.size.map(|v| v as f32));
+            let (center, rotation) = if let Some(instance) = o.instances.get(copy) {
+                size *= Vec3::from_array(instance.scale.map(|v| v as f32));
+                (
+                    origin + basis * Vec3::from_array(instance.offset.map(|v| v as f32)),
+                    basis * Mat3::from_rotation_y(instance.yaw.to_radians() as f32),
+                )
+            } else {
+                (origin, basis)
             };
-            let skin = resource
-                .and_then(|r| r.rig.as_ref())
-                .map(|rig| rig::Skin::new(rig, o.action.as_ref(), t, clock));
-            let vertices: Vec<_> = mesh
-                .vertices
-                .iter()
-                .enumerate()
-                .map(|(i, &p)| {
-                    let p = Vec3::from(p);
-                    let n = mesh
-                        .normals
-                        .get(i)
-                        .copied()
-                        .map(Vec3::from)
-                        .unwrap_or_default();
-                    let (p, n) = skin.as_ref().map_or((p, n), |s| s.deform(i, p, n));
-                    Vertex {
-                        p: center + rotation * (p * size),
-                        n: (rotation * (n / size)).normalize_or_zero(),
-                        uv: mesh.uv.get(i).copied().unwrap_or_default().into(),
-                    }
-                })
-                .collect();
-            for indices in &mesh.triangles {
-                let mut points = indices.map(|i| vertices[i as usize]);
-                let [a, b, c] = points.map(|v| v.p);
-                let face = (b - a).cross(c - a).normalize_or_zero();
-                if face == Vec3::ZERO {
+            let mut proxy = None;
+            if let (Some(lod), Some(diameter)) = (&o.lod, diameter) {
+                let depth = pose.camera.z_axis.dot(center - pose.center_eye);
+                let extent = if o.kind == dukcut_core::project::Geometry::Plane {
+                    size.x.max(size.y)
+                } else {
+                    size.max_element()
+                };
+                let pixels =
+                    diameter * extent * canvas.y / (2. * tan_y * depth.max(camera.near as f32));
+                if pixels < lod.min_pixels as f32 {
                     continue;
                 }
-                for v in &mut points {
-                    if v.n == Vec3::ZERO {
-                        v.n = face;
+                if pixels < lod.simplify_below as f32 {
+                    static LOW: std::sync::LazyLock<dukcut_core::project::Mesh> =
+                        std::sync::LazyLock::new(|| geometry::sphere(12, 6));
+                    proxy = Some(match &lod.proxy {
+                        Some(mesh) => mesh,
+                        None => &*LOW,
+                    });
+                }
+            }
+            let mut visibility = 1.;
+            if let Some(range) = &o.visibility {
+                // All aperture samples use the optical centre for detail selection.
+                let d = f64::from(pose.center_eye.distance(center));
+                if d < range.near || d >= range.far {
+                    continue;
+                }
+                if range.fade > 0. {
+                    let edge = if range.near == 0. {
+                        range.far - d
+                    } else {
+                        (d - range.near).min(range.far - d)
+                    };
+                    let u = (edge / range.fade).clamp(0., 1.) as f32;
+                    visibility = u * u * (3. - 2. * u);
+                    if visibility == 0. {
+                        continue;
                     }
                 }
-                triangles.push(Triangle {
-                    vertices: points,
-                    object: id,
+            }
+            // Keep off-camera shadow casters and geometry without a known unit bound.
+            if !shadows
+                && proxy.is_none()
+                && source.scene.focus.is_none()
+                && matches!(
+                    o.kind,
+                    dukcut_core::project::Geometry::Sphere
+                        | dukcut_core::project::Geometry::Plane
+                        | dukcut_core::project::Geometry::Box
+                )
+            {
+                let p = pose.camera.transpose() * (center - eye);
+                let radius = size.length() * 0.5 + 1e-5;
+                if p.z + radius < camera.near as f32
+                    || p.x.abs() - p.z * tan_x > radius * tan_x.hypot(1.)
+                    || p.y.abs() - p.z * tan_y > radius * tan_y.hypot(1.)
+                {
+                    continue;
+                }
+            }
+            let parts = source
+                .resources
+                .get(index)
+                .map_or(&[][..], |r| r.parts.as_slice());
+            for part in 0..parts.len().max(1) {
+                let resource = parts.get(part);
+                let [r, g, b, a] = resource.and_then(|r| r.tint).unwrap_or([1.; 4]);
+                let id = surfaces.len();
+
+                surfaces.push(Surface {
+                    double_sided: o.double_sided || resource.is_some_and(|r| r.double_sided),
+                    particle: o.emitter.is_some(),
+                    material: o
+                        .material
+                        .as_ref()
+                        .or_else(|| resource.and_then(|r| r.pbr.as_ref()))
+                        .map(|m| {
+                            Paint::new(
+                                m,
+                                t,
+                                source.scene.time_offset,
+                                resource.and_then(|r| r.metallic_roughness.as_deref()),
+                            )
+                        }),
+                    color: linear(rgb(&o.color, t)) * Vec3::new(r, g, b),
+                    opacity: scalar(&o.opacity, t).clamp(0., 1.) * a * visibility,
+                    wire: scalar(&o.wire, t).clamp(0., 1.),
+                    line: linear(rgb(&o.wire_color, t)),
+                    texture: resource.and_then(|r| r.texture.as_deref()),
+                    normal_map: resource.and_then(|r| r.normal_map.as_deref()),
                 });
+                let clock = t + source.scene.time_offset;
+                if let Some(e) = &o.emitter {
+                    ocean::particles(&mut triangles, id, e, clock, center, size, pose.camera);
+                    continue;
+                }
+                let water =
+                    (o.kind == dukcut_core::project::Geometry::Water).then(|| ocean::water(clock));
+                let mesh = proxy
+                    .or(water.as_ref())
+                    .or_else(|| resource.and_then(|r| r.mesh.as_deref()))
+                    .or(o.mesh.as_ref());
+                let mesh = match mesh {
+                    Some(m) => m,
+                    None if o.glb.is_some() => continue,
+                    None => geometry::primitive(o.kind),
+                };
+                let skin = resource
+                    .and_then(|r| r.rig.as_ref())
+                    .map(|rig| rig::Skin::new(rig, o.action.as_ref(), t, clock));
+                let vertices: Vec<_> = mesh
+                    .vertices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &p)| {
+                        let p = Vec3::from(p);
+                        let n = mesh
+                            .normals
+                            .get(i)
+                            .copied()
+                            .map(Vec3::from)
+                            .unwrap_or_default();
+                        let (p, n) = skin.as_ref().map_or((p, n), |s| s.deform(i, p, n));
+                        Vertex {
+                            p: center + rotation * (p * size),
+                            n: (rotation * (n / size)).normalize_or_zero(),
+                            uv: mesh.uv.get(i).copied().unwrap_or_default().into(),
+                        }
+                    })
+                    .collect();
+                for indices in &mesh.triangles {
+                    let mut points = indices.map(|i| vertices[i as usize]);
+                    let [a, b, c] = points.map(|v| v.p);
+                    let face = (b - a).cross(c - a).normalize_or_zero();
+                    if face == Vec3::ZERO {
+                        continue;
+                    }
+                    for v in &mut points {
+                        if v.n == Vec3::ZERO {
+                            v.n = face;
+                        }
+                    }
+                    triangles.push(Triangle {
+                        vertices: points,
+                        object: id,
+                    });
+                }
             }
         }
     }
@@ -390,13 +437,7 @@ fn bilinear(tex: &Texture, uv: Vec2, decode: impl Fn(Vec4) -> Vec4) -> Vec4 {
 }
 
 impl Screen {
-    fn sample(
-        &self,
-        point: Vec2,
-        surface: &Surface<'_>,
-        light: &Light,
-        limit: f32,
-    ) -> Option<(f32, Vec4)> {
+    fn hit(&self, point: Vec2, limit: f32) -> Option<(f32, Vec3)> {
         let [a, b, c] = self.xy;
         let mut edges = Vec3::ZERO;
         for (i, (p, q)) in [(b, c), (c, a), (a, b)].into_iter().enumerate() {
@@ -414,7 +455,12 @@ impl Screen {
         if z >= limit {
             return None;
         }
-        let w = weights / sum;
+        Some((z, edges))
+    }
+
+    fn shade(&self, z: f32, edges: Vec3, surface: &Surface<'_>, light: &Light) -> Vec4 {
+        let weights = edges * self.inv_z;
+        let w = weights / weights.element_sum();
         let [a, b, c] = self.vertex;
         let uv = a.uv * w.x + b.uv * w.y + c.uv * w.z;
         let tex = surface.texture.map_or(Vec4::ONE, |tex| texture(tex, uv));
@@ -423,6 +469,9 @@ impl Screen {
             Some(paint) => {
                 let position = a.p * w.x + b.p * w.y + c.p * w.z;
                 let normal = (a.n * w.x + b.n * w.y + c.n * w.z).normalize_or_zero();
+                let normal = surface
+                    .normal_map
+                    .map_or(normal, |map| mapped_normal(map, uv, normal, self.vertex));
                 paint.shade(light, position, normal, uv, tex.truncate(), surface.color)
             }
             None => surface.color * tex.truncate(),
@@ -440,11 +489,34 @@ impl Screen {
                 .max(0.)
                 .powi(2);
         }
-        Some((z, (color * alpha).extend(alpha)))
+        (color * alpha).extend(alpha)
     }
 }
 
+// Reconstruct the tangent frame from the projected triangle's world vertices.
+// Mirrored UVs reverse handedness. Degenerate charts keep the geometric normal.
+fn mapped_normal(map: &Texture, uv: Vec2, n: Vec3, [a, b, c]: [Vertex; 3]) -> Vec3 {
+    let (du, dv) = (b.uv - a.uv, c.uv - a.uv);
+    let det = du.perp_dot(dv);
+    if det.abs() < 1e-10 {
+        return n;
+    }
+    let (ab, ac) = (b.p - a.p, c.p - a.p);
+    let t = (ab * dv.y - ac * du.y) * det.signum();
+    let t = (t - n * n.dot(t)).normalize_or_zero();
+    if t == Vec3::ZERO {
+        return n;
+    }
+    let b = n.cross(t);
+    let b = b * b.dot((ac * du.x - ab * dv.x) * det.signum()).signum();
+    let sample = bilinear(map, uv, |p| p).truncate() * 2. - Vec3::ONE;
+    (t * sample.x + b * sample.y + n * sample.z)
+        .try_normalize()
+        .unwrap_or(n)
+}
+
 fn band(
+    pixel_shading: bool,
     y: usize,
     width: usize,
     pixels: &mut [Vec4],
@@ -456,7 +528,11 @@ fn band(
     let mut depth = vec![f32::INFINITY; 4 * pixels.len()];
     let mut samples = vec![Vec4::ZERO; depth.len()];
     let mut transparent = Vec::new();
-    for tri in triangles {
+    // Resolve depth before expensive material programs. Alpha textures and
+    // particles still need per-sample coverage during the first pass.
+    let mut owner = vec![usize::MAX; depth.len()];
+    let mut bary = vec![Vec3::ZERO; depth.len()];
+    for (id, tri) in triangles.iter().enumerate() {
         let surface = &surfaces[tri.object];
         if surface.opacity == 0. || tri.max[1] <= y || tri.min[1] >= end {
             continue;
@@ -469,14 +545,39 @@ fn band(
                         i as f32 + 0.25 + (k % 2) as f32 * 0.5,
                         j as f32 + 0.25 + (k / 2) as f32 * 0.5,
                     );
-                    if let Some((z, color)) = tri.sample(point, surface, light, depth[index]) {
+                    if let Some((z, edges)) = tri.hit(point, depth[index]) {
+                        if surface.opacity == 1. && surface.texture.is_none() && !surface.particle {
+                            depth[index] = z;
+                            owner[index] = id;
+                            bary[index] = edges;
+                            continue;
+                        }
+                        let color = tri.shade(z, edges, surface, light);
                         if color.w >= 1. {
                             depth[index] = z;
+                            owner[index] = usize::MAX;
                             samples[index] = color;
                         } else if color.w > 0. {
                             transparent.push((index, z, color));
                         }
                     }
+                }
+            }
+        }
+    }
+    for i in (0..depth.len()).step_by(4) {
+        let id = owner[i];
+        if pixel_shading && id != usize::MAX && owner[i + 1..i + 4].iter().all(|&v| v == id) {
+            let tri = triangles[id];
+            let edges = (bary[i] + bary[i + 1] + bary[i + 2] + bary[i + 3]) * 0.25;
+            let z = tri.area.abs() / (edges * tri.inv_z).element_sum();
+            let color = tri.shade(z, edges, &surfaces[tri.object], light);
+            samples[i..i + 4].fill(color);
+        } else {
+            for j in i..i + 4 {
+                if owner[j] != usize::MAX {
+                    let tri = triangles[owner[j]];
+                    samples[j] = tri.shade(depth[j], bary[j], &surfaces[tri.object], light);
                 }
             }
         }
@@ -527,6 +628,7 @@ fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32), pupil: Vec2) -> 
         .enumerate()
         .for_each(|(i, chunk)| {
             band(
+                source.scene.pixel_shading,
                 i * ROWS,
                 w as usize,
                 chunk,

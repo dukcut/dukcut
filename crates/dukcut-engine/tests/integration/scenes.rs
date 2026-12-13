@@ -486,3 +486,49 @@ fn local_lights_and_sky_respond_to_distance_and_view() {
     scene["fog"] = json!({"color":"#ffffff","density":0.1});
     assert!(read(&scene).is_err());
 }
+
+#[test]
+fn instances_use_local_transforms_and_select_detail_independently() {
+    let dir = workspace("instances");
+    let sample = |object: Value| load(&write_with_compositions(&dir, "", &track(vec![object])));
+    let mut object = json!({"kind":"plane","size":[0.2,0.2,1],"color":"#ffffff",
+        "instances":[{"offset":[-0.25,0,0]},{"offset":[0.5,0,1]}],
+        "lod":{"min_pixels":0,"simplify_below":27,"proxy":{
+            "vertices":[[-0.5,0.5,0],[0.5,0.5,0],[0,0,0]],"triangles":[[0,1,2]]}}});
+    let timeline = sample(object.clone()).unwrap();
+    assert!(colour_at(&timeline, 0, 115, 85)[0] > 240);
+    assert!(colour_at(&timeline, 0, 160, 90)[0] < 10);
+    assert!(colour_at(&timeline, 0, 205, 85)[0] < 10);
+    assert!(colour_at(&timeline, 0, 205, 95)[0] > 240);
+    object["lod"] = json!({"min_pixels":27});
+    assert!(colour_at(&sample(object.clone()).unwrap(), 0, 205, 95)[0] < 10);
+    object["instances"][0]["scale"] = json!([0, 1, 1]);
+    assert!(sample(object).is_err());
+    assert!(
+        sample(json!({"kind":"sphere","instances":vec![json!({"offset":[0,0,0]});500]})).is_err()
+    );
+}
+
+#[test]
+fn external_material_maps_use_linear_channels_and_require_uvs() {
+    let dir = workspace("pbr_maps");
+    let mut scene = json!({"pixel_shading":true,"lighting":{"direction":[0,0,-1],"ambient":0,"sky":"#000000","ground":"#000000"},
+        "objects":[{"kind":"plane","color":"#808080","material":{"metallic":1,"roughness":1},
+        "metallic_roughness":"mr.png","normal_map":"normal.png"}]});
+    let read = |scene: &Value| {
+        let input = json!({"id":"v","kind":"video","clips":[{"id":"lit","start":0,"duration":1,"scene":scene}]});
+        load(&write_with_compositions(&dir, "", &input.to_string()))
+    };
+    let center = |scene: &Value| colour_at(&read(scene).unwrap(), 0, 160, 90)[0];
+    write_png(&dir.join("mr.png"), [0, 255, 0]);
+    write_png(&dir.join("normal.png"), [128, 128, 255]);
+    let diffuse = center(&scene);
+    write_png(&dir.join("mr.png"), [0, 255, 255]);
+    assert!(center(&scene) < diffuse - 30);
+    write_png(&dir.join("normal.png"), [255, 128, 128]);
+    assert!(center(&scene) < 15);
+    let obj = &mut scene["objects"][0];
+    obj["kind"] = json!("mesh");
+    obj["mesh"] = json!({"vertices":[[-1,1,0],[1,1,0],[0,-1,0]],"triangles":[[0,1,2]]});
+    assert!(read(&scene).is_err());
+}

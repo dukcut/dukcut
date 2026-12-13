@@ -14,6 +14,37 @@ use crate::output::{
     Probed, Summary, Validated, Yes,
 };
 
+/// `dukcut measure`.
+pub fn measure_command(path: &Path, as_json: bool) -> Result<()> {
+    use crate::common::{Invalid, load};
+    let timeline = if path == Path::new("-") {
+        let json = std::io::read_to_string(std::io::stdin().lock())?;
+        let project = Project::read_json(&json).map_err(Invalid::from)?;
+        dukcut_engine::resolve(&project, Path::new("./project.json")).map_err(Invalid)?
+    } else {
+        load(path)?
+    };
+    let texts = dukcut_engine::measure_text(&timeline)?;
+    if as_json {
+        output::print(&output::Measured {
+            ok: Yes,
+            texts: texts
+                .into_iter()
+                .map(|(id, width, height)| output::TextSize {
+                    id: id.to_owned(),
+                    width,
+                    height,
+                })
+                .collect(),
+        });
+    } else {
+        for (id, width, height) in texts {
+            println!("{id}  {width}x{height}");
+        }
+    }
+    Ok(())
+}
+
 /// `dukcut probe`.
 pub fn probe_command(file: &Path, fps: FrameRate, as_json: bool) -> Result<()> {
     let info = dukcut_media::probe(file)

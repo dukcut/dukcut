@@ -117,6 +117,9 @@ fn played_files(timeline: &Timeline, files: &mut Vec<PathBuf>) {
     for clip in timeline.tracks.iter().flat_map(|track| &track.clips) {
         match &clip.source {
             Source::Scene(s) => {
+                if let Some(map) = &s.environment {
+                    files.push(map.path.clone());
+                }
                 files.extend(s.resources.iter().flat_map(|r| r.paths.iter().cloned()))
             }
             Source::Media(media) => files.push(media.path.clone()),

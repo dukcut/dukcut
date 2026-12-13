@@ -1,5 +1,6 @@
 //! A scene is resolved to one transparent sprite. Four subpixel samples
 //! share an output pixel. Working depth and fragments live for one band.
+mod environment;
 mod geometry;
 mod light;
 mod ocean;
@@ -167,7 +168,11 @@ fn geometry<'a>(
     let tan_y = (pose.fov.to_radians() * 0.5).tan();
     let tan_x = tan_y * canvas.x / canvas.y;
     let shadows =
-        source.scene.lighting.as_ref().is_some_and(|l| {
+        source.scene.objects.iter().any(|o| {
+            o.material
+                .as_ref()
+                .is_some_and(|m| scalar(&m.transmission, t) > 0.)
+        }) || source.scene.lighting.as_ref().is_some_and(|l| {
             l.shadows || l.indirect.is_some() || l.points.iter().any(|p| p.shadows)
         });
     for (index, o) in source.scene.objects.iter().enumerate() {
@@ -518,7 +523,7 @@ impl Screen {
                     normal,
                     uv,
                     tex.truncate(),
-                    (surface.color, self.triangle),
+                    (surface.color, self.triangle, &self.vertex),
                 )
             }
             None => surface.color * tex.truncate(),
@@ -542,20 +547,26 @@ impl Screen {
 
 // Reconstruct the tangent frame from the projected triangle's world vertices.
 // Mirrored UVs reverse handedness. Degenerate charts keep the geometric normal.
-fn mapped_normal(map: &Texture, uv: Vec2, n: Vec3, [a, b, c]: [Vertex; 3]) -> Vec3 {
+fn tangent_frame(n: Vec3, [a, b, c]: [Vertex; 3]) -> Option<(Vec3, Vec3)> {
     let (du, dv) = (b.uv - a.uv, c.uv - a.uv);
     let det = du.perp_dot(dv);
     if det.abs() < 1e-10 {
-        return n;
+        return None;
     }
     let (ab, ac) = (b.p - a.p, c.p - a.p);
     let t = (ab * dv.y - ac * du.y) * det.signum();
     let t = (t - n * n.dot(t)).normalize_or_zero();
     if t == Vec3::ZERO {
-        return n;
+        return None;
     }
     let b = n.cross(t);
     let b = b * b.dot((ac * du.x - ab * dv.x) * det.signum()).signum();
+    Some((t, b))
+}
+fn mapped_normal(map: &Texture, uv: Vec2, n: Vec3, vertices: [Vertex; 3]) -> Vec3 {
+    let Some((t, b)) = tangent_frame(n, vertices) else {
+        return n;
+    };
     let sample = bilinear(map, uv, |p| p).truncate() * 2. - Vec3::ONE;
     (t * sample.x + b * sample.y + n * sample.z)
         .try_normalize()
@@ -676,7 +687,7 @@ fn moment<'a>(
         cache.lighting = light::Cache::default();
     }
     let light = Light::new(
-        &source.scene,
+        source,
         local,
         pose.eye,
         &cache.world,

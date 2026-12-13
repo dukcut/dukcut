@@ -19,7 +19,9 @@ mod clip;
 mod color;
 mod look;
 mod material;
-pub use material::{Atmosphere, Indirect, Lighting, MAX_NODES, Material, PointLight, ShaderNode};
+pub use material::{
+    Atmosphere, Environment, Indirect, Lighting, MAX_NODES, Material, PointLight, ShaderNode,
+};
 mod matte;
 mod motion_blur;
 mod number;

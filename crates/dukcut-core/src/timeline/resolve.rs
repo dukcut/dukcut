@@ -454,6 +454,7 @@ fn resolve_clip<'p>(
         }
         env.issues.extend(super::validate::scene_issues(scene, at));
         Source::Scene(Box::new(super::SceneSource {
+            environment: None,
             scene: scene.clone(),
             resources: Vec::new(),
             path: at.path.to_owned(),

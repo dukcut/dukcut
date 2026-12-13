@@ -468,6 +468,7 @@ pub enum Source {
 /// location of a clip in the timeline or a dump of its texture pixels.
 #[derive(Clone)]
 pub struct SceneSource {
+    pub environment: Option<Arc<EnvironmentMap>>,
     pub scene: Box<project::Scene>,
     pub resources: Vec<SceneResource>,
     pub path: String,
@@ -476,6 +477,7 @@ impl std::fmt::Debug for SceneSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("scene-v6")
             .field(&self.scene)
+            .field(&self.environment.as_ref().map(|e| e.digest))
             .field(&self.resources.iter().map(|r| r.digest).collect::<Vec<_>>())
             .finish()
     }
@@ -497,6 +499,18 @@ pub struct ScenePart {
     pub double_sided: bool,
     pub tint: Option<[f32; 4]>,
 }
+pub struct EnvironmentMap {
+    pub path: PathBuf,
+    pub digest: u64,
+    pub levels: Vec<RadianceLevel>,
+}
+
+pub struct RadianceLevel {
+    pub width: usize,
+    pub height: usize,
+    pub rgb: Vec<[f32; 3]>,
+}
+
 pub struct Texture {
     pub width: u32,
     pub height: u32,

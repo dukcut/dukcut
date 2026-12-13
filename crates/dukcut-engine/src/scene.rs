@@ -1,5 +1,6 @@
 //! Resolve local geometry and textures before workers start. All GLB
 //! references must be internal, and a texture override wins over base color.
+mod hdr;
 mod rig;
 use anyhow::{Context, Result, ensure};
 use dukcut_core::{
@@ -16,18 +17,42 @@ use std::{
 };
 
 pub fn load(timeline: &mut Timeline, base: &Path) -> Result<(), Vec<Issue>> {
-    load_shared(timeline, base, &mut std::collections::HashMap::new())
+    load_shared(
+        timeline,
+        base,
+        &mut std::collections::HashMap::new(),
+        &mut std::collections::HashMap::new(),
+    )
 }
 
 fn load_shared(
     timeline: &mut Timeline,
     base: &Path,
     shared: &mut std::collections::HashMap<String, SceneResource>,
+    skies: &mut std::collections::HashMap<String, Arc<dukcut_core::timeline::EnvironmentMap>>,
 ) -> Result<(), Vec<Issue>> {
     for clip in timeline.tracks.iter_mut().flat_map(|t| &mut t.clips) {
         match &mut clip.source {
-            Source::Composition(nested) => load_shared(&mut nested.timeline, base, shared)?,
+            Source::Composition(nested) => load_shared(&mut nested.timeline, base, shared, skies)?,
             Source::Scene(s) => {
+                if let Some(env) = s
+                    .scene
+                    .lighting
+                    .as_ref()
+                    .and_then(|l| l.environment.as_ref())
+                {
+                    if !skies.contains_key(&env.path) {
+                        let map = hdr::load(&base.join(&env.path)).map_err(|e| {
+                            vec![Issue::new(
+                                "asset_unreadable",
+                                format!("{}/scene/lighting/environment/path", s.path),
+                                format!("load {}: {e:#}", env.path),
+                            )]
+                        })?;
+                        skies.insert(env.path.clone(), Arc::new(map));
+                    }
+                    s.environment = skies.get(&env.path).cloned();
+                }
                 for (i, o) in s.scene.objects.iter().enumerate() {
                     // The clip supplies its own pose and paint. Identical GLBs
                     // share decoded buffers and animation data across compositions.

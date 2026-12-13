@@ -427,6 +427,74 @@ target/release/dukcut frame target/phase9/baseline.json --at 5 -o target/phase9/
 target/release/dukcut frame target/phase9/project.json --at 5 -o target/phase9/after.png
 ```
 
+### Glass, coated surfaces and studio light
+
+The [Orrery example](../sdk/typescript/examples/orrery.ts) generates its
+own floating-point studio lighting in a local Radiance RGBE file.
+The following scene uses the same panorama.
+
+```json
+{
+  "pixel_shading": true,
+  "lighting": {
+    "environment": {
+      "path": "studio.hdr", "intensity": 0.86, "background": true,
+      "rotation": [{"t": 0, "v": -13}, {"t": 6, "v": 15}]
+    }
+  },
+  "objects": [
+    {
+      "kind": "sphere", "size": [0.55, 0.55, 0.55], "color": "#81e6ff",
+      "material": {"transmission": 0.99, "ior": 1.48, "roughness": 0.06}
+    },
+    {
+      "kind": "sphere", "position": [0.4, 0], "size": [0.2, 0.2, 0.2],
+      "color": "#ffbc72",
+      "material": {
+        "metallic": 0.94, "roughness": 0.27, "anisotropy": 0.85,
+        "clearcoat": 0.35, "clearcoat_roughness": 0.15
+      }
+    }
+  ]
+}
+```
+
+- `transmission` (0–1, animatable) passes light through the nonmetallic
+  part of the material. For solid glass use opacity 1, a closed mesh
+  with consistent normals, and `metallic: 0`. The index of refraction
+  `ior` (1–3, default 1.5) also controls dielectric reflectance. The ray
+  bends at entry and exit. Linear base color is the fraction of light
+  retained per world unit inside the same surface. An open sheet uses
+  one interface and one tint. The ray sees opaque geometry in the scene
+  and falls back to the environment. Other tracks are outside the scene.
+  Secondary shading is diffuse. The tracer allows one internal reflection,
+  with no nested media, caustics, frosted transmission or colored shadows.
+  Opaque glass geometry still blocks shadow rays.
+- `clearcoat` (0–1, animatable) adds a dielectric GGX layer above the
+  base and attenuates it. `clearcoat_roughness` (0–1, default 0.15)
+  controls the width of its direct and environment highlights.
+- `anisotropy` (−1 to 1) stretches direct GGX highlights along the U
+  axis for positive values and V for negative values. Missing or
+  degenerate UVs use an orthogonal frame derived from the normal.
+  Glossy scene rays still use the original circular cone.
+- `lighting.environment.path` resolves relative to the project.
+  Use an equirectangular Radiance HDR file in `-Y +X` orientation
+  (flat RGBE or per-channel scanline RLE, up to 96 MiB, 16 megapixels
+  and 16384 per side). Radiance is capped at 65504 per channel. Diffuse
+  lighting uses second-order spherical harmonics, while reflections
+  interpolate between filtered panorama resolutions by roughness.
+  The map replaces the analytic reflection sky. Ambient, point and
+  directional lights are additive. Set `background: true` to show
+  the map in uncovered pixels. The default keeps the existing backdrop.
+  Both `intensity` (0–64, default 1) and `rotation` (degrees around
+  the vertical axis, default 0) accept keyframes.
+
+```sh
+bun sdk/typescript/examples/orrery.ts target/phase13
+target/release/dukcut frame target/phase13/project.json --at 4.5 -o target/phase13/frame.png
+target/release/dukcut render target/phase13/preview.json --crf 15 -o target/phase13/orrery.mp4
+```
+
 ### Reusing indirect light during camera moves
 
 For a rigid set, enable surface sampling under `scene.lighting.indirect`.

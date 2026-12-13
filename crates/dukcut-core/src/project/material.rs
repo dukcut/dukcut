@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Lighting {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Environment>,
     /// Directional shadow filter radius in atlas texels, 0–8.
     #[serde(default, skip_serializing_if = "is_default")]
     pub shadow_softness: f64,
@@ -28,6 +30,18 @@ pub struct Lighting {
     pub exposure: Animated<f64>,
     pub highlight_rolloff: Animated<f64>,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Environment {
+    pub path: String,
+    #[serde(default = "super::fixed_one")]
+    pub intensity: Animated<f64>,
+    #[serde(default = "fixed_zero")]
+    pub rotation: Animated<f64>,
+    #[serde(default)]
+    pub background: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Atmosphere {
@@ -85,6 +99,7 @@ pub struct PointLight {
 impl Default for Lighting {
     fn default() -> Self {
         Self {
+            environment: None,
             indirect: None,
             atmosphere: None,
             points: vec![],
@@ -107,6 +122,11 @@ impl Default for Lighting {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Material {
+    pub transmission: Animated<f64>,
+    pub ior: f64,
+    pub clearcoat: Animated<f64>,
+    pub clearcoat_roughness: f64,
+    pub anisotropy: f64,
     pub roughness: Animated<f64>,
     pub metallic: Animated<f64>,
     pub emission: Animated<f64>,
@@ -117,6 +137,11 @@ pub struct Material {
 impl Default for Material {
     fn default() -> Self {
         Self {
+            transmission: fixed_zero(),
+            ior: 1.5,
+            clearcoat: fixed_zero(),
+            clearcoat_roughness: 0.15,
+            anisotropy: 0.,
             roughness: Animated::Fixed(0.5),
             metallic: fixed_zero(),
             emission: fixed_zero(),
@@ -182,6 +207,10 @@ impl ShaderNode {
 
 impl Lighting {
     pub(super) fn shift(&mut self, s: f64) {
+        if let Some(e) = &mut self.environment {
+            e.intensity.shift(s);
+            e.rotation.shift(s);
+        }
         if let Some(i) = &mut self.indirect {
             i.occlusion.shift(s);
             i.bounce.shift(s);
@@ -211,6 +240,8 @@ impl Lighting {
 }
 impl Material {
     pub(super) fn shift(&mut self, s: f64) {
+        self.transmission.shift(s);
+        self.clearcoat.shift(s);
         self.roughness.shift(s);
         self.metallic.shift(s);
         self.emission.shift(s);

@@ -14,7 +14,7 @@ struct Node {
 
 pub(super) struct Tree<'a> {
     pub world: &'a [Triangle],
-    surfaces: &'a [Surface<'a>],
+    pub surfaces: &'a [Surface<'a>],
     index: &'a Index,
 }
 pub(super) struct Index {

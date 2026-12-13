@@ -93,6 +93,23 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         );
     }
     if let Some(l) = &scene.lighting {
+        if let Some(e) = &l.environment {
+            check(
+                !e.path.trim().is_empty(),
+                "lighting/environment/path",
+                "provide a Radiance HDR file",
+            );
+            for (name, v, min, max) in [
+                ("intensity", &e.intensity, 0., 64.),
+                ("rotation", &e.rotation, -1e6, 1e6),
+            ] {
+                check(
+                    v.problem().is_none() && v.values().iter().all(|x| (min..=max).contains(x)),
+                    &format!("lighting/environment/{name}"),
+                    &format!("use a number or keyframes from {min} to {max}"),
+                );
+            }
+        }
         check(
             (0.0..=8.).contains(&l.shadow_softness),
             "lighting/shadow_softness",
@@ -396,7 +413,20 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             );
         }
         if let Some(m) = &o.material {
+            for (name, value, min, max) in [
+                ("ior", m.ior, 1., 3.),
+                ("anisotropy", m.anisotropy, -1., 1.),
+                ("clearcoat_roughness", m.clearcoat_roughness, 0., 1.),
+            ] {
+                field(
+                    (min..=max).contains(&value),
+                    &format!("material/{name}"),
+                    &format!("use a number from {min} to {max}"),
+                );
+            }
             for (name, v, max) in [
+                ("transmission", &m.transmission, 1.),
+                ("clearcoat", &m.clearcoat, 1.),
                 ("roughness", &m.roughness, 1.),
                 ("metallic", &m.metallic, 1.),
                 ("emission", &m.emission, 16.),

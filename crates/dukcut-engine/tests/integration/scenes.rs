@@ -702,3 +702,81 @@ fn glossy_reflections_spread_a_small_emitter_and_air_adds_light() {
     scene["lighting"]["atmosphere"]["scattering"] = json!(1);
     assert!(sample(&scene) > dark + 20);
 }
+
+#[test]
+fn hdr_lights_surfaces_rotates_and_invalidates_cached_frames() {
+    let dir = workspace("studio_hdri");
+    let file = dir.join("studio.hdr");
+    let scene = json!({"objects":[{"kind":"plane","size":[0.25,0.25,1],"material":{"roughness":1}}],
+        "lighting":{"intensity":0,"ambient":0,"environment":{"path":"studio.hdr","background":true,
+        "rotation":[{"t":0,"v":0},{"t":0.1,"v":180}]}}});
+    let input = json!({"id":"v","kind":"video","clips":[{"id":"studio","start":0,"duration":0.2,"scene":scene}]});
+    let path = write_with_compositions(&dir, "", &input.to_string());
+    let write = |a: [u8; 4], b: [u8; 4]| {
+        let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 4\n".to_vec();
+        for p in [a, b, b, a] {
+            bytes.extend(p);
+        }
+        std::fs::write(&file, bytes).unwrap();
+    };
+    std::fs::write(&file, b"bad").unwrap();
+    assert_eq!(load(&path).unwrap_err()[0].code, "asset_unreadable");
+    let red = [128, 0, 0, 130];
+    let blue = [0, 0, 128, 130];
+    write(red, red);
+    let a = load(&path).unwrap();
+    assert!(colour_at(&a, 0, 160, 90)[0] > 225);
+    write(red, blue);
+    let b = load(&path).unwrap();
+    assert_eq!(dukcut_core::diff::changed_frames(&a, &b), [0..6]);
+    assert!(colour_at(&b, 0, 160, 20)[2] > 235);
+    assert!(colour_at(&b, 4, 160, 20)[0] > 235);
+}
+
+#[test]
+fn glass_reveals_geometry_through_two_interfaces_and_material_ranges_are_checked() {
+    let dir = workspace("solid_glass");
+    let mut scene = json!({"pixel_shading":true,"objects":[
+        {"kind":"sphere","size":[0.5,0.5,0.5],"material":{"transmission":1,"ior":1.5,"clearcoat":0.2,"clearcoat_roughness":0.2,"anisotropy":0.4}},
+        {"kind":"plane","size":[1.5,1.5,1],"depth":0.6,"color":"#ff0000"}],
+        "lighting":{"intensity":0,"ambient":0,"sky":"#000000","ground":"#000000"}});
+    let read = |s: &Value| {
+        let input = json!({"id":"v","kind":"video","clips":[{"id":"ball","start":0,"duration":0.2,"scene":s}]});
+        load(&write_with_compositions(&dir, "", &input.to_string()))
+    };
+    let clear = read(&scene).unwrap();
+    let [r, g, b] = colour_at(&clear, 0, 160, 90);
+    assert!(r > 220 && g < 12 && b < 12, "{r} {g} {b}");
+    scene["objects"][0]["material"]["transmission"] = json!(0);
+    assert!(colour_at(&read(&scene).unwrap(), 0, 160, 90)[0] < 10);
+    for (field, value) in [
+        ("transmission", 2),
+        ("ior", 0),
+        ("clearcoat", -1),
+        ("clearcoat_roughness", 2),
+        ("anisotropy", -2),
+    ] {
+        let mut invalid = scene.clone();
+        invalid["objects"][0]["material"][field] = json!(value);
+        assert!(read(&invalid).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn brushed_highlights_follow_uv_axes_and_coat_adds_a_second_lobe() {
+    let dir = workspace("brushed");
+    let sample = |material: Value| {
+        let scene = json!({"pixel_shading":true,"objects":[{"kind":"plane","size":[0.25,0.25,1],
+            "material":material}],"lighting":{"intensity":0.35,"direction":[0.35,0,-1],
+            "ambient":0,"ground":"#000000","sky":"#000000"}});
+        let input = json!({"id":"v","kind":"video","clips":[{"id":"panel","start":0,"duration":0.2,"scene":scene}]});
+        let timeline = load(&write_with_compositions(&dir, "", &input.to_string())).unwrap();
+        colour_at(&timeline, 0, 160, 90)[0]
+    };
+    let brushed = |axis: f32| sample(json!({"roughness":0.32,"metallic":1,"anisotropy":axis}));
+    assert!(brushed(0.9) > brushed(-0.9) + 40);
+    let coat = |amount: f32| {
+        sample(json!({"roughness":1,"metallic":1,"clearcoat":amount,"clearcoat_roughness":0.4}))
+    };
+    assert!(coat(1.) > coat(0.) + 5);
+}

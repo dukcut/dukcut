@@ -9,9 +9,10 @@ pub(super) struct Map {
     low: Vec3,
     scale: f32,
     z: Vec<f32>,
+    softness: f32,
 }
 impl Map {
-    pub fn new(light: Vec3, world: &[Triangle], surfaces: &[Surface<'_>]) -> Self {
+    pub fn new(light: Vec3, world: &[Triangle], surfaces: &[Surface<'_>], softness: f32) -> Self {
         let x = light.any_orthonormal_vector();
         let view = Mat3::from_cols(x, light.cross(x), -light).transpose();
         let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
@@ -22,6 +23,7 @@ impl Map {
         }
         let scale = (SIDE - 1) as f32 / (high - low).truncate().max_element().max(1e-5);
         let mut map = Self {
+            softness,
             view,
             low,
             scale,
@@ -73,9 +75,48 @@ impl Map {
     fn point(&self, p: Vec3) -> Vec3 {
         (self.view * p - self.low) * self.scale
     }
+    // Filter the depth comparisons, never the blocker depths.
+    fn filtered(&self, p: Vec3, bias: f32) -> f32 {
+        let q = p.truncate() - Vec2::splat(0.5);
+        if q.min_element() < -1. || q.max_element() >= SIDE as f32 {
+            return 1.;
+        }
+        let base = q.floor();
+        let f = q - base;
+        let test = |x: i32, y: i32| {
+            let i = base.x as i32 + x;
+            let j = base.y as i32 + y;
+            if !(0..SIDE as i32).contains(&i)
+                || !(0..SIDE as i32).contains(&j)
+                || p.z <= self.z[j as usize * SIDE + i as usize] + bias
+            {
+                1.
+            } else {
+                0.
+            }
+        };
+        let row = |y| test(0, y) * (1. - f.x) + test(1, y) * f.x;
+        row(0) * (1. - f.y) + row(1) * f.y
+    }
+    pub fn air(&self, p: Vec3) -> f32 {
+        self.filtered(self.point(p), 0.25)
+    }
     pub fn visibility(&self, world: Vec3, cosine: f32) -> f32 {
         let p = self.point(world);
         let bias = 0.7 + 2.1 * (1. - cosine * cosine).max(0.).sqrt() / cosine.max(0.25);
+        if self.softness > 0. {
+            let step = self.softness;
+            let bias = bias * step.max(1.);
+            let mut total = 0.;
+            for y in -1i32..=1 {
+                for x in -1i32..=1 {
+                    let weight = (2 - x.abs()) * (2 - y.abs());
+                    total += weight as f32
+                        * self.filtered(p + Vec3::new(x as f32, y as f32, 0.) * step, bias);
+                }
+            }
+            return total / 16.;
+        }
         let mut visible = 0.;
         for y in -1..=1 {
             for x in -1..=1 {
@@ -87,5 +128,31 @@ impl Map {
             }
         }
         visible / 9.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smooth_shadow_crosses_an_edge_continuously_and_air_outside_is_lit() {
+        let mut map = Map {
+            view: Mat3::IDENTITY,
+            low: Vec3::ZERO,
+            scale: 1.,
+            z: vec![f32::INFINITY; SIDE * SIDE],
+            softness: 1.,
+        };
+        for row in map.z.as_chunks_mut::<SIDE>().0 {
+            row[..64].fill(0.);
+        }
+        let sample = |x| map.visibility(Vec3::new(x, 32., 10.), 1.);
+        assert_eq!(sample(60.), 0.);
+        assert_eq!(sample(64.), 0.5);
+        assert_eq!(sample(68.), 1.);
+        assert!(sample(63.9) < sample(64.1));
+        assert_eq!(map.air(Vec3::new(-10., 32., 10.)), 1.);
+        assert_eq!(map.air(Vec3::new(20., 32., 10.)), 0.);
     }
 }

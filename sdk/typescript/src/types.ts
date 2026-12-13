@@ -690,12 +690,16 @@ export type Transition =
   | { kind: "spin"; duration: number; angle?: number; shutter?: number };
 
 export interface Atmosphere {
+  /** Single scattering strength in air, 0–4. */
+  scattering?: number;
   horizon: Animated<Color>;
   density: Animated<number>;
   sun?: Animated<number>;
 }
 
 export interface Indirect {
+  /** Glossy rays per shading point, 0 or 1 keeps mirror tracing, maximum 16. */
+  reflection_samples?: number;
   /** Surface probe spacing in world units. Zero samples each shading point. */
   spacing?: number;
   /** Early stopping tolerance in linear light, from 0 (off) to 1. */
@@ -717,6 +721,8 @@ export interface PointLight {
 }
 
 export interface Lighting {
+  /** Directional shadow filter radius in atlas texels, 0–8. */
+  shadow_softness?: number;
   indirect?: Indirect;
   atmosphere?: Atmosphere;
   points?: PointLight[];
@@ -789,6 +795,8 @@ export interface Action {
 }
 
 export interface Scene {
+  /** Joint shutter and subpixel samples. 0 disables, 2–16 enables. */
+  temporal_samples?: number;
   pixel_shading?: boolean;
   focus?: Focus;
   follow?: Follow;
@@ -1449,6 +1457,8 @@ export interface Orbit {
 }
 
 export interface Focus {
+  /** Aperture blades. 0 is circular, 3–16 is polygonal. */
+  blades?: number;
   distance?: Animated<number>;
   target?: number;
   f_stop: Animated<number>;

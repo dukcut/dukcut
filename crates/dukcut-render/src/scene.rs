@@ -645,8 +645,11 @@ fn moment<'a>(
     local: f64,
     (w, h): (u32, u32),
     pupil: Vec2,
+    jitter: Vec2,
 ) -> Vec<Vec4> {
-    let pose = placement(source, local, pupil);
+    let mut pose = placement(source, local, pupil);
+    let focal = h as f32 * 0.5 / (pose.fov.to_radians() * 0.5).tan();
+    pose.lens_shift += jitter / focal;
     let canvas = Vec2::new(w as f32, h as f32);
     let reuse = cache.source.is_some_and(|s| std::ptr::eq(s, source))
         && cache.poses == pose.objects
@@ -722,7 +725,7 @@ fn moment<'a>(
                     }
                     let xy = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - center;
                     let ray = pose.camera * xy.extend(focal).normalize();
-                    *p = (p.truncate() + light.sky_color(ray, 0.) * (1. - p.w)).extend(1.);
+                    *p = (p.truncate() + light.background(ray) * (1. - p.w)).extend(1.);
                 }
             });
     }
@@ -770,6 +773,30 @@ pub fn draft_spheres(source: &mut SceneSource, short_side: u32) {
 pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32), exposure: f64) -> Sprite {
     Cache::default().draw(source, local, (w, h), exposure)
 }
+// Map a uniform disk onto equal-area triangles of a regular aperture.
+fn aperture(p: Vec2, blades: u8) -> Vec2 {
+    if blades == 0 || p == Vec2::ZERO {
+        return p;
+    }
+    let angle = std::f32::consts::TAU / blades as f32;
+    let sector = p.to_angle() / angle;
+    let start = sector.floor() * angle;
+    Vec2::from_angle(start).lerp(Vec2::from_angle(start + angle), sector - sector.floor())
+        * p.length()
+}
+
+fn subpixel(i: usize, count: usize) -> Vec2 {
+    // Symmetric offsets within one cell of the 2x2 coverage grid.
+    if i / 2 == count / 2 {
+        return Vec2::ZERO;
+    }
+    let pair = i / 2;
+    let r = ((pair as f32 + 0.5) / (count / 2) as f32).sqrt();
+    Vec2::from_angle(std::f32::consts::FRAC_PI_4 + pair as f32 * 2.3999631)
+        * r
+        * if i.is_multiple_of(2) { 0.25 } else { -0.25 }
+}
+
 impl<'a> Cache<'a> {
     pub fn draw(
         &mut self,
@@ -784,8 +811,30 @@ impl<'a> Cache<'a> {
             .as_ref()
             .map_or(1, |f| f.samples as usize);
         let times = if exposure > 0. { 4 } else { 1 };
+        let temporal = source.scene.temporal_samples as usize;
+        let count = if temporal == 0 {
+            lens * times
+        } else {
+            temporal.max(lens)
+        };
+        let blades = source.scene.focus.as_ref().map_or(0, |f| f.blades);
         let mut sample = |i: usize| {
-            let j = i % lens;
+            let (j, lens, time, jitter) = if temporal == 0 {
+                (
+                    i % lens,
+                    lens,
+                    (i / lens) as f64 / times as f64 + 0.5 / times as f64,
+                    Vec2::ZERO,
+                )
+            } else {
+                let lens_count = if lens == 1 { 1 } else { count };
+                (
+                    i % lens_count,
+                    lens_count,
+                    (i as f64 + 0.5) / count as f64,
+                    subpixel(i, count),
+                )
+            };
             // Opposite pairs cancel centroid drift. Odd counts include the centre.
             let pupil = if j / 2 == lens / 2 {
                 Vec2::ZERO
@@ -798,20 +847,21 @@ impl<'a> Cache<'a> {
             moment(
                 self,
                 source,
-                (local + exposure * (((i / lens) as f64 + 0.5) / times as f64 - 0.5)).max(0.),
+                (local + exposure * (time - 0.5)).max(0.),
                 (w, h),
-                pupil,
+                aperture(pupil, blades),
+                jitter,
             )
         };
         let mut pixels = sample(0);
-        if lens * times > 1 {
-            for i in 1..lens * times {
+        if count > 1 {
+            for i in 1..count {
                 for (p, q) in pixels.iter_mut().zip(sample(i)) {
                     *p += q;
                 }
             }
             for p in &mut pixels {
-                *p /= (lens * times) as f32;
+                *p /= count as f32;
             }
         }
         let rolloff = source
@@ -830,5 +880,23 @@ impl<'a> Cache<'a> {
             })
             .unzip();
         Sprite::from_colors_dithered(w, h, &color, alpha, [16., 128., 128.])
+    }
+}
+
+#[cfg(test)]
+mod sampling_tests {
+    use super::*;
+
+    #[test]
+    fn jitter_is_centered_and_polygon_edges_follow_the_blade_count() {
+        for count in 2..=32 {
+            let offsets: Vec<_> = (0..count).map(|i| subpixel(i, count)).collect();
+            assert_eq!(offsets.iter().sum::<Vec2>(), Vec2::ZERO);
+            assert!(offsets.iter().all(|p| p.length() <= 0.25));
+        }
+        let diagonal = Vec2::ONE.normalize();
+        assert_eq!(aperture(diagonal, 0), diagonal);
+        assert!(aperture(diagonal, 4).abs_diff_eq(Vec2::splat(0.5), 1e-6));
+        assert!(aperture(-diagonal, 4).abs_diff_eq(Vec2::splat(-0.5), 1e-6));
     }
 }

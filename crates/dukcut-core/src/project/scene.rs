@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    /// Joint shutter and subpixel samples. 0 disables, 2–16 enables.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub temporal_samples: u8,
     #[serde(default)]
     pub pixel_shading: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

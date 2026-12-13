@@ -129,7 +129,7 @@ This scene orbits the first sphere while pulling focus to the second.
 - Lower animated `f_stop` (0.5–128) to widen the aperture. This changes
   defocus independently of exposure. Each lens sample draws a shifted
   view with the same plane in focus. The cost scales with `samples` (2–32,
-  default 8) and multiplies by four with scene motion blur. Omit `focus`
+  default 8) and, by default, multiplies by four with scene motion blur. Omit `focus`
   for a single pinhole view. Projected UI layers remain sharp.
 - For a damped pan use `"follow":{"target":0,"limit":48,"lag":0.2}`.
   Lag is an exponential time constant in seconds (0–10, default 0).
@@ -178,7 +178,7 @@ across cuts.
   before adding camera tilt. Choose 0–89°. Targets behind the near
   plane use that plane's depth to avoid a 180° turn. The limit controls
   angle, not angular velocity. Ease the path to control speed.
-- Enable clip or output `motion_blur` to average four evenly spaced
+- Enable clip or output `motion_blur` to average, by default, four evenly spaced
   samples of the entire scene in linear light across the shutter.
   Each sample uses matching camera, material and object times.
   Set `footage: false` to disable this internal sampling.
@@ -473,6 +473,39 @@ and `project.json`. Use `preview.json` for a 960 × 540 quick pass.
 ```sh
 bun sdk/typescript/examples/arcada-cached.ts target/phase10
 target/release/dukcut render target/phase10/preview.json --crf 15 -o target/phase10/arcada.mp4
+```
+
+### Cinematic sampling
+
+The [Arcada cinema example](../sdk/typescript/examples/arcada-cinema.ts)
+uses a six-blade aperture focused on the turquoise sphere. The camera
+moves during a 35% shutter. These optional controls all default to zero.
+
+| Scene field | Effect |
+| --- | --- |
+| `temporal_samples` | Set 2–16 for joint subpixel, aperture and shutter sampling. Zero keeps the original independent shutter and aperture passes. |
+| `focus.blades` | Use 3–16 for a regular polygonal pupil or zero for a circular one. Use more lens samples for distinct out-of-focus highlights. |
+| `lighting.shadow_softness` | With directional shadows enabled, a positive radius up to 8 atlas texels applies a weighted 3×3 filter with bilinear depth comparisons. Start around 1–2. Large radii can detach contact shadows. Point shadows stay sharp. |
+| `lighting.indirect.reflection_samples` | Set 2–16 for rays in a cone around the mirror direction. Roughness widens the cone. Zero and one keep the single mirror ray. Requires positive `reflections`. |
+| `lighting.atmosphere.scattering` | Strength from 0 to 4. Positive density scatters directional light along the camera ray. With shadows enabled, eight visibility samples approximate light shafts in the air. Small occluders may fall between samples. |
+
+With joint sampling enabled the renderer uses the larger of
+`temporal_samples` and `focus.samples` (one for a pinhole). For example,
+four lens samples and four temporal samples take four scene passes.
+Each pass shifts the subpixel grid and samples a different shutter time
+when footage motion blur is enabled. With the shutter closed only the
+spatial and lens samples vary. The renderer averages in linear light
+without carrying image history between frames. Fast motion can show
+multiple edges at low sample counts. Raise the count or shorten the shutter.
+
+The preview uses two passes and two glossy rays at 512 × 288. The 1080p
+project uses four passes and four glossy rays. Compare against
+`baseline.json` at the same dimensions and time.
+
+```sh
+bun sdk/typescript/examples/arcada-cinema.ts target/phase11
+target/release/dukcut frame target/phase11/project.json --at 5.5 -o target/phase11/frame.png
+target/release/dukcut render target/phase11/preview.json --crf 15 -o target/phase11/arcada.mp4
 ```
 
 ### Detail by distance

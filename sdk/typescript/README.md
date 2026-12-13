@@ -38,6 +38,12 @@ and self-contained HTML previews. See the [guide](../../docs/templates-and-sdk.m
 and [4K example](examples/launch.ts). The browser integration accepts
 a Playwright page supplied by the caller.
 
+Use `motion.formation(from, to, { stagger: 0.05 })` for spring-driven
+instances. The [Viento example](examples/viento.ts) combines them with
+textured cloth, force fields and particle collisions. See the
+[scene guide](../../docs/scenes.md#cloth-collisions-and-spring-formations)
+for simulation limits and export commands.
+
 ## Interface videos
 
 Use `import { ui } from "dukcut"` or `import * as ui from "dukcut/ui"`

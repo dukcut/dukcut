@@ -57,6 +57,10 @@ pub(super) fn particles(
 ) {
     let end = (t * e.rate).floor() as i64;
     let start = ((t - e.life) * e.rate).floor() as i64 + 1;
+    let (start, end) = match e.burst {
+        Some(n) => (start.max(0), end.min(i64::from(n) - 1)),
+        None => (start, end),
+    };
     for id in start..=end {
         let age = (t - id as f64 / e.rate) as f32;
         let phase = age / e.life as f32;
@@ -67,7 +71,18 @@ pub(super) fn particles(
             + Vec3::from(e.spread) * (2. * Vec3::new(r(5), r(6), r(7)) - Vec3::ONE);
         // Integrate dv/dt = gravity - drag * v analytically for random access.
         let gravity = Vec3::from(e.gravity);
-        let pos = if e.drag * age < 1e-5 {
+        let pos = if let Some(d) = &e.dynamics {
+            center
+                + super::physics::trajectory(
+                    d,
+                    origin - center,
+                    velocity,
+                    gravity,
+                    e.drag,
+                    e.radius * (0.45 + 0.9 * r(4)),
+                    age,
+                )
+        } else if e.drag * age < 1e-5 {
             origin + age * (velocity + 0.5 * age * gravity)
         } else {
             let drag = f64::from(e.drag);

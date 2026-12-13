@@ -104,3 +104,12 @@ test("a shape changes contours, color and pose with shared holds", () => {
   expect(clip.shape?.morph).toEqual([{ t: 0.5, v: 0, ease: "in_out_cubic" }, { t: 2, v: 1 }]);
   expect(() => motion.morph(a, b, { ...options, holdOut: 1.5 })).toThrow();
 });
+
+test("formation pairs local coordinates and staggers native springs", () => {
+  const copies = motion.formation([[0,0,0], [0,1,0]], [[1,0,0], [1,1,0]],
+    { frequency: 2, damping: 1, delay: 1, stagger: 0.25 });
+  expect(copies[1]).toEqual({ offset: [1,1,0], spring: { from: [0,1,0], frequency: 2, damping: 1, delay: 1.25 } });
+  expect(() => motion.formation([], [])).toThrow("matching");
+  expect(() => motion.formation([[1,1,1]], [])).toThrow("matching");
+  expect(() => motion.formation([[0,0,0]], [[0,0,0]], { damping: 2 })).toThrow("spring");
+});

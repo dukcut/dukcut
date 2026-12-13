@@ -31,6 +31,9 @@ pub struct Lighting {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Atmosphere {
+    /// Shadow samples per atmospheric ray, 1–16. Zero selects eight.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub scattering_samples: u8,
     /// Single scattering strength in air, 0–4.
     #[serde(default, skip_serializing_if = "is_default")]
     pub scattering: f64,
@@ -43,6 +46,9 @@ pub struct Atmosphere {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Indirect {
+    /// Linear RGB tolerance for early termination of glossy rays, 0–1. Zero disables.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reflection_tolerance: f64,
     /// Glossy rays per shading point, 0 or 1 keeps mirror tracing, maximum 16.
     #[serde(default, skip_serializing_if = "is_default")]
     pub reflection_samples: u8,

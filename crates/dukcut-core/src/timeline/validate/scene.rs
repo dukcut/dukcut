@@ -23,6 +23,12 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         "temporal_samples",
         "Joint shutter and subpixel samples. 0 disables, 2–16 enables.",
     );
+    check(
+        (0.0..=1.).contains(&scene.temporal_tolerance)
+            && (scene.temporal_tolerance == 0. || scene.temporal_samples > 0),
+        "temporal_tolerance",
+        "use a tolerance from 0 to 1 and enable temporal_samples for positive tolerances",
+    );
     if let Some(f) = &scene.fog {
         if let Some(msg) = f.color.problem() {
             check(false, "fog/color", msg);
@@ -94,6 +100,11 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         );
         if let Some(i) = &l.indirect {
             check(
+                (0.0..=1.).contains(&i.reflection_tolerance),
+                "lighting/indirect/reflection_tolerance",
+                "Linear RGB tolerance for early termination of glossy rays, 0–1. Zero disables.",
+            );
+            check(
                 i.reflection_samples <= 16,
                 "lighting/indirect/reflection_samples",
                 "Glossy rays per shading point, 0 or 1 keeps mirror tracing, maximum 16.",
@@ -131,6 +142,11 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             }
         }
         if let Some(a) = &l.atmosphere {
+            check(
+                a.scattering_samples <= 16,
+                "lighting/atmosphere/scattering_samples",
+                "Shadow samples per atmospheric ray, 1–16. Zero selects eight.",
+            );
             check(
                 (0.0..=4.).contains(&a.scattering),
                 "lighting/atmosphere/scattering",

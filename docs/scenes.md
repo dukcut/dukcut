@@ -487,7 +487,7 @@ moves during a 35% shutter. These optional controls all default to zero.
 | `focus.blades` | Use 3–16 for a regular polygonal pupil or zero for a circular one. Use more lens samples for distinct out-of-focus highlights. |
 | `lighting.shadow_softness` | With directional shadows enabled, a positive radius up to 8 atlas texels applies a weighted 3×3 filter with bilinear depth comparisons. Start around 1–2. Large radii can detach contact shadows. Point shadows stay sharp. |
 | `lighting.indirect.reflection_samples` | Set 2–16 for rays in a cone around the mirror direction. Roughness widens the cone. Zero and one keep the single mirror ray. Requires positive `reflections`. |
-| `lighting.atmosphere.scattering` | Strength from 0 to 4. Positive density scatters directional light along the camera ray. With shadows enabled, eight visibility samples approximate light shafts in the air. Small occluders may fall between samples. |
+| `lighting.atmosphere.scattering` | Strength from 0 to 4. Positive density scatters directional light along the camera ray. With shadows enabled, by default eight visibility samples approximate light shafts in the air. Small occluders may fall between samples. |
 
 With joint sampling enabled the renderer uses the larger of
 `temporal_samples` and `focus.samples` (one for a pinhole). For example,
@@ -506,6 +506,46 @@ project uses four passes and four glossy rays. Compare against
 bun sdk/typescript/examples/arcada-cinema.ts target/phase11
 target/release/dukcut frame target/phase11/project.json --at 5.5 -o target/phase11/frame.png
 target/release/dukcut render target/phase11/preview.json --crf 15 -o target/phase11/arcada.mp4
+```
+
+### Selective cinematic sampling
+
+The [adaptive Arcada example](../sdk/typescript/examples/arcada-adaptive.ts)
+keeps the four shutter passes and four glossy rays as upper bounds.
+Three independent settings trade detail for rendering time.
+
+- `scene.temporal_tolerance` (0–1, default 0) requires joint
+  `temporal_samples` when positive. With at least three total passes,
+  sample opposite ends of the shutter first, retaining each time’s
+  original aperture and subpixel offsets. Compare the two exposed linear RGBA values
+  before bloom. If any component differs by more than the tolerance,
+  keep shading that pixel and its eight neighbours. Else reuse the
+  two-pass mean in the remaining passes, including as input to bloom.
+  The mask lasts one frame. It costs one extra RGBA float image and
+  two temporary masks. Fast objects crossing between the first two
+  times and fine defocused highlights can escape detection. Zero
+  restores the original shutter order and full shading.
+- `scene.lighting.indirect.reflection_tolerance` (0–1, default 0)
+  tests the inner and outer parts of the glossy cone first. Stop after
+  two valid rays if all linear RGB differences fall within the tolerance.
+  Otherwise use the remaining rays up to `reflection_samples`. Small
+  reflected lights between the tested directions can disappear.
+- `scene.lighting.atmosphere.scattering_samples` sets 1–16 visibility
+  tests per camera ray. Zero or omission selects eight. Four saves
+  half the shadow lookups in scattering, with a risk of banding in
+  narrow shafts. This only affects shadowed atmospheric scattering.
+
+Use the same frame range, resolution and worker count to compare
+`reference.json` with `preview.json` at 512 × 288, or `baseline.json`
+with `project.json` at 1920 × 1080. For a more conservative 1080p pass,
+`quality.json` applies only a 0.008 temporal tolerance and retains the
+original reflection and atmospheric samples.
+
+```sh
+bun sdk/typescript/examples/arcada-adaptive.ts target/phase12
+for name in reference preview; do
+  target/release/dukcut render target/phase12/$name.json --no-cache --workers 1 --range 5.25:5.5 --crf 15 -o target/phase12/$name.mp4
+done
 ```
 
 ### Detail by distance

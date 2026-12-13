@@ -4,6 +4,7 @@ mod geometry;
 mod light;
 mod ocean;
 mod probes;
+mod refine;
 mod rig;
 mod shadow;
 mod trace;
@@ -562,7 +563,7 @@ fn mapped_normal(map: &Texture, uv: Vec2, n: Vec3, [a, b, c]: [Vertex; 3]) -> Ve
 }
 
 fn band(
-    pixel_shading: bool,
+    (pixel_shading, active): (bool, &[bool]),
     y: usize,
     width: usize,
     pixels: &mut [Vec4],
@@ -585,6 +586,9 @@ fn band(
         }
         for j in y.max(tri.min[1])..end.min(tri.max[1]) {
             for i in tri.min[0]..tri.max[0] {
+                if !active.is_empty() && !active[j * width + i] {
+                    continue;
+                }
                 for k in 0..4 {
                     let index = ((j - y) * width + i) * 4 + k;
                     let point = Vec2::new(
@@ -646,6 +650,7 @@ fn moment<'a>(
     (w, h): (u32, u32),
     pupil: Vec2,
     jitter: Vec2,
+    refinement: Option<&mut refine::Refinement>,
 ) -> Vec<Vec4> {
     let mut pose = placement(source, local, pupil);
     let focal = h as f32 * 0.5 / (pose.fov.to_radians() * 0.5).tan();
@@ -697,13 +702,20 @@ fn moment<'a>(
             }
         }
     }
+    let active = refinement
+        .as_deref()
+        .map_or(&[][..], refine::Refinement::mask);
     let mut pixels = vec![Vec4::ZERO; w as usize * h as usize];
     pixels
         .par_chunks_mut(w as usize * ROWS)
         .enumerate()
         .for_each(|(i, chunk)| {
+            let start = i * ROWS * w as usize;
+            if !active.is_empty() && !active[start..start + chunk.len()].contains(&true) {
+                return;
+            }
             band(
-                source.scene.pixel_shading,
+                (source.scene.pixel_shading, active),
                 i * ROWS,
                 w as usize,
                 chunk,
@@ -720,7 +732,7 @@ fn moment<'a>(
             .enumerate()
             .for_each(|(y, row)| {
                 for (x, p) in row.iter_mut().enumerate() {
-                    if p.w >= 1. {
+                    if p.w >= 1. || (!active.is_empty() && !active[y * w as usize + x]) {
                         continue;
                     }
                     let xy = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - center;
@@ -738,6 +750,13 @@ fn moment<'a>(
         for p in &mut pixels {
             *p *= Vec4::new(gain, gain, gain, 1.);
         }
+    }
+    if let Some(state) = refinement {
+        state.resolve(
+            &mut pixels,
+            w as usize,
+            source.scene.temporal_tolerance as f32,
+        );
     }
     let threshold = lighting.map_or(1., |l| scalar(&l.bloom_threshold, local).clamp(0., 16.));
     light::glow(&mut pixels, w as usize, light.bloom, threshold);
@@ -818,7 +837,18 @@ impl<'a> Cache<'a> {
             temporal.max(lens)
         };
         let blades = source.scene.focus.as_ref().map_or(0, |f| f.blades);
+        let mut refinement =
+            (source.scene.temporal_tolerance > 0. && count > 2).then(refine::Refinement::default);
         let mut sample = |i: usize| {
+            // Visit both ends of the shutter first. Keep each time paired
+            // with its original lens and subpixel position on moving edges.
+            let shutter = if refinement.is_some() && !i.is_multiple_of(2) {
+                count - 1 - i / 2
+            } else if refinement.is_some() {
+                i / 2
+            } else {
+                i
+            };
             let (j, lens, time, jitter) = if temporal == 0 {
                 (
                     i % lens,
@@ -829,10 +859,10 @@ impl<'a> Cache<'a> {
             } else {
                 let lens_count = if lens == 1 { 1 } else { count };
                 (
-                    i % lens_count,
+                    shutter % lens_count,
                     lens_count,
-                    (i as f64 + 0.5) / count as f64,
-                    subpixel(i, count),
+                    (shutter as f64 + 0.5) / count as f64,
+                    subpixel(shutter, count),
                 )
             };
             // Opposite pairs cancel centroid drift. Odd counts include the centre.
@@ -851,18 +881,18 @@ impl<'a> Cache<'a> {
                 (w, h),
                 aperture(pupil, blades),
                 jitter,
+                refinement.as_mut(),
             )
         };
         let mut pixels = sample(0);
         if count > 1 {
             for i in 1..count {
-                for (p, q) in pixels.iter_mut().zip(sample(i)) {
-                    *p += q;
-                }
+                pixels
+                    .par_iter_mut()
+                    .zip(sample(i))
+                    .for_each(|(p, q)| *p += q);
             }
-            for p in &mut pixels {
-                *p /= count as f32;
-            }
+            pixels.par_iter_mut().for_each(|p| *p /= count as f32);
         }
         let rolloff = source
             .scene
@@ -870,7 +900,7 @@ impl<'a> Cache<'a> {
             .as_ref()
             .map_or(0., |l| scalar(&l.highlight_rolloff, local).clamp(0., 1.));
         let (color, alpha): (Vec<_>, Vec<_>) = pixels
-            .into_iter()
+            .into_par_iter()
             .map(|p| {
                 let rgb = srgb(light::rolloff(p.truncate() / p.w.max(1e-8), rolloff));
                 (

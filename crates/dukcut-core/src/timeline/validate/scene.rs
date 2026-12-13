@@ -98,6 +98,8 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
                     && e.rate * e.life <= 4096.
                     && e.radius > 0.
                     && e.radius <= 1.
+                    && (0.0..=100.).contains(&e.drag)
+                    && e.spread.iter().all(|x| (0.0..=10000.).contains(x))
                     && e.velocity
                         .iter()
                         .chain(&e.gravity)

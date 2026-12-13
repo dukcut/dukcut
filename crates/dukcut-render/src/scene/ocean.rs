@@ -63,7 +63,17 @@ pub(super) fn particles(
         let key = (id as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ u64::from(e.seed);
         let r = |k: u64| random(key.wrapping_add(k));
         let origin = center + size * (Vec3::new(r(1), r(2), r(3)) - Vec3::splat(0.5));
-        let pos = origin + age * (Vec3::from(e.velocity) + 0.5 * age * Vec3::from(e.gravity));
+        let velocity = Vec3::from(e.velocity)
+            + Vec3::from(e.spread) * (2. * Vec3::new(r(5), r(6), r(7)) - Vec3::ONE);
+        // Integrate dv/dt = gravity - drag * v analytically for random access.
+        let gravity = Vec3::from(e.gravity);
+        let pos = if e.drag * age < 1e-5 {
+            origin + age * (velocity + 0.5 * age * gravity)
+        } else {
+            let drag = f64::from(e.drag);
+            let dt = -(-drag * f64::from(age)).exp_m1() / drag;
+            origin + velocity * dt as f32 + gravity * ((f64::from(age) - dt) / drag) as f32
+        };
         let radius = e.radius * (0.45 + 0.9 * r(4)) * (phase.min(1. - phase) * 8.).clamp(0., 1.);
         let corners = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y].map(|uv| Vertex {
             p: pos + camera * ((uv * 2. - Vec2::ONE) * radius).extend(0.),

@@ -48,12 +48,26 @@ are composited far to near over the nearest opaque surface.
 
 ## GLB subset
 
-Export one triangle primitive in one mesh with one mesh node. Static
-meshes may omit nodes. Use one embedded buffer, nonsparse accessors,
-and optional embedded PNG base color on TEXCOORD_0. The importer flips
-Y and Z to convert glTF axes. Specify tint and material in dukcut.
-Other GLB material properties are ignored. Files are resolved relative
-to the project and their contents participate in nested render cache keys.
+One object can contain multiple meshes, instances and triangle primitives.
+Dukcut traverses the default scene, falling back to the first scene, then
+all nodes when no scene exists. Node-free static files use every mesh.
+Each object supports up to 512 primitive instances, 300,000 vertices
+and 100,000 triangles after instancing. The importer flips Y and Z to
+convert glTF axes. Use one embedded buffer and nonsparse accessors.
+
+Each primitive can supply a base color factor, a base color PNG, metallic
+and roughness factors, a packed metallic-roughness PNG (linear green for
+roughness and blue for metal), and double-sided rendering. Embedded PNGs
+share a 16 megapixel budget, use TEXCOORD_0 and clamp at the edges. The
+object color tints the result. Its optional `texture` replaces the base
+image, and `material` replaces the imported surface settings including
+the packed map. Primitives without a material stay unlit unless given a
+dukcut material. Earlier versions ignored glTF material factors, so check
+the look of older projects that include them. Texture alpha uses dukcut
+blending. For glTF alpha cutoffs, normal maps, emissive maps or custom
+shaders, use the [Cycles workflow](#cycles-shots).
+Files are resolved relative to the project and their contents participate
+in nested render cache keys.
 
 Use up to 512 nodes in a forest and one skin with at most 256 joints.
 Supply JOINTS_0 and WEIGHTS_0 with four influences per vertex. Weights
@@ -114,6 +128,50 @@ for scene in swimmer drive; do
   target/debug/dukcut render "target/$scene/project.json" -o "target/$scene/$scene.mp4"
 done
 ```
+
+## Cycles shots
+
+Use the optional [baker](../scripts/bake-cycles.py) with a local Blender
+file with an active camera. Cycles renders the scene including its animation,
+volumes, materials and lights. It writes numbered RGBA PNGs and a standalone
+dukcut project to a new directory. Rendered shots can be composited with
+native layers as [image sequences](images-and-shapes.md#image-sequences).
+They have their own depth buffers. Changing the Blender scene requires a
+new bake. Playback and final encoding need only dukcut and the PNGs.
+
+Run this example from the repository root in a fresh output directory.
+The [city generator](../scripts/cycles-city.py) builds a waterfront,
+an animated camera and an equirectangular HDR environment. The
+[cinema example](../sdk/typescript/examples/cinema.ts) inserts the two-second
+pass between the reef and the road in the [showcase](showcase.md).
+
+```sh
+uv venv --python 3.11 target/blender
+uv pip install --python target/blender/bin/python bpy==4.5.3 'numpy<2'
+target/blender/bin/python scripts/cycles-city.py target/cinema
+target/blender/bin/python scripts/bake-cycles.py target/cinema/city.blend target/cinema/harbour \
+  --hdri target/cinema/sunset.hdr --samples 3 --view AgX --exr
+bun sdk/typescript/examples/cinema.ts target/cinema
+target/release/dukcut validate target/cinema/project.json
+target/release/dukcut render target/cinema/project.json -o target/cinema/film.mp4
+```
+
+- For an existing scene, skip the generator and pass your own `.blend`.
+  By default the shot uses its frame range, frame rate and view settings.
+  `--first` and `--last` are inclusive. Sequences start at 0001 regardless
+  of the source frame. Audio belongs on a separate dukcut track.
+- CPU is the default. Select `--device OPTIX`, `CUDA`, `HIP`, `METAL` or
+  `ONEAPI` for a compatible Cycles installation and GPU. An unavailable
+  device fails the bake. This choice affects only Cycles. The native scene
+  rasterizer still runs on CPU.
+- `--hdri` replaces the world with a latitude-longitude environment.
+  `--strength` scales that light. Omit both to preserve an authored world
+  including any world volume. `--transparent` hides the sky from camera
+  rays while keeping its lighting.
+- `--view` selects AgX, Filmic or Standard. `--exposure` sets stops.
+  PNGs carry the display transform. `--exr` also saves half-float linear
+  OpenEXR frames for grading outside dukcut. The project uses the PNGs for
+  SDR delivery. Use more samples for a final shot to reduce reflection noise.
 
 ## Backend check
 
@@ -225,6 +283,10 @@ Generate the [dive](../sdk/typescript/examples/dive.ts) with
   3,600) and `radius` (up to 1 canvas height). At most 4,096 particles
   may be alive per emitter. The XYZ `velocity` and `gravity` vectors
   default to zero in canvas heights per second and per second squared.
+  Set `spread` to nonnegative XYZ half-widths for uniform random initial
+  velocity, for example `[0.04, 0.02, 0.01]`. Set `drag` to a linear damping
+  coefficient from 0 to 100 per second. Both default to zero. Motion is
+  evaluated from particle age, so seeking does not need a simulation cache.
   Component magnitudes are limited to 10,000. Object size defines a box
   around its center. The soft discs face the camera and move with that
   box. Use object color and opacity. Emission starts prefilled.

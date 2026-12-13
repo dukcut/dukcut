@@ -150,7 +150,8 @@ mod tests {
                     rest.rotation,
                     (-Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)).to_array(),
                 ]),
-            }]],
+            }]]
+            .into(),
         };
         let action = Action {
             index: 0,

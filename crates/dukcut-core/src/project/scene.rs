@@ -153,6 +153,10 @@ pub struct Emitter {
     pub velocity: [f32; 3],
     #[serde(default)]
     pub gravity: [f32; 3],
+    #[serde(default)]
+    pub spread: [f32; 3],
+    #[serde(default)]
+    pub drag: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -19,7 +19,9 @@ pub(super) fn load(
     file: &gltf::Gltf,
     blob: &[u8],
     prim: &gltf::Primitive<'_>,
+    root: Option<usize>,
     count: usize,
+    previous: Option<&Rig>,
     action: Option<&Action>,
 ) -> Result<Option<Rig>> {
     let n = file.nodes().len();
@@ -34,16 +36,10 @@ pub(super) fn load(
         n <= 512 && file.skins().len() <= 1 && file.animations().len() <= 64,
         "too many nodes, skins or actions"
     );
-    let mut root = None;
+
     let mut parents = vec![None; n];
     let mut nodes = Vec::new();
     for node in file.nodes() {
-        if node.mesh().is_some() {
-            ensure!(
-                root.replace(node.index()).is_none(),
-                "expected a single mesh node"
-            );
-        }
         for child in node.children() {
             ensure!(
                 parents[child.index()].replace(node.index()).is_none(),
@@ -85,7 +81,7 @@ pub(super) fn load(
         order,
         joints: vec![],
         weights: vec![],
-        animations: vec![],
+        animations: Default::default(),
     };
     if let Some(skin) = file.nodes().nth(root).unwrap().skin() {
         let len = skin.joints().len();
@@ -157,6 +153,11 @@ pub(super) fn load(
             rig.weights.push((ids, w.map(|x| x / sum)));
         }
     }
+    if let Some(previous) = previous {
+        rig.animations = previous.animations.clone();
+        return Ok(Some(rig));
+    }
+    let mut animations = vec![];
     let mut budget = 1_000_000usize;
     for anim in file.animations() {
         let mut channels = vec![];
@@ -215,8 +216,9 @@ pub(super) fn load(
                 values,
             });
         }
-        rig.animations.push(channels);
+        animations.push(channels);
     }
+    rig.animations = animations.into();
     if let Some(a) = action {
         for index in [Some(a.index), a.blend_with].into_iter().flatten() {
             let channels = rig

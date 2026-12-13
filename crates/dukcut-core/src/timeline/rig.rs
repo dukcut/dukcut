@@ -6,7 +6,7 @@ pub struct Rig {
     pub root: usize,
     pub joints: Vec<(usize, [[f32; 4]; 4])>,
     pub weights: Vec<([u16; 4], [f32; 4])>,
-    pub animations: Vec<Vec<Channel>>,
+    pub animations: std::sync::Arc<Vec<Vec<Channel>>>,
 }
 #[derive(Clone, Copy, Default)]
 pub struct Pose {

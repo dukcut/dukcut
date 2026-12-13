@@ -798,7 +798,39 @@ export type ShaderNode =
   | { op: "multiply"; a: number; b: number }
   | { op: "mix"; a: number; b: number; amount: number };
 
+export interface ForceField {
+  center: Point3;
+  radius: number;
+  attraction?: number;
+  swirl?: number;
+}
+
+export type Collider =
+  | { kind: "floor"; y: number }
+  | { kind: "sphere"; center: Point3; radius: number };
+
+export interface Dynamics {
+  fields?: ForceField[];
+  colliders?: Collider[];
+  restitution?: number;
+  friction?: number;
+  spring?: number;
+}
+
+export interface Cloth {
+  columns: number;
+  rows: number;
+  pin: "top" | "corners" | "left";
+  duration: number;
+  gravity: Point3;
+  wind?: Point3;
+  colliders?: Collider[];
+}
+
 export interface Emitter {
+  /** Emit only this many particles, starting at local time zero at the given rate. */
+  burst?: number;
+  dynamics?: Dynamics;
   seed: number;
   rate: number;
   life: number;
@@ -852,7 +884,15 @@ export interface DistanceRange {
   fade?: number;
 }
 
+export interface Spring {
+  from: Point3;
+  delay?: number;
+  frequency: number;
+  damping: number;
+}
+
 export interface Instance {
+  spring?: Spring;
   offset: Point3;
   scale?: Point3;
   yaw?: number;
@@ -876,6 +916,7 @@ export interface Deform {
 }
 
 export interface Object3d {
+  cloth?: Cloth;
   deform?: Deform;
   instances?: Instance[];
   lod?: Lod;

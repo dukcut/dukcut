@@ -290,6 +290,35 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             "emitter",
             "only particles require an emitter",
         );
+        use crate::project::Collider;
+        let bounded = |v: &[f32; 3]| v.iter().all(|x| x.abs() <= 10000.);
+        let valid_colliders = |list: &[Collider]| {
+            list.len() <= 8
+                && list.iter().all(|c| match c {
+                    Collider::Floor { y } => y.abs() <= 10000.,
+                    Collider::Sphere { center, radius } => {
+                        bounded(center) && *radius > 0. && *radius <= 10000.
+                    }
+                })
+        };
+        if let Some(c) = &o.cloth {
+            field(
+                o.kind == Geometry::Plane && o.lod.is_none() && o.instances.is_empty(),
+                "cloth",
+                "cloth requires a plane without instances or LOD",
+            );
+            field(
+                (2..=48).contains(&c.columns)
+                    && (2..=48).contains(&c.rows)
+                    && c.duration > 0.
+                    && c.duration <= 30.
+                    && bounded(&c.wind)
+                    && bounded(&c.gravity)
+                    && valid_colliders(&c.colliders),
+                "cloth",
+                "use 2 to 48 cells per axis, up to 30 seconds, bounded forces and at most eight valid colliders",
+            );
+        }
         if o.normal_map.is_some() || o.metallic_roughness.is_some() {
             field(
                 o.material.is_some(),
@@ -334,12 +363,18 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             );
             field(
                 o.instances.iter().all(|i| {
-                    i.offset.iter().all(|v| v.abs() <= 1e6)
+                    i.spring.as_ref().is_none_or(|s| {
+                        s.from.iter().all(|v| v.abs() <= 1e6)
+                            && s.frequency > 0.
+                            && s.frequency <= 120.
+                            && (0.0..=1.).contains(&s.damping)
+                            && s.delay.abs() <= 86400.
+                    }) && i.offset.iter().all(|v| v.abs() <= 1e6)
                         && i.scale.iter().all(|v| *v > 0. && *v <= 1e6)
                         && i.yaw.abs() <= 1e6
                 }),
                 "instances",
-                "expected finite transforms with positive scales up to 1000000",
+                "expected bounded transforms, positive scales, spring frequency in (0,120], damping in [0,1] and delay within one day",
             );
         }
         if let Some(l) = &o.lod {
@@ -382,7 +417,8 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
                     && e.rate <= 10000.
                     && e.life > 0.
                     && e.life <= 3600.
-                    && e.rate * e.life <= 4096.
+                    && e.burst
+                        .map_or(e.rate * e.life <= 4096., |n| (1..=4096).contains(&n))
                     && e.radius > 0.
                     && e.radius <= 1.
                     && (0.0..=100.).contains(&e.drag)
@@ -394,6 +430,30 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
                 "emitter",
                 "expected positive rate, lifetime and radius with at most 4096 live particles",
             );
+            if let Some(d) = &e.dynamics {
+                let live = e.burst.map_or((e.rate * e.life).ceil(), f64::from);
+                let work = live
+                    * (60. * e.life).ceil()
+                    * (1. + d.fields.len() as f64 + d.colliders.len() as f64);
+                field(
+                    work <= 2_000_000.
+                        && e.life <= 30.
+                        && d.fields.len() <= 8
+                        && valid_colliders(&d.colliders)
+                        && (0.0..=1.).contains(&d.restitution)
+                        && (0.0..=1.).contains(&d.friction)
+                        && (0.0..=1000.).contains(&d.spring)
+                        && d.fields.iter().all(|f| {
+                            bounded(&f.center)
+                                && f.radius > 0.
+                                && f.radius <= 10000.
+                                && f.attraction.abs() <= 10000.
+                                && f.swirl.abs() <= 10000.
+                        }),
+                    "emitter/dynamics",
+                    "check force and collision ranges, up to eight of each, lifetime up to 30 seconds and two million simulation operations",
+                );
+            }
         }
         field(
             o.parent.is_none_or(|p| p < i),

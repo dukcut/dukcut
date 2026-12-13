@@ -29,8 +29,8 @@ mod parts;
 mod reveal;
 mod scene;
 pub use scene::{
-    Action, Deform, DistanceRange, Emitter, Fog, Follow, Geometry, Instance, Lod, Mesh, Object3d,
-    Scene,
+    Action, Cloth, Collider, Deform, DistanceRange, Dynamics, Emitter, Fog, Follow, ForceField,
+    Geometry, Instance, Lod, Mesh, Object3d, Pin, Scene, Spring,
 };
 mod shake;
 mod shape;

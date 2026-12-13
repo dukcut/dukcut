@@ -41,6 +41,8 @@ pub struct DistanceRange {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring: Option<Spring>,
     pub offset: [f64; 3],
     #[serde(default = "unit")]
     pub scale: [f64; 3],
@@ -75,6 +77,8 @@ pub struct Deform {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Object3d {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloth: Option<Cloth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deform: Option<Deform>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -213,7 +217,76 @@ impl Scene {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Spring {
+    pub from: [f64; 3],
+    #[serde(default)]
+    pub delay: f64,
+    pub frequency: f64,
+    pub damping: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForceField {
+    pub center: [f32; 3],
+    pub radius: f32,
+    #[serde(default)]
+    pub attraction: f32,
+    #[serde(default)]
+    pub swirl: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
+pub enum Collider {
+    Floor { y: f32 },
+    Sphere { center: [f32; 3], radius: f32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Dynamics {
+    #[serde(default)]
+    pub fields: Vec<ForceField>,
+    #[serde(default)]
+    pub colliders: Vec<Collider>,
+    #[serde(default)]
+    pub restitution: f32,
+    #[serde(default)]
+    pub friction: f32,
+    #[serde(default)]
+    pub spring: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Pin {
+    Top,
+    Corners,
+    Left,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cloth {
+    pub columns: u32,
+    pub rows: u32,
+    pub pin: Pin,
+    pub duration: f64,
+    pub gravity: [f32; 3],
+    #[serde(default)]
+    pub wind: [f32; 3],
+    #[serde(default)]
+    pub colliders: Vec<Collider>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Emitter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamics: Option<Dynamics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst: Option<u32>,
     pub seed: u32,
     pub rate: f64,
     pub life: f64,

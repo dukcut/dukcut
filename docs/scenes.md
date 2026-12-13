@@ -804,3 +804,102 @@ Generate the [dive](../sdk/typescript/examples/dive.ts) with
 - `scene.time_offset` adds seconds to procedural time, including shader
   time. Splits and trims preserve phase by updating it and moving keys.
   Wave phase and particle age are evaluated independently at each sample.
+
+## Cloth, collisions and spring formations
+
+Generate [Viento](../sdk/typescript/examples/viento.ts) from the repository root.
+It includes a patterned sheet, moving particles, 88 spring-driven copies,
+animated type and a generated soundtrack.
+
+```sh
+bun sdk/typescript/examples/viento.ts target/phase15
+target/release/dukcut validate target/phase15/project.json
+target/release/dukcut render target/phase15/project.json --workers 4 --crf 15 -o target/phase15/viento.mp4
+```
+
+### Particle dynamics
+
+For a finite burst, set `emitter.burst` to a count from 1 to 4096. Births
+start at local time zero, spaced by `1 / rate`. At rate 500 a burst of
+50 completes in 0.1 seconds. Omit the count for continuous prefilled emission.
+
+```json
+{
+  "kind": "particles", "size": [0.1, 0.1, 0.1],
+  "emitter": {
+    "seed": 12, "rate": 500, "burst": 50, "life": 2, "radius": 0.01,
+    "spread": [0.4, 0.3, 0.1], "gravity": [0, 0.5, 0], "drag": 0.15,
+    "dynamics": {
+      "fields": [{"center": [0.2, 0, 0], "radius": 0.6, "attraction": 0.3, "swirl": 1}],
+      "colliders": [{"kind": "floor", "y": 0.35},
+                    {"kind": "sphere", "center": [0, 0.2, 0], "radius": 0.08}],
+      "spring": 0.4, "restitution": 0.7, "friction": 0.2
+    }
+  }
+}
+```
+
+With `dynamics`, each particle replays its own lifetime at 60 Hz, with
+a fractional last step. Omitting it keeps analytic gravity and drag.
+Coordinates follow the emitter center along world axes in canvas heights.
+Positive attraction pulls inward. Positive swirl turns clockwise around
+the Z axis. Both accelerations fall linearly to zero at the radius.
+Use negative values for repulsion or reverse spin. The spring pulls each
+particle toward its own birth point with stiffness 0–1000 per second squared.
+Restitution retains a fraction of normal speed on impact. Friction removes
+a fraction of tangential speed. Both range from 0 to 1 and default to 0.
+Collisions use the full individual disc radius even during the visual fade.
+
+Use at most eight fields and eight obstacles, component magnitudes up to
+10,000 and positive radii up to 10,000. Dynamic lifetimes are capped at
+30 seconds. Per emitter, multiply the burst count (or rounded-up live
+count) by `ceil(life * 60) * (1 + fields.length + colliders.length)`.
+Keep the result at or below two million.
+
+### Fabric
+
+```json
+{
+  "kind": "plane", "double_sided": true, "size": [0.6, 0.6, 0.6],
+  "cloth": {
+    "columns": 24, "rows": 24, "pin": "corners", "duration": 6,
+    "gravity": [0, 3, 0], "wind": [1, 0, -4],
+    "colliders": [{"kind": "sphere", "center": [0, 0, -0.3], "radius": 0.2}]
+  }
+}
+```
+
+The sheet starts flat in local XY from -0.5 to 0.5. Pin the top edge
+(`top`), its two ends (`corners`) or the left edge (`left`). Use 2–48
+cells on each axis. Gravity and gusting wind act in local units per second
+squared. The solver applies stretch, shear and bending constraints five
+times per tick, then the renderer interpolates positions and recomputes
+normals. UVs stay attached to the fabric. Keep the Z size nonzero to show
+depth. Use a plane without instances or LOD.
+
+The sheet starts at rest before zero, runs at 60 Hz for the requested
+duration (up to 30 seconds) and holds its final shape. A backward seek
+replays from rest. Obstacles use the same formats as particle colliders,
+in local sheet space before mesh deformation and object transforms.
+Contacts constrain free vertices. There is no self-collision, interaction
+between particles or automatic collision against other scene meshes.
+
+### Group motion
+
+Add `spring` to any instance to move from a local XYZ point to its
+`offset`. The closed-form solution handles arbitrary time jumps.
+Frequency is in Hz (positive, at most 120). Damping ratio 0 oscillates
+indefinitely, 1 settles without overshoot. Delay is in seconds relative to
+the scene clock and can be negative for pre-roll, up to one day either way.
+All three systems honor `scene.time_offset`.
+
+```ts
+const instances = motion.formation(
+  [[-0.4, 0, 0], [0.4, 0, 0]],
+  [[0, -0.2, 0], [0, 0.2, 0]],
+  { delay: 0.1, stagger: 0.05, frequency: 2, damping: 0.6 },
+);
+```
+
+The SDK pairs points by index. Each copy has its own release time.
+The resulting array can be serialized directly in the object's `instances`.

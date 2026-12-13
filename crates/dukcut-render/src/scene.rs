@@ -4,6 +4,7 @@ mod environment;
 mod geometry;
 mod light;
 mod ocean;
+mod physics;
 mod probes;
 mod refine;
 mod rig;
@@ -142,6 +143,7 @@ pub struct Cache<'a> {
     parts: Vec<PartKey>,
     world: Vec<Triangle>,
     lighting: light::Cache,
+    sheets: std::collections::HashMap<usize, physics::Sheet>,
 }
 
 #[derive(PartialEq)]
@@ -159,6 +161,7 @@ fn geometry<'a>(
     pose: &Placement,
     canvas: Vec2,
     reuse: bool,
+    sheets: &mut std::collections::HashMap<usize, physics::Sheet>,
 ) -> (Vec<Triangle>, Vec<Surface<'a>>, Vec<PartKey>) {
     let mut parts_used = Vec::new();
     let mut triangles = Vec::new();
@@ -193,7 +196,13 @@ fn geometry<'a>(
             let (center, rotation) = if let Some(instance) = o.instances.get(copy) {
                 size *= Vec3::from_array(instance.scale.map(|v| v as f32));
                 (
-                    origin + basis * Vec3::from_array(instance.offset.map(|v| v as f32)),
+                    origin
+                        + basis
+                            * physics::offset(
+                                instance.offset,
+                                instance.spring.as_ref(),
+                                t + source.scene.time_offset,
+                            ),
                     basis * Mat3::from_rotation_y(instance.yaw.to_radians() as f32),
                 )
             } else {
@@ -244,6 +253,7 @@ fn geometry<'a>(
             // Keep off-camera shadow casters and geometry without a known unit bound.
             if !shadows
                 && o.deform.is_none()
+                && o.cloth.is_none()
                 && proxy.is_none()
                 && source.scene.focus.is_none()
                 && matches!(
@@ -310,7 +320,12 @@ fn geometry<'a>(
                 }
                 let water =
                     (o.kind == dukcut_core::project::Geometry::Water).then(|| ocean::water(clock));
+                let sheet = o
+                    .cloth
+                    .as_ref()
+                    .map(|c| sheets.entry(index).or_default().sample(c, clock));
                 let mesh = proxy
+                    .or(sheet.as_ref())
                     .or(water.as_ref())
                     .or_else(|| resource.and_then(|r| r.mesh.as_deref()))
                     .or(o.mesh.as_ref());
@@ -670,19 +685,27 @@ fn moment<'a>(
     let focal = h as f32 * 0.5 / (pose.fov.to_radians() * 0.5).tan();
     pose.lens_shift += jitter / focal;
     let canvas = Vec2::new(w as f32, h as f32);
-    let reuse = cache.source.is_some_and(|s| std::ptr::eq(s, source))
+    let same = cache.source.is_some_and(|s| std::ptr::eq(s, source));
+    if !same {
+        cache.sheets.clear();
+    }
+    let reuse = same
         && cache.poses == pose.objects
         && !source.scene.objects.iter().any(|o| {
             o.action.is_some()
                 || o.deform.is_some()
+                || o.cloth.is_some()
+                || o.instances.iter().any(|i| i.spring.is_some())
                 || o.emitter.is_some()
                 || o.kind == dukcut_core::project::Geometry::Water
         });
     // Resolve camera-dependent LOD, coverage and culling even on a warm cache.
-    let (mut world, mut surfaces, mut parts) = geometry(source, local, &pose, canvas, reuse);
+    let (mut world, mut surfaces, mut parts) =
+        geometry(source, local, &pose, canvas, reuse, &mut cache.sheets);
     if !reuse || cache.parts != parts {
         if reuse {
-            (world, surfaces, parts) = geometry(source, local, &pose, canvas, false);
+            (world, surfaces, parts) =
+                geometry(source, local, &pose, canvas, false, &mut cache.sheets);
         }
         cache.source = Some(source);
         cache.poses.clone_from(&pose.objects);

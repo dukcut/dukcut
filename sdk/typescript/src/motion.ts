@@ -1,5 +1,5 @@
 /** Helpers for ordinary JSON keyframes. All durations are in seconds. */
-import type { Camera, CameraPath, Clip, Cubic3, Ease, Key, Plane, Point3, Track } from "./types.js";
+import type { Instance, Spring, Camera, CameraPath, Clip, Cubic3, Ease, Key, Plane, Point3, Track } from "./types.js";
 
 type Point = [number, number];
 export type Cubic = [Point, Point, Point, Point];
@@ -222,4 +222,21 @@ export function morph(from: Silhouette, to: Silhouette, options: {
     rotation: keys(from.rotation ?? 0, to.rotation ?? 0),
     shape: { kind: "path", path: from.path, morph_to: to.path, morph_auto: true,
       view, morph: keys(0, 1), size: keys(from.size, to.size), color: keys(from.color, to.color) } };
+}
+
+/** Move copies from one formation into another with staggered spring releases.
+ * Ordering determines both correspondence and release order. */
+export function formation(from: Point3[], to: Point3[], options: Partial<Omit<Spring, "from">> & {
+  stagger?: number;
+} = {}): Instance[] {
+  const { delay = 0, stagger = 0.04, frequency = 1.5, damping = 0.55 } = options;
+  if (from.length !== to.length || !from.length || from.length > 4096 ||
+    ![...from, ...to].every(p => p.length === 3 && p.every(v => Math.abs(v) <= 1e6)))
+    throw new Error("Expected two matching formations of 1–4096 finite points");
+  if (!(frequency > 0 && frequency <= 120 && damping >= 0 && damping <= 1 &&
+    Math.abs(delay) <= 86400 && Math.abs(delay + stagger * (to.length - 1)) <= 86400))
+    throw new Error("Invalid spring or release timing");
+  return to.map((offset, i) => ({
+    offset: [...offset], spring: { from: [...from[i]!], delay: delay + i * stagger, frequency, damping },
+  }));
 }

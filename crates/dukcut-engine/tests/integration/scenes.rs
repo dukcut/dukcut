@@ -802,3 +802,44 @@ fn deforming_mesh_is_seekable_even_when_the_object_pose_is_static() {
     o["deform"]["frequency"] = json!(1001);
     assert!(read(&o).is_err());
 }
+
+#[test]
+fn simulated_geometry_replays_and_rejects_excessive_work() {
+    let dir = workspace("dynamics");
+    let read = |o: &Value| load(&write_with_compositions(&dir, "", &track(vec![o.clone()])));
+    let mut fabric = json!({"kind":"plane","size":[0.6,0.6,1],"cloth":{"columns":6,"rows":8,"gravity":[0,2,0],"wind":[12,0,2],"duration":1,"pin":"top"}});
+    let mut group = json!({"kind":"box","size":[0.2,0.2,0.2],"instances":[{"offset":[0.25,0,0],"spring":{"from":[-0.25,0,0],"frequency":3,"damping":0.55}}]});
+    let mut spray = json!({"kind":"particles","size":[0.1,0.1,0.1],"emitter":{"seed":2,"rate":100,"burst":8,"life":0.5,"radius":0.06,"dynamics":{"fields":[{"center":[0.4,0,0],"radius":1,"swirl":5}]}}});
+    for o in [&fabric, &group, &spray] {
+        let timeline = read(o).unwrap();
+        let dukcut_core::Source::Scene(source) = &timeline.tracks[0].clips[0].source else {
+            panic!()
+        };
+        let mut cache = dukcut_render::scene::Cache::default();
+        let start = cache.draw(source, 0., (96, 54), 0.);
+        let mid = cache.draw(source, 0.137, (96, 54), 0.);
+        assert_ne!(start.layer().planes, mid.layer().planes);
+        cache.draw(source, 0.8, (96, 54), 0.);
+        assert_eq!(
+            mid.layer().planes,
+            cache.draw(source, 0.137, (96, 54), 0.).layer().planes
+        );
+        if o == &spray {
+            assert_eq!(
+                start.layer().planes,
+                cache.draw(source, 0.8, (96, 54), 0.).layer().planes
+            );
+        }
+    }
+    fabric["cloth"]["rows"] = json!(100);
+    group["instances"][0]["spring"]["damping"] = json!(-1);
+    spray["emitter"]["dynamics"]["colliders"] =
+        json!([{"kind":"sphere","center":[0,0,0],"radius":0}]);
+    for o in [&fabric, &group, &spray] {
+        assert!(read(o).is_err());
+    }
+    spray["emitter"]["dynamics"] = json!({});
+    spray["emitter"]["burst"] = json!(4096);
+    spray["emitter"]["life"] = json!(30);
+    assert!(read(&spray).is_err());
+}

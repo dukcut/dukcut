@@ -26,6 +26,7 @@ struct Triangle {
     object: usize,
 }
 struct Surface<'a> {
+    double_sided: bool,
     particle: bool,
     material: Option<Paint<'a>>,
     color: Vec3,
@@ -91,75 +92,93 @@ fn geometry<'a>(
     let mut triangles = Vec::new();
     let mut surfaces = Vec::new();
     for (index, o) in source.scene.objects.iter().enumerate() {
-        let resource = source.resources.get(index);
-        let (center, rotation) = pose.objects[index];
-        let size = Vec3::from_array(o.size.map(|v| v as f32));
-        surfaces.push(Surface {
-            particle: o.emitter.is_some(),
-            material: o
-                .material
-                .as_ref()
-                .map(|m| Paint::new(m, t, source.scene.time_offset)),
-            color: linear(rgb(&o.color, t)),
-            opacity: scalar(&o.opacity, t).clamp(0., 1.),
-            wire: scalar(&o.wire, t).clamp(0., 1.),
-            line: linear(rgb(&o.wire_color, t)),
-            texture: resource.and_then(|r| r.texture.as_deref()),
-        });
-        let clock = t + source.scene.time_offset;
-        if let Some(e) = &o.emitter {
-            ocean::particles(&mut triangles, index, e, clock, center, size, pose.camera);
-            continue;
-        }
-        let water = (o.kind == dukcut_core::project::Geometry::Water).then(|| ocean::water(clock));
-        let mesh = water
-            .as_ref()
-            .or_else(|| resource.and_then(|r| r.mesh.as_deref()))
-            .or(o.mesh.as_ref());
-        let mesh = match mesh {
-            Some(m) => m,
-            None if o.glb.is_some() => continue,
-            None => geometry::primitive(o.kind),
-        };
-        let skin = resource
-            .and_then(|r| r.rig.as_ref())
-            .map(|rig| rig::Skin::new(rig, o.action.as_ref(), t, clock));
-        let vertices: Vec<_> = mesh
-            .vertices
-            .iter()
-            .enumerate()
-            .map(|(i, &p)| {
-                let p = Vec3::from(p);
-                let n = mesh
-                    .normals
-                    .get(i)
-                    .copied()
-                    .map(Vec3::from)
-                    .unwrap_or_default();
-                let (p, n) = skin.as_ref().map_or((p, n), |s| s.deform(i, p, n));
-                Vertex {
-                    p: center + rotation * (p * size),
-                    n: (rotation * (n / size)).normalize_or_zero(),
-                    uv: mesh.uv.get(i).copied().unwrap_or_default().into(),
-                }
-            })
-            .collect();
-        for indices in &mesh.triangles {
-            let mut points = indices.map(|i| vertices[i as usize]);
-            let [a, b, c] = points.map(|v| v.p);
-            let face = (b - a).cross(c - a).normalize_or_zero();
-            if face == Vec3::ZERO {
+        let parts = source
+            .resources
+            .get(index)
+            .map_or(&[][..], |r| r.parts.as_slice());
+        for part in 0..parts.len().max(1) {
+            let resource = parts.get(part);
+            let [r, g, b, a] = resource.and_then(|r| r.tint).unwrap_or([1.; 4]);
+            let id = surfaces.len();
+            let (center, rotation) = pose.objects[index];
+            let size = Vec3::from_array(o.size.map(|v| v as f32));
+            surfaces.push(Surface {
+                double_sided: o.double_sided || resource.is_some_and(|r| r.double_sided),
+                particle: o.emitter.is_some(),
+                material: o
+                    .material
+                    .as_ref()
+                    .or_else(|| resource.and_then(|r| r.pbr.as_ref()))
+                    .map(|m| {
+                        Paint::new(
+                            m,
+                            t,
+                            source.scene.time_offset,
+                            resource.and_then(|r| r.metallic_roughness.as_deref()),
+                        )
+                    }),
+                color: linear(rgb(&o.color, t)) * Vec3::new(r, g, b),
+                opacity: scalar(&o.opacity, t).clamp(0., 1.) * a,
+                wire: scalar(&o.wire, t).clamp(0., 1.),
+                line: linear(rgb(&o.wire_color, t)),
+                texture: resource.and_then(|r| r.texture.as_deref()),
+            });
+            let clock = t + source.scene.time_offset;
+            if let Some(e) = &o.emitter {
+                ocean::particles(&mut triangles, id, e, clock, center, size, pose.camera);
                 continue;
             }
-            for v in &mut points {
-                if v.n == Vec3::ZERO {
-                    v.n = face;
+            let water =
+                (o.kind == dukcut_core::project::Geometry::Water).then(|| ocean::water(clock));
+            let mesh = water
+                .as_ref()
+                .or_else(|| resource.and_then(|r| r.mesh.as_deref()))
+                .or(o.mesh.as_ref());
+            let mesh = match mesh {
+                Some(m) => m,
+                None if o.glb.is_some() => continue,
+                None => geometry::primitive(o.kind),
+            };
+            let skin = resource
+                .and_then(|r| r.rig.as_ref())
+                .map(|rig| rig::Skin::new(rig, o.action.as_ref(), t, clock));
+            let vertices: Vec<_> = mesh
+                .vertices
+                .iter()
+                .enumerate()
+                .map(|(i, &p)| {
+                    let p = Vec3::from(p);
+                    let n = mesh
+                        .normals
+                        .get(i)
+                        .copied()
+                        .map(Vec3::from)
+                        .unwrap_or_default();
+                    let (p, n) = skin.as_ref().map_or((p, n), |s| s.deform(i, p, n));
+                    Vertex {
+                        p: center + rotation * (p * size),
+                        n: (rotation * (n / size)).normalize_or_zero(),
+                        uv: mesh.uv.get(i).copied().unwrap_or_default().into(),
+                    }
+                })
+                .collect();
+            for indices in &mesh.triangles {
+                let mut points = indices.map(|i| vertices[i as usize]);
+                let [a, b, c] = points.map(|v| v.p);
+                let face = (b - a).cross(c - a).normalize_or_zero();
+                if face == Vec3::ZERO {
+                    continue;
                 }
+                for v in &mut points {
+                    if v.n == Vec3::ZERO {
+                        v.n = face;
+                    }
+                }
+                triangles.push(Triangle {
+                    vertices: points,
+                    object: id,
+                });
             }
-            triangles.push(Triangle {
-                vertices: points,
-                object: index,
-            });
         }
     }
     (triangles, surfaces)
@@ -181,6 +200,7 @@ fn project(
     t: f64,
     size: Vec2,
     world: &[Triangle],
+    surfaces: &[Surface<'_>],
     view: Mat3,
 ) -> Vec<Screen> {
     let camera = &source.scene.camera;
@@ -191,8 +211,7 @@ fn project(
     let mut screen = Vec::new();
     for tri in world {
         let [a, b, c] = tri.vertices.map(|v| v.p);
-        if !source.scene.objects[tri.object].double_sided && (b - a).cross(c - a).dot(eye - a) <= 0.
-        {
+        if !surfaces[tri.object].double_sided && (b - a).cross(c - a).dot(eye - a) <= 0. {
             continue;
         }
         // Sutherland-Hodgman at the near plane in camera space. Keep world
@@ -259,6 +278,11 @@ fn project(
 }
 
 fn texture(tex: &Texture, uv: Vec2) -> Vec4 {
+    let p = bilinear(tex, uv, |p| (linear(p.truncate()) * p.w).extend(p.w));
+    (p.truncate() / p.w.max(1e-6)).extend(p.w)
+}
+
+fn bilinear(tex: &Texture, uv: Vec2, decode: impl Fn(Vec4) -> Vec4) -> Vec4 {
     let xy = uv.clamp(Vec2::ZERO, Vec2::ONE)
         * Vec2::new((tex.width - 1) as f32, (tex.height - 1) as f32);
     let [x, y] = xy.to_array().map(|v| v as u32);
@@ -267,11 +291,10 @@ fn texture(tex: &Texture, uv: Vec2) -> Vec4 {
             tex.rgba[(j.min(tex.height - 1) * tex.width + i.min(tex.width - 1)) as usize]
                 .map(f32::from),
         ) / 255.;
-        (linear(p.truncate()) * p.w).extend(p.w)
+        decode(p)
     };
     let row = |j| pixel(x, j).lerp(pixel(x + 1, j), xy.x.fract());
-    let p = row(y).lerp(row(y + 1), xy.y.fract());
-    (p.truncate() / p.w.max(1e-6)).extend(p.w)
+    row(y).lerp(row(y + 1), xy.y.fract())
 }
 
 impl Screen {
@@ -381,6 +404,7 @@ fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Vec<Vec4> {
         local,
         Vec2::new(w as f32, h as f32),
         &world,
+        &surfaces,
         pose.camera.transpose(),
     );
     let mut pixels = vec![Vec4::ZERO; w as usize * h as usize];

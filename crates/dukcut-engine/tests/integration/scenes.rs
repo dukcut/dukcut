@@ -104,6 +104,29 @@ fn embedded_glb_is_loaded_and_required_extensions_are_rejected() {
     };
     write(&doc);
     assert!(colour_at(&load(&path).unwrap(), 0, 160, 90)[0] > 245);
+    doc["materials"] = json!([
+        {"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1],"metallicFactor":0}},
+        {"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1],"metallicFactor":0}}
+    ]);
+    doc["meshes"] = json!([
+        {"primitives":[{"attributes":{"POSITION":0},"material":0},{"attributes":{"POSITION":0},"material":0}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":1}]}
+    ]);
+    doc["nodes"] = json!([{"children":[1,2],"translation":[0.1,0,0]},
+        {"mesh":0,"translation":[-0.45,0,0]}, {"mesh":1,"translation":[0.25,0,0]}, {"mesh":0}]);
+    doc["scenes"] = json!([{"nodes":[3]},{"nodes":[0]}]);
+    doc["scene"] = json!(1);
+    write(&doc);
+    let tl = load(&path).unwrap();
+    let [r, g, _] = colour_at(&tl, 0, 105, 90);
+    assert!(r > g + 50, "{r} {g}");
+    let [r, g, _] = colour_at(&tl, 0, 215, 90);
+    assert!(g > r + 50, "{r} {g}");
+    assert!(colour_at(&tl, 0, 160, 90)[0] < 10);
+    doc["nodes"][1]["children"] = json!([0]);
+    write(&doc);
+    assert!(load(&path).is_err());
+    doc["nodes"][1].as_object_mut().unwrap().remove("children");
     doc["extensionsRequired"] = json!(["unknown"]);
     write(&doc);
     assert_eq!(load(&path).unwrap_err()[0].code, "asset_unreadable");
@@ -174,7 +197,7 @@ fn diving_is_seekable_and_piece_boundaries_do_not_depend_on_workers() {
         "tracks":[{"kind":"video","id":"v","clips":[{"id":"sea","start":0,"duration":9,
         "scene":{"time_offset":offset,"fog":{"color":"#125577","density":0.35,"rays":0.4},
         "objects":[{"kind":"water","position":[0,-0.25],"size":[4,1,4],"double_sided":true,"material":{}},
-        {"kind":"particles","size":[2,1,1],"emitter":{"seed":seed,"life":3,"rate":rate,"radius":0.045,"velocity":[0,-0.06,0]}}]}}]}]});
+        {"kind":"particles","size":[2,1,1],"emitter":{"seed":seed,"life":3,"rate":rate,"radius":0.045,"velocity":[0,-0.06,0],"drag":0.8,"spread":[0.15,0.1,0.03]}}]}}]}]});
         std::fs::write(&path, data.to_string()).unwrap();
         load(&path)
     };

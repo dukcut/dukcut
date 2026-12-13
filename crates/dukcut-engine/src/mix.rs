@@ -627,7 +627,10 @@ fn audible(
                     media.asset.clear();
                     media.picture = None;
                     media.transcript = None;
-                    files.insert(media.path.clone());
+                    // A silent image sequence names a pattern, not a file.
+                    if media.audio {
+                        files.insert(media.path.clone());
+                    }
                 }
                 Source::Composition(nested) => {
                     nested.id.clear();
@@ -689,6 +692,21 @@ mod tests {
             })
         })
         .unwrap()
+    }
+
+    #[test]
+    fn silent_sequence_patterns_are_not_opened_for_the_sound_cache() {
+        let mut tl = timeline("", "");
+        let mut silent = tl.tracks[0].clone();
+        let dukcut_core::Source::Media(media) = &mut silent.clips[0].source else {
+            unreachable!()
+        };
+        media.path = "shot_%04d.png".into();
+        media.rate = Some(tl.fps);
+        media.audio = false;
+        media.has_sound = false;
+        tl.tracks.push(silent);
+        sound_key(&tl, &(0..60)).unwrap();
     }
 
     #[test]

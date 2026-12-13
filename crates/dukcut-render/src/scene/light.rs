@@ -60,6 +60,7 @@ impl Light {
 }
 
 pub(super) struct Paint<'a> {
+    map: Option<&'a dukcut_core::timeline::Texture>,
     rough: f32,
     metal: f32,
     emission: f32,
@@ -67,7 +68,12 @@ pub(super) struct Paint<'a> {
     nodes: Vec<(&'a ShaderNode, Vec3)>,
 }
 impl<'a> Paint<'a> {
-    pub fn new(m: &'a Material, t: f64, offset: f64) -> Self {
+    pub fn new(
+        m: &'a Material,
+        t: f64,
+        offset: f64,
+        map: Option<&'a dukcut_core::timeline::Texture>,
+    ) -> Self {
         let nodes = m
             .shader
             .iter()
@@ -82,7 +88,8 @@ impl<'a> Paint<'a> {
             })
             .collect();
         Self {
-            rough: scalar(&m.roughness, t).clamp(0.05, 1.),
+            map,
+            rough: scalar(&m.roughness, t).clamp(0., 1.),
             metal: scalar(&m.metallic, t).clamp(0., 1.),
             emission: scalar(&m.emission, t).clamp(0., 16.),
             rim: linear(rgb(&m.rim_color, t)) * scalar(&m.rim, t).clamp(0., 16.),
@@ -114,6 +121,16 @@ impl<'a> Paint<'a> {
         slots[self.nodes.len() - 1].max(Vec3::ZERO)
     }
 
+    fn factors(&self, uv: Vec2) -> (f32, f32) {
+        // glTF packs linear data in G and B, independent of RGB color encoding.
+        let factors = self
+            .map
+            .map_or(Vec4::ONE, |tex| super::bilinear(tex, uv, |p| p));
+        let rough = (self.rough * factors.y).max(0.05);
+        let metal = self.metal * factors.z;
+        (rough, metal)
+    }
+
     pub fn shade(
         &self,
         l: &Light,
@@ -123,6 +140,7 @@ impl<'a> Paint<'a> {
         tex: Vec3,
         tint: Vec3,
     ) -> Vec3 {
+        let (rough, metal) = self.factors(uv);
         let view = (l.eye - position).normalize_or_zero();
         let n = if normal.dot(view) < 0. {
             -normal
@@ -133,30 +151,28 @@ impl<'a> Paint<'a> {
         let nl = n.dot(l.direction).max(0.);
         let fresnel = (1. - nv).powi(5);
         let base = tint * self.program(uv, tex, fresnel);
-        let f0 = Vec3::splat(0.04).lerp(base, self.metal);
+        let f0 = Vec3::splat(0.04).lerp(base, metal);
         let half = (view + l.direction).normalize_or_zero();
         let nh = n.dot(half).clamp(0., 1.);
         let vh = view.dot(half).clamp(0., 1.);
         let f = f0 + (Vec3::ONE - f0) * (1. - vh).powi(5);
         // GGX with Schlick visibility and a Lambert diffuse term.
-        let a2 = self.rough.powi(4);
+        let a2 = rough.powi(4);
         let d = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.) + 1.).powi(2)).max(1e-8);
-        let k = (self.rough + 1.).powi(2) / 8.;
+        let k = (rough + 1.).powi(2) / 8.;
         let g = |cos: f32| cos / (cos * (1. - k) + k);
         let spec = f * (d * g(nv) * g(nl) / (4. * nl * nv).max(1e-5));
         let shadow = l
             .shadows
             .as_ref()
             .map_or(1., |map| map.visibility(position, nl));
-        let diffuse = base * (1. - self.metal);
+        let diffuse = base * (1. - metal);
         let direct = ((Vec3::ONE - f) * diffuse + spec) * l.color * nl * shadow;
         let reflected = 2. * nv * n - view;
-        let env = l
-            .ground
-            .lerp(l.sky, 0.5 - 0.5 * reflected.y * (1. - self.rough));
+        let env = l.ground.lerp(l.sky, 0.5 - 0.5 * reflected.y * (1. - rough));
         direct
             + diffuse * l.ambient
-            + env * (f0 + (Vec3::ONE - f0) * fresnel) * (1. - 0.7 * self.rough)
+            + env * (f0 + (Vec3::ONE - f0) * fresnel) * (1. - 0.7 * rough)
             + base * self.emission
             + self.rim * fresnel
     }
@@ -234,12 +250,27 @@ mod tests {
         assert!(srgb(Vec3::splat(5.)).abs_diff_eq(Vec3::ONE, 1e-5));
     }
     #[test]
+    fn packed_pbr_map_uses_linear_green_and_blue_even_with_zero_alpha() {
+        let map = dukcut_core::timeline::Texture {
+            width: 2,
+            height: 1,
+            rgba: vec![[255, 0, 255, 0], [0, 255, 0, 255]],
+        };
+        let material = Material {
+            metallic: dukcut_core::project::Animated::Fixed(0.8),
+            ..Default::default()
+        };
+        let paint = Paint::new(&material, 0., 0., Some(&map));
+        assert_eq!(paint.factors(Vec2::new(0.25, 0.)), (0.125, 0.6));
+        assert_eq!(paint.factors(Vec2::ZERO), (0.05, 0.8));
+    }
+    #[test]
     fn fresnel_and_noise_depend_on_their_inputs() {
         let material = Material {
             shader: vec![ShaderNode::Fresnel],
             ..Default::default()
         };
-        let p = Paint::new(&material, 1., 0.);
+        let p = Paint::new(&material, 1., 0., None);
         assert_eq!(p.program(Vec2::ZERO, Vec3::ZERO, 0.75), Vec3::splat(0.75));
         assert_ne!(noise(Vec3::X), noise(Vec3::Y));
         assert_eq!(noise(Vec3::Y), noise(Vec3::Y));

@@ -729,6 +729,8 @@ export interface Emitter {
   radius: number;
   velocity?: [number, number, number];
   gravity?: [number, number, number];
+  spread?: [number, number, number];
+  drag?: number;
 }
 
 export interface Fog {

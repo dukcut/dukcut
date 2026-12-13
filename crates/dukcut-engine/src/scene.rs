@@ -4,8 +4,8 @@ mod rig;
 use anyhow::{Context, Result, ensure};
 use dukcut_core::{
     Source, Timeline,
-    project::{Mesh, Object3d},
-    timeline::{Issue, SceneResource, Texture},
+    project::{Animated, Material, Mesh, Object3d},
+    timeline::{Issue, ScenePart, SceneResource, Texture},
 };
 use std::{
     collections::hash_map::DefaultHasher,
@@ -47,21 +47,23 @@ fn read(o: &Object3d, base: &Path) -> Result<SceneResource> {
         data.hash(&mut hash);
         Ok(data)
     };
-    if let Some(name) = &o.glb {
-        let (mesh, texture) =
-            glb(&bytes(name)?, o, &mut result.rig).with_context(|| format!("load {name}"))?;
-        result.mesh = Some(Arc::new(mesh));
-        result.texture = texture.map(Arc::new);
-    }
+    result.parts = if let Some(name) = &o.glb {
+        glb(&bytes(name)?, o).with_context(|| format!("load {name}"))?
+    } else {
+        vec![ScenePart::default()]
+    };
     if let Some(name) = &o.texture {
-        result.texture = Some(Arc::new(
-            png(&bytes(name)?).with_context(|| format!("decode {name}"))?,
-        ));
+        let texture = Arc::new(png(&bytes(name)?).with_context(|| format!("decode {name}"))?);
+        for part in &mut result.parts {
+            part.texture = Some(texture.clone());
+        }
     }
-    if result.texture.is_some()
-        && let Some(mesh) = result.mesh.as_deref().or(o.mesh.as_ref())
-    {
-        ensure!(!mesh.uv.is_empty(), "textured meshes require UVs");
+    for part in &result.parts {
+        if (part.texture.is_some() || part.metallic_roughness.is_some())
+            && let Some(mesh) = part.mesh.as_deref().or(o.mesh.as_ref())
+        {
+            ensure!(!mesh.uv.is_empty(), "textured meshes require UVs");
+        }
     }
     result.digest = hash.finish();
     Ok(result)
@@ -95,11 +97,7 @@ fn png(data: &[u8]) -> Result<Texture> {
     })
 }
 
-fn glb(
-    data: &[u8],
-    o: &Object3d,
-    rig: &mut Option<Arc<dukcut_core::timeline::rig::Rig>>,
-) -> Result<(Mesh, Option<Texture>)> {
+fn glb(data: &[u8], o: &Object3d) -> Result<Vec<ScenePart>> {
     let file = gltf::Gltf::from_slice(data)?;
     ensure!(
         file.extensions_required().next().is_none(),
@@ -113,7 +111,7 @@ fn glb(
             ),
         "expected one embedded buffer"
     );
-    ensure!(file.meshes().len() == 1, "expected one mesh");
+    ensure!(file.nodes().len() <= 512, "too many nodes");
     for view in file.views() {
         ensure!(
             view.offset()
@@ -147,9 +145,108 @@ fn glb(
             "only embedded PNG images are supported"
         );
     }
-    let mesh = file.meshes().next().context("missing mesh")?;
-    ensure!(mesh.primitives().len() == 1, "expected one primitive");
-    let prim = mesh.primitives().next().context("missing primitive")?;
+    let mut instances = Vec::new();
+    if file.nodes().len() == 0 {
+        instances.extend(file.meshes().map(|m| (None, m)));
+    } else {
+        let mut pending: Vec<_> = match file.default_scene().or_else(|| file.scenes().next()) {
+            Some(scene) => scene.nodes().collect(),
+            None => file.nodes().collect(),
+        };
+        let mut seen = vec![false; file.nodes().len()];
+        while let Some(node) = pending.pop() {
+            if std::mem::replace(&mut seen[node.index()], true) {
+                continue;
+            }
+            pending.extend(node.children());
+            if let Some(mesh) = node.mesh() {
+                instances.push((Some(node.index()), mesh));
+            }
+        }
+    }
+    let mut parts: Vec<ScenePart> = Vec::new();
+    let mut textures = std::collections::HashMap::new();
+    let mut pixels = 16_777_216usize;
+    let mut vertices = 300_000usize;
+    let mut triangles = 100_000usize;
+    for (root, mesh) in instances {
+        for prim in mesh.primitives() {
+            ensure!(parts.len() < 512, "too many primitive instances");
+            let mesh = geometry(&prim, blob)?;
+            vertices = vertices
+                .checked_sub(mesh.vertices.len())
+                .context("too many vertices")?;
+            triangles = triangles
+                .checked_sub(mesh.triangles.len())
+                .context("too many triangles")?;
+            let rig = rig::load(
+                &file,
+                blob,
+                &prim,
+                root,
+                mesh.vertices.len(),
+                parts.first().and_then(|p| p.rig.as_deref()),
+                o.action.as_ref(),
+            )?;
+            let material = prim.material();
+            let pbr = material.pbr_metallic_roughness();
+            let mut load_map = |info: gltf::texture::Info<'_>| -> Result<Arc<Texture>> {
+                ensure!(info.tex_coord() == 0, "only TEXCOORD_0 is supported");
+                let image = info.texture().source();
+                let gltf::image::Source::View { view, .. } = image.source() else {
+                    anyhow::bail!("expected embedded PNG")
+                };
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    textures.entry(image.index())
+                {
+                    let tex = png(&blob[view.offset()..view.offset() + view.length()])?;
+                    pixels = pixels
+                        .checked_sub(tex.rgba.len())
+                        .context("GLB textures exceed 16 megapixels")?;
+                    slot.insert(Arc::new(tex));
+                }
+                Ok(textures[&image.index()].clone())
+            };
+            let texture = pbr
+                .base_color_texture()
+                .filter(|_| o.texture.is_none())
+                .map(&mut load_map)
+                .transpose()?;
+            let metallic_roughness = pbr
+                .metallic_roughness_texture()
+                .filter(|_| o.material.is_none())
+                .map(load_map)
+                .transpose()?;
+            let mut tint = pbr.base_color_factor();
+            if material.alpha_mode() == gltf::material::AlphaMode::Opaque {
+                tint[3] = 1.;
+            }
+            ensure!(
+                tint.iter()
+                    .chain(&[pbr.metallic_factor(), pbr.roughness_factor()])
+                    .all(|x| (0.0..=1.0).contains(x)),
+                "invalid PBR factors"
+            );
+            parts.push(ScenePart {
+                mesh: Some(Arc::new(mesh)),
+                rig: rig.map(Arc::new),
+                texture,
+                tint: Some(tint),
+                double_sided: material.double_sided(),
+                metallic_roughness,
+                pbr: material.index().map(|_| Material {
+                    metallic: Animated::Fixed(pbr.metallic_factor().into()),
+                    roughness: Animated::Fixed(pbr.roughness_factor().into()),
+                    ..Default::default()
+                }),
+            });
+        }
+    }
+    ensure!(!parts.is_empty(), "missing mesh primitive");
+    Ok(parts)
+}
+
+fn geometry(prim: &gltf::Primitive<'_>, blob: &[u8]) -> Result<Mesh> {
     ensure!(
         prim.mode() == gltf::mesh::Mode::Triangles && prim.morph_targets().len() == 0,
         "expected triangles without morph targets"
@@ -182,21 +279,7 @@ fn glb(
         mesh.valid(),
         "invalid triangle indices or vertex attributes"
     );
-    let texture = if let Some(info) = prim
-        .material()
-        .pbr_metallic_roughness()
-        .base_color_texture()
-    {
-        ensure!(info.tex_coord() == 0, "only TEXCOORD_0 is supported");
-        let gltf::image::Source::View { view, .. } = info.texture().source().source() else {
-            anyhow::bail!("expected embedded PNG")
-        };
-        Some(png(&blob[view.offset()..view.offset() + view.length()])?)
-    } else {
-        None
-    };
-    *rig = rig::load(&file, blob, &prim, mesh.vertices.len(), o.action.as_ref())?.map(Arc::new);
-    Ok((mesh, texture))
+    Ok(mesh)
 }
 fn identity_transform() -> [[f32; 4]; 4] {
     [

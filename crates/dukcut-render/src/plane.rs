@@ -1,10 +1,11 @@
 //! Perspective projection of a textured rectangle. Intersect each camera ray
 //! with the plane so even a rectangle crossing the eye has a finite image.
 use crate::{Yuv420, cpu::Rect, text::Sprite};
+use rayon::prelude::*;
 
 type V = [f32; 3];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Projection {
     pub tilt: [f32; 2],
     pub camera_tilt: [f32; 2],
@@ -25,16 +26,16 @@ fn rotate(mut v: V, i: usize, j: usize, angle: f32) -> V {
     v
 }
 
+struct Geometry {
+    u: V,
+    v: V,
+    n: V,
+    center: V,
+    corners: [V; 4],
+}
+
 impl Projection {
-    /// Project onto an even-aligned window of the output. The result is a
-    /// straight-alpha layer for the regular shadow, matte and blend passes.
-    pub fn project(
-        self,
-        src: &Yuv420<'_>,
-        rect: Rect,
-        roll: f32,
-        size: (u32, u32),
-    ) -> Option<(Sprite, Rect)> {
+    fn geometry(self, rect: Rect, roll: f32, size: (u32, u32)) -> Geometry {
         let (w, h) = (size.0 as f32, size.1 as f32);
         let view = |v| {
             rotate(
@@ -63,10 +64,46 @@ impl Projection {
             rect.y + (rect.height - h) / 2. - self.camera_xy[1] * h + pivot[1] - moved[1],
             self.distance * h - moved[2],
         ]);
-        let (near, f) = (self.near * h, self.focal * h);
         let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|[x, y]| {
             [0, 1, 2].map(|i| center[i] + u[i] * rect.width * x + v[i] * rect.height * y)
         });
+        Geometry {
+            u,
+            v,
+            n,
+            center,
+            corners,
+        }
+    }
+
+    /// Corner travel in screen pixels for adaptive shutter sampling. Clamp
+    /// to the near plane to keep rays through the eye finite.
+    pub fn screen_corners(self, rect: Rect, roll: f32, size: (u32, u32)) -> [[f64; 2]; 4] {
+        let h = size.1 as f32;
+        self.geometry(rect, roll, size).corners.map(|[x, y, z]| {
+            let scale = self.focal * h / z.max(self.near * h);
+            [(x * scale) as f64, (y * scale) as f64]
+        })
+    }
+
+    /// Project onto an even-aligned window of the output. The result is a
+    /// straight-alpha layer for the regular shadow, matte and blend passes.
+    pub fn project(
+        self,
+        src: &Yuv420<'_>,
+        rect: Rect,
+        roll: f32,
+        size: (u32, u32),
+    ) -> Option<(Sprite, Rect)> {
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let Geometry {
+            u,
+            v,
+            n,
+            center,
+            corners,
+        } = self.geometry(rect, roll, size);
+        let (near, f) = (self.near * h, self.focal * h);
         if corners.iter().all(|p| p[2] < near) {
             return None;
         }
@@ -93,7 +130,11 @@ impl Projection {
         let mut cb = vec![128; count / 4];
         let mut cr = cb.clone();
         let (cn, cu, cv) = (dot(center, n), dot(center, u), dot(center, v));
-        for j in (0..height).step_by(2) {
+        // One independent pair of luma rows per chroma row. Keep the
+        // interpolation order identical for single and multi-thread draws.
+        let stride = width as usize;
+        let draw = |row: usize, alpha: &mut [u8], luma: &mut [u8], cb: &mut [u8], cr: &mut [u8]| {
+            let j = 2 * row as u32;
             for i in (0..width).step_by(2) {
                 let mut chroma = [0.; 3];
                 for dy in 0..2 {
@@ -114,7 +155,7 @@ impl Projection {
                         }
                         let [a, l, b, r] = sample(src, x, y);
                         if a > 0. {
-                            let k = ((j + dy) * width + i + dx) as usize;
+                            let k = (dy * width + i + dx) as usize;
                             alpha[k] = a.round() as u8;
                             luma[k] = (l / a).round() as u8;
                             chroma[0] += a;
@@ -124,11 +165,29 @@ impl Projection {
                     }
                 }
                 if chroma[0] > 0. {
-                    let k = (j / 2 * (width / 2) + i / 2) as usize;
+                    let k = (i / 2) as usize;
                     cb[k] = (chroma[1] / chroma[0]).round() as u8;
                     cr[k] = (chroma[2] / chroma[0]).round() as u8;
                 }
             }
+        };
+        if count >= 65536 && rayon::current_num_threads() > 1 {
+            alpha
+                .par_chunks_mut(stride * 2)
+                .zip(luma.par_chunks_mut(stride * 2))
+                .zip(cb.par_chunks_mut(stride / 2))
+                .zip(cr.par_chunks_mut(stride / 2))
+                .enumerate()
+                .with_min_len(8)
+                .for_each(|(row, (((a, y), u), v))| draw(row, a, y, u, v));
+        } else {
+            alpha
+                .chunks_mut(stride * 2)
+                .zip(luma.chunks_mut(stride * 2))
+                .zip(cb.chunks_mut(stride / 2))
+                .zip(cr.chunks_mut(stride / 2))
+                .enumerate()
+                .for_each(|(row, (((a, y), u), v))| draw(row, a, y, u, v));
         }
         Some((
             Sprite::from_planes(width, height, [luma, cb, cr], alpha),
@@ -184,6 +243,40 @@ mod tests {
             focal: 1.,
             anchor: [0.; 2],
         }
+    }
+
+    #[test]
+    fn parallel_rows_match_serial_projection_with_alpha_and_tilt() {
+        let source = Sprite::solid(
+            320,
+            240,
+            [250, 95, 42],
+            (0..320 * 240).map(|p| (p % 237) as u8).collect(),
+        );
+        let mut projection = camera();
+        projection.tilt = [0.14, -0.24];
+        let draw = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let rect = Rect {
+                        x: 15.,
+                        y: 20.,
+                        width: 450.,
+                        height: 350.,
+                    };
+                    projection
+                        .project(&source.layer(), rect, 0.15, (480, 380))
+                        .unwrap()
+                        .0
+                })
+        };
+        let (a, b) = (draw(1), draw(3));
+        assert!(a.width * a.height >= 65536);
+        assert_eq!(a.layer().planes, b.layer().planes);
+        assert_eq!(a.layer().alpha, b.layer().alpha);
     }
 
     #[test]

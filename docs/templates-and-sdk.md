@@ -262,6 +262,115 @@ placement or scale. Counters reserve their widest value. With
 `dukcut measure -`, stdin supplies the project and paths are relative
 to the working directory.
 
+## Motion graphics and review
+
+The [Trama launch example](../sdk/typescript/examples/launch.ts) builds a
+one-minute, 3840 × 2160 project at 24 fps. It combines a Bézier path, seven
+orbiting prints, a captured HTML gallery, three independently animated
+layers of one SVG, an eighteen-print wall and a synthesized score. Six
+chapter markers identify the shots. Generating the example uses Bun,
+Playwright Core, Chromium, DejaVu Sans and DejaVu Serif. Use a fresh output
+directory. Rendering the generated JSON needs only Dukcut, the assets and
+the fonts.
+
+From the repository root with a matching Dukcut binary on PATH, install
+the optional browser tools outside the SDK package.
+
+```sh
+npm install --prefix target/browser playwright-core
+target/browser/node_modules/.bin/playwright-core install chromium
+mkdir -p target
+NODE_PATH="$PWD/target/browser/node_modules" bun sdk/typescript/examples/launch.ts target/trama
+dukcut check target/trama/project.json
+dukcut render target/trama/project.json --workers 3 -o target/trama/launch.mp4
+```
+
+Set `DUKCUT_CHROMIUM` to use an existing Chromium executable. The example
+writes all outputs inside the new directory. It uses seven CSS and SVG
+posters and captures the gallery at twice its CSS resolution for the zoom.
+
+### Cameras, paths and carousels
+
+```ts
+import { motion, type Project } from "dukcut";
+
+const tracks = motion.carousel({
+  id: "ring", start: 0, duration: 6, turns: 1, radius: 0.95,
+  camera: { depth: [{ t: 0, v: 0 }, { t: 6, v: 0.12 }] },
+}, ["#2241dd", "#f04a30", "#208860", "#f6ce33"].map(color => ({
+  shape: { size: [0.24, 0.52], radius: 0.025, color },
+})));
+const path = motion.follow([
+  [[-0.8, 0], [-0.4, -0.9], [0.4, 0.9], [0.8, 0]],
+], 6, { aspect: 16 / 9, smooth: true });
+tracks.push({ id: "front", kind: "video", clips: [{
+  id: "star", start: 0, duration: 6, ...path,
+  shape: { kind: "star", size: [0.05, 0.089], color: "#ffffff" },
+}] });
+const project: Project = {
+  version: 1, assets: {}, output: { width: 1280, height: 720, fps: 24 }, tracks,
+};
+```
+
+- `motion.shot({ id, start, duration, camera }, layers)` creates a track per
+  layer, all synchronized to a shared camera. A layer takes clip properties
+  plus `depth` and `tilt`. Use a text, shape, asset or composition as its
+  picture. Tracks behind or in front of the shot can stay in screen space.
+- `motion.carousel(shot, cards)` generates a horizontal ring. Its `radius`
+  is in half-widths, `depth` in canvas heights and `tilt` in degrees. A
+  negative `turns` reverses it. The default sampling rate is 24 per second.
+- `motion.follow(curves, duration, options)` returns position and rotation
+  keyframes. Each connected cubic has start, two control points and end.
+  Set `aspect` to width divided by height for clip positions, or leave it at
+  1 for camera positions. Sampling follows approximate arc length, with
+  optional smooth acceleration and deceleration. `rate` defaults to 30.
+  Use just `path.position` to keep the layer upright.
+- All helpers return regular project data. See [Perspective planes](animation.md#perspective-planes)
+  for sorting and shutter behavior.
+
+### Capturing an interface
+
+Pass a loaded Playwright page to `web.capture`. The application owns the
+browser, navigation, authentication and cleanup. Capture only pages you
+intend to include in the project. Choose a fresh name for each take.
+
+```ts
+import { web } from "dukcut";
+
+const still = await web.capture(page, { directory: "demo", name: "dashboard" });
+const animation = await web.capture(page, {
+  directory: "demo", name: "chart", frames: 48, fps: 24,
+  seek: seconds => page.evaluate(t => window.drawChart(t), seconds),
+});
+```
+
+Use these returned assets in a project saved in `demo`. The first points
+to a PNG, the second to a numbered PNG sequence. The viewport and device
+scale determine resolution. Set `transparent: false` for the browser's
+default background. Frame zero is time zero. Each frame awaits the optional
+`seek` callback, fonts and images, then pauses active Web Animations
+(including CSS animations) at the requested time. For canvas, WebGL,
+timers and other script-driven state, implement the page's own time setter
+such as `drawChart`. Captures leave animations paused. Browser audio is
+separate from the image sequence.
+
+### Interactive review
+
+From the repository root, for the example above, run
+
+```sh
+bun -e 'import { Dukcut, preview } from "./sdk/typescript/src/index.ts"; await preview(new Dukcut(), "target/trama/project.json", "target/trama/review.html", { scale: 0.25 })'
+```
+
+Open the HTML file locally in a browser with H.264 and AAC playback.
+It embeds the scaled movie, markers and top-level clip timing and
+transform data. The default scale is 0.5. The file is a snapshot, so
+regenerate it after edits. Use the slider or arrow keys to step through
+frames, Space for playback, marker buttons to jump and the active layer
+list to inspect a clip. The list uses clip start and duration, without
+expanding nested compositions or transition handles. Safe area shows a
+5% inset. This exports a review copy including sound and layer names.
+
 <!-- nav -->
 
 ---

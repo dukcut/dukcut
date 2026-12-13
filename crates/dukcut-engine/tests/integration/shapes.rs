@@ -372,3 +372,50 @@ fn morph_uses_one_view_and_line_marker_uses_the_trimmed_endpoint() {
         assert_eq!(image.pixel(166, 118)[0], 0);
     }
 }
+
+#[test]
+fn sorting_follows_animated_depth_and_respects_flat_overlays() {
+    let dir = workspace("sorted_planes");
+    let white = track(
+        "paper",
+        r#"{"size":[0.4,0.4]}"#,
+        [0.; 2],
+        r#","plane":{"depth_sort":true,"depth":[{"t":0,"v":-0.2},{"t":1,"v":0.2}]}"#,
+    );
+    let black = track(
+        "ink",
+        r##"{"size":[0.4,0.4],"color":"#000000"}"##,
+        [0.; 2],
+        r#","plane":{"depth_sort":true}"#,
+    );
+    let hud = track("hud", r#"{"size":[0.04,0.04]}"#, [0.; 2], "");
+    let timeline = load_with_compositions(&dir, "", &[white, black, hud].join(","));
+    let at = |frame| stills::frame(&timeline, frame, None).unwrap();
+    assert!(at(0).pixel(180, 90)[0] > 245);
+    assert!(at(15).pixel(180, 90)[0] < 10); // same depth: later track on top
+    assert!(at(25).pixel(180, 90)[0] < 10);
+    assert!(at(25).pixel(160, 90)[0] > 245);
+}
+
+#[test]
+fn camera_only_motion_blurs_a_plane_but_a_closed_shutter_stays_sharp() {
+    let dir = workspace("camera_shutter");
+    let render = |shutter| {
+        let card = track(
+            "card",
+            r#"{"size":[0.2,0.2]}"#,
+            [0.; 2],
+            &format!(
+                r#","plane":{{"camera":{{"position":[{{"t":0,"v":[-1,0]}},{{"t":1,"v":[1,0]}}]}}}},"motion_blur":{{"shutter":{shutter}}}"#
+            ),
+        );
+        let timeline = load_with_compositions(&dir, "", &card);
+        stills::frame(&timeline, 15, None).unwrap()
+    };
+    let sharp = render(0);
+    let blurred = render(1);
+    assert!(sharp.pixel(125, 90)[0] < 8);
+    assert!((15..180).contains(&blurred.pixel(125, 90)[0]));
+    assert!(blurred.pixel(160, 90)[0] > 245);
+    assert!(blurred.pixel(110, 90)[0] < 8);
+}

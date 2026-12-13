@@ -101,6 +101,7 @@ pub(super) fn motion_of(placing: &Placing<'_>, size: (u32, u32)) -> Option<Motio
     }
     Some(motion_at(
         Sample {
+            projection: None,
             scale,
             position,
             anchor,

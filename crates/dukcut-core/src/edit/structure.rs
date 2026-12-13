@@ -29,6 +29,7 @@ pub(super) fn add_asset(
     project.assets.insert(
         id.to_string(),
         Asset {
+            svg_layer: None,
             path: path.to_string(),
             transcript: transcript.map(str::to_string),
             fps,

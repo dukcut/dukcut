@@ -110,6 +110,7 @@ impl<'a> Compositor<'a> {
             position,
             anchor,
             angle,
+            ..
         } = Sample::of(clip.pose_at(local, size));
         // Zero on either axis hides the clip (for an adjustment clip, what is
         // beneath it). Moving, it may show at other moments of the exposure.
@@ -400,7 +401,7 @@ impl<'a> Compositor<'a> {
     }
 }
 
-fn projection(clip: &Clip, local: f64, anchor: [f32; 2]) -> Option<Projection> {
+pub(super) fn projection(clip: &Clip, local: f64, anchor: [f32; 2]) -> Option<Projection> {
     let plane = clip.plane.as_ref()?;
     let camera = &plane.camera;
     let degrees = |v: f64| v.to_radians() as f32;
@@ -825,6 +826,7 @@ impl Placing<'_> {
             position: self.position,
             anchor: self.anchor,
             angle: self.brush.angle,
+            projection: self.brush.projection,
         }
     }
 
@@ -896,6 +898,7 @@ impl Placing<'_> {
                 continue;
             }
             let moment = Brush {
+                projection: sample.projection,
                 shadow: shadow_at(self.clip, sample.scale, brush.opacity, canvas_size),
                 angle: sample.angle,
                 blend: cpu::Blend::Normal,

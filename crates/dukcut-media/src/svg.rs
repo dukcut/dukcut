@@ -17,6 +17,59 @@ pub fn is_svg(path: &Path) -> bool {
         })
 }
 
+/// Keep the selected subtree, its ancestors and shared definitions. Removing
+/// siblings by XML byte ranges preserves inherited styles, transforms and the
+/// document viewport, so separately animated layers still register exactly.
+pub fn layer(data: &[u8], id: &str) -> Result<Vec<u8>> {
+    anyhow::ensure!(!id.is_empty(), "empty SVG layer id");
+    let xml =
+        std::str::from_utf8(data).context("layer selection requires uncompressed UTF-8 SVG")?;
+    let doc = usvg::roxmltree::Document::parse(xml).context("invalid SVG XML")?;
+    let mut matches = doc.descendants().filter(|n| n.attribute("id") == Some(id));
+    let target = matches.next().context("SVG layer not found")?;
+    anyhow::ensure!(matches.next().is_none(), "ambiguous SVG layer id");
+    let mut skip = Vec::new();
+    for child in target.ancestors().take_while(|n| n.is_element()) {
+        anyhow::ensure!(
+            !matches!(child.tag_name().name(), "defs" | "style" | "symbol"),
+            "select a visible element, not a definition"
+        );
+        for sibling in child
+            .parent_element()
+            .into_iter()
+            .flat_map(|p| p.children())
+        {
+            if sibling != child
+                && sibling.is_element()
+                && !matches!(
+                    sibling.tag_name().name(),
+                    "defs"
+                        | "style"
+                        | "clipPath"
+                        | "mask"
+                        | "filter"
+                        | "linearGradient"
+                        | "radialGradient"
+                        | "pattern"
+                        | "marker"
+                        | "symbol"
+                )
+            {
+                skip.push(sibling.range());
+            }
+        }
+    }
+    skip.sort_unstable_by_key(|r| r.start);
+    let mut out = Vec::new();
+    let mut at = 0;
+    for range in skip {
+        out.extend_from_slice(&data[at..range.start]);
+        at = range.end;
+    }
+    out.extend_from_slice(&data[at..]);
+    Ok(out)
+}
+
 /// Draws the SVG document `data` into the PNG file `png`, transparent
 /// where it draws nothing, at the smallest size that covers a `cover`
 /// canvas in both directions: sharp at any `fit` up to scale 1.
@@ -48,4 +101,17 @@ pub fn rasterize(data: &[u8], folder: Option<&Path>, png: &Path, cover: (u32, u3
         .save_png(&partial)
         .and_then(|()| std::fs::rename(&partial, png).map_err(Into::into))
         .with_context(|| format!("cannot write {}", png.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_missing_ambiguous_and_definition_ids() {
+        let svg = br#"<svg><defs><g id="paint"/></defs><g id="a"/><g id="a"/></svg>"#;
+        for id in ["", "no", "paint", "a"] {
+            assert!(layer(svg, id).is_err());
+        }
+    }
 }

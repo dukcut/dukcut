@@ -367,6 +367,9 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Asset {
+    /// Draw only this element of an SVG, in the original document coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg_layer: Option<String>,
     /// Relative to the project file. A numbered image sequence is a path
     /// whose file name holds `%d`, or `%04d` for numbers padded to 4
     /// digits: `frames/shot_%04d.png` plays `shot_0001.png`,

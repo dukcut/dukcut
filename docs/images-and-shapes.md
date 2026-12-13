@@ -17,6 +17,26 @@ when scaled up or inside an enlarged composition, capped at 8192 pixels
 on the longest side), so it stays sharp at any `fit` and zoom. Its size
 is the `width` and `height` of the SVG (or its `viewBox`).
 
+### SVG layers
+
+Give an asset `svg_layer` to draw a single element or group by its unique
+XML id, with its original document coordinates and ancestor transforms.
+Multiple assets can use the same file. Place them on different tracks to
+keyframe their position, opacity, rotation and effects independently.
+
+```json
+"assets": {
+  "art": {"path": "poster.svg", "svg_layer": "drawing"},
+  "title": {"path": "poster.svg", "svg_layer": "type"}
+}
+```
+
+Use an uncompressed UTF-8 SVG. Keep shared paint, masks and references
+in `defs`. Selection removes drawing siblings before rendering, so
+selectors depending on sibling order and references to discarded
+elements can change appearance. Select a visible instance of a symbol
+by its `use` element. A missing or duplicate id is an error.
+
 ## Animated images
 
 An animated GIF, PNG (APNG) or WebP is a video source: it lasts as long as

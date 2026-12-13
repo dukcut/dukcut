@@ -30,6 +30,14 @@ npm install dukcut
 bun add dukcut
 ```
 
+## Motion graphics
+
+Import `motion`, `web` and `preview` from `dukcut` to build synchronized
+camera shots, orbiting galleries, Bézier trajectories, browser captures
+and self-contained HTML previews. See the [guide](../../docs/templates-and-sdk.md#motion-graphics-and-review)
+and [4K example](examples/launch.ts). The browser integration accepts
+a Playwright page supplied by the caller.
+
 ## Interface videos
 
 Use `import { ui } from "dukcut"` or `import * as ui from "dukcut/ui"`

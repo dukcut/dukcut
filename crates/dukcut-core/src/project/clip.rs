@@ -481,6 +481,9 @@ pub enum Fit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Plane {
+    /// Sort a run of participating planes back to front by animated depth.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub depth_sort: bool,
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub depth: Animated<f64>,
     /// Pitch and yaw in degrees.

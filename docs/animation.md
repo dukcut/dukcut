@@ -416,6 +416,7 @@ prompt outside that composition with no plane to keep it in screen space.
 
 | Field | Default | Meaning |
 |---|---|---|
+| `plane.depth_sort` | false | Draw participating planes in order from farthest to nearest |
 | `plane.depth` | 0 | Distance behind the original canvas, in canvas heights |
 | `plane.tilt` | [0, 0] | Pitch, then yaw in degrees. Positive pitch pushes the bottom away, positive yaw brings the right side closer |
 | `plane.camera.position` | [0, 0] | Camera offset right and down in canvas heights on both axes |
@@ -424,17 +425,26 @@ prompt outside that composition with no plane to keep it in screen space.
 | `plane.camera.fov` | ≈53.13 | Vertical field of view in degrees from 1 to 179. The default matches the original framing at depth zero |
 | `plane.camera.near` | 0.01 | Smallest visible distance along the viewing axis in canvas heights. Positive and fixed |
 
-All fields above except `near` accept keyframes in clip-local seconds.
+All fields above except `near` and `depth_sort` accept keyframes in clip-local seconds.
 For parallax, give clips with the same start the same camera and different
 depths. The SDK can reuse one camera object. A nested composition renders
 its own layers first, then projects the result as one flat picture.
 
 Clip placement uses the usual canvas coordinates. Scale and clockwise
 rotation precede tilt about the anchor. Masks travel with the texture,
-track mattes cut the projected picture, and later tracks cover earlier
-ones even where two planes intersect. There is no depth sorting.
-Adjustment clips cannot carry a plane. Camera and tilt are sampled once
-per frame. Motion blur still samples the clip's ordinary 2D transforms.
+track mattes cut the projected picture and later tracks cover earlier
+ones by default. With `depth_sort: true`, each run of participating
+planes is sorted by `plane.depth` at the current frame. Equal depths
+keep track order. Other active video layers and transitions separate
+runs. Use a shared camera. Sorting orders whole planes, so intersecting
+planes never split into partially occluding surfaces.
+
+Adjustment clips cannot carry a plane. With motion blur enabled, camera
+position, depth, tilt, field of view and the plane transform are sampled
+throughout the shutter. Projected corner travel sets the sample count
+(up to 32). The draw order stays fixed during the exposure. Large planes
+can be expensive. See [Cameras, paths and carousels](templates-and-sdk.md#cameras-paths-and-carousels)
+for synchronized camera moves.
 
 The [dashboard example](../sdk/typescript/examples/dashboard.ts) generates
 a complete project. From the repository root, with a built binary:

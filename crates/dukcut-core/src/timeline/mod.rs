@@ -799,7 +799,9 @@ impl Clip {
     /// Whether motion blur can blur the motion the clip gives its picture
     /// (an adjustment clip, what is beneath it).
     pub fn blurs_motion(&self) -> bool {
-        self.motion_blur.is_some() && self.moves() && self.changes_picture()
+        self.motion_blur.is_some()
+            && (self.moves() || self.plane.as_ref().is_some_and(|p| !p.is_fixed()))
+            && self.changes_picture()
     }
 
     /// Whether motion blur can blur the motion inside the clip's footage:

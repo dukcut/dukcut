@@ -33,17 +33,25 @@ pub(super) struct Sample {
     pub(super) position: [f32; 2],
     pub(super) anchor: [f32; 2],
     pub(super) angle: f32,
+    pub(super) projection: Option<dukcut_render::plane::Projection>,
 }
 
 impl Sample {
     pub(super) fn of(pose: Pose) -> Self {
         Sample {
+            projection: None,
             scale: pose.scale.map(|v| v as f32),
             position: pose.position.map(|v| v as f32),
             anchor: pose.anchor.map(|v| v as f32),
             // Whole turns look like none and take the faster unturned path.
             angle: (pose.rotation % 360.0).to_radians() as f32,
         }
+    }
+
+    fn at(clip: &Clip, time: f64, size: (u32, u32)) -> Self {
+        let mut sample = Self::of(clip.pose_at(time, size));
+        sample.projection = super::clip::projection(clip, time, sample.anchor);
+        sample
     }
 
     pub(super) fn max_abs_scale(self) -> f32 {
@@ -81,7 +89,7 @@ impl Sweep {
         let half = shutter * frame / 2.0;
         let (from, to) = (local - half, local + half);
         let probes: Vec<Sample> = (0..=PROBES)
-            .map(|i| Sample::of(clip.pose_at(at(from, to, i, PROBES), size)))
+            .map(|i| Sample::at(clip, at(from, to, i, PROBES), size))
             .collect();
         let first = probes[0];
         if probes.iter().all(|probe| *probe == first) {
@@ -116,13 +124,13 @@ impl Sweep {
         clip: &Clip,
         rect_at: impl Fn(Sample) -> Rect,
     ) -> Option<Vec<Sample>> {
-        let count = count(&self.probes, rect_at);
+        let count = count_at(&self.probes, rect_at, self.size);
         (count > 1).then(|| {
             (0..count)
                 .map(|i| {
                     // The middle of the i-th of `count` equal shares.
                     let moment = at(self.from, self.to, 2 * i + 1, 2 * count);
-                    Sample::of(clip.pose_at(moment, self.size))
+                    Sample::at(clip, moment, self.size)
                 })
                 .collect()
         })
@@ -137,10 +145,16 @@ fn at(from: f64, to: f64, i: usize, steps: usize) -> f64 {
 /// How many moments to draw a picture at that is where `probes` say
 /// along the exposure: one for every [`STEP`] pixels of the longest way a
 /// corner goes, from 1 to [`MOST_SAMPLES`].
-fn count(probes: &[Sample], rect_at: impl Fn(Sample) -> Rect) -> usize {
+fn count_at(probes: &[Sample], rect_at: impl Fn(Sample) -> Rect, size: (u32, u32)) -> usize {
     let corners: Vec<[[f64; 2]; 4]> = probes
         .iter()
-        .map(|&probe| corners(rect_at(probe), probe.angle))
+        .map(|&probe| {
+            let rect = rect_at(probe);
+            match probe.projection {
+                Some(p) => p.screen_corners(rect, probe.angle, size),
+                None => corners(rect, probe.angle),
+            }
+        })
         .collect();
     let longest = (0..4)
         .map(|c| {
@@ -177,8 +191,13 @@ fn corners(rect: Rect, angle: f32) -> [[f64; 2]; 4] {
 mod tests {
     use super::*;
 
+    fn count(probes: &[Sample], rect_at: impl Fn(Sample) -> Rect) -> usize {
+        count_at(probes, rect_at, (320, 180))
+    }
+
     fn still(scale: f32, position: [f32; 2], angle: f32) -> Sample {
         Sample {
+            projection: None,
             scale: [scale, scale],
             position,
             anchor: [0.0, 0.0],

@@ -91,7 +91,16 @@ pub fn resolve(project: &Project, path: &Path) -> Result<Timeline, Vec<Issue>> {
     let base = path.parent().unwrap_or(Path::new(""));
     let canvas = (project.output.width, project.output.height);
     let (mut timeline, drawn) = resolve_raw(project, path)?;
-    play_drawn(&mut timeline, base, canvas, &drawn, 1.0, compose::BUDGET).map_err(|error| {
+    play_drawn(
+        &mut timeline,
+        base,
+        canvas,
+        project,
+        &drawn,
+        1.0,
+        compose::BUDGET,
+    )
+    .map_err(|error| {
         vec![Issue::new(
             "asset_unreadable",
             "/assets",
@@ -115,7 +124,9 @@ fn resolve_raw(
     let mut drawn: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut timeline = dukcut_core::resolve(project, base, &mut |media| {
         let picture = match dukcut_media::svg::is_svg(media) {
-            true => Some(svg_picture(media, base, canvas).map_err(|error| format!("{error:#}"))?),
+            true => {
+                Some(svg_picture(media, base, canvas, None).map_err(|error| format!("{error:#}"))?)
+            }
             false => None,
         };
         let info = dukcut_media::probe(picture.as_deref().unwrap_or(media)).map_err(unreadable)?;
@@ -209,6 +220,7 @@ fn play_drawn(
     timeline: &mut Timeline,
     base: &Path,
     base_canvas: (u32, u32),
+    project: &Project,
     drawn: &HashMap<PathBuf, PathBuf>,
     outer_scale: f32,
     budget: f32,
@@ -244,10 +256,14 @@ fn play_drawn(
         };
         match &mut clip.source {
             Source::Media(media) => {
+                let layer = project
+                    .assets
+                    .get(&media.asset)
+                    .and_then(|asset| asset.svg_layer.as_deref());
                 if let Some(base_png) = drawn.get(&media.path) {
                     let source_size = media.picture.unwrap_or(base_canvas);
                     let steps = compose::steps(shown(source_size) * outer_scale);
-                    if steps == 0 {
+                    if steps == 0 && layer.is_none() {
                         media.path = base_png.clone();
                     } else {
                         let by = compose::enlargement(steps);
@@ -255,16 +271,26 @@ fn play_drawn(
                             (base_canvas.0 as f32 * by).round() as u32,
                             (base_canvas.1 as f32 * by).round() as u32,
                         );
-                        let picture = svg_picture(&media.path, base, target)?;
+                        let picture = svg_picture(&media.path, base, target, layer)?;
                         let info = dukcut_media::probe(&picture)?;
                         media.picture = info.video.map(|v| (v.width, v.height));
                         media.path = picture;
                     }
+                } else if layer.is_some() {
+                    anyhow::bail!("asset {}: svg_layer requires an SVG file", media.asset);
                 }
             }
             Source::Composition(nested) => {
                 if nested.fitted && !nested.sharp {
-                    play_drawn(&mut nested.timeline, base, base_canvas, drawn, 1.0, budget)?;
+                    play_drawn(
+                        &mut nested.timeline,
+                        base,
+                        base_canvas,
+                        project,
+                        drawn,
+                        1.0,
+                        budget,
+                    )?;
                 } else {
                     let comp_size = match nested.fitted {
                         true => (nested.timeline.width, nested.timeline.height),
@@ -276,6 +302,7 @@ fn play_drawn(
                         &mut nested.timeline,
                         base,
                         base_canvas,
+                        project,
                         drawn,
                         outer_scale * comp_by,
                         budget / 2f32.powi(comp_steps),
@@ -326,8 +353,18 @@ fn find_fonts(timeline: &mut Timeline) {
 /// The picture of the SVG file `svg`, drawn for a canvas of the given size
 /// into `.dukcut/svg` under `base` unless it is already there. Its name
 /// comes from the file's content, so an edited SVG is drawn again.
-fn svg_picture(svg: &Path, base: &Path, canvas: (u32, u32)) -> anyhow::Result<PathBuf> {
+fn svg_picture(
+    svg: &Path,
+    base: &Path,
+    canvas: (u32, u32),
+    layer: Option<&str>,
+) -> anyhow::Result<PathBuf> {
     let data = std::fs::read(svg).with_context(|| format!("cannot read {}", svg.display()))?;
+    let data = match layer {
+        Some(id) => dukcut_media::svg::layer(&data, id)
+            .with_context(|| format!("cannot select {id:?} in {}", svg.display()))?,
+        None => data,
+    };
     let mut hasher = DefaultHasher::new();
     (&data, canvas).hash(&mut hasher);
     let folder = base.join(".dukcut").join("svg");
@@ -363,7 +400,16 @@ pub fn resolve_variant(project: &Project, path: &Path, name: &str) -> Result<Tim
         resolve_raw(&changed, path).map_err(|issues| variant::own_issues(name, issues))?;
     let sharp = std::env::var(SHARP_VARIANTS).is_ok_and(|value| value == "1");
     let mut fitted = variant::fit(timeline, &project.variants[name], sharp);
-    play_drawn(&mut fitted, base, base_canvas, &drawn, 1.0, compose::BUDGET).map_err(|error| {
+    play_drawn(
+        &mut fitted,
+        base,
+        base_canvas,
+        &changed,
+        &drawn,
+        1.0,
+        compose::BUDGET,
+    )
+    .map_err(|error| {
         variant::own_issues(
             name,
             vec![Issue::new(

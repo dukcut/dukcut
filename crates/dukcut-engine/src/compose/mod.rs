@@ -409,11 +409,43 @@ impl<'a> Compositor<'a> {
         self.groups.retain(|&(track, clip), _| {
             timeline.tracks[track].clips[clip].shown().contains(&frame)
         });
+        // Only participating planes change order. Screen overlays, adjustments
+        // and transitions separate runs. Preserve track order on depth ties.
+        let mut planes = Vec::new();
         for (index, track) in timeline.tracks.iter().enumerate() {
-            // A matte's track is drawn only as the matte of its clips.
-            if !track.matte {
-                self.draw_track(index, frame, surface, cleared, shift)?;
+            if track.matte {
+                continue;
             }
+            let Some(playing) = track.playing(frame) else {
+                continue;
+            };
+            if let Playing::Clip(_, clip) = playing {
+                if !clip.changes_picture() {
+                    continue;
+                }
+                if let Some(plane) = clip.plane.as_ref().filter(|p| p.depth_sort) {
+                    let t = clip.local_seconds(frame, timeline.fps);
+                    planes.push((index, plane.depth.at(t).unwrap_or_default()));
+                    continue;
+                }
+            }
+            self.draw_planes(&mut planes, frame, surface, cleared, shift)?;
+            self.draw_track(index, frame, surface, cleared, shift)?;
+        }
+        self.draw_planes(&mut planes, frame, surface, cleared, shift)
+    }
+
+    fn draw_planes(
+        &mut self,
+        planes: &mut Vec<(usize, f64)>,
+        frame: i64,
+        surface: &mut Surface<'_, '_>,
+        cleared: &mut bool,
+        shift: [f32; 2],
+    ) -> Result<()> {
+        planes.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (index, _) in planes.drain(..) {
+            self.draw_track(index, frame, surface, cleared, shift)?;
         }
         Ok(())
     }

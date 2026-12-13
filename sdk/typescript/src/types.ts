@@ -798,6 +798,8 @@ export interface Camera {
 }
 
 export interface Plane {
+  /** Sort adjacent participating planes far to near on every frame. */
+  depth_sort?: boolean;
   depth?: Animated<number>;
   tilt?: Animated<[number, number]>;
   camera?: Camera;
@@ -1135,6 +1137,8 @@ export interface Composition {
 
 /** A media file the project uses. */
 export interface Asset {
+  /** Draw just this SVG id with its ancestors, preserving the document viewBox. */
+  svg_layer?: string;
   /** Relative to the project file. A numbered image sequence has `%d` or `%04d` in its file name: `frames/shot_%04d.png` plays `shot_0001.png`, `shot_0002.png`, ... from the lowest number present. May be left out when `url` is given, until `dukcut fetch` writes it. */
   path?: string;
   /** An `https://` (or `http://`) address `dukcut fetch` downloads the file from. A render never downloads: until fetched, the project does not validate (`asset_not_fetched`). */

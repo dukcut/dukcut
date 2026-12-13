@@ -899,3 +899,24 @@ fn anchor_non_uniform_scale_and_negative_flip_transform_pictures_and_adjustments
     assert!(white(adj_fx.pixel(115, 135)));
     assert!(blue(adj_fx.pixel(205, 135)));
 }
+
+#[test]
+fn svg_layers_keep_the_parent_transform_and_shared_paint() {
+    let dir = workspace("svg_layers");
+    std::fs::write(dir.join("art.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 18" width="32" height="18">
+      <defs><linearGradient id="ice"><stop stop-color="white"/><stop offset="1" stop-color="white"/></linearGradient></defs>
+      <rect id="left" width="12" height="18" fill="white"/>
+      <g transform="translate(16 0)" fill="url(#ice)">
+        <rect id="middle" width="8" height="18"/><rect id="right" x="8" width="8" height="18"/>
+      </g></svg>"##).unwrap();
+    let assets =
+        r#""a":{"path":"art.svg","svg_layer":"middle"},"b":{"path":"art.svg","svg_layer":"left"}"#;
+    let tracks = r#"{"id":"video","kind":"video","clips":[
+        {"id":"one","asset":"a","start":0,"duration":1},{"id":"two","asset":"b","start":1,"duration":1}]}"#;
+    let timeline = load_with_assets(&dir, assets, tracks);
+    let first = stills::frame(&timeline, 0, None).unwrap();
+    assert!(first.pixel(200, 90)[0] > 245);
+    assert!(first.pixel(60, 90)[0] < 10 && first.pixel(280, 90)[0] < 10);
+    let second = stills::frame(&timeline, 30, None).unwrap();
+    assert!(second.pixel(60, 90)[0] > 245 && second.pixel(200, 90)[0] < 10);
+}

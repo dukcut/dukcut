@@ -696,6 +696,10 @@ export interface Atmosphere {
 }
 
 export interface Indirect {
+  /** Surface probe spacing in world units. Zero samples each shading point. */
+  spacing?: number;
+  /** Early stopping tolerance in linear light, from 0 (off) to 1. */
+  adaptive?: number;
   occlusion?: Animated<number>;
   bounce?: Animated<number>;
   reflections?: Animated<number>;

@@ -1,5 +1,5 @@
-//! World-space secondary rays. Build a flat bounding volume hierarchy once
-//! per shutter/lens sample and share it between all raster bands.
+//! World-space secondary rays. The flat hierarchy is independent of paint
+//! and can survive camera moves while its input geometry stays fixed.
 use super::{Surface, Triangle, texture};
 use glam::{Vec2, Vec3};
 
@@ -13,8 +13,11 @@ struct Node {
 }
 
 pub(super) struct Tree<'a> {
-    world: &'a [Triangle],
+    pub world: &'a [Triangle],
     surfaces: &'a [Surface<'a>],
+    index: &'a Index,
+}
+pub(super) struct Index {
     ids: Vec<usize>,
     nodes: Vec<Node>,
 }
@@ -27,8 +30,8 @@ pub(super) struct Hit<'a> {
     pub color: Vec3,
 }
 
-impl<'a> Tree<'a> {
-    pub fn new(world: &'a [Triangle], surfaces: &'a [Surface<'a>]) -> Self {
+impl Index {
+    fn new(world: &[Triangle], surfaces: &[Surface<'_>]) -> Self {
         let ids = world
             .iter()
             .enumerate()
@@ -38,21 +41,19 @@ impl<'a> Tree<'a> {
             })
             .collect();
         let mut tree = Self {
-            world,
-            surfaces,
             ids,
             nodes: Vec::new(),
         };
         if !tree.ids.is_empty() {
-            tree.build(0, tree.ids.len());
+            tree.build(world, 0, tree.ids.len());
         }
         tree
     }
 
-    fn build(&mut self, first: usize, count: usize) {
+    fn build(&mut self, world: &[Triangle], first: usize, count: usize) {
         let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         for &id in &self.ids[first..first + count] {
-            for v in self.world[id].vertices {
+            for v in world[id].vertices {
                 min = min.min(v.p);
                 max = max.max(v.p);
             }
@@ -78,24 +79,36 @@ impl<'a> Tree<'a> {
         };
         let half = count / 2;
         let center = |i: usize| {
-            let [a, b, c] = self.world[i].vertices;
+            let [a, b, c] = world[i].vertices;
             a.p[axis] + b.p[axis] + c.p[axis]
         };
         self.ids[first..first + count]
             .select_nth_unstable_by(half, |&a, &b| center(a).total_cmp(&center(b)));
-        self.build(first, half);
-        self.build(first + half, count - half);
+        self.build(world, first, half);
+        self.build(world, first + half, count - half);
         self.nodes[index].count = 0;
         self.nodes[index].end = self.nodes.len();
     }
-
+}
+impl<'a> Tree<'a> {
+    pub fn new(
+        world: &'a [Triangle],
+        surfaces: &'a [Surface<'a>],
+        index: &'a mut Option<Index>,
+    ) -> Self {
+        Self {
+            world,
+            surfaces,
+            index: index.get_or_insert_with(|| Index::new(world, surfaces)),
+        }
+    }
     pub fn cast(&self, origin: Vec3, dir: Vec3, mut limit: f32, any: bool) -> Option<Hit<'a>> {
         // Finite reciprocals avoid 0 * infinity on axis-aligned slab boundaries.
         let inv = dir.map(|x| 1. / x.abs().max(1e-30).copysign(x));
         let mut best = None;
         let mut i = 0;
-        while i < self.nodes.len() {
-            let node = &self.nodes[i];
+        while i < self.index.nodes.len() {
+            let node = &self.index.nodes[i];
             let a = (node.min - origin) * inv;
             let b = (node.max - origin) * inv;
             if a.min(b).max_element().max(0.) > a.max(b).min_element().min(limit) {
@@ -103,7 +116,7 @@ impl<'a> Tree<'a> {
                 continue;
             }
             i += 1;
-            for &id in &self.ids[node.first..node.first + node.count] {
+            for &id in &self.index.ids[node.first..node.first + node.count] {
                 let tri = &self.world[id];
                 let [a, b, c] = tri.vertices;
                 let ab = b.p - a.p;

@@ -159,7 +159,7 @@ fn extent(clip: &Clip, size: (u32, u32), fps: FrameRate) -> Result<f32> {
     Ok(width * height)
 }
 
-impl Compositor<'_> {
+impl<'a> Compositor<'a> {
     /// Makes sure the sprite of the text, shape or visualizer clip `at` on
     /// a canvas of `size`, `local` seconds into it, is the one it shows
     /// now, drawn for `canvas` (see [`Compositor::sprite_canvas`]): drawn
@@ -167,7 +167,7 @@ impl Compositor<'_> {
     /// it is drawn for another canvas.
     pub(super) fn refresh_sprite(
         &mut self,
-        at: ClipAt<'_>,
+        at: ClipAt<'a>,
         local: f64,
         size: (u32, u32),
         canvas: (u32, u32),
@@ -192,7 +192,7 @@ impl Compositor<'_> {
                 .map_or(0., |b| {
                     b.shutter_at(local) * fps.frame_time(1).as_secs_f64()
                 });
-            let draw = || dukcut_render::scene::draw(scene, local, canvas, exposure);
+            let mut draw = || self.scene_cache.draw(scene, local, canvas, exposure);
             let sprite = if let Some(cache) = &self.layers {
                 let scene_key = self
                     .scene_keys

@@ -582,3 +582,35 @@ fn offscreen_geometry_casts_local_shadows_and_returns_indirect_light() {
     scene["objects"][1]["opacity"] = json!(0.3);
     assert!(sample(&scene)[0] > 210);
 }
+
+#[test]
+fn warm_scene_cache_matches_independent_frames_across_seeks_and_lod_changes() {
+    let dir = workspace("probe_cache");
+    let mut scene = json!({"pixel_shading":true,"objects":[
+        {"kind":"plane","size":[1.5,1.5,1],"material":{}},
+        {"kind":"sphere","size":[0.25,0.25,0.25],"depth":-0.2,"lod":{"simplify_below":16},
+         "color":[{"t":0,"v":"#ff0000"},{"t":0.5,"v":"#00ff00"}],
+         "material":{"emission":1}}],
+        "camera":{"depth":[{"t":0,"v":-1},{"t":0.4,"v":0.2}]},
+        "lighting":{"shadows":true,"indirect":{"spacing":0.1,"adaptive":0.03,"radius":2,"samples":12,"occlusion":1,"bounce":1,"reflections":0.6}}});
+    let read = |scene: &Value| {
+        let input = json!({"id":"v","kind":"video","clips":[{"id":"probes","start":0,"duration":1,"scene":scene}]});
+        load(&write_with_compositions(&dir, "", &input.to_string()))
+    };
+    let timeline = read(&scene).unwrap();
+    let dukcut_core::Source::Scene(source) = &timeline.tracks[0].clips[0].source else {
+        panic!()
+    };
+    let mut cache = dukcut_render::scene::Cache::default();
+    for t in [0., 0.1, 0.5, 0.6, 0.25, 0.] {
+        let warm = cache.draw(source, t, (96, 54), 0.);
+        let cold = dukcut_render::scene::draw(source, t, (96, 54), 0.);
+        assert_eq!(warm.layer().planes, cold.layer().planes);
+        assert_eq!(warm.layer().alpha, cold.layer().alpha);
+    }
+    for key in ["spacing", "adaptive"] {
+        scene["lighting"]["indirect"][key] = json!(-1);
+        assert!(read(&scene).is_err());
+        scene["lighting"]["indirect"][key] = json!(0);
+    }
+}

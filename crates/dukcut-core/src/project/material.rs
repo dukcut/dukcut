@@ -37,6 +37,10 @@ pub struct Atmosphere {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Indirect {
+    #[serde(default)]
+    pub spacing: f64,
+    #[serde(default)]
+    pub adaptive: f64,
     #[serde(default = "fixed_zero")]
     pub occlusion: Animated<f64>,
     #[serde(default = "fixed_zero")]

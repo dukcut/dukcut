@@ -387,8 +387,8 @@ own `shadows` switch, independent of the directional shadow map.
 The three strengths accept keyframes and default to zero. Set a
 `material` on each receiver. Opaque objects can cast shadows and appear
 in reflections even when they are off camera. The renderer builds a
-bounding volume hierarchy over world-space triangles for each sampled
-pose. Instances, detail selection, skinning and parent transforms apply
+bounding volume hierarchy over world-space triangles and reuses it
+while the geometry stays fixed. Instances, detail selection, skinning and parent transforms apply
 before tracing. Rays see both sides of a triangle. Transparent objects
 and particles are omitted as blockers. A base texture cuts out at alpha
 below 0.5.
@@ -425,6 +425,54 @@ bun sdk/typescript/examples/arcada-lit.ts target/phase9
 target/release/dukcut validate target/phase9/project.json
 target/release/dukcut frame target/phase9/baseline.json --at 5 -o target/phase9/before.png
 target/release/dukcut frame target/phase9/project.json --at 5 -o target/phase9/after.png
+```
+
+### Reusing indirect light during camera moves
+
+For a rigid set, enable surface sampling under `scene.lighting.indirect`.
+The [cached Arcada example](../sdk/typescript/examples/arcada-cached.ts)
+uses the same materials, camera, light sources and timings as Arcada.
+
+```json
+{
+  "radius": 5, "samples": 12, "spacing": 0.065, "adaptive": 0.035,
+  "occlusion": 0.78, "bounce": 0.5, "reflections": 0.94
+}
+```
+
+- `spacing` defaults to 0, which retains the per-shading-point calculation.
+  Positive values from 0.00001 to 1000000 set the target spacing in world
+  units. Each triangle has its own grid on each side, anchored before
+  camera clipping. The renderer interpolates three nearby samples of
+  diffuse bounce and occlusion. This smooths small variations and lets
+  later frames reuse the samples without blending past images. Each
+  edge has at most 65534 subdivisions. Reduce spacing around small
+  contact shadows. Coarse grids can soften detail or show seams between
+  triangles. The grid uses vertex normals. Normal maps still affect
+  direct lighting and specular reflections at each shading point.
+- `adaptive` (0–1, default 0) enables progressive hemisphere directions
+  when positive. After at least four rays, stop if the estimated standard
+  error in each linear color channel and occlusion falls within this
+  tolerance. `samples` is the upper bound. Higher tolerances reduce
+  work but may miss small sources. Zero preserves the fixed pattern.
+  Both controls work independently. Neither changes the mirror ray
+  count or the point-light shadow tests.
+- Each compositor retains one scene's transformed triangles, ray
+  hierarchy and directional shadow map. Camera movement reuses these
+  when the same objects, opacity classes and detail levels remain.
+  Changes in pose, culling, detail or full opacity rebuild them. Water,
+  particles and animated rigs rebuild at every sampled pose. Lighting,
+  paint or shader time changes that affect bounce invalidate the diffuse
+  samples. Each worker keeps up to 131072 samples. A collision only
+  costs a recomputation. The cache is in memory and independent of
+  encoded pieces and the on-disk layer cache.
+
+To compare the two methods at the same resolution, render `baseline.json`
+and `project.json`. Use `preview.json` for a 960 × 540 quick pass.
+
+```sh
+bun sdk/typescript/examples/arcada-cached.ts target/phase10
+target/release/dukcut render target/phase10/preview.json --crf 15 -o target/phase10/arcada.mp4
 ```
 
 ### Detail by distance

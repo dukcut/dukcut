@@ -112,6 +112,7 @@ pub struct Compositor<'a> {
     /// The fraction of their own size sources are read at: below 1 for a
     /// timeline scaled down from a larger one (see `crate::preview`).
     source_scale: f64,
+    scene_cache: Box<dukcut_render::scene::Cache<'a>>,
     layers: Option<LayerCache>,
     scene_keys: HashMap<(usize, usize), String>,
     /// How many times the pixels of the canvas it draws on a picture drawn
@@ -298,6 +299,7 @@ impl<'a> Compositor<'a> {
             scratch: Scratch::default(),
             decoder_threads: 0,
             source_scale: 1.0,
+            scene_cache: Box::default(),
             layers: None,
             scene_keys: HashMap::new(),
             budget: sprite::BUDGET,

@@ -77,6 +77,56 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
         );
     }
     if let Some(l) = &scene.lighting {
+        if let Some(a) = &l.atmosphere {
+            check(
+                scene.fog.is_none(),
+                "lighting/atmosphere",
+                "choose atmosphere or underwater fog",
+            );
+            check(
+                a.horizon.problem().is_none(),
+                "lighting/atmosphere/horizon",
+                "expected a color or color keys",
+            );
+            for (name, v) in [("density", &a.density), ("sun", &a.sun)] {
+                check(
+                    v.problem().is_none() && v.values().iter().all(|n| (0.0..=16.).contains(n)),
+                    &format!("lighting/atmosphere/{name}"),
+                    "use values from 0 to 16",
+                );
+            }
+        }
+        check(
+            l.points.len() <= 8,
+            "lighting/points",
+            "use at most 8 local lights",
+        );
+        for (i, p) in l.points.iter().enumerate() {
+            let path = format!("lighting/points/{i}");
+            check(
+                (1e-5..=1e6).contains(&p.radius),
+                &format!("{path}/radius"),
+                "use a radius between 0.00001 and 1000000",
+            );
+            check(
+                p.intensity.problem().is_none()
+                    && p.intensity
+                        .values()
+                        .iter()
+                        .all(|v| (0.0..=256.).contains(v)),
+                &format!("{path}/intensity"),
+                "use values from 0 to 256",
+            );
+            for (name, issue) in [
+                ("color", p.color.problem()),
+                ("position", p.position.problem()),
+                ("depth", p.depth.problem()),
+            ] {
+                if let Some(msg) = issue {
+                    check(false, &format!("{path}/{name}"), msg);
+                }
+            }
+        }
         check(
             l.direction.iter().all(|n| n.is_finite() && n.abs() <= 1e6)
                 && l.direction.iter().any(|n| n.abs() > 1e-6),
@@ -147,6 +197,16 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             "emitter",
             "only particles require an emitter",
         );
+        if let Some(v) = &o.visibility {
+            field(
+                v.near >= 0.
+                    && v.far > v.near
+                    && v.far <= 1e6
+                    && (0.0..=(v.far - v.near) * 0.5).contains(&v.fade),
+                "visibility",
+                "use 0 <= near < far <= 1000000 and a fade up to half the interval",
+            );
+        }
         if let Some(e) = &o.emitter {
             field(
                 e.rate > 0.

@@ -52,6 +52,7 @@ fn tilt(a: Vec2) -> Mat3 {
 struct Placement {
     objects: Vec<(Vec3, Mat3)>,
     camera: Mat3,
+    center_eye: Vec3,
     eye: Vec3,
     fov: f32,
     lens_shift: Vec2,
@@ -102,6 +103,7 @@ fn placement(source: &SceneSource, t: f64, pupil: Vec2) -> Placement {
         angles += Vec2::new(pitch, yaw).clamp(-limit, limit);
     }
     let camera = tilt(angles);
+    let center_eye = eye;
     let mut lens_shift = Vec2::ZERO;
     if let Some(f) = &scene.focus {
         let distance = match f.target {
@@ -117,6 +119,7 @@ fn placement(source: &SceneSource, t: f64, pupil: Vec2) -> Placement {
         lens_shift = shift / distance;
     }
     Placement {
+        center_eye,
         objects,
         camera,
         eye,
@@ -140,6 +143,26 @@ fn geometry<'a>(
     let shadows = source.scene.lighting.as_ref().is_some_and(|l| l.shadows);
     for (index, o) in source.scene.objects.iter().enumerate() {
         let (center, rotation) = pose.objects[index];
+        let mut visibility = 1.;
+        if let Some(range) = &o.visibility {
+            // All aperture samples use the optical centre for detail selection.
+            let d = f64::from(pose.center_eye.distance(center));
+            if d < range.near || d >= range.far {
+                continue;
+            }
+            if range.fade > 0. {
+                let edge = if range.near == 0. {
+                    range.far - d
+                } else {
+                    (d - range.near).min(range.far - d)
+                };
+                let u = (edge / range.fade).clamp(0., 1.) as f32;
+                visibility = u * u * (3. - 2. * u);
+                if visibility == 0. {
+                    continue;
+                }
+            }
+        }
         let size = Vec3::from_array(o.size.map(|v| v as f32));
         // Keep off-camera shadow casters and geometry without a known unit bound.
         if !shadows
@@ -185,7 +208,7 @@ fn geometry<'a>(
                         )
                     }),
                 color: linear(rgb(&o.color, t)) * Vec3::new(r, g, b),
-                opacity: scalar(&o.opacity, t).clamp(0., 1.) * a,
+                opacity: scalar(&o.opacity, t).clamp(0., 1.) * a * visibility,
                 wire: scalar(&o.wire, t).clamp(0., 1.),
                 line: linear(rgb(&o.wire_color, t)),
                 texture: resource.and_then(|r| r.texture.as_deref()),
@@ -406,6 +429,11 @@ impl Screen {
         };
         let color = shaded.lerp(surface.line, wire);
         let color = light.fog.as_ref().map_or(color, |f| f.scatter(color, z));
+        let color = if light.has_sky() {
+            light.haze(color, a.p * w.x + b.p * w.y + c.p * w.z)
+        } else {
+            color
+        };
         let mut alpha = surface.opacity * tex.w;
         if surface.particle {
             alpha *= (1. - (uv * 2. - Vec2::ONE).length_squared())
@@ -507,6 +535,23 @@ fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32), pupil: Vec2) -> 
                 &light,
             )
         });
+    if light.has_sky() {
+        let focal = h as f32 * 0.5 / (pose.fov.to_radians() * 0.5).tan();
+        let center = Vec2::new(w as f32, h as f32) * 0.5 + pose.lens_shift * focal;
+        pixels
+            .par_chunks_mut(w as usize)
+            .enumerate()
+            .for_each(|(y, row)| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    if p.w >= 1. {
+                        continue;
+                    }
+                    let xy = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - center;
+                    let ray = pose.camera * xy.extend(focal).normalize();
+                    *p = (p.truncate() + light.sky_color(ray, 0.) * (1. - p.w)).extend(1.);
+                }
+            });
+    }
     if let Some(fog) = &light.fog {
         fog.background(&mut pixels, w, h);
     }

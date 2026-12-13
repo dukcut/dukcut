@@ -689,7 +689,23 @@ export type Transition =
    */
   | { kind: "spin"; duration: number; angle?: number; shutter?: number };
 
+export interface Atmosphere {
+  horizon: Animated<Color>;
+  density: Animated<number>;
+  sun?: Animated<number>;
+}
+
+export interface PointLight {
+  position: Animated<[number, number]>;
+  depth: Animated<number>;
+  color: Animated<Color>;
+  intensity: Animated<number>;
+  radius: number;
+}
+
 export interface Lighting {
+  atmosphere?: Atmosphere;
+  points?: PointLight[];
   direction?: [number, number, number];
   color?: Animated<Color>;
   intensity?: Animated<number>;
@@ -768,7 +784,14 @@ export interface Scene {
   objects: Object3d[];
 }
 
+export interface DistanceRange {
+  near: number;
+  far: number;
+  fade?: number;
+}
+
 export interface Object3d {
+  visibility?: DistanceRange;
   parent?: number;
   action?: Action;
   material?: Material;

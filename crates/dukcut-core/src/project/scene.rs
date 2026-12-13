@@ -23,7 +23,18 @@ pub struct Scene {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct DistanceRange {
+    pub near: f64,
+    pub far: f64,
+    #[serde(default)]
+    pub fade: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Object3d {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<DistanceRange>,
     pub kind: Geometry,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<usize>,

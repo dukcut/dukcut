@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Lighting {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub atmosphere: Option<Atmosphere>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<PointLight>,
     pub direction: [f64; 3],
     pub color: Animated<Color>,
     pub intensity: Animated<f64>,
@@ -19,9 +23,30 @@ pub struct Lighting {
     pub exposure: Animated<f64>,
     pub highlight_rolloff: Animated<f64>,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Atmosphere {
+    pub horizon: Animated<Color>,
+    pub density: Animated<f64>,
+    #[serde(default = "fixed_zero")]
+    pub sun: Animated<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PointLight {
+    pub position: Animated<[f64; 2]>,
+    pub depth: Animated<f64>,
+    pub color: Animated<Color>,
+    pub intensity: Animated<f64>,
+    pub radius: f64,
+}
+
 impl Default for Lighting {
     fn default() -> Self {
         Self {
+            atmosphere: None,
+            points: vec![],
             direction: [-0.55, -0.7, -0.65],
             color: white(),
             intensity: Animated::Fixed(1.25),
@@ -115,6 +140,17 @@ impl ShaderNode {
 
 impl Lighting {
     pub(super) fn shift(&mut self, s: f64) {
+        if let Some(a) = &mut self.atmosphere {
+            a.horizon.shift(s);
+            a.density.shift(s);
+            a.sun.shift(s);
+        }
+        for p in &mut self.points {
+            p.position.shift(s);
+            p.depth.shift(s);
+            p.color.shift(s);
+            p.intensity.shift(s);
+        }
         self.color.shift(s);
         self.intensity.shift(s);
         self.ambient.shift(s);

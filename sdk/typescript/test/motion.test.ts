@@ -59,3 +59,28 @@ test("web capture samples exact times, preserves an older take and cleans failed
   await expect(web.capture(page, { ...options, name: "bad", seek: async () => { throw new Error("paint"); } })).rejects.toThrow("paint");
   expect(await readdir(dir)).toEqual(["demo"]);
 });
+
+test("3D travel budgets time by length and preserves exact endpoints", () => {
+  const path = motion.travel([
+    [[0,0,0],[0,0,1],[0,0,2],[0,0,3]],
+    [[0,0,3],[3,0,3],[6,0,3],[9,0,3]],
+  ], 1, {rate:4});
+  expect(path.progress).toEqual([{t:0,v:0},{t:0.25,v:0.5},{t:0.5,v:2/3},{t:0.75,v:5/6},{t:1,v:1}]);
+  expect(() => motion.travel([...path.segments].reverse(), 1)).toThrow("Disconnected");
+  expect(() => motion.travel([[[0,0,0],[0,0,0],[0,0,0],[0,0,0]]], 1)).toThrow("nonzero");
+});
+
+test("shared elements land on a pin and sequences preserve clip timing", () => {
+  const camera = { focal_mm: 24 };
+  const target = motion.pin([0.5,0.25,2], 2, camera);
+  const move = motion.sharedElement({position:[0,0]}, {world:[0.5,0.25,2]},
+    {start:1,end:2,camera,aspect:2});
+  expect(target.position).toEqual([0.5,0.5]);
+  expect(move.position.at(-1)?.v).toEqual(target.position);
+  expect(move.plane.depth.at(-1)?.v).toEqual(target.plane.depth);
+  expect(move.plane.camera).toBe(camera);
+  expect(() => motion.pin([0,0,0],0,camera)).toThrow();
+  const clips = [{duration:2,asset:"a"},{duration:1,asset:"b"}];
+  expect(motion.sequence(1,clips).map(c=>c.start)).toEqual([1,3]);
+  expect(motion.sequence(1,clips,0.25).map(c=>c.start)).toEqual([1,1.25]);
+});

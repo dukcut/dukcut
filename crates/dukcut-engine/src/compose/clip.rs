@@ -405,14 +405,15 @@ impl<'a> Compositor<'a> {
 pub(super) fn projection(clip: &Clip, local: f64, anchor: [f32; 2]) -> Option<Projection> {
     let plane = clip.plane.as_ref()?;
     let camera = &plane.camera;
+    let pose = camera.sample(local)?;
     let degrees = |v: f64| v.to_radians() as f32;
     Some(Projection {
         tilt: plane.tilt.at(local)?.map(degrees),
-        camera_tilt: camera.tilt.at(local)?.map(degrees),
-        camera_xy: camera.position.at(local)?.map(|n| n as f32),
-        distance: (1.0 + plane.depth.at(local)? - camera.depth.at(local)?) as f32,
+        camera_tilt: pose.tilt.map(degrees),
+        camera_xy: pose.position.map(|n| n as f32),
+        distance: (1.0 + plane.depth.at(local)? - pose.depth) as f32,
         near: camera.near as f32,
-        focal: 0.5 / (degrees(camera.fov.at(local)?.clamp(1.0, 179.0)) * 0.5).tan(),
+        focal: 0.5 / (degrees(pose.fov) * 0.5).tan(),
         anchor,
     })
 }

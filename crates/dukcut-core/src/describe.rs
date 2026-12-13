@@ -448,6 +448,21 @@ fn animations(clip: &Clip) -> Vec<String> {
             ("camera tilt".into(), keys(&plane.camera.tilt, numbers)),
             ("camera fov".into(), keys(&plane.camera.fov, numbers)),
         ]);
+        if let Some(f) = &plane.camera.focal_mm {
+            found.push(("focal mm".into(), keys(f, numbers)));
+        }
+        if let Some(p) = &plane.camera.path {
+            found.push(("path progress".into(), keys(&p.progress, numbers)));
+        }
+        if let Some(o) = &plane.camera.orbit {
+            for (name, v) in [
+                ("orbit radius", &o.radius),
+                ("orbit azimuth", &o.azimuth),
+                ("orbit elevation", &o.elevation),
+            ] {
+                found.push((name.into(), keys(v, numbers)));
+            }
+        }
     }
     for (name, value) in clip.shake.iter().flat_map(|shake| shake.values()) {
         found.push((format!("shake {name}"), keys(value, numbers)));

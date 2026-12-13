@@ -743,6 +743,7 @@ export interface Fog {
 }
 
 export interface Follow {
+  lag?: number;
   target: number;
   limit: number;
 }
@@ -758,6 +759,7 @@ export interface Action {
 }
 
 export interface Scene {
+  focus?: Focus;
   follow?: Follow;
   time_offset?: number;
   fog?: Fog;
@@ -795,6 +797,10 @@ export interface Mesh {
 }
 
 export interface Camera {
+  path?: CameraPath;
+  orbit?: Orbit;
+  focal_mm?: Animated<number>;
+  sensor_height_mm?: number;
   position?: Animated<[number, number]>;
   depth?: Animated<number>;
   tilt?: Animated<[number, number]>;
@@ -1371,4 +1377,26 @@ export interface Summary {
   width: number;
   height: number;
   fps: number | string;
+}
+
+export type Point3 = [number, number, number];
+export type Cubic3 = [Point3, Point3, Point3, Point3];
+
+export interface CameraPath {
+  segments: Cubic3[];
+  progress: Animated<number>;
+}
+
+export interface Orbit {
+  target: Point3;
+  radius: Animated<number>;
+  azimuth: Animated<number>;
+  elevation: Animated<number>;
+}
+
+export interface Focus {
+  distance?: Animated<number>;
+  target?: number;
+  f_stop: Animated<number>;
+  samples?: number;
 }

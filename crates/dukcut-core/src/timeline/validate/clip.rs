@@ -100,6 +100,9 @@ pub(in crate::timeline) fn animation_issues(clip: &project::Clip, at: ClipAt) ->
     );
     if let Some(plane) = &clip.plane {
         let camera = &plane.camera;
+        if let Some((field, msg)) = camera.motion_problem() {
+            animated(&format!("plane/camera/{field}"), Some(msg), false, "valid");
+        }
         for (field, value) in [
             ("plane/depth", &plane.depth),
             ("plane/camera/depth", &camera.depth),

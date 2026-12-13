@@ -52,8 +52,11 @@ fn tilt(a: Vec2) -> Mat3 {
 struct Placement {
     objects: Vec<(Vec3, Mat3)>,
     camera: Mat3,
+    eye: Vec3,
+    fov: f32,
+    lens_shift: Vec2,
 }
-fn placement(source: &SceneSource, t: f64) -> Placement {
+fn object_poses(source: &SceneSource, t: f64) -> Vec<(Vec3, Mat3)> {
     let scene = &source.scene;
     let mut objects: Vec<(Vec3, Mat3)> = Vec::new();
     for o in &scene.objects {
@@ -65,11 +68,31 @@ fn placement(source: &SceneSource, t: f64) -> Placement {
             (p + r * center, r * rotation)
         }));
     }
+    objects
+}
+
+fn placement(source: &SceneSource, t: f64, pupil: Vec2) -> Placement {
+    let scene = &source.scene;
+    let objects = object_poses(source, t);
     let c = &scene.camera;
-    let mut angles = pair(&c.tilt, t);
+    let sample = c.sample(t).expect("validated camera");
+    let mut eye =
+        Vec2::from_array(sample.position.map(|x| x as f32)).extend(sample.depth as f32 - 1.);
+    let mut angles = Vec2::from_array(sample.tilt.map(|x| x as f32));
     if let Some(f) = &scene.follow {
-        let eye = pair(&c.position, t).extend(scalar(&c.depth, t) - 1.);
-        let d = objects[f.target].0 - eye;
+        let mut target = objects[f.target].0;
+        if f.lag > 0. {
+            // Integrate four time constants independently of frame order and fps.
+            let mut weight = 1.;
+            for k in 1..=16 {
+                let age = k as f64 * 0.25;
+                let w = (-age).exp() as f32;
+                target += object_poses(source, t - age * f.lag)[f.target].0 * w;
+                weight += w;
+            }
+            target /= weight;
+        }
+        let d = target - eye;
         // A target behind the camera is projected onto the near plane.
         // This keeps the yaw continuous when crossing the rear axis.
         let z = d.z.max(c.near as f32).max(1e-5);
@@ -78,9 +101,27 @@ fn placement(source: &SceneSource, t: f64) -> Placement {
         let limit = Vec2::splat(f.limit as f32);
         angles += Vec2::new(pitch, yaw).clamp(-limit, limit);
     }
+    let camera = tilt(angles);
+    let mut lens_shift = Vec2::ZERO;
+    if let Some(f) = &scene.focus {
+        let distance = match f.target {
+            Some(i) => camera.z_axis.dot(objects[i].0 - eye),
+            None => scalar(f.distance.as_ref().expect("validated focus"), t),
+        }
+        .max(c.near as f32)
+        .max(1e-5);
+        // One world unit is a metre. Offset the frustum to keep the focus plane stationary.
+        let shift =
+            pupil * (sample.focal_mm as f32 * 0.0005 / scalar(&f.f_stop, t).clamp(0.5, 128.));
+        eye += camera * shift.extend(0.);
+        lens_shift = shift / distance;
+    }
     Placement {
         objects,
-        camera: tilt(angles),
+        camera,
+        eye,
+        lens_shift,
+        fov: sample.fov as f32,
     }
 }
 
@@ -93,8 +134,8 @@ fn geometry<'a>(
     let mut triangles = Vec::new();
     let mut surfaces = Vec::new();
     let camera = &source.scene.camera;
-    let eye = pair(&camera.position, t).extend(scalar(&camera.depth, t) - 1.);
-    let tan_y = (scalar(&camera.fov, t).clamp(1., 179.).to_radians() * 0.5).tan();
+    let eye = pose.eye;
+    let tan_y = (pose.fov.to_radians() * 0.5).tan();
     let tan_x = tan_y * canvas.x / canvas.y;
     let shadows = source.scene.lighting.as_ref().is_some_and(|l| l.shadows);
     for (index, o) in source.scene.objects.iter().enumerate() {
@@ -102,6 +143,7 @@ fn geometry<'a>(
         let size = Vec3::from_array(o.size.map(|v| v as f32));
         // Keep off-camera shadow casters and geometry without a known unit bound.
         if !shadows
+            && source.scene.focus.is_none()
             && matches!(
                 o.kind,
                 dukcut_core::project::Geometry::Sphere
@@ -222,17 +264,17 @@ struct Screen {
 
 fn project(
     source: &SceneSource,
-    t: f64,
+    pose: &Placement,
     size: Vec2,
     world: &[Triangle],
     surfaces: &[Surface<'_>],
-    view: Mat3,
 ) -> Vec<Screen> {
+    let view = pose.camera.transpose();
     let camera = &source.scene.camera;
-    let eye = pair(&camera.position, t).extend(scalar(&camera.depth, t) - 1.);
+    let eye = pose.eye;
 
     let near = camera.near as f32;
-    let focal = size.y * 0.5 / (scalar(&camera.fov, t).clamp(1., 179.).to_radians() * 0.5).tan();
+    let focal = size.y * 0.5 / (pose.fov.to_radians() * 0.5).tan();
     let mut screen = Vec::new();
     for tri in world {
         let [a, b, c] = tri.vertices.map(|v| v.p);
@@ -265,7 +307,9 @@ fn project(
         for i in 2..count {
             let vertex = [polygon[0], polygon[i - 1], polygon[i]];
             let camera = vertex.map(|v| view * (v.p - eye));
-            let xy = camera.map(|p| size * 0.5 + p.truncate() * (focal / p.z.max(near)));
+            let xy = camera.map(|p| {
+                size * 0.5 + pose.lens_shift * focal + p.truncate() * (focal / p.z.max(near))
+            });
             let [a, b, c] = xy;
             let area = (b - a).perp_dot(c - a);
             if !area.is_finite() || area.abs() < 1e-6 {
@@ -420,17 +464,16 @@ fn band(
     }
 }
 
-fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32)) -> Vec<Vec4> {
-    let pose = placement(source, local);
+fn moment(source: &SceneSource, local: f64, (w, h): (u32, u32), pupil: Vec2) -> Vec<Vec4> {
+    let pose = placement(source, local, pupil);
     let (world, surfaces) = geometry(source, local, &pose, Vec2::new(w as f32, h as f32));
-    let light = Light::new(&source.scene, local, &world, &surfaces);
+    let light = Light::new(&source.scene, local, pose.eye, &world, &surfaces);
     let screen = project(
         source,
-        local,
+        &pose,
         Vec2::new(w as f32, h as f32),
         &world,
         &surfaces,
-        pose.camera.transpose(),
     );
     // Distribute once, preserving submission order. Limit references for
     // scenes containing very large overlapping triangles.
@@ -506,22 +549,39 @@ pub fn draft_spheres(source: &mut SceneSource, short_side: u32) {
 }
 
 pub fn draw(source: &SceneSource, local: f64, (w, h): (u32, u32), exposure: f64) -> Sprite {
-    let sample = |i| {
+    let lens = source
+        .scene
+        .focus
+        .as_ref()
+        .map_or(1, |f| f.samples as usize);
+    let times = if exposure > 0. { 4 } else { 1 };
+    let sample = |i: usize| {
+        let j = i % lens;
+        // Opposite pairs cancel centroid drift. Odd counts include the centre.
+        let pupil = if j / 2 == lens / 2 {
+            Vec2::ZERO
+        } else {
+            let r = ((j / 2) as f32 + 0.5) / (lens / 2) as f32;
+            Vec2::from_angle((j / 2) as f32 * 2.3999631)
+                * r.sqrt()
+                * if j.is_multiple_of(2) { 1. } else { -1. }
+        };
         moment(
             source,
-            (local + exposure * ((i as f64 + 0.5) / 4. - 0.5)).max(0.),
+            (local + exposure * (((i / lens) as f64 + 0.5) / times as f64 - 0.5)).max(0.),
             (w, h),
+            pupil,
         )
     };
     let mut pixels = sample(0);
-    if exposure > 0. {
-        for i in 1..4 {
+    if lens * times > 1 {
+        for i in 1..lens * times {
             for (p, q) in pixels.iter_mut().zip(sample(i)) {
                 *p += q;
             }
         }
         for p in &mut pixels {
-            *p *= 0.25;
+            *p /= (lens * times) as f32;
         }
     }
     let rolloff = source

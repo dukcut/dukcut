@@ -403,3 +403,39 @@ fn exposure_uses_linear_stops_before_bloom_and_rolloff() {
     assert!(sample(json!({"highlight_rolloff":1.5})).is_err());
     assert!(sample(json!({"bloom_threshold":-1})).is_err());
 }
+
+#[test]
+fn camera_focus_tracking_and_orbit() {
+    let dir = workspace("lens");
+    let mut scene = json!({"objects":[{"kind":"plane","color":"#ffffff","size":[0.2,0.2,1]}],"camera":{"focal_mm":48},"focus":{"target":0,"f_stop":0.5}});
+    let read = |scene: &Value| {
+        load(&write_with_compositions(&dir,"",&json!({"id":"v","kind":"video","clips":[{"id":"lens","scene":scene,"start":0,"duration":1}]}).to_string()))
+    };
+    let sharp = read(&scene).unwrap();
+    assert!(colour_at(&sharp, 0, 193, 90)[0] > 240);
+    assert!(colour_at(&sharp, 0, 199, 90)[0] < 10);
+    scene["focus"] = json!({"distance":[{"t":0,"v":0.5},{"t":0.5,"v":1}],"f_stop":0.5});
+    let rack = read(&scene).unwrap();
+    assert!(colour_at(&rack, 0, 199, 90)[0] > 30);
+    assert_eq!(colour_at(&rack, 15, 199, 90), colour_at(&sharp, 0, 199, 90));
+    scene["focus"] = Value::Null;
+    scene["objects"][0] = json!({"kind":"sphere","size":[0.08,0.08,0.08],"color":"#ffffff","position":[{"t":0,"v":[0,0]},{"t":0.5,"v":[0.4,0]}]});
+    scene["camera"] = json!({"orbit":{"target":[0.4,0,0],"radius":1,"azimuth":122,"elevation":30}});
+    assert!(colour_at(&read(&scene).unwrap(), 15, 160, 90)[0] > 200);
+    scene["camera"] = json!({});
+    scene["follow"] = json!({"target":0,"limit":60,"lag":0.3});
+    let delayed = read(&scene).unwrap();
+    let before = colour_at(&delayed, 15, 160, 90);
+    assert!(before[0] < 10);
+    assert!(colour_at(&delayed, 0, 160, 90)[0] > 200);
+    assert_eq!(before, colour_at(&delayed, 15, 160, 90));
+    scene["follow"]["lag"] = json!(0);
+    assert!(colour_at(&read(&scene).unwrap(), 15, 160, 90)[0] > 200);
+    for bad in [
+        json!({"focal_mm":0}),
+        json!({"path":{"segments":[],"progress":0}}),
+    ] {
+        scene["camera"] = bad;
+        assert!(read(&scene).is_err());
+    }
+}

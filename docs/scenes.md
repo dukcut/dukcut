@@ -77,6 +77,74 @@ up to 64 animations and a million keys in total. Rotations interpolate
 along the shortest quaternion arc. Bake cubic curves before exporting.
 Morph targets, external resources and required extensions are unsupported.
 
+### Lens, travel and focus
+
+Both `scene.camera` and `plane.camera` accept these controls. A 24 mm lens
+on the default 24 mm high sensor gives the original framing. Animated
+`focal_mm` (1–2000) overrides `fov`. Set `sensor_height_mm` (1–200) for
+another sensor. Vertical field of view is twice the arctangent of sensor
+height divided by twice the focal length.
+
+Choose one of two camera moves. Position, depth and tilt are added to
+the move, so leave them at zero to keep an orbit centered.
+
+- `path.segments` takes 1–256 connected cubic Béziers. Each has four
+  XYZ offsets in canvas heights, starting point, two handles and end.
+  The final point must equal the next starting point. Animated `progress`
+  goes from 0 to 1, dividing that interval equally among the segments.
+  Easing overshoot clamps at the ends. Use `motion.travel` in TypeScript
+  to distribute time by distance.
+- `orbit` takes a fixed world `target` and animated positive `radius`,
+  `azimuth` and `elevation` in degrees. Elevation ranges from −90 to 90.
+  At zero angles the eye is on the negative Z side of the target.
+  Use `scene.follow` with a path or a free camera. An orbit already
+  aims at its target.
+
+This scene orbits the first sphere while pulling focus to the second.
+
+```json
+{
+  "camera": {
+    "focal_mm": 50,
+    "orbit": {
+      "target": [0, 0, 0], "radius": 1.2, "elevation": -8,
+      "azimuth": [{"t": 0, "v": -12, "ease": "in_out"}, {"t": 4, "v": 12}]
+    }
+  },
+  "focus": {
+    "distance": [{"t": 1, "v": 1.2, "ease": "in_out"}, {"t": 3, "v": 2}],
+    "f_stop": 1.4, "samples": 8
+  },
+  "objects": [
+    {"kind": "sphere", "size": [0.2, 0.2, 0.2], "color": "#82eac8"},
+    {"kind": "sphere", "position": [0.4, 0], "depth": 0.8, "size": [0.3, 0.3, 0.3]}
+  ]
+}
+```
+
+- For autofocus replace `distance` with `"target": 0`. The renderer uses
+  the object's world origin after parenting. Focus distance is measured
+  along the optical axis and bounded below by the near plane. One world
+  unit represents a metre for aperture calculations.
+- Lower animated `f_stop` (0.5–128) to widen the aperture. This changes
+  defocus independently of exposure. Each lens sample draws a shifted
+  view with the same plane in focus. The cost scales with `samples` (2–32,
+  default 8) and multiplies by four with scene motion blur. Omit `focus`
+  for a single pinhole view. Projected UI layers remain sharp.
+- For a damped pan use `"follow":{"target":0,"limit":48,"lag":0.2}`.
+  Lag is an exponential time constant in seconds (0–10, default 0).
+  The renderer samples the last four time constants of the world path
+  for each frame, so seeking and parallel rendering use the same history.
+
+The [Atlas example](../sdk/typescript/examples/atlas.ts) generates a
+30-second product film and soundtrack. From the repository root, run
+
+```sh
+bun sdk/typescript/examples/atlas.ts target/phase6
+target/release/dukcut validate target/phase6/project.json
+target/release/dukcut render target/phase6/project.json --workers 2 --crf 16 -o target/phase6/atlas.mp4
+```
+
 ### Actions, parents and camera tracking
 
 Set `action` on a GLB object to play an animation. Omitting the field

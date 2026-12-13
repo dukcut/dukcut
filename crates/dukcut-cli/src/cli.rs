@@ -402,6 +402,15 @@ pub enum Command {
         #[arg(long,conflicts_with_all=["scale","preview"])]
         progressive: bool,
     },
+    /// Composite scene-linear EXR passes using a JSON recipe. Writes float
+    /// EXR masters, display PNGs and a new Dukcut project.
+    Composite {
+        recipe: PathBuf,
+        out: PathBuf,
+        /// Python with OpenEXR, OpenColorIO, OpenCV and NumPy installed.
+        #[arg(long, default_value = "python3")]
+        python: PathBuf,
+    },
     /// Render a Blender file to a new dukcut image sequence project.
     /// Pass bake options after -- (for example -- --resume --denoise --tiles 256).
     Cycles {

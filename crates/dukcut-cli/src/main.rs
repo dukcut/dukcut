@@ -252,6 +252,11 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Render { args, progressive } => {
             render::render_command(args, as_json, *progressive)
         }
+        Command::Composite {
+            recipe,
+            out,
+            python,
+        } => render::composite(recipe, out, python, as_json),
         Command::Cycles {
             source,
             out,

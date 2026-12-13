@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { CyclesResult, Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SkillsResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, UpdateResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
+import type { CompositeResult, CyclesResult, Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SkillsResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, UpdateResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
 import type { Asset, At, BeatPick, CheckSettings, Clip, Color, Composition, Duck, Issue, Marker, Metadata, Op, Output, Placement, Project, Scene, Shape, Summary, TextStyle, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.js";
 
 export * as web from "./web.js";
@@ -362,6 +362,41 @@ export interface SpeakerOptions {
   margin?: number;
   dryRun?: boolean;
   output?: string;
+}
+
+/** One layer in an EXR recipe. Paths are relative to the recipe. */
+export interface CompositeLayer {
+  source: string;
+  layer?: string;
+  pass?: string;
+  mode?: "over" | "add";
+  opacity?: number;
+  gain?: number;
+  objects?: number[];
+  ao?: number;
+  light?: [number, number, number];
+  focus?: number;
+  radius?: number;
+  shutter?: number;
+}
+
+/** Settings for the JSON file consumed by Dukcut.composite(). */
+export interface CompositeRecipe {
+  layers: CompositeLayer[];
+  first?: number;
+  last: number;
+  fps: string | number;
+  exposure?: number;
+  bloom?: number;
+  threshold?: number;
+  flare?: number;
+  aberration?: number;
+  grain?: number;
+  config?: string;
+  view?: string;
+  display?: string;
+  lut?: string;
+  lut_mix?: number;
 }
 
 export interface RenderOptions {
@@ -1155,6 +1190,11 @@ export class Dukcut {
     return this.ask<TemplateAddResult>(["templates", "add", template, project, ...flags]);
   }
 
+  /** Composite EXR passes into a new image sequence project and linear masters. */
+  composite(recipe: string, out: string, options: { python?: string } = {}): Promise<CompositeResult> {
+    return this.ask<CompositeResult>(["composite", recipe, out, ...(options.python ? ["--python", options.python] : [])]);
+  }
+
   /** Bake a Blender shot into a new image sequence project with an optional Python executable. */
   cycles(source: string, out: string, options: {
     python?: string;
@@ -1172,6 +1212,7 @@ export class Dukcut {
     resume?: boolean;
     transparent?: boolean;
     exr?: boolean;
+    passes?: boolean;
   } = {}): Promise<CyclesResult> {
     const { python, region, ...settings } = options;
     const flags: (string | number)[] = [];

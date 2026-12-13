@@ -82,6 +82,22 @@ def bake(args):
     if args.exposure is not None:
         scene.view_settings.exposure = args.exposure
     render = scene.render
+    if args.passes:
+        if render.use_motion_blur:
+            raise ValueError("Disable camera motion blur to export unbiased motion vectors")
+        layer = bpy.context.view_layer
+        layer.use_pass_z = layer.use_pass_normal = layer.use_pass_vector = True
+        layer.use_pass_object_index = layer.use_pass_ambient_occlusion = True
+        layer.use_pass_emit = True
+        # Preserve authored pass indices and assign unused IDs to the rest.
+        objects = sorted((o for o in layer.objects if o.type in
+                          {"MESH", "CURVE", "FONT", "SURFACE", "META", "VOLUME"}),
+                         key=lambda obj: obj.name_full)
+        used = {o.pass_index for o in objects}
+        free = iter(i for i in range(1, 32768) if i not in used)
+        for obj in objects:
+            if not obj.pass_index:
+                obj.pass_index = next(free)
     if args.transparent:
         render.film_transparent = True
     if args.denoise:
@@ -107,11 +123,18 @@ def bake(args):
     settings.color_mode = "RGBA"
     settings.color_management = "FOLLOW_SCENE"
     prepare(args)
+    if args.passes:
+        checkpoint(args.out / "passes.json", {
+            "layer": layer.name,
+            "objects": {obj.name_full: obj.pass_index for obj in objects},
+        })
     reused = 0
     for i, frame in enumerate(range(first, last + 1), 1):
         files = [args.out / f"shot_{i:04}.png"]
         if args.exr:
             files.append(args.out / f"linear_{i:04}.exr")
+        if args.passes:
+            files.append(args.out / f"passes_{i:04}.exr")
         stamp = args.out / f".frame_{i:04}.json"
         if stamp.exists() and all(f.is_file() for f in files):
             if json.loads(stamp.read_text()) == [digest(f) for f in files]:
@@ -120,6 +143,10 @@ def bake(args):
         scene.frame_set(frame)
         bpy.ops.render.render()
         result = bpy.data.images["Render Result"]
+        if args.passes:
+            settings.file_format = "OPEN_EXR_MULTILAYER"
+            settings.color_depth = "32"
+            result.save_render(str(files[-1]), scene=scene)
         if args.exr:
             settings.file_format = "OPEN_EXR"
             settings.color_depth = "16"
@@ -158,6 +185,7 @@ def main():
     parser.add_argument("--exposure", type=float)
     parser.add_argument("--samples", type=int)
     parser.add_argument("--transparent", action="store_true")
+    parser.add_argument("--passes", action="store_true", help="Export 32-bit multilayer EXR and object indices")
     parser.add_argument("--exr", action="store_true")
     parser.add_argument("--resume", action="store_true", help="Reuse verified frames in the partial directory")
     parser.add_argument("--denoise", action="store_true", help="Use Open Image Denoise")

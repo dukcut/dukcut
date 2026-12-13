@@ -196,8 +196,20 @@ fn noise(p: Vec3) -> f32 {
     sum
 }
 
-/// Two separable box passes over the premultiplied excess above white.
-pub(super) fn glow(pixels: &mut [Vec4], w: usize, strength: f32) {
+/// Compress highlights with a continuous slope at the knee. Scale all
+/// channels together to preserve the hue of bright saturated emitters.
+pub(super) fn rolloff(rgb: Vec3, strength: f32) -> Vec3 {
+    let peak = rgb.max_element();
+    let knee = 1. - strength;
+    if strength <= 0. || peak <= knee {
+        return rgb;
+    }
+    let mapped = knee - strength * ((knee - peak) / strength).exp_m1();
+    rgb * (mapped / peak)
+}
+
+/// Two separable box passes over the premultiplied excess above threshold.
+pub(super) fn glow(pixels: &mut [Vec4], w: usize, strength: f32, threshold: f32) {
     if strength <= 0. {
         return;
     }
@@ -207,7 +219,7 @@ pub(super) fn glow(pixels: &mut [Vec4], w: usize, strength: f32) {
         .iter()
         .map(|p| {
             let rgb = p.truncate();
-            rgb * ((rgb.max_element() - p.w).max(0.) / rgb.max_element().max(1e-6))
+            rgb * ((rgb.max_element() - threshold * p.w).max(0.) / rgb.max_element().max(1e-6))
         })
         .collect();
     let mut tmp = vec![Vec3::ZERO; pixels.len()];
@@ -241,6 +253,15 @@ pub(super) fn glow(pixels: &mut [Vec4], w: usize, strength: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn highlights_preserve_hue_and_leave_shadows_alone() {
+        let c = Vec3::new(3., 1.5, 0.75);
+        assert_eq!(rolloff(c, 0.), c);
+        assert_eq!(rolloff(c / 10., 0.5), c / 10.);
+        let mapped = rolloff(c, 0.5);
+        assert!(mapped.x > 0.9 && mapped.x < 1.);
+        assert_eq!(mapped.x, mapped.y * 2.);
+    }
     #[test]
     fn transfer_round_trips_the_ramp_and_clips_only_for_output() {
         for level in 0..=255 {

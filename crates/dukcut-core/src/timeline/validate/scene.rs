@@ -48,6 +48,7 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
             ("intensity", &l.intensity),
             ("ambient", &l.ambient),
             ("bloom", &l.bloom),
+            ("bloom_threshold", &l.bloom_threshold),
         ] {
             check(
                 v.problem().is_none() && v.values().iter().all(|x| (0.0..=16.0).contains(x)),
@@ -55,6 +56,24 @@ pub(in crate::timeline) fn scene_issues(scene: &Scene, at: ClipAt) -> Vec<Issue>
                 "use a number or keyframes from 0 to 16",
             );
         }
+        check(
+            l.exposure.problem().is_none()
+                && l.exposure
+                    .values()
+                    .iter()
+                    .all(|x| (-20.0..=20.0).contains(x)),
+            "lighting/exposure",
+            "use a number or keyframes from -20 to 20 stops",
+        );
+        check(
+            l.highlight_rolloff.problem().is_none()
+                && l.highlight_rolloff
+                    .values()
+                    .iter()
+                    .all(|x| (0.0..=1.0).contains(x)),
+            "lighting/highlight_rolloff",
+            "use a number or keyframes from 0 to 1",
+        );
         for (name, v) in [("color", &l.color), ("sky", &l.sky), ("ground", &l.ground)] {
             if let Some(msg) = v.problem() {
                 check(false, &format!("lighting/{name}"), msg);

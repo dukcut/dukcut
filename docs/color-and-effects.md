@@ -87,6 +87,94 @@ Curves and the LUT go through R'G'B' one 2×2 block of pixels at a time:
 each pixel keeps its own brightness and the block shares the mean of their
 colors, as 4:2:0 pictures do.
 
+## Linear EXR finishing
+
+Use `dukcut composite` to work on floating-point image passes before
+editing the shot into a video. It processes one frame at a time on CPU.
+The command writes two versions of each frame into a new directory.
+
+- `linear_%04d.exr` holds premultiplied scene-linear RGBA at 32 bits per
+  channel, including light, optical effects and exposure. Values above
+  one survive. Use these files to continue grading or compositing.
+- `shot_%04d.png` holds straight RGBA at 16 bits per channel after the
+  OCIO view, optional display LUT and grain. The generated `project.json`
+  plays these PNGs as an [image sequence](images-and-shapes.md#image-sequences).
+  The normal video compositor and SDR export retain their existing
+  precision. Choose the sRGB display for this path. Other displays are
+  for review with a matching external viewer.
+
+### Reproduce the harbour comparison
+
+Use a fresh directory from the repository root. The first two commands
+install Python dependencies for the optional compositor and Blender.
+Use the path to your dukcut binary in place of `dukcut`.
+
+```sh
+uv venv --python 3.11 target/blender
+uv pip install --python target/blender/bin/python bpy==4.5.3 numpy==1.26.4 \
+  OpenEXR==3.5.5 opencolorio==2.6.0 opencv-python-headless==4.11.0.86
+target/blender/bin/python scripts/cycles-city.py target/finish
+cp examples/finishing/* target/finish/
+dukcut cycles target/finish/city.blend target/finish/city --python target/blender/bin/python -- \
+  --hdri target/finish/sunset.hdr --samples 5 --denoise --view AgX --passes --resume
+dukcut composite target/finish/harbour.json target/finish/harbour --python target/blender/bin/python
+dukcut render target/finish/compare.json -o target/finish/comparison.mp4 --crf 16
+```
+
+The [example recipe](../examples/finishing/harbour.json) grades 48 frames.
+For another look, change the recipe and run `composite` with a new output
+directory. The original EXRs can be reused without running Cycles again.
+For a fast numerical check, run
+`target/blender/bin/python -B scripts/check-composite.py`.
+
+### Recipe
+
+Paths are relative to the recipe. Use positive `fps` (a number or a
+fraction string such as `"24000/1001"`), inclusive `first` (default 1)
+and `last`. Inputs can be still EXRs or sequences with `%d` or `%04d`.
+All inputs must have the same even dimensions and use the same scene-linear
+color space with premultiplied alpha. Single-part files are supported.
+A missing alpha channel falls back to Combined alpha or full opacity.
+
+```json
+{
+  "fps": 24, "first": 1, "last": 48,
+  "layers": [
+    {"source": "city/passes_%04d.exr", "ao": 0.15, "focus": 20, "radius": 3, "shutter": 0.25},
+    {"source": "city/passes_%04d.exr", "pass": "Emit", "mode": "add", "opacity": 0.12}
+  ],
+  "exposure": 0.25, "bloom": 0.2, "threshold": 1.5,
+  "view": "AgX", "lut": "dusk.cube", "lut_mix": 0.6
+}
+```
+
+Layers are listed back to front. Per-layer options are evaluated in this order.
+
+| Setting | Meaning |
+|---|---|
+| `source`, `layer`, `pass` | EXR path, optional Blender view layer and color pass (default `Combined`). Flat RGB(A) works directly. Specify the layer if more than one is present. |
+| `gain` | Linear RGB multiplier, 0–64, default 1. |
+| `ao` | 0–1. Multiply surface colors by the AO pass, leaving the sky alone using depth. |
+| `light` | World-space vector toward a fill light. Its length controls strength up to 8. Uses the normal pass for diffuse relighting. |
+| `objects` | Array of integer `IndexOB` values to keep. Read the IDs in `passes.json`. Zero selects the background. This is a hard mask. |
+| `focus`, `radius` | Set both to enable depth blur. Focus distance in scene units, maximum blur radius in pixels (0.01–128). Four blur levels per side of focus approximate lens defocus. |
+| `shutter` | 0–1 frame. Nine samples along the Cycles Vector pass. This screen-space approximation cannot reveal occluded surfaces. |
+| `opacity`, `mode` | Scale premultiplied RGBA by opacity (0–1), then composite `over` or `add`. Add sums RGB and keeps maximum coverage. |
+
+Global `exposure` is in stops (−20 to 20). `bloom` (0–3) spreads excess
+light at three scales and `flare` (0–1) adds tinted reflections across the
+optical center. Both use the same linear `threshold` (default 1).
+`aberration` shifts red and blue radially by up to 32 pixels at the corners.
+
+For delivery, `config` selects an OCIO configuration with the
+`scene_linear` role. By default the command locates the installed Blender
+configuration. Explicit configurations work without bpy. `display` and
+`view` default to `sRGB` and `AgX`. A display-referred `.cube` path in
+`lut` runs after the display transform. `lut_mix` blends it from 0 to 1
+(default 1). `grain` (0–0.25) adds deterministic luminance noise strongest
+in the midtones. All effects default to off. No display transform, LUT
+or grain is baked into the linear master.
+
 ## Effects
 
 `effects` filter the picture after `grade`, always in this order, whatever

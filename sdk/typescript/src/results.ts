@@ -50,6 +50,7 @@ export interface Answers {
   check: CheckResult;
   render: RenderResult;
   cycles: CyclesResult;
+  composite: CompositeResult;
   watch: WatchEvent;
   presets: PresetsResult;
   encoders: EncodersResult;
@@ -253,6 +254,15 @@ export type WatchEvent =
       error: string;
       t?: number;
     };
+
+export interface CompositeResult {
+  ok: true;
+  output: string;
+  width: number;
+  height: number;
+  frames: number;
+  view: string;
+}
 
 export interface CyclesResult {
   ok: true;

@@ -220,8 +220,7 @@ export const arcada: Project = {
   ],
 };
 
-if (import.meta.main) {
-  const dir = process.argv[2] ?? "target/phase8";
+export function writeArcada(dir: string, project: Project) {
   mkdirSync(dir, { recursive: true });
   const edge = (u: number) => Math.min(u, 1 - u);
   writeFileSync(
@@ -242,5 +241,7 @@ if (import.meta.main) {
     }),
   );
   writeFileSync(join(dir, "score.wav"), score());
-  writeFileSync(join(dir, "project.json"), JSON.stringify(arcada, null, 2));
+  writeFileSync(join(dir, "project.json"), JSON.stringify(project, null, 2));
 }
+
+if (import.meta.main) writeArcada(process.argv[2] ?? "target/phase8", arcada);

@@ -330,8 +330,8 @@ when making the transparent scene layer. Wire edges keep their own color.
 | `rim`, `rim_color` | Animated Fresnel edge strength from 0 to 16 (0) and color (white) |
 | `shader` | Up to 32 ordered operations computing the base color before tint. Empty uses the texture or white |
 
-The reflection gradient approximates a distant environment. It does not
-trace other objects. The shadow map fits all geometry, so very large
+The default reflection gradient approximates a distant environment.
+Enable `indirect.reflections` to trace nearby objects. The shadow map fits all geometry, so very large
 backgrounds reduce shadow resolution. The [mechanism example](../sdk/typescript/examples/mechanism.ts)
 uses box and sphere primitives to show a moving assembly.
 
@@ -363,8 +363,69 @@ follows the existing directional light's direction, color and intensity.
 - Up to eight `points` add diffuse and specular light to materials.
   Position (XY), depth (Z), color and peak intensity (0–256) accept keys.
   Each light has a fixed world-space radius (0.00001–1000000) with
-  smooth falloff to zero. Only the directional source casts shadows.
-  These are analytic effects. Nearby objects do not appear in reflections.
+  smooth falloff to zero. Enable `shadows` on a point to trace visibility
+  between the surface and that light.
+
+### Ambient occlusion, diffuse bounce and reflections
+
+Add `indirect` under `scene.lighting`. Each point light also accepts its
+own `shadows` switch, independent of the directional shadow map.
+
+```json
+{
+  "indirect": {
+    "radius": 5, "samples": 6,
+    "occlusion": 0.75, "bounce": 0.4, "reflections": 0.9
+  },
+  "points": [
+    {"position": [-0.8, -0.5], "depth": -0.5, "radius": 3,
+     "intensity": 8, "color": "#ffe2ac", "shadows": true}
+  ]
+}
+```
+
+The three strengths accept keyframes and default to zero. Set a
+`material` on each receiver. Opaque objects can cast shadows and appear
+in reflections even when they are off camera. The renderer builds a
+bounding volume hierarchy over world-space triangles for each sampled
+pose. Instances, detail selection, skinning and parent transforms apply
+before tracing. Rays see both sides of a triangle. Transparent objects
+and particles are omitted as blockers. A base texture cuts out at alpha
+below 0.5.
+
+- `radius` (required, 0.00001–1000000 world units) limits secondary
+  rays. Choose a radius near the size of the features that should
+  exchange light. Local shadows trace up to the light itself.
+- `occlusion` (0–1) attenuates ambient fill and environment reflections
+  near surrounding objects. It leaves direct light and emission intact.
+- `bounce` (0–4) returns one diffuse bounce of nearby color and emission.
+  Secondary hits evaluate base textures, shader color, metal fraction,
+  directional shadows and local illumination. They omit local shadow
+  rays and further specular or diffuse bounces.
+- `samples` (1–32, default 6) sets a deterministic cosine-weighted
+  hemisphere pattern shared by occlusion and bounce. Low counts can
+  produce visible bands, particularly near small bright emitters.
+- `reflections` (0–1) traces one mirror ray and mixes the hit with the
+  sky according to roughness and distance. This approximates glossy
+  surfaces without sampling a blurred reflection lobe. A miss keeps
+  the environment. A fully rough surface skips the mirror ray.
+- A point with `shadows: true` casts hard shadows. It can be used without
+  `indirect`. Each contributing shadowed light costs one visibility ray.
+
+For CPU previews start with `scene.pixel_shading: true` and two to four
+samples. Raising the sample count affects bounce and occlusion only.
+Aperture and motion blur multiply the work. Omit the new controls to
+keep the original lighting path.
+
+[Arcada with indirect light](../sdk/typescript/examples/arcada-lit.ts)
+generates two projects with identical camera timing, geometry and audio.
+
+```sh
+bun sdk/typescript/examples/arcada-lit.ts target/phase9
+target/release/dukcut validate target/phase9/project.json
+target/release/dukcut frame target/phase9/baseline.json --at 5 -o target/phase9/before.png
+target/release/dukcut frame target/phase9/project.json --at 5 -o target/phase9/after.png
+```
 
 ### Detail by distance
 

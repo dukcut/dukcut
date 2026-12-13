@@ -5,6 +5,7 @@ mod light;
 mod ocean;
 mod rig;
 mod shadow;
+mod trace;
 use crate::{gradient::rgb_to_yuv709, text::Sprite};
 use dukcut_core::{
     project::{Animated, Color},
@@ -141,7 +142,10 @@ fn geometry<'a>(
     let eye = pose.eye;
     let tan_y = (pose.fov.to_radians() * 0.5).tan();
     let tan_x = tan_y * canvas.x / canvas.y;
-    let shadows = source.scene.lighting.as_ref().is_some_and(|l| l.shadows);
+    let shadows =
+        source.scene.lighting.as_ref().is_some_and(|l| {
+            l.shadows || l.indirect.is_some() || l.points.iter().any(|p| p.shadows)
+        });
     for (index, o) in source.scene.objects.iter().enumerate() {
         let (origin, basis) = pose.objects[index];
         // One conservative local bounding radius for all copies of this mesh.

@@ -724,7 +724,18 @@ export interface PointLight {
   radius: number;
 }
 
+export interface Environment {
+  /** Equirectangular Radiance RGBE file, relative to the project. */
+  path: string;
+  intensity?: Animated<number>;
+  /** Horizontal rotation in degrees. */
+  rotation?: Animated<number>;
+  /** Show the panorama behind geometry. Defaults to false. */
+  background?: boolean;
+}
+
 export interface Lighting {
+  environment?: Environment;
   /** Directional shadow filter radius in atlas texels, 0–8. */
   shadow_softness?: number;
   indirect?: Indirect;
@@ -744,6 +755,14 @@ export interface Lighting {
 }
 
 export interface Material {
+  /** Dielectric transmission (0–1). Keep object opacity at 1 for solid glass. */
+  transmission?: Animated<number>;
+  /** Index of refraction, 1–3. Default 1.5. */
+  ior?: number;
+  clearcoat?: Animated<number>;
+  clearcoat_roughness?: number;
+  /** Signed GGX stretch along the surface UV axes, from -1 to 1. */
+  anisotropy?: number;
   roughness?: Animated<number>;
   metallic?: Animated<number>;
   emission?: Animated<number>;

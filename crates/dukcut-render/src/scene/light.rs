@@ -1,7 +1,7 @@
 //! Lighting and shader graphs operate in linear RGB. Decode uniform inputs
 //! once per frame. The HDR result stays unclipped until after bloom.
 use super::{Surface, Triangle, rgb, scalar, shadow};
-use dukcut_core::project::{Lighting, MAX_NODES, Material, Scene, ShaderNode};
+use dukcut_core::project::{Lighting, MAX_NODES, Material, ShaderNode};
 use glam::{Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
@@ -39,6 +39,7 @@ struct Point {
 }
 #[derive(Default)]
 pub(super) struct Cache {
+    diffuse: Option<[Vec3; 9]>,
     index: Option<super::trace::Index>,
     shadows: Option<shadow::Map>,
     probes: super::probes::Grid,
@@ -57,6 +58,7 @@ struct Indirect {
 }
 
 pub(super) struct Light<'a> {
+    panorama: Option<super::environment::Panorama<'a>>,
     tree: Option<super::trace::Tree<'a>>,
     indirect: Option<Indirect>,
     atmosphere: Option<Sky>,
@@ -90,7 +92,8 @@ impl<'a> Light<'a> {
             .shadows
             .as_ref()
             .map_or(1., |m| m.visibility(position, nl));
-        let mut irradiance = Vec3::splat(self.ambient) + self.color * nl * visibility;
+        let mut irradiance =
+            Vec3::splat(self.ambient) + self.color * nl * visibility + self.irradiance(n);
         for p in &self.points {
             let delta = p.position - position;
             let u = delta.length_squared() * p.inv_radius2;
@@ -103,6 +106,51 @@ impl<'a> Light<'a> {
         base * (irradiance * (1. - paint.factors(hit.uv).1) + Vec3::splat(paint.emission))
     }
 
+    // The hit normal always faces the incoming ray. Follow the same
+    // surface to its exit, allowing one internal reflection before stopping.
+    fn transmit(
+        &self,
+        position: Vec3,
+        n: Vec3,
+        incident: Vec3,
+        triangle: usize,
+        ior: f32,
+        tint: Vec3,
+    ) -> Vec3 {
+        let mut ray = incident.refract(n, ior.recip()).normalize_or_zero();
+        let Some(tree) = &self.tree else {
+            return self.environment(ray, 0.) * tint;
+        };
+        let object = tree.world[triangle].object;
+        let mut origin = offset(position, -n);
+        let mut length = 0.;
+        let mut filter = tint.clamp(Vec3::ZERO, Vec3::ONE);
+        for _ in 0..2 {
+            let Some(hit) = tree.cast(origin, ray, f32::INFINITY, false) else {
+                return self.environment(ray, 0.) * filter;
+            };
+            let point = origin + ray * hit.distance;
+            if !std::ptr::eq(hit.surface, &tree.surfaces[object]) {
+                return self.radiance(&hit, point, ray) * filter;
+            }
+            length += hit.distance;
+            filter = tint.clamp(Vec3::ZERO, Vec3::ONE).powf(length);
+            let out = ray.refract(hit.normal, ior);
+            if out != Vec3::ZERO {
+                let dir = out.normalize();
+                let start = offset(point, -hit.normal);
+                return filter
+                    * tree.cast(start, dir, f32::INFINITY, false).map_or_else(
+                        || self.environment(dir, 0.),
+                        |next| self.radiance(&next, start + dir * next.distance, dir),
+                    );
+            }
+            origin = offset(point, hit.normal);
+            ray = ray.reflect(hit.normal);
+        }
+        Vec3::ZERO
+    }
+
     fn indirect_light(
         &self,
         triangle: usize,
@@ -111,7 +159,7 @@ impl<'a> Light<'a> {
         reflected: Vec3,
         rough: f32,
     ) -> (f32, Vec3, Vec3) {
-        let mut env = self.sky_color(reflected, rough);
+        let mut env = self.environment(reflected, rough);
         let origin = offset(position, n);
         let (Some(tree), Some(settings)) = (&self.tree, &self.indirect) else {
             return (1., Vec3::ZERO, env);
@@ -208,11 +256,21 @@ impl<'a> Light<'a> {
     }
 
     pub fn has_sky(&self) -> bool {
-        self.atmosphere.is_some()
+        self.atmosphere.is_some() || self.panorama.as_ref().is_some_and(|p| p.background)
     }
 
     // The same world-space sky illuminates glossy surfaces and uncovered pixels.
-    pub fn sky_color(&self, ray: Vec3, rough: f32) -> Vec3 {
+    fn irradiance(&self, n: Vec3) -> Vec3 {
+        self.panorama
+            .as_ref()
+            .map_or(Vec3::ZERO, |p| p.irradiance(n))
+    }
+    fn environment(&self, ray: Vec3, rough: f32) -> Vec3 {
+        self.panorama
+            .as_ref()
+            .map_or_else(|| self.sky_color(ray, rough), |p| p.radiance(ray, rough))
+    }
+    fn sky_color(&self, ray: Vec3, rough: f32) -> Vec3 {
         let Some(a) = &self.atmosphere else {
             return self.ground.lerp(self.sky, 0.5 - 0.5 * ray.y * (1. - rough));
         };
@@ -245,7 +303,11 @@ impl<'a> Light<'a> {
     }
 
     pub fn background(&self, ray: Vec3) -> Vec3 {
-        let sky = self.sky_color(ray, 0.);
+        let sky = self
+            .panorama
+            .as_ref()
+            .filter(|p| p.background)
+            .map_or_else(|| self.sky_color(ray, 0.), |p| p.radiance(ray, 0.));
         self.atmosphere
             .as_ref()
             .map_or(sky, |a| sky + self.scatter(a, ray, 1.))
@@ -264,13 +326,14 @@ impl<'a> Light<'a> {
     }
 
     pub fn new(
-        scene: &Scene,
+        source: &'a dukcut_core::timeline::SceneSource,
         t: f64,
         eye: Vec3,
         world: &'a [Triangle],
         surfaces: &'a [Surface<'a>],
         cache: &'a mut Cache,
     ) -> Self {
+        let scene = &source.scene;
         let default = Lighting::default();
         let l = scene.lighting.as_ref().unwrap_or(&default);
         let direction = Vec3::from_array(l.direction.map(|x| x as f32)).normalize();
@@ -326,8 +389,25 @@ impl<'a> Light<'a> {
                 }
             })
             .filter(|i| i.reflections > 0. || !i.directions.is_empty());
-        let tree = (indirect.is_some() || l.points.iter().any(|p| p.shadows))
-            .then(|| super::trace::Tree::new(world, surfaces, &mut cache.index));
+        let panorama = l
+            .environment
+            .as_ref()
+            .zip(source.environment.as_deref())
+            .map(|(e, map)| super::environment::Panorama {
+                background: e.background,
+                strength: scalar(&e.intensity, t).clamp(0., 64.),
+                rotation: glam::Mat3::from_rotation_y(-scalar(&e.rotation, t).to_radians()),
+                map,
+                diffuse: cache
+                    .diffuse
+                    .get_or_insert_with(|| super::environment::project(map)),
+            });
+        let tree = (surfaces
+            .iter()
+            .any(|s| s.material.as_ref().is_some_and(|m| m.transmission > 0.))
+            || indirect.is_some()
+            || l.points.iter().any(|p| p.shadows))
+        .then(|| super::trace::Tree::new(world, surfaces, &mut cache.index));
         if indirect
             .as_ref()
             .is_some_and(|i| i.spacing > 0. && !i.directions.is_empty())
@@ -342,6 +422,10 @@ impl<'a> Light<'a> {
                     indirect.as_ref().unwrap().bounce,
                 ),
             ];
+            if let Some(env) = &panorama {
+                key.push(env.rotation.x_axis);
+                key.push(Vec3::splat(env.strength));
+            }
             for p in &l.points {
                 key.extend([
                     super::pair(&p.position, t).extend(scalar(&p.depth, t)),
@@ -359,6 +443,7 @@ impl<'a> Light<'a> {
             cache.probes.prepare(key);
         }
         Self {
+            panorama,
             probes: &cache.probes,
             tree,
             indirect,
@@ -405,6 +490,11 @@ impl<'a> Light<'a> {
 
 pub(super) struct Paint<'a> {
     map: Option<&'a dukcut_core::timeline::Texture>,
+    transmission: f32,
+    ior: f32,
+    coat: f32,
+    coat_rough: f32,
+    anisotropy: f32,
     rough: f32,
     metal: f32,
     emission: f32,
@@ -433,6 +523,11 @@ impl<'a> Paint<'a> {
             .collect();
         Self {
             map,
+            transmission: scalar(&m.transmission, t).clamp(0., 1.),
+            ior: m.ior as f32,
+            coat: scalar(&m.clearcoat, t).clamp(0., 1.),
+            coat_rough: (m.clearcoat_roughness as f32).max(0.05),
+            anisotropy: m.anisotropy as f32,
             rough: scalar(&m.roughness, t).clamp(0., 1.),
             metal: scalar(&m.metallic, t).clamp(0., 1.),
             emission: scalar(&m.emission, t).clamp(0., 16.),
@@ -482,9 +577,9 @@ impl<'a> Paint<'a> {
         normal: Vec3,
         uv: Vec2,
         tex: Vec3,
-        surface: (Vec3, usize),
+        surface: (Vec3, usize, &[super::Vertex; 3]),
     ) -> Vec3 {
-        let (tint, triangle) = surface;
+        let (tint, triangle, vertices) = surface;
         let (rough, metal) = self.factors(uv);
         let view = (l.eye - position).normalize_or_zero();
         let n = if normal.dot(view) < 0. {
@@ -496,8 +591,16 @@ impl<'a> Paint<'a> {
         let nl = n.dot(l.direction).max(0.);
         let fresnel = (1. - nv).powi(5);
         let base = tint * self.program(uv, tex, fresnel);
-        let f0 = Vec3::splat(0.04).lerp(base, metal);
-        let diffuse = base * (1. - metal);
+        let dielectric = if self.ior == 1.5 {
+            0.04
+        } else {
+            ((self.ior - 1.) / (self.ior + 1.)).powi(2)
+        };
+        let f0 = Vec3::splat(dielectric).lerp(base, metal);
+        let diffuse = base * (1. - metal) * (1. - self.transmission);
+        let frame = (self.anisotropy != 0.).then(|| {
+            super::tangent_frame(n, *vertices).unwrap_or_else(|| n.any_orthonormal_pair())
+        });
         let illuminate = |direction: Vec3, radiance: Vec3, nl: f32| {
             let half = (view + direction).normalize_or_zero();
             let nh = n.dot(half).clamp(0., 1.);
@@ -505,11 +608,37 @@ impl<'a> Paint<'a> {
             let f = f0 + (Vec3::ONE - f0) * (1. - vh).powi(5);
             // GGX with Schlick visibility and a Lambert diffuse term.
             let a2 = rough.powi(4);
-            let d = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.) + 1.).powi(2)).max(1e-8);
+            let distribution = |a2: f32| {
+                a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.) + 1.).powi(2)).max(1e-8)
+            };
+            let d = if let Some((t, b)) = frame {
+                let aspect = (1. - 0.9 * self.anisotropy.abs()).sqrt();
+                let scale = if self.anisotropy > 0. {
+                    aspect
+                } else {
+                    1. / aspect
+                };
+                let q =
+                    ((half.dot(t) * scale).powi(2) + (half.dot(b) / scale).powi(2)) / a2 + nh * nh;
+                1. / (std::f32::consts::PI * a2 * q * q).max(1e-8)
+            } else {
+                distribution(a2)
+            };
             let k = (rough + 1.).powi(2) / 8.;
             let g = |cos: f32| cos / (cos * (1. - k) + k);
             let spec = f * (d * g(nv) * g(nl) / (4. * nl * nv).max(1e-5));
-            ((Vec3::ONE - f) * diffuse + spec) * radiance * nl
+            let mut lobes = (Vec3::ONE - f) * diffuse + spec;
+            if self.coat > 0. {
+                let coat_f = self.coat * (0.04 + 0.96 * (1. - vh).powi(5));
+                let coat_k = (self.coat_rough + 1.).powi(2) / 8.;
+                let vis = |c: f32| c / (c * (1. - coat_k) + coat_k);
+                lobes = lobes * (1. - coat_f)
+                    + Vec3::splat(
+                        coat_f * distribution(self.coat_rough.powi(4)) * vis(nv) * vis(nl)
+                            / (4. * nl * nv).max(1e-5),
+                    );
+            }
+            lobes * radiance * nl
         };
         let shadow = l
             .shadows
@@ -545,11 +674,20 @@ impl<'a> Paint<'a> {
         }
         let reflected = 2. * nv * n - view;
         let (ao, fill, env) = l.indirect_light(triangle, position, n, reflected, rough);
-        direct
-            + diffuse * (Vec3::splat(l.ambient * ao) + fill)
-            + env * (f0 + (Vec3::ONE - f0) * fresnel) * (1. - 0.7 * rough) * ao
-            + base * self.emission
-            + self.rim * fresnel
+        let reflectance = f0 + (Vec3::ONE - f0) * fresnel;
+        let mut ambient = diffuse * ((Vec3::splat(l.ambient) + l.irradiance(n)) * ao + fill)
+            + env * reflectance * (1. - 0.7 * rough) * ao;
+        if self.transmission > 0. && metal < 1. {
+            let transmitted = l.transmit(position, n, -view, triangle, self.ior, base);
+            ambient += transmitted * (Vec3::ONE - reflectance) * (self.transmission * (1. - metal));
+        }
+        if self.coat > 0. {
+            ambient = ambient.lerp(
+                l.environment(reflected, self.coat_rough),
+                self.coat * (0.04 + 0.96 * fresnel),
+            );
+        }
+        direct + ambient + base * self.emission + self.rim * fresnel
     }
 }
 

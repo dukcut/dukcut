@@ -351,3 +351,34 @@ fn no_op_install_and_update_do_not_need_a_writable_lock() {
         }
     }
 }
+
+#[test]
+fn update_repairs_only_a_stale_checksum_for_current_content() {
+    let home = common::TestDir::new("skills-stale-marker");
+    fs::create_dir(home.join("project")).unwrap();
+    assert_eq!(skills(&home, &["install", "codex"]).0, 0);
+    let copy = home.join(".agents/skills/dukcut");
+    let marker = copy.join(".dukcut-skill.sha256");
+    let expected = fs::read(&marker).unwrap();
+    let skill = copy.join("SKILL.md");
+    let original = home.join("original");
+    fs::hard_link(&skill, &original).unwrap();
+    fs::write(&marker, "stale").unwrap();
+    for args in [&["status"][..], &["update", "--dry-run"]] {
+        assert_eq!(skills(&home, args).0, 0);
+        assert_eq!(fs::read(&marker).unwrap(), b"stale");
+    }
+    assert_eq!(skills(&home, &["update"]).0, 0);
+    assert_eq!(fs::read(&marker).unwrap(), expected);
+    let lock = home.join(".agents/skills/.dukcut-install.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(lock).unwrap();
+    assert_eq!(skills(&home, &["update"]).0, 0);
+    fs::write(original, "local").unwrap();
+    assert_eq!(fs::read(skill).unwrap(), b"local");
+    assert_eq!(
+        skills(&home, &["update"]).1["skills"][0]["status"],
+        "modified"
+    );
+    assert_eq!(fs::read(marker).unwrap(), expected);
+}

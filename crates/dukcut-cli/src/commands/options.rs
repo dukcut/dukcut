@@ -50,6 +50,9 @@ struct Round {
     options: Vec<Choice>,
     /// The id of the option `dukcut choose` applied; null until then.
     chosen: Option<String>,
+    /// Advance on every selection, including choices made on other projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection_version: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -222,6 +225,7 @@ pub fn options_command(args: &OptionsArgs, as_json: bool) -> Result<()> {
         variant: variant.clone(),
         options: Vec::new(),
         chosen: None,
+        selection_version: None,
     };
     let mut cells = Vec::new();
     signals::catch();
@@ -359,14 +363,31 @@ pub fn choose_command(
         )
         .into());
     };
-    round.chosen = Some(chosen.id.clone());
     // NUL reserves this receipt namespace from CLI-supplied edit keys.
     let key = format!(
         "\0choose:{}",
         dukcut_core::sha256::hex(dir.canonicalize()?.as_os_str().as_encoded_bytes())
     );
-    let digest = dukcut_core::sha256::hex(&serde_json::to_vec(&round)?);
     let mut editing = Editing::open(project, dry_run)?;
+    // A page failure leaves the exact receipted record on disk. A record
+    // failure leaves its predecessor. Never repair over a later selection.
+    let published = record_only
+        && round.chosen.as_ref() == Some(&chosen.id)
+        && editing.has_receipt(
+            &key,
+            &dukcut_core::sha256::hex(&serde_json::to_vec(&round)?),
+        );
+    if !published {
+        round.chosen = Some(chosen.id.clone());
+        round.selection_version = Some(
+            round
+                .selection_version
+                .unwrap_or_default()
+                .checked_add(1)
+                .context("too many selections in this round")?,
+        );
+    }
+    let digest = dukcut_core::sha256::hex(&serde_json::to_vec(&round)?);
     if record_only {
         if !editing.has_receipt(&key, &digest) {
             return Err(invalid(

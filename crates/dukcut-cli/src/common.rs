@@ -190,7 +190,14 @@ fn publish(path: &Path, write: impl FnOnce(std::fs::File) -> Result<()>) -> Resu
             .context("missing output filename")?
             .to_string_lossy();
         let permissions = match fs::metadata(path) {
-            Ok(meta) if meta.is_file() => Some(meta.permissions()),
+            Ok(meta) if meta.is_file() => {
+                // Permission to rename in the directory alone cannot authorize a write.
+                if meta.permissions().readonly() {
+                    anyhow::bail!("destination is read-only");
+                }
+                fs::File::options().write(true).open(path)?;
+                Some(meta.permissions())
+            }
             Ok(_) => anyhow::bail!("destination is not a regular file"),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),

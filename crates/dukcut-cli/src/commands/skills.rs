@@ -59,7 +59,7 @@ pub fn skills_command(command: &SkillsCommand, as_json: bool) -> Result<()> {
     for path in paths {
         let mut found = inspect(&path)?;
         let update = matches!(command, SkillsCommand::Update { .. });
-        let _lock = if write && !dry_run && found.state.needs_write(update, force) {
+        let _lock = if write && !dry_run && found.needs_write(update, force) {
             // Use a stable sibling because the two managed files are replaced.
             let parent = path.parent().unwrap();
             fs::create_dir_all(parent)?;
@@ -77,7 +77,7 @@ pub fn skills_command(command: &SkillsCommand, as_json: bool) -> Result<()> {
         if found.state == State::Missing && update {
             continue;
         }
-        let status = if write && found.state.needs_write(update, force) {
+        let status = if write && found.needs_write(update, force) {
             put(&path, &found, dry_run)?
         } else {
             found.state.label()
@@ -188,15 +188,6 @@ enum State {
 }
 
 impl State {
-    fn needs_write(self, update: bool, force: bool) -> bool {
-        match self {
-            Self::Missing => !update,
-            Self::Modified => force,
-            Self::Outdated => true,
-            Self::Linked | Self::Blocked | Self::Current => false,
-        }
-    }
-
     fn label(self) -> &'static str {
         match self {
             Self::Missing => "missing",
@@ -217,6 +208,20 @@ struct Found {
 }
 
 impl Found {
+    fn needs_write(&self, update: bool, force: bool) -> bool {
+        match self.state {
+            State::Missing => !update,
+            State::Modified => force,
+            State::Outdated => true,
+            State::Linked | State::Blocked => false,
+            // An interrupted update can leave the previous installation's marker.
+            State::Current => self
+                .checksum
+                .as_deref()
+                .is_some_and(|expected| expected != digest(CONTENT).as_bytes()),
+        }
+    }
+
     fn at(state: State) -> Self {
         Self {
             state,
@@ -303,7 +308,15 @@ fn put(path: &Path, found: &Found, dry_run: bool) -> Result<&'static str> {
             path.display()
         );
     }
-    write_atomic(path, SKILL, CONTENT)?;
+    if found.state != State::Current {
+        write_atomic(path, SKILL, CONTENT)?;
+        if inspect(path)?.state != State::Current {
+            bail!(
+                "the skill at {} changed during installation",
+                path.display()
+            );
+        }
+    }
     write_atomic(path, CHECKSUM, digest(CONTENT).as_bytes())?;
     Ok("installed")
 }

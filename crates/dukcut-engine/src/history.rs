@@ -22,6 +22,16 @@ fn state(directory: &Path, index: usize) -> PathBuf {
     directory.join(format!("{index:05}.json"))
 }
 
+// File sync alone does not persist directory entries. Rust's standard
+// library supports opening directories for synchronization on Unix.
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(directory)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
+}
+
 /// Write in the destination directory so the final rename stays on one
 /// filesystem. A failed write never truncates the existing file.
 fn replace(path: &Path, text: &str) -> io::Result<()> {
@@ -174,6 +184,9 @@ impl History {
                     // A later legacy edit may have changed the project again.
                     // Only the commit rename removes the staged file while
                     // this journal is live. Older journals only have hashes.
+                    // Finish a rename interrupted before its directory sync
+                    // before any subsequent transaction replaces this head.
+                    sync_directory(project.parent().unwrap())?;
                     if project.with_file_name(name).try_exists()? {
                         before
                     } else {
@@ -274,6 +287,13 @@ impl Transaction {
     fn prepare(&self) -> io::Result<()> {
         if !self.directory.join("head").try_exists()? {
             fs::create_dir_all(&self.directory)?;
+            // Persist the entire new history path up to the project directory.
+            for parent in self.directory.ancestors().skip(1) {
+                sync_directory(parent)?;
+                if Some(parent) == self.project.parent() {
+                    break;
+                }
+            }
             for &index in &self.history.states {
                 let old = state(self.directory.parent().unwrap(), index);
                 replace(&state(&self.directory, index), &fs::read_to_string(old)?)?;
@@ -365,9 +385,13 @@ impl Transaction {
         }
         let head = self.directory.join("head");
         let saved = serde_json::to_string(&next)?;
+        // The new head must never refer to snapshots lost on restart.
+        sync_directory(&self.directory)?;
         if after == self.current {
-            return replace(&head, &saved);
+            replace(&head, &saved)?;
+            return sync_directory(&self.directory);
         }
+        let parent = self.project.parent().unwrap();
         let staged = stage(&self.project, after)?;
         let pending = Head::Pending {
             staged: Some(staged.file_name().unwrap().to_string_lossy().into_owned()),
@@ -376,20 +400,40 @@ impl Transaction {
             before_revision: Some(sha256::hex(self.current.as_bytes())),
             revision: sha256::hex(after.as_bytes()),
         };
-        if let Err(error) = replace(&head, &serde_json::to_string(&pending)?) {
+        // Until the journal is durable, absence of the staged name must
+        // never be observable as evidence of a successful project rename.
+        let journal = serde_json::to_string(&pending)?;
+        if let Err(error) = sync_directory(parent).and_then(|_| replace(&head, &journal)) {
             let _ = fs::remove_file(staged);
             return Err(error);
         }
+        // A sync failure here leaves the journal and its evidence together.
+        sync_directory(&self.directory)?;
         if let Err(error) = fs::rename(&staged, &self.project) {
-            // Keep the evidence of a failed rename if rollback itself fails.
-            if replace(&head, &serde_json::to_string(&self.history)?).is_ok() {
+            // Only discard the evidence after rollback is durable.
+            if replace(&head, &serde_json::to_string(&self.history)?)
+                .and_then(|_| sync_directory(&self.directory))
+                .is_ok()
+            {
                 let _ = fs::remove_file(staged);
+                let _ = sync_directory(parent);
             }
             return Err(error);
         }
+        sync_directory(parent).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "project replaced but directory sync failed: {error}; verify before retrying"
+                ),
+            )
+        })?;
         // Already committed. Compacting the journal and removing abandoned
         // redo snapshots is optional; neither changes the visible result.
-        if replace(&head, &saved).is_ok() {
+        if replace(&head, &saved)
+            .and_then(|_| sync_directory(&self.directory))
+            .is_ok()
+        {
             for (position, old) in self.history.states.iter().enumerate() {
                 if next.states.get(position) != Some(old) {
                     let _ = fs::remove_file(state(&self.directory, *old));

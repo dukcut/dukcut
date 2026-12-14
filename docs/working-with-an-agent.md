@@ -182,7 +182,7 @@ After fixing the destination, repeat the same choice with `--record-only`
 (or call `recordChoice` in the SDK) to update both files without applying
 the edit again. Repair requires a matching receipt in the original project's
 local history. Use the same round directory and option. Regenerating the
-round invalidates the old repair, even when the labels are identical.
+round or recording a later choice on any project invalidates the old repair.
 Choices made before receipts were introduced cannot be repaired this way.
 
 Rounds are kept in `references/`, which is not ignored by git. The agent

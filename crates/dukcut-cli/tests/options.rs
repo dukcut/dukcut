@@ -278,3 +278,76 @@ fn round_publications_preserve_private_modes() {
         }
     }
 }
+
+#[test]
+fn repair_cannot_supersede_another_projects_selection() {
+    let dir = project("choose-superseded");
+    let video = "videos/main/project.json";
+    fs::copy(dir.join(video), dir.join("other.json")).unwrap();
+    ok(
+        &dir,
+        &[
+            "options",
+            video,
+            "-o",
+            "round",
+            "--at",
+            "1",
+            "--try",
+            "Original=[]",
+            "--try",
+            YELLOW,
+        ],
+    );
+    let page = dir.join("round/index.html");
+    fs::remove_file(&page).unwrap();
+    fs::create_dir(&page).unwrap();
+    assert_eq!(
+        ok(&dir, &["choose", video, "round", "b"])["recorded"],
+        false
+    );
+    fs::remove_dir(&page).unwrap();
+    ok(&dir, &["choose", "other.json", "round", "a"]);
+    let before = fs::read(&page).unwrap();
+    assert_eq!(
+        run(&dir, &["choose", video, "round", "b", "--record-only"]).0,
+        2
+    );
+    assert_eq!(record(&dir.join("round"))["chosen"], "a");
+    assert_eq!(fs::read(page).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn round_publications_require_write_access_to_existing_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project("choose-write-access");
+    let video = "videos/main/project.json";
+    let generate = [
+        "options",
+        video,
+        "-o",
+        "round",
+        "--at",
+        "1",
+        "--try",
+        "Original=[]",
+        "--try",
+        YELLOW,
+    ];
+    ok(&dir, &generate);
+    let repair = ["choose", video, "round", "b", "--record-only"];
+    for name in ["round/options.json", "round/index.html"] {
+        let path = dir.join(name);
+        let before = fs::read(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        assert_ne!(run(&dir, &generate).0, 0);
+        let choice = ok(&dir, &["choose", video, "round", "b"]);
+        assert_eq!(choice["recorded"], false);
+        assert_ne!(run(&dir, &repair).0, 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        ok(&dir, &repair);
+        assert_eq!(record(&dir.join("round"))["chosen"], "b");
+    }
+}

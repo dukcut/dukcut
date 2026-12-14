@@ -148,7 +148,7 @@ dukcut edit project.json '{"op":"trim","clip":"c3","tail":0.4}' \
   current timeline cannot resolve, the reply includes `issues` and omits
   `summary`. Whitespace and JSON field order are ignored.
   Reusing a key with different operations gives `idempotency_conflict` (exit 2).
-* Failed requests and dry runs leave keys available. A successful request
+* Rejected edits and dry runs leave keys available. A successful request
   that makes no change still records its key. Receipts survive undo and redo.
   Deleting the project's history also deletes its receipts.
 
@@ -166,6 +166,11 @@ On Unix, replacement requires write access to both the file and its
 directory. The new file copies the original mode bits. Its owner is the
 saving user, and its group and ACL follow the directory's creation rules.
 Set directory inheritance appropriately for shared projects.
+
+On Unix, dukcut syncs the history and project directories during a save.
+If it reports a sync failure after replacement, the edit may already be
+visible. Retry with the same idempotency key or inspect the project before
+reapplying an unkeyed edit.
 
 The first history write copies older snapshots into a separate `v2`
 directory. Older binaries keep their own history and cannot update these

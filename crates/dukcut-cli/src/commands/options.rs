@@ -8,7 +8,7 @@
 //! and which one was chosen, for later sessions to read.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use dukcut_core::edit::{self, Op};
@@ -319,6 +319,7 @@ pub fn choose_command(
     dir: &Path,
     option: &str,
     dry_run: bool,
+    record_only: bool,
     as_json: bool,
 ) -> Result<()> {
     let record = dir.join(RECORD);
@@ -340,6 +341,19 @@ pub fn choose_command(
         )
         .into());
     };
+    if record_only {
+        round.chosen = Some(chosen.id.clone());
+        write(dir, &round)?;
+        if as_json {
+            output::print(&output::ChoiceRecorded {
+                ok: Yes,
+                recorded: Yes,
+            });
+        } else {
+            println!("recorded {option} in {}", dir.display());
+        }
+        return Ok(());
+    }
     let ops = (chosen.ops.iter().enumerate())
         .map(|(index, op)| {
             serde_json::from_value(op.clone()).map_err(|error| {
@@ -354,20 +368,17 @@ pub fn choose_command(
     let id = chosen.id.clone();
     Editing::open(project, dry_run)?.apply_and_report(&ops, None, &[], as_json, || {
         round.chosen = Some(id);
-        write(dir, &round).context("could not finish updating the options record and page")
+        write(dir, &round).context("could not finish updating the options record and page; retry with choose --record-only")?;
+        Ok(Some(true))
     })
 }
 
 /// Writes the record of a round and the page that shows it.
 fn write(dir: &Path, round: &Round) -> Result<()> {
-    let put = |name: &str, text: String| {
-        let path: PathBuf = dir.join(name);
-        std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
-    };
     // Every field has string keys and plain values, which cannot fail.
     let record = serde_json::to_string_pretty(round).expect("a round serializes");
-    put(RECORD, record + "\n")?;
-    put(PAGE, page(round))
+    crate::common::write_atomic(dir, RECORD, (record + "\n").as_bytes())?;
+    crate::common::write_atomic(dir, PAGE, page(round).as_bytes())
 }
 
 /// Width of each option's picture in `sheet.png`.

@@ -120,7 +120,7 @@ test("a built project validates, renders and can be edited", async () => {
   const round = await dukcut.options(path, join(dir, "round"), [{ label: "As it is", ops: [] }, { label: "Small", ops: { op: "set_output", fields: { width: 160, height: 90 } } }], { at: 1.5 });
   expect(round.options.map((option) => option.id)).toEqual(["a", "b"]);
   expect(existsSync(round.page)).toBe(true);
-  expect((await dukcut.choose(path, round.output, "small", { dryRun: true })).summary.width).toBe(160);
+  expect((await dukcut.choose(path, round.output, "small", { dryRun: true })).summary?.width).toBe(160);
 
   const first = await dukcut.render(path, join(dir, "cards.mp4"));
   expect(first.frames).toBe(90);
@@ -182,7 +182,7 @@ test("a built project validates, renders and can be edited", async () => {
     { op: "trim", clip: "dot", tail: 1 },
   ]);
   expect(edit.saved).toBe(true);
-  expect(edit.summary.frames).toBe(60);
+  expect(edit.summary?.frames).toBe(60);
   await dukcut.undo(path);
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual(JSON.parse(JSON.stringify(cards())));
   expect(await dukcut.check(path)).toEqual([]);
@@ -557,3 +557,12 @@ test("the showcase generator reproduces the published project and its local asse
   expect(await dukcut.validate(project)).toMatchObject({ frames: 720, duration: 30 });
   expect(await dukcut.validate(join(folder, "stress.json"))).toMatchObject({ frames: 2880, duration: 120 });
 }, 30000);
+
+test("an older CLI can describe but cannot authorize conditional edits", async () => {
+  const old = new Dukcut();
+  old.run = async () => ({ ok: true, text: "legacy" });
+  expect(await old.describe("p")).toBe("legacy");
+  await expect(old.describeWithRevision("p")).rejects.toThrow("revision");
+  old.run = async () => ({ ok: true, text: "legacy", revision: "" });
+  await expect(old.describeWithRevision("p")).rejects.toThrow("revision");
+});

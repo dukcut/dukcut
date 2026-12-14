@@ -330,7 +330,8 @@ fn run(cli: &Cli) -> Result<()> {
             dir,
             option,
             dry_run,
-        } => options::choose_command(project, dir, option, *dry_run, as_json),
+            record_only,
+        } => options::choose_command(project, dir, option, *dry_run, *record_only, as_json),
         Command::Check(args) => check::check_command(args, as_json),
         Command::Render { args, progressive } => {
             render::render_command(args, as_json, *progressive)

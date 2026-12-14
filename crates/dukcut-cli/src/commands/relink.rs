@@ -260,8 +260,7 @@ pub fn relink_command(args: &RelinkArgs, as_json: bool) -> Result<()> {
         fields.insert("fonts".into(), serde_json::to_value(&fonts)?);
         ops.push(Op::SetProject { fields });
     }
-    let changes = editing.save_ops(&ops)?;
-    let saved = !args.dry_run && !changes.is_empty();
+    let (saved, changes) = editing.save_ops(&ops)?;
     outside.sort();
     outside.dedup();
     if as_json {

@@ -26,6 +26,11 @@ logo  downloaded  media/logo-a07e55b1.png  20411 bytes  sha256 9f2c…
 saved  project.json
 ```
 
+Downloads run outside the project lock. Before publishing the files,
+`fetch` rechecks each downloaded asset's URL, pinned hash, path and
+fingerprint. If one changed, it discards the staged downloads and reports
+`revision_conflict`. Unrelated edits are preserved.
+
 Each file goes into `media/` beside the project file, or into
 `.dukcut/downloads/` when there is no `media/` folder (`--into DIR` puts
 it elsewhere). Its name is the last part of the address made safe

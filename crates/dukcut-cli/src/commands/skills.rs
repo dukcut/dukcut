@@ -1,8 +1,9 @@
 //! `dukcut skills`: puts the agent skill built into this dukcut where coding
 //! agents look for skills, and updates the copies already there.
 
+use crate::common::write_atomic;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -56,6 +57,23 @@ pub fn skills_command(command: &SkillsCommand, as_json: bool) -> Result<()> {
     };
     let mut skills = Vec::new();
     for path in paths {
+        // Lock a stable sibling, since both managed files are replaced by rename.
+        let _lock = if write
+            && !dry_run
+            && (matches!(command, SkillsCommand::Install { .. }) || kind(&path)?.is_some())
+        {
+            let parent = path.parent().unwrap();
+            fs::create_dir_all(parent)?;
+            let file = fs::File::options()
+                .create(true)
+                .append(true)
+                .read(true)
+                .open(parent.join(".dukcut-install.lock"))?;
+            file.lock()?;
+            Some(file)
+        } else {
+            None
+        };
         let found = inspect(&path)?;
         if found.state == State::Missing && matches!(command, SkillsCommand::Update { .. }) {
             continue;
@@ -293,33 +311,6 @@ fn put(path: &Path, found: &Found, force: bool, dry_run: bool) -> Result<&'stati
     } else {
         "installed"
     })
-}
-
-fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    let path = dir.join(name);
-    let result = (|| -> io::Result<()> {
-        for attempt in 0.. {
-            let temp = dir.join(format!(".{name}.{}.{attempt}.tmp", std::process::id()));
-            let mut file = match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-            {
-                Ok(file) => file,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            };
-            let written = file.write_all(bytes);
-            drop(file);
-            let replaced = written.and_then(|()| fs::rename(&temp, &path));
-            if replaced.is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-            return replaced;
-        }
-        unreachable!("temporary file attempts exhausted")
-    })();
-    result.with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Whether a `dukcut` is on the PATH, where the skill runs it from.

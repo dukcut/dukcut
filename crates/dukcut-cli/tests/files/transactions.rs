@@ -1,12 +1,11 @@
 //! Project edits run in separate CLI processes, as they would for callers.
 use std::fs;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use dukcut_core::sha256;
 use serde_json::{Value, json};
 
-use crate::common::{ok, run, workspace};
+use crate::common::{TestDir, ok, run};
 
 const PROJECT: &str = r##"{"version":1,"output":{"width":160,"height":90,"fps":30},
   "tracks":[{"id":"v","kind":"video","clips":[
@@ -15,8 +14,8 @@ const PROJECT: &str = r##"{"version":1,"output":{"width":160,"height":90,"fps":3
 const TRIM: &str = r#"{"op":"trim","clip":"red","tail":1}"#;
 const COLOR: &str = r##"{"op":"set","clip":"red","fields":{"shape.color":"#0000ff"}}"##;
 
-fn project(name: &str) -> PathBuf {
-    let dir = workspace(name);
+fn project(name: &str) -> TestDir {
+    let dir = TestDir::new(name);
     fs::write(dir.join("p.json"), PROJECT).unwrap();
     dir
 }
@@ -88,7 +87,7 @@ fn preview_and_history_failures_do_not_apply_edits_or_consume_keys() {
         assert_ne!(code, 0, "{answer}");
         assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
     }
-    let blocked = dir.join(".dukcut/history/p.json/00001.json");
+    let blocked = dir.join(".dukcut/history/p.json/v2/00001.json");
     fs::create_dir_all(&blocked).unwrap();
     let (code, answer) = run(&dir, &args);
     assert_ne!(code, 0, "{answer}");
@@ -177,4 +176,85 @@ fn preview_cannot_truncate_a_link_to_the_project() {
     assert_ne!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
     ok(&dir, &["undo", "p.json"]);
     assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+}
+
+#[test]
+fn a_sequence_rate_change_is_saved_even_without_a_display_diff() {
+    let dir = project("transaction-fps");
+    ok(
+        &dir,
+        &["frame", "p.json", "--at", "0", "-o", "shot_0001.png"],
+    );
+    let mut p: Value = serde_json::from_str(PROJECT).unwrap();
+    p["assets"] = json!({"seq":{"path":"shot_%04d.png","fps":24}});
+    fs::write(dir.join("p.json"), p.to_string()).unwrap();
+    let args = [
+        "edit",
+        "p.json",
+        r#"{"op":"set_asset","id":"seq","fields":{"fps":25}}"#,
+        "--idempotency-key",
+        "rate",
+    ];
+    let edited = ok(&dir, &args);
+    assert_eq!(edited["saved"], true);
+    let saved: Value = serde_json::from_slice(&fs::read(dir.join("p.json")).unwrap()).unwrap();
+    assert_eq!(saved["assets"]["seq"]["fps"], 25);
+    assert_eq!(ok(&dir, &args)["replayed"], true);
+}
+
+#[test]
+fn replay_acknowledges_a_commit_when_media_disappears() {
+    let dir = project("transaction-invalid-replay");
+    ok(&dir, &["frame", "p.json", "--at", "0", "-o", "still.png"]);
+    let mut p: Value = serde_json::from_str(PROJECT).unwrap();
+    p["assets"] = json!({"still":{"path":"still.png"}});
+    p["tracks"][0]["clips"][0] = json!({"id":"red","asset":"still","start":0,"duration":4});
+    fs::write(dir.join("p.json"), p.to_string()).unwrap();
+    let args = ["edit", "p.json", TRIM, "--idempotency-key", "once"];
+    let first = ok(&dir, &args);
+    fs::remove_file(dir.join("still.png")).unwrap();
+    let saved = fs::read(dir.join("p.json")).unwrap();
+    let replay = ok(&dir, &args);
+    assert_eq!(replay["replayed"], true);
+    assert!(first["receipt"].is_string());
+    assert_eq!(replay["receipt"], first["receipt"]);
+    assert!(replay.get("summary").is_none());
+    assert!(replay["issues"][0]["code"].is_string());
+    assert_eq!(run(&dir, &["edit", "p.json", TRIM]).0, 2);
+    assert_eq!(fs::read(dir.join("p.json")).unwrap(), saved);
+}
+
+#[test]
+fn no_image_leaves_preview_paths_alone() {
+    let dir = project("transaction-no-preview");
+    for path in ["missing/preview.png", "p.json"] {
+        let result = ok(
+            &dir,
+            &["edit", "p.json", "[]", "--preview", path, "--dry-run"],
+        );
+        assert!(result["preview"].is_null());
+    }
+    assert!(!dir.join("missing").exists());
+    assert!(!dir.join(".dukcut/history").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_cannot_overwrite_symlinked_history() {
+    let dir = project("transaction-history-link");
+    fs::create_dir_all(dir.join(".dukcut")).unwrap();
+    fs::create_dir(dir.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join(".dukcut/history")).unwrap();
+    ok(&dir, &["edit", "p.json", TRIM]);
+    let path = "elsewhere/p.json/v2/head";
+    let before = fs::read(dir.join(path)).unwrap();
+    assert_ne!(
+        run(
+            &dir,
+            &["edit", "p.json", COLOR, "--preview", path, "--dry-run"]
+        )
+        .0,
+        0
+    );
+    assert_eq!(fs::read(dir.join(path)).unwrap(), before);
 }

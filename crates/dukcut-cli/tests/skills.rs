@@ -287,3 +287,31 @@ fn force_keeps_non_file_collisions_in_place() {
     assert!(claude.join("SKILL.md").is_dir());
     assert_eq!(fs::read_to_string(codex).unwrap(), "another file");
 }
+
+#[cfg(unix)]
+#[test]
+fn checkout_install_tracks_its_content_and_protects_edits() {
+    let home = common::TestDir::new("shell-skill");
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    let status = Command::new("sh")
+        .arg(source().parent().unwrap().join("install.sh"))
+        .args(["--project", "codex"])
+        .current_dir(&project)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let copy = project.join(".agents/skills/dukcut");
+    let file = copy.join("SKILL.md");
+    let digest = dukcut_core::sha256::hex(&fs::read(&file).unwrap());
+    assert_eq!(
+        fs::read_to_string(copy.join(".dukcut-skill.sha256"))
+            .unwrap()
+            .trim(),
+        digest
+    );
+    fs::write(&file, "local").unwrap();
+    let (_, answer) = skills(&home, &["update"]);
+    assert_eq!(answer["skills"][0]["status"], "modified");
+    assert_eq!(fs::read_to_string(file).unwrap(), "local");
+}

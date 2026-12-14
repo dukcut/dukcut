@@ -43,7 +43,10 @@ const result = await dukcut.edit(path, { op: "trim", clip: "intro", tail: 0.5 },
 ```
 
 If a response is lost, repeat the same request with the original options.
-`replayed: true` means the edit already ran. For a `revision_conflict`
+`replayed: true` means the edit already ran. If media has since gone
+missing, check `issues` instead of expecting a current `summary`.
+`describeWithRevision` rejects a CLI response without a valid revision.
+Plain `describe` remains available with older binaries. For a `revision_conflict`
 issue, read the project again before deciding what to change. The local
 undo history holds the request keys, so keep it across retries.
 

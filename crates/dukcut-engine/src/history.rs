@@ -42,7 +42,11 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
                     format!("{} is read-only", path.display()),
                 ));
             }
-            Ok(metadata) => file.set_permissions(metadata.permissions())?,
+            Ok(metadata) => {
+                // Directory write access alone must not authorize an edit.
+                File::options().write(true).open(path)?;
+                file.set_permissions(metadata.permissions())?;
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => (),
             Err(error) => return Err(error),
         }
@@ -55,6 +59,30 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
         let _ = fs::remove_file(temporary);
     }
     result
+}
+
+/// Resolve existing ancestors without creating directories for a preview.
+fn canonical_destination(path: &Path) -> io::Result<PathBuf> {
+    let mut existing = std::path::absolute(path)?;
+    let mut tail = Vec::new();
+    loop {
+        match existing.canonicalize() {
+            Ok(mut resolved) => {
+                for component in tail.into_iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                if existing.is_symlink() {
+                    return Err(error);
+                }
+                tail.push(existing.file_name().ok_or(error)?.to_owned());
+                existing.pop();
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Snapshot numbers are immutable while in use. An edit after undo can
@@ -77,6 +105,8 @@ enum Head {
     Pending {
         before: History,
         after: History,
+        #[serde(default)]
+        before_revision: Option<String>,
         revision: String,
     },
 }
@@ -88,7 +118,6 @@ impl History {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(error),
         };
-        let legacy = matches!(head, Head::Legacy(_));
         let history = match head {
             Head::Legacy(cursor) => {
                 let mut states = Vec::new();
@@ -111,12 +140,19 @@ impl History {
             Head::Pending {
                 before,
                 after,
+                before_revision,
                 revision,
             } => {
-                if sha256::hex(current.as_bytes()) == revision {
+                let actual = sha256::hex(current.as_bytes());
+                if actual == revision {
                     after
-                } else {
+                } else if before_revision.as_ref() == Some(&actual) {
                     before
+                } else {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "cannot recover interrupted save: project matches neither recorded revision",
+                    ));
                 }
             }
         };
@@ -128,14 +164,24 @@ impl History {
                 "invalid undo history",
             ));
         }
-        // Freeze the old format's implicitly discovered redo range before
-        // writing new snapshots. Otherwise an interrupted first edit would
-        // expose uncommitted files as redo entries on the next open.
-        if legacy {
-            replace(&directory.join("head"), &serde_json::to_string(&history)?)?;
-        }
         Ok(history)
     }
+}
+
+/// Keeps project access errors distinguishable from lock and history I/O.
+#[derive(Debug)]
+pub struct ProjectAccess(io::Error);
+
+impl std::fmt::Display for ProjectAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for ProjectAccess {}
+
+fn project_access(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), ProjectAccess(error))
 }
 
 /// A locked project snapshot. Dry runs read only the project and cannot commit.
@@ -151,7 +197,7 @@ impl Transaction {
     pub fn open(project: &Path, dry_run: bool) -> io::Result<Self> {
         // Resolve symlinks so edits through different spellings share a
         // lock, and rename replaces the file the symlink points to.
-        let project = project.canonicalize()?;
+        let project = project.canonicalize().map_err(project_access)?;
         let directory = directory(&project);
         let lock = if dry_run {
             None
@@ -165,11 +211,19 @@ impl Transaction {
             file.lock()?;
             Some(file)
         };
-        let current = fs::read_to_string(&project)?;
+        let current = fs::read_to_string(&project).map_err(project_access)?;
+        // Older binaries reset an unrecognized head and reuse snapshot numbers.
+        // Leave their files intact and keep our own snapshots in a separate tree.
+        let directory = directory.join("v2");
         let history = if dry_run {
             History::default()
         } else {
-            History::read(&directory, &current)?
+            let source = if directory.join("head").try_exists()? {
+                directory.as_path()
+            } else {
+                directory.parent().unwrap()
+            };
+            History::read(source, &current)?
         };
         Ok(Self {
             project,
@@ -180,30 +234,27 @@ impl Transaction {
         })
     }
 
+    /// Copy legacy snapshots only when writing. A rejected edit leaves the
+    /// original history authoritative. Publish the new head only at commit.
+    fn prepare(&self) -> io::Result<()> {
+        if !self.directory.join("head").try_exists()? {
+            fs::create_dir_all(&self.directory)?;
+            for &index in &self.history.states {
+                let old = state(self.directory.parent().unwrap(), index);
+                replace(&state(&self.directory, index), &fs::read_to_string(old)?)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn text(&self) -> &str {
         &self.current
     }
 
     /// A preview must never truncate the project or its undo history.
     pub fn check_output(&self, output: &Path) -> io::Result<()> {
-        if let Some(parent) = output.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
-        let path = match output.canonicalize() {
-            Ok(path) => path,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                let parent = output
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(Path::new("."));
-                parent
-                    .canonicalize()?
-                    .join(output.file_name().unwrap_or_default())
-            }
-            Err(error) => return Err(error),
-        };
+        let path = canonical_destination(output)?;
+        let history = canonical_destination(self.directory.parent().unwrap())?;
         #[cfg(unix)]
         if let Ok(metadata) = path.metadata() {
             use std::os::unix::fs::MetadataExt;
@@ -212,7 +263,10 @@ impl Transaction {
                 return Err(io::Error::other("preview would overwrite the project"));
             }
         }
-        if path == self.project || path.starts_with(&self.directory) {
+        if path == self.project
+            || path.starts_with(&history)
+            || path.starts_with(canonical_destination(&self.directory)?)
+        {
             return Err(io::Error::other(
                 "preview would overwrite the project or its history",
             ));
@@ -257,6 +311,7 @@ impl Transaction {
         if self.lock.is_none() {
             return Err(io::Error::other("cannot save a dry run"));
         }
+        self.prepare()?;
         let mut next = self.history.clone();
         if let Some((key, digest)) = receipt {
             next.receipts
@@ -281,6 +336,7 @@ impl Transaction {
         let pending = Head::Pending {
             before: self.history.clone(),
             after: next.clone(),
+            before_revision: Some(sha256::hex(self.current.as_bytes())),
             revision: sha256::hex(after.as_bytes()),
         };
         replace(&head, &serde_json::to_string(&pending)?)?;
@@ -308,6 +364,7 @@ pub fn record(project: &Path, before: &str, after: &str) -> io::Result<()> {
     if transaction.text() != after {
         return Err(io::Error::other("project changed before recording history"));
     }
+    transaction.prepare()?;
     let mut next = transaction.history.clone();
     transaction.sync(&mut next, before)?;
     transaction.push(&mut next, after)?;
@@ -317,6 +374,7 @@ pub fn record(project: &Path, before: &str, after: &str) -> io::Result<()> {
 /// Restore a previous or subsequent state, returning both project texts.
 pub fn step(project: &Path, steps: isize) -> io::Result<Option<(String, String)>> {
     let transaction = Transaction::open(project, false)?;
+    transaction.prepare()?;
     let mut next = transaction.history.clone();
     transaction.sync(&mut next, transaction.text())?;
     let target = next.cursor.checked_add_signed(steps);
@@ -350,10 +408,25 @@ mod tests {
         // Interrupt a save after staging a snapshot on the legacy timeline.
         {
             let transaction = Transaction::open(&project, false).unwrap();
+            assert_eq!(fs::read_to_string(history.join("head")).unwrap(), "1");
+            transaction.prepare().unwrap();
             let mut next = transaction.history.clone();
             transaction.push(&mut next, "uncommitted").unwrap();
         }
         assert_eq!(step(&project, 1).unwrap().unwrap().1, "three");
+        Transaction::open(&project, false)
+            .unwrap()
+            .save("three", Some(("k", "op")))
+            .unwrap();
+        // A legacy writer resets its numeric head and contiguous snapshots.
+        fs::write(history.join("head"), "0").unwrap();
+        fs::write(state(&history, 0), "overwritten").unwrap();
+        fs::remove_file(state(&history, 1)).unwrap();
+        fs::remove_file(state(&history, 2)).unwrap();
+        assert_eq!(
+            Transaction::open(&project, false).unwrap().receipt("k"),
+            Some("op")
+        );
         assert_eq!(step(&project, 1).unwrap(), None);
         assert_eq!(step(&project, -1).unwrap().unwrap().1, "two");
         assert_eq!(step(&project, -1).unwrap().unwrap().1, "one");
@@ -384,9 +457,14 @@ mod tests {
                 cursor: 1,
                 receipts: BTreeMap::from([(sha256::hex(b"retry"), "operation".to_owned())]),
             },
+            before_revision: Some(sha256::hex(b"one")),
             revision: sha256::hex(b"two"),
         };
         fs::write(history.join("head"), serde_json::to_vec(&pending).unwrap()).unwrap();
+        fs::write(&project, "unrelated").unwrap();
+        assert!(
+            matches!(Transaction::open(&project, false), Err(e) if e.kind() == ErrorKind::InvalidData)
+        );
         fs::write(&project, "one").unwrap();
         {
             let before = Transaction::open(&project, false).unwrap();

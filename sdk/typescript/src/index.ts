@@ -976,11 +976,19 @@ export class Dukcut {
 
   /** The timeline as compact text, for reading rather than parsing: all of it, one clip, one instant (`at`, seconds or `"@marker"`) or one stretch; of a variant with `variant`. */
   async describe(project: string, options: DescribeOptions = {}): Promise<string> {
-    return (await this.describeWithRevision(project, options)).text;
+    return (await this.description(project, options)).text;
   }
 
   /** Read the timeline and its revision together for a subsequent conditional edit. */
-  describeWithRevision(project: string, options: DescribeOptions = {}): Promise<DescribeResult> {
+  async describeWithRevision(project: string, options: DescribeOptions = {}): Promise<DescribeResult> {
+    const result = await this.description(project, options);
+    if (typeof result.revision !== "string" || !/^[a-f0-9]{64}$/.test(result.revision)) {
+      throw new DukcutError("The dukcut CLI returned no valid project revision. Update dukcut before making conditional edits.");
+    }
+    return result;
+  }
+
+  private description(project: string, options: DescribeOptions): Promise<DescribeResult> {
     const extra = options.clip !== undefined ? ["--clip", options.clip] : options.at !== undefined ? ["--at", options.at] : rangeFlag(options.range);
     return this.ask<DescribeResult>(["describe", project, ...extra, ...variantFlag(options.variant)]);
   }
@@ -1102,6 +1110,11 @@ export class Dukcut {
   /** Applies an option (its letter or its label) of a round `options` wrote into `dir`, and marks it as the one chosen there. */
   choose(project: string, dir: string, option: string, options: { dryRun?: boolean } = {}): Promise<EditResult> {
     return this.ask<EditResult>(["choose", project, dir, option, ...(options.dryRun ? ["--dry-run"] : [])]);
+  }
+
+  /** Repair a choice's record and page without repeating the edit. */
+  recordChoice(project: string, dir: string, option: string): Promise<{ ok: true; recorded: true }> {
+    return this.ask(["choose", project, dir, option, "--record-only"]);
   }
 
   /** Looks for likely mistakes: gaps, black pictures, flashes, soft footage, text that is small, brief, faint or near the edge, clipping, clicks, cuts inside words, music over speech. Findings the project's `check.ignore` names are left out. */

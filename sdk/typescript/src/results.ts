@@ -47,6 +47,7 @@ export interface Answers {
   sheet: SheetResult;
   options: OptionsResult;
   choose: EditResult;
+  "choose --record-only": { ok: true; recorded: true };
   check: CheckResult;
   render: RenderResult;
   cycles: CyclesResult;
@@ -439,7 +440,12 @@ export interface EditResult {
   changes: string[];
   /** The before/after picture, when one was asked for and a frame changed. */
   preview: string | null;
-  summary: Summary;
+  /** Omitted if a replay acknowledges an edit but the current project cannot resolve. */
+  summary?: Summary;
+  issues?: Issue[];
+  receipt?: string;
+  /** Whether choose finished updating both the record and the page. */
+  recorded?: boolean;
   /** Things worth knowing about the result, such as word times that were guessed. */
   notes: string[];
 }

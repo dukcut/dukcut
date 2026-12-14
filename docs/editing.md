@@ -125,6 +125,8 @@ writer and reads the latest saved file. A single batch has one undo step.
 A reader sees either the complete old file or the complete new one.
 
 Use `--if-revision` when an edit depends on what you saw in `describe`.
+The check coordinates dukcut writers that share the project lock. An
+external editor can still save between the final check and replacement.
 Use `--idempotency-key` when a timeout or lost reply might lead you to
 submit an operation twice. Both flags are optional.
 
@@ -142,7 +144,9 @@ dukcut edit project.json '{"op":"trim","clip":"c3","tail":0.4}' \
   key and operations, even if the original `--if-revision` is now stale.
   A matching receipt takes precedence over the revision check. The reply
   has `replayed: true`, `saved: false`, no changes or new preview, and the
-  current summary and revision. Whitespace and JSON field order are ignored.
+  current revision and the original request digest in `receipt`. If the
+  current timeline cannot resolve, the reply includes `issues` and omits
+  `summary`. Whitespace and JSON field order are ignored.
   Reusing a key with different operations gives `idempotency_conflict` (exit 2).
 * Failed requests and dry runs leave keys available. A successful request
   that makes no change still records its key. Receipts survive undo and redo.
@@ -157,6 +161,18 @@ next to the project and also captures changes made to the file by hand.
 `relink` share a per-project file lock. Other programs editing the JSON by
 hand do not participate in this lock. Preview images and downloaded media
 are separate files and can remain on disk if a subsequent save fails.
+
+On Unix, replacement requires write access to both the file and its
+directory. The new file copies the original mode bits. Its owner is the
+saving user, and its group and ACL follow the directory's creation rules.
+Set directory inheritance appropriately for shared projects.
+
+The first history write copies older snapshots into a separate `v2`
+directory. Older binaries keep their own history and cannot update these
+receipts. After switching back, dukcut treats changes made by the older
+binary like manual edits. If a save was interrupted and neither recorded
+revision matches, recovery stops. Keep the history and restore a known
+before or after project file before retrying.
 
 ## Before and after pictures
 

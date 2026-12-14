@@ -78,6 +78,10 @@ pub fn schema() -> Schema {
         ("sheet", generator.subschema_for::<SheetAnswer>()),
         ("options", generator.subschema_for::<OptionsAnswer>()),
         ("choose", generator.subschema_for::<Edited>()),
+        (
+            "choose --record-only",
+            generator.subschema_for::<ChoiceRecorded>(),
+        ),
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
         ("cycles", generator.subschema_for::<Baked>()),
@@ -956,9 +960,25 @@ pub struct Edited {
     pub changes: Vec<String>,
     /// The before/after picture, when one was asked for and a frame changed.
     pub preview: Option<PathBuf>,
-    pub summary: Summary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<Summary>,
+    /// Digest of the keyed request, including on replay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    /// Current validation problems on an acknowledged replay.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
+    /// Whether choose updated both the round record and the page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<bool>,
     /// Things worth knowing about the result.
     pub notes: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ChoiceRecorded {
+    pub ok: Yes,
+    pub recorded: Yes,
 }
 
 /// `dukcut subtitles --export`.

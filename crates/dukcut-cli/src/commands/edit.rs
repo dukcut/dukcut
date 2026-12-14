@@ -55,7 +55,7 @@ pub fn edit_command(
             .into());
         }
         // A retry may still carry the revision from before the first save.
-        editing.replayed = true;
+        return editing.acknowledge(previous, as_json);
     } else if let Some(expected) = if_revision {
         let actual = sha256::hex(editing.transaction.text().as_bytes());
         if !actual.eq_ignore_ascii_case(expected) {
@@ -150,24 +150,66 @@ pub struct Editing<'a> {
     transaction: history::Transaction,
     dry_run: bool,
     receipt: Option<(&'a str, &'a str)>,
-    replayed: bool,
 }
 
 impl<'a> Editing<'a> {
     pub fn open(path: &'a Path, dry_run: bool) -> Result<Self> {
-        let transaction = history::Transaction::open(path, dry_run)
-            .with_context(|| format!("cannot open {} for editing", path.display()))?;
+        let transaction = history::Transaction::open(path, dry_run).map_err(|error| {
+            if error
+                .get_ref()
+                .is_some_and(|e| e.is::<history::ProjectAccess>())
+            {
+                Invalid::from(Issue::new(
+                    "unreadable_project",
+                    "",
+                    format!("cannot read {}: {error}", path.display()),
+                ))
+                .into()
+            } else {
+                anyhow::Error::from(error)
+                    .context(format!("cannot open {} for editing", path.display()))
+            }
+        })?;
         Ok(Self {
             path,
             transaction,
             dry_run,
             receipt: None,
-            replayed: false,
         })
     }
 
     pub fn project(&self) -> Result<Project> {
         Project::read_json(self.transaction.text()).map_err(|issue| Invalid::from(issue).into())
+    }
+
+    /// The receipt is authoritative even if today's project or media is invalid.
+    fn acknowledge(&self, receipt: &str, as_json: bool) -> Result<()> {
+        let text = self.transaction.text();
+        let resolved = Project::read_json(text)
+            .map_err(|issue| vec![issue])
+            .and_then(|project| dukcut_engine::resolve(&project, self.path));
+        if as_json {
+            output::print(&Edited {
+                ok: Yes,
+                revision: sha256::hex(text.as_bytes()),
+                replayed: true,
+                receipt: Some(receipt.to_owned()),
+                saved: false,
+                changes: Vec::new(),
+                preview: None,
+                summary: resolved.as_ref().ok().map(Summary::of),
+                issues: resolved.err().unwrap_or_default(),
+                recorded: None,
+                notes: Vec::new(),
+            });
+        } else {
+            println!("already applied");
+            match resolved {
+                Ok(timeline) => println!("ok  {}", summary(&timeline)),
+                Err(issues) => crate::common::report(&issues, false),
+            }
+        }
+        Ok(())
     }
 
     fn changed(&self, ops: &[Op], notes: &mut Vec<String>) -> Result<(Project, Project)> {
@@ -187,15 +229,16 @@ impl<'a> Editing<'a> {
 
     /// Save with undo history, even when other missing assets prevent
     /// validation. Used by fetch and relink to repair broken projects.
-    pub fn save_ops(self, ops: &[Op]) -> Result<Vec<String>> {
+    pub fn save_ops(self, ops: &[Op]) -> Result<(bool, Vec<String>)> {
         let (before, after) = self.changed(ops, &mut Vec::new())?;
         let changes = diff::diff(&before, &after);
-        if !self.dry_run && !changes.is_empty() {
+        let saved = !self.dry_run && before != after;
+        if saved {
             self.transaction
                 .save(&after.to_json(), None)
                 .with_context(|| format!("cannot save {}", self.path.display()))?;
         }
-        Ok(changes)
+        Ok((saved, changes))
     }
 
     pub fn apply_ops(
@@ -205,7 +248,7 @@ impl<'a> Editing<'a> {
         notes: &[String],
         as_json: bool,
     ) -> Result<()> {
-        self.apply_and_report(ops, preview, notes, as_json, || Ok(()))
+        self.apply_and_report(ops, preview, notes, as_json, || Ok(None))
     }
 
     /// A failed auxiliary write after commit must not invite a second edit.
@@ -215,25 +258,19 @@ impl<'a> Editing<'a> {
         preview: Option<&Path>,
         notes: &[String],
         as_json: bool,
-        record: impl FnOnce() -> Result<()>,
+        record: impl FnOnce() -> Result<Option<bool>>,
     ) -> Result<()> {
-        let Self {
-            path,
-            dry_run,
-            replayed,
-            ..
-        } = self;
+        let Self { path, dry_run, .. } = self;
         let mut notes = notes.to_vec();
-        let (before, after) = self.changed(if replayed { &[] } else { ops }, &mut notes)?;
+        let (before, after) = self.changed(ops, &mut notes)?;
         let timeline = dukcut_engine::resolve(&after, path).map_err(Invalid)?;
         let changes = diff::diff(&before, &after);
-        let saved = !dry_run && !changes.is_empty();
+        let saved = !dry_run && before != after;
         let pictured = match preview {
-            Some(output) if !replayed => {
-                self.transaction.check_output(output)?;
-                compare_at(&before, path, &timeline, output)?
-            }
-            _ => false,
+            Some(output) => compare_at(&before, path, &timeline, output, || {
+                self.transaction.check_output(output)
+            })?,
+            None => false,
         };
         let text = if saved {
             after.to_json()
@@ -241,26 +278,34 @@ impl<'a> Editing<'a> {
             self.transaction.text().to_owned()
         };
         let revision = sha256::hex(text.as_bytes());
-        if saved || (!dry_run && !replayed && self.receipt.is_some()) {
+        if saved || (!dry_run && self.receipt.is_some()) {
             self.transaction
                 .save(&text, self.receipt)
                 .with_context(|| format!("cannot save {}", path.display()))?;
         }
-        if !dry_run
-            && !replayed
-            && let Err(error) = record()
-        {
-            notes.push(format!("{error:#}"));
-        }
+        let recorded = if dry_run {
+            None
+        } else {
+            record().unwrap_or_else(|error| {
+                notes.push(format!("{error:#}"));
+                Some(false)
+            })
+        };
         if as_json {
             output::print(&Edited {
                 ok: Yes,
                 revision,
-                replayed,
+                replayed: false,
+                receipt: self
+                    .receipt
+                    .filter(|_| !dry_run)
+                    .map(|(_, digest)| digest.to_owned()),
+                recorded,
+                issues: Vec::new(),
                 saved,
                 changes,
                 preview: preview.filter(|_| pictured).map(Path::to_path_buf),
-                summary: Summary::of(&timeline),
+                summary: Some(Summary::of(&timeline)),
                 notes,
             });
         } else {
@@ -269,13 +314,11 @@ impl<'a> Editing<'a> {
             if changes.len() > 20 {
                 println!("... and {} more changes", changes.len() - 20);
             }
-            if replayed {
-                println!("already applied");
-            } else if changes.is_empty() {
+            if before == after {
                 println!("no change");
             }
             notes.iter().for_each(|note| println!("note  {note}"));
-            if let Some(output) = preview.filter(|_| !replayed) {
+            if let Some(output) = preview {
                 match pictured {
                     true => println!(
                         "preview  {}  (top: before, bottom: after)",

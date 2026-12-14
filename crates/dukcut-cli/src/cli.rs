@@ -325,7 +325,7 @@ pub enum Command {
         /// Reuse the same key when retrying an edit to avoid applying it twice.
         #[arg(long)]
         idempotency_key: Option<String>,
-        /// Only apply to this project revision (from describe --json).
+        /// Require the revision from describe --json. Coordinates cooperating dukcut writers only.
         #[arg(long)]
         if_revision: Option<String>,
     },
@@ -389,6 +389,9 @@ pub enum Command {
         dir: PathBuf,
         /// The option: its letter (a, b…) or its label.
         option: String,
+        /// Repair the round record and page for a choice already applied. Does not edit the project.
+        #[arg(long, conflicts_with = "dry_run")]
+        record_only: bool,
         /// Report what would change without saving or marking.
         #[arg(long)]
         dry_run: bool,

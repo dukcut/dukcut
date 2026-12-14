@@ -27,7 +27,7 @@ pub fn diff_command(old: &Path, new: &Path, image: &Option<PathBuf>, as_json: bo
     let pictured = match image {
         Some(path) => {
             let timeline = load(new)?;
-            compare_at(&before, old, &timeline, path)?
+            compare_at(&before, old, &timeline, path, || Ok(()))?
         }
         None => false,
     };

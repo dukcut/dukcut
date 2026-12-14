@@ -7,15 +7,15 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{ok, run, workspace};
+use common::{TestDir, ok, run};
 use serde_json::Value;
 
 const YELLOW: &str =
     r##"Yellow={"op":"set","clip":"placeholder","fields":{"text.color":"#ffd400"}}"##;
 
 /// A project of one title, as `init` lays it out.
-fn project(name: &str) -> std::path::PathBuf {
-    let dir = workspace(name);
+fn project(name: &str) -> TestDir {
+    let dir = TestDir::new(name);
     ok(&dir, &["init"]);
     dir
 }
@@ -105,6 +105,18 @@ fn a_failed_page_write_reports_the_saved_choice_once() {
     assert_eq!(answer["saved"], true);
     assert_eq!(answer["summary"]["duration"], 2.5);
     assert!(answer["notes"][0].as_str().unwrap().contains("index.html"));
+    assert_eq!(answer["recorded"], false);
+    let saved = fs::read(dir.join(video)).unwrap();
+    fs::remove_dir(dir.join("index.html")).unwrap();
+    let repaired = ok(&dir, &["choose", video, ".", "a", "--record-only"]);
+    assert_eq!(repaired["recorded"], true);
+    assert_eq!(fs::read(dir.join(video)).unwrap(), saved);
+    assert_eq!(record(&dir)["chosen"], "a");
+    assert!(
+        fs::read_to_string(dir.join("index.html"))
+            .unwrap()
+            .contains("class=\"chosen\"")
+    );
 }
 
 #[test]

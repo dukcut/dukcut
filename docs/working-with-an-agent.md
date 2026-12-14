@@ -177,7 +177,11 @@ in `options.json` and on the page. `--dry-run` reports the change without
 saving or marking. A round can be applied to another project that has what
 its operations name, which is how the second video gets the first one's
 choices. If the edit succeeds but the record or page cannot be written,
-`choose` reports the problem in `notes`. Check `saved` before retrying.
+`choose` returns `recorded: false` and explains the problem in `notes`.
+After fixing the destination, repeat the same choice with `--record-only`
+(or call `recordChoice` in the SDK) to update both files without applying
+the edit again. This records the selection you specify, so use the same
+round and option as the original command.
 
 Rounds are kept in `references/`, which is not ignored by git. The agent
 lists it at the start of every session and opens the pictures of the

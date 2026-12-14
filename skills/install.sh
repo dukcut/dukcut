@@ -68,6 +68,12 @@ for agent in $agents; do
   else
     mkdir "$target"
     cp -R "$source_dir/." "$target"
+    if command -v sha256sum >/dev/null 2>&1; then
+      digest=$(sha256sum < "$target/SKILL.md")
+    else
+      digest=$(shasum -a 256 < "$target/SKILL.md")
+    fi
+    printf '%s\n' "${digest%% *}" > "$target/.dukcut-skill.sha256"
   fi
   echo "$agent: $target"
 done

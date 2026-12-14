@@ -128,13 +128,17 @@ pub fn compare_at(
     before_path: &Path,
     after: &Timeline,
     output: &Path,
+    check_output: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<bool> {
     // A project that was invalid before the edit has no "before" to show.
     let Ok(before) = dukcut_engine::resolve(before, before_path) else {
         return Ok(false);
     };
     match stills::compare(&before, after, 4, 480)? {
-        Some(image) => image.save_png(output).map(|()| true),
+        Some(image) => {
+            check_output()?;
+            image.save_png(output).map(|()| true)
+        }
         None => Ok(false),
     }
 }
@@ -164,4 +168,35 @@ impl Hinted for Issue {
             ..self
         }
     }
+}
+
+/// Publish a complete auxiliary file without truncating the previous copy.
+pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    use anyhow::Context;
+    use std::fs;
+    use std::io::{self, Write};
+    let path = dir.join(name);
+    let result = (|| -> io::Result<()> {
+        for attempt in 0.. {
+            let temp = dir.join(format!(".{name}.{}.{attempt}.tmp", std::process::id()));
+            let mut file = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            };
+            let written = file.write_all(bytes);
+            drop(file);
+            let replaced = written.and_then(|()| fs::rename(&temp, &path));
+            if replaced.is_err() {
+                let _ = fs::remove_file(&temp);
+            }
+            return replaced;
+        }
+        unreachable!("temporary file attempts exhausted")
+    })();
+    result.with_context(|| format!("cannot write {}", path.display()))
 }

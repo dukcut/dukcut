@@ -347,22 +347,27 @@ fn describe(timeline: &Timeline, clip: &Clip, frame: i64, end: i64) -> Result<St
         ),
         // What it shows at this frame, wherever the composition is
         // defined and whatever it is called.
-        Source::Composition(nested) => format!(
-            "composition{} {{{}}}",
-            // Only written for a variant, so older keys stay valid.
-            match nested.fitted {
-                true => format!(
-                    " fitted {}x{}",
-                    nested.timeline.width, nested.timeline.height
-                ),
-                false => String::new(),
-            },
-            on_screen(
-                &nested.timeline,
-                frame - clip.start_frame + nested.first,
-                end - clip.start_frame + nested.first
-            )?
-        ),
+        Source::Composition(nested) => {
+            let start = nested.frame_at(frame, clip.start_frame);
+            let span = end - frame;
+            format!(
+                "composition{}{}{} {{{}}}",
+                // Only written for a variant, so older keys stay valid.
+                match nested.fitted {
+                    true => format!(
+                        " fitted {}x{}",
+                        nested.timeline.width, nested.timeline.height
+                    ),
+                    false => String::new(),
+                },
+                match nested.looped {
+                    true => " loop",
+                    false => "",
+                },
+                "",
+                on_screen(&nested.timeline, start, start + span)?
+            )
+        }
         Source::Adjustment => "adjustment".into(),
     };
     // Only a clip that fades, moves or changes pace looks different

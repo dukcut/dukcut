@@ -249,7 +249,7 @@ impl<'a> Compositor<'a> {
     ) -> Result<()> {
         let clip = at.clip;
         let size = composition_canvas(nested, surface.canvas);
-        let inside = at.frame - clip.start_frame + nested.first;
+        let inside = nested.frame_at(at.frame, clip.start_frame);
         let key = (at.track, at.index);
         let mut group = self.groups.remove(&key).unwrap_or_else(|| {
             Box::new(Group {
@@ -1312,6 +1312,7 @@ fn sub_rect(
 /// within the full frame (unlike per-pixel `grade` and `tone`).
 fn look_is_spatial(look: &Look<'_>) -> bool {
     look.lens != 0.0
+        || look.displace.amount != 0.0
         || look.rgb_split.distance != 0.0
         || look.sharpen != 0.0
         || look.glow.amount != 0.0
@@ -1337,7 +1338,7 @@ fn has_full_canvas_clip(timeline: &Timeline, frame: i64) -> bool {
             Some(Playing::Clip(_, clip)) => match &clip.source {
                 Source::Adjustment => return true,
                 Source::Composition(nested) => {
-                    let inside = frame - clip.start_frame + nested.first;
+                    let inside = nested.frame_at(frame, clip.start_frame);
                     if has_full_canvas_clip(&nested.timeline, inside) {
                         return true;
                     }
@@ -1403,6 +1404,19 @@ pub(super) fn look_at<'a>(
             tint: within("tint", &grade.tint, 0.0),
         },
         lens: within("lens", &effects.lens, 0.0),
+        displace: effects
+            .displace
+            .as_ref()
+            .map_or_else(Default::default, |displace| {
+                let (pattern, evolution) = displace.sample_at(local, fps);
+                look::Displace {
+                    amount: within("displace/amount", &displace.amount, 0.0) * unit,
+                    size: within("displace/size", &displace.size, 0.06) * unit,
+                    seed: displace.seed,
+                    pattern,
+                    evolution,
+                }
+            }),
         rgb_split: effects
             .rgb_split
             .as_ref()

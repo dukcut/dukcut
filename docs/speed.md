@@ -233,24 +233,26 @@ a spring, by a fixed Gauss–Legendre sum accurate to about 1e-12.
 
 ## Looping
 
-`"loop": true` plays the asset over and over for the clip's whole
-`duration`: past the asset's end it starts again from its beginning. `in`
-is only where the first pass starts. It suits short animated GIFs and
+`"loop": true` plays an asset or visual composition over and over for the
+clip's whole `duration`: past the end it starts again from its beginning.
+`in` is only where the first pass starts. It suits short animated GIFs,
 stickers (see [Animated images](images-and-shapes.md#animated-images)),
-but works for any video source, with any `speed`: backwards, a loop plays
+reusable animated compositions (such as flapping wings or cyclic motifs),
+and any video source, with any `speed`: backwards, a media loop plays
 down to the asset's start and goes on from its end.
 
 ```json
 {"id": "spin", "asset": "logo_spin", "start": 0, "duration": 12, "loop": true}
+{"id": "bird", "composition": "wing_cycle", "start": 0, "in": 0.2, "duration": 12, "loop": true}
 ```
 
 A looping clip never reads past its source, so `source_overrun` does not
 apply, and its handles are unlimited. Its sound is not played: a loop is
 silent, and to repeat a sound, place clips of it one after the other. A
 loop is always drawn, never stream-copied, since its jump back is in no
-run of the source's packets. Only clips that play an asset with moving
-pictures loop; `loop` on text, a shape, a composition, a still image or
-an audio track is an error, as is an `in` past the asset's end.
+run of the source's packets. Only clips that play a video asset or a
+visual composition loop; `loop` on text, a shape, a still image or an
+audio track is an error, as is an `in` past the source's end.
 
 ## The sound
 

@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::texture::{Glitch, Grain};
+use super::texture::{Displace, Glitch, Grain};
 use super::{
     Animated, Color, fixed_one, fixed_origin, fixed_zero, is_fixed_one, is_fixed_origin,
     is_fixed_zero,
@@ -373,7 +373,7 @@ impl Grade {
 }
 
 /// Filters over a clip's picture, applied after its color correction in
-/// the order they are listed: `lens`, `rgb_split`, `sharpen`, `glow`,
+/// the order they are listed: `lens`, `displace`, `rgb_split`, `sharpen`, `glow`,
 /// `vignette`, `blur`, `directional_blur`, `zoom_blur`, `spin_blur`,
 /// `pixelate`, `glitch`, `scan_lines`, `grain`. Every
 /// number can be animated, and the defaults leave the picture as it is:
@@ -391,6 +391,10 @@ pub struct Effects {
     /// their box, a pinch keeps its corners and draws the rest in.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub lens: Animated<f64>,
+    /// Smooth 2D turbulent displacement: hand-drawn animation line boil,
+    /// heat shimmer, or organic edge wobble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displace: Option<Displace>,
     /// Pulls red and blue apart, as a cheap lens does at its edges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgb_split: Option<RgbSplit>,
@@ -448,6 +452,7 @@ impl Default for Effects {
     fn default() -> Self {
         Effects {
             lens: fixed_zero(),
+            displace: None,
             rgb_split: None,
             sharpen: fixed_zero(),
             glow: None,
@@ -475,6 +480,10 @@ impl std::fmt::Debug for Effects {
         if !is_fixed_zero(&self.lens) {
             out.field("lens", &self.lens);
         }
+        let on = |amount: &Animated<f64>| amount.values().iter().any(|v| *v != 0.0);
+        if let Some(displace) = self.displace.as_ref().filter(|d| on(&d.amount)) {
+            out.field("displace", displace);
+        }
         if let Some(split) = &self.rgb_split {
             out.field("rgb_split", split);
         }
@@ -495,7 +504,6 @@ impl std::fmt::Debug for Effects {
         }
         // Grain and a glitch that are off draw nothing, so they do not
         // change keys either.
-        let on = |amount: &Animated<f64>| amount.values().iter().any(|v| *v != 0.0);
         if let Some(glitch) = self.glitch.as_ref().filter(|g| on(&g.amount)) {
             out.field("glitch", glitch);
         }
@@ -622,6 +630,10 @@ impl Effects {
     /// that leaves the picture as it is.
     pub fn values(&self) -> Vec<(&'static str, &Animated<f64>, f64)> {
         let mut values = vec![("lens", &self.lens, 0.0)];
+        if let Some(displace) = &self.displace {
+            values.push(("displace/amount", &displace.amount, 0.008));
+            values.push(("displace/size", &displace.size, 0.06));
+        }
         if let Some(split) = &self.rgb_split {
             values.push(("rgb_split/amount", &split.amount, 0.005));
             values.push(("rgb_split/angle", &split.angle, 0.0));
@@ -662,6 +674,10 @@ impl Effects {
 
     pub(super) fn values_mut(&mut self) -> Vec<(&'static str, &mut Animated<f64>)> {
         let mut values = vec![("lens", &mut self.lens)];
+        if let Some(displace) = &mut self.displace {
+            values.push(("displace/amount", &mut displace.amount));
+            values.push(("displace/size", &mut displace.size));
+        }
         if let Some(split) = &mut self.rgb_split {
             values.push(("rgb_split/amount", &mut split.amount));
             values.push(("rgb_split/angle", &mut split.angle));
@@ -723,6 +739,7 @@ impl Effects {
     /// name, with how strong it is: the number that turns it off at 0.
     pub fn active(&self) -> Vec<(&'static str, &Animated<f64>)> {
         let mut found = vec![("lens", &self.lens)];
+        found.extend(self.displace.iter().map(|d| ("displace", &d.amount)));
         found.extend(self.rgb_split.iter().map(|s| ("rgb_split", &s.amount)));
         found.push(("sharpen", &self.sharpen));
         found.extend(self.glow.iter().map(|g| ("glow", &g.amount)));
@@ -750,9 +767,18 @@ impl Effects {
     }
 
     /// Whether an effect that is on shows other noise on every frame (or
-    /// every few): grain or a glitch.
+    /// every few): animated grain, glitch, or changing displacement.
     pub fn is_noisy(&self) -> bool {
-        (self.active().iter()).any(|(name, _)| matches!(*name, "grain" | "glitch"))
+        let on = |amount: &Animated<f64>| amount.values().iter().any(|v| *v != 0.0);
+        self.glitch.as_ref().is_some_and(|g| on(&g.amount))
+            || self
+                .grain
+                .as_ref()
+                .is_some_and(|g| g.hold != 0 && on(&g.amount))
+            || self
+                .displace
+                .as_ref()
+                .is_some_and(|d| d.is_changing() && on(&d.amount))
     }
 
     /// Whether no effect is animated or noisy (see [`Effects::is_noisy`]).
@@ -775,6 +801,9 @@ impl Effects {
         }
         for center in self.centers_mut() {
             center.shift(seconds);
+        }
+        if let Some(displace) = &mut self.displace {
+            displace.shift(seconds);
         }
         if let Some(glitch) = &mut self.glitch {
             glitch.shift(seconds);

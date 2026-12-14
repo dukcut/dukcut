@@ -252,6 +252,7 @@ pub fn fit(timeline: Timeline, variant: &Variant, sharp: bool) -> Timeline {
             first: 0,
             picture: true,
             audio: false,
+            looped: false,
             fitted: true,
             sharp,
         }),

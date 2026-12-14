@@ -484,6 +484,8 @@ export interface Lut {
 export interface Effects {
   /** Bends the picture like a lens, -1 to 1: positive bulges (barrel, fisheye), negative pinches. Footage keeps the frame covered; text and shapes are never cut. Default 0. */
   lens?: Animated<number>;
+  /** Smooth 2D turbulent displacement: hand-drawn line boil, heat shimmer, or organic edge wobble. */
+  displace?: Displace;
   /** Red and blue pulled apart. */
   rgb_split?: RgbSplit;
   /** Crisper detail, 0 to 4: 0.5 is gentle, 1 strong. Default 0. */
@@ -520,9 +522,27 @@ export interface Grain {
   chroma?: Animated<number>;
   /** How much less of it in blacks and whites than in midtones, 0 to 1: 0 is even, as sensor noise. Default 0.8. */
   response?: Animated<number>;
+  /** Frames each grain pattern is held, 0 to 60: 1 (default) changes every frame, 0 stays static like paper stock, 2 or 3 boils. */
+  hold?: number;
   /** Another number gives other grain of the same character. Default 0. */
   seed?: number;
   /** Seconds into the noise at the clip's start; set by edits that trim the clip's start. Default 0. */
+  phase?: number;
+}
+
+/** Organic 2D turbulent displacement for line boil, heat haze or water ripple. */
+export interface Displace {
+  /** Maximum displacement distance, 0 to 0.2 of the canvas height at scale 1. Default 0.008. */
+  amount?: Animated<number>;
+  /** Wavelength of the displacement noise, 0.002 to 1 of the canvas height at scale 1. Default 0.06. */
+  size?: Animated<number>;
+  /** Continuous evolution rate in cycles per second, 0 to 20. Default 0. */
+  speed?: number;
+  /** Frames each displacement pattern is held, 0 to 60: 0 evolves smoothly or stays static, 3 or 4 gives hand-drawn line boil. Default 0. */
+  hold?: number;
+  /** Another number gives another pattern of the same character. Default 0. */
+  seed?: number;
+  /** Seconds into the displacement at the clip's start; set by edits. Default 0. */
   phase?: number;
 }
 

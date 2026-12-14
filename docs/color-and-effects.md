@@ -181,18 +181,19 @@ or grain is baked into the linear master.
 order they are written in:
 
 1. `lens`
-2. `rgb_split`
-3. `sharpen`
-4. `glow`
-5. `vignette`
-6. `blur`
-7. `directional_blur`
-8. `zoom_blur`
-9. `spin_blur`
-10. `pixelate`
-11. `glitch`
-12. `scan_lines`
-13. `grain`
+2. `displace`
+3. `rgb_split`
+4. `sharpen`
+5. `glow`
+6. `vignette`
+7. `blur`
+8. `directional_blur`
+9. `zoom_blur`
+10. `spin_blur`
+11. `pixelate`
+12. `glitch`
+13. `scan_lines`
+14. `grain`
 
 So a glow is darkened by the vignette and streaked by a zoom blur, and the
 colors a split pulls apart are blurred with the rest. Grain comes last, so
@@ -212,6 +213,7 @@ turns them off.
 | Field | Meaning |
 |---|---|
 | `effects.lens` | Lens distortion, `-1` to `1`, default `0`: see [Lens](#lens) |
+| `effects.displace` | Smooth 2D turbulent displacement (line boil, heat shimmer): see [Displace](#displace) |
 | `effects.rgb_split` | Red and blue pulled apart: see [RGB split](#rgb-split) |
 | `effects.sharpen` | Crisper fine detail, `0` to `4`: `0.5` is gentle, `1` strong. Works on the source's own pixels, before scaling |
 | `effects.glow` | Light bleeding from bright parts: see [Glow](#glow) |
@@ -279,6 +281,23 @@ picture grows by as much as that takes. A pinch keeps the corners of its
 box where they are and draws everything else in toward the middle,
 without the enlarging footage gets: the letters at the ends stay whole and
 come a little nearer, and the middle ones shrink.
+
+### Displace
+
+```json
+"effects": {"displace": {"amount": 0.003, "size": 0.04, "hold": 3}}
+```
+
+| Field | Meaning |
+|---|---|
+| `displace.amount` | Maximum displacement distance, `0` to `0.2` of the canvas height at scale `1`, default `0.008`: `0.002` is subtle hand-drawn line boil, `0.01` heat shimmer. Can be animated |
+| `displace.size` | Wavelength of the smooth 2D noise field, `0.002` to `1` of the canvas height at scale `1`, default `0.06`. Can be animated |
+| `displace.speed` | Continuous upward/diagonal drift in cycles per second, `0` to `20`, default `0`: `0` stays static (or steps with `hold`), `0.5`–`2` gives rising heat haze or water shimmer |
+| `displace.hold` | Frames each pattern is held before stepping, `0` to `60`, default `0`: `0` evolves smoothly with `speed` (or stays static at speed `0`); `3` or `4` produces classic hand-drawn animation line boil |
+| `displace.seed` | Another number gives another pattern of the same character, default `0` |
+| `displace.phase` | Seconds into the displacement at the clip's start, default `0`. Set by edits that trim or split the clip |
+
+Warps the picture smoothly using deterministic 2-octave quintic 2D noise. Pictures with transparency automatically grow on every side by enough clear pixels that displaced outlines are never clipped.
 
 ### RGB split
 
@@ -408,6 +427,7 @@ them, neither of which shows what they hide.
 | `effects.grain.size` | How large a grain is, `0` to `0.02` of the canvas height at scale `1`, like `blur`, default `0.002` (about two pixels at 1080p, four at 4K, so both look alike). `0` makes every pixel of the picture its own grain, as a sensor's noise |
 | `effects.grain.chroma` | How much of it is color, `0` to `1`, default `0`: `0` is grain in brightness only, as film's; `1` colored specks as strong as the bright ones, as a phone's in the dark |
 | `effects.grain.response` | How much less of it there is in blacks and whites than in the midtones, `0` to `1`, default `0.8`: `0` puts as much everywhere, `1` none in pure black or white |
+| `effects.grain.hold` | Frames each grain pattern is held before changing, `0` to `60`, default `1`: `1` changes every frame like film, `0` stays fixed like paper or print stock, and `2` or `3` boils like hand-printed animation |
 | `effects.grain.seed` | Another number gives other grain of the same character, default `0` |
 | `effects.grain.phase` | Seconds into the noise at the clip's start, default `0`. Edits that trim the clip's start or split it set it, so every frame keeps its grain; leave it out |
 

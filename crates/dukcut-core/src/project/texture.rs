@@ -14,9 +14,11 @@ use serde::{Deserialize, Serialize};
 use super::{Animated, fixed_zero, is_default, is_fixed_zero, is_zero};
 use crate::time::{FrameRate, Time};
 
-/// Film grain: fine noise over the picture, strongest in the midtones,
-/// different on every frame.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// Film grain: fine noise over the picture, strongest in the midtones.
+/// Changes every frame by default (`hold: 1`), stays fixed like paper or
+/// print stock at `hold: 0`, or steps every `hold` frames for a tactile
+/// boiling texture.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Grain {
     /// How strong it is, from 0 to 1: 0.15 is barely there, 0.3 fine
@@ -48,12 +50,81 @@ pub struct Grain {
         skip_serializing_if = "is_default_grain_response"
     )]
     pub response: Animated<f64>,
+    /// How many frames each grain pattern is held before changing, from 0
+    /// to 60: `1` (default) changes it every frame, `0` keeps it static
+    /// like paper stock, and `2` or `3` boils like hand-printed animation.
+    /// It cannot be animated.
+    #[serde(
+        default = "default_grain_hold",
+        skip_serializing_if = "is_default_grain_hold"
+    )]
+    pub hold: u32,
     /// Another number gives other grain of the same character. Default 0.
     #[serde(default, skip_serializing_if = "is_default")]
     pub seed: u32,
     /// Seconds into the grain at the clip's start. Edits that take time
     /// off the clip's start (trimming its head, splitting it) set it, so
     /// that every frame keeps its grain. Default 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub phase: f64,
+}
+
+// Written by hand so that default `hold: 1` keeps the exact Debug format
+// used in existing render cache keys.
+impl std::fmt::Debug for Grain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Grain");
+        out.field("amount", &self.amount)
+            .field("size", &self.size)
+            .field("chroma", &self.chroma)
+            .field("response", &self.response);
+        if self.hold != default_grain_hold() {
+            out.field("hold", &self.hold);
+        }
+        out.field("seed", &self.seed)
+            .field("phase", &self.phase)
+            .finish()
+    }
+}
+
+/// Organic turbulent displacement: warps the picture smoothly with 2D
+/// procedural noise for hand-drawn line boil, heat shimmer, or water
+/// ripple.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Displace {
+    /// Maximum displacement distance, from 0 to 0.2, as a fraction of the
+    /// canvas height at scale 1. Default 0.008 (`0.002` is subtle line
+    /// boil, `0.01` is heat haze). Can be animated.
+    #[serde(
+        default = "default_displace_amount",
+        skip_serializing_if = "is_default_displace_amount"
+    )]
+    pub amount: Animated<f64>,
+    /// Wavelength of the displacement noise, from 0.002 to 1, as a
+    /// fraction of the canvas height at scale 1. Default 0.06. Can be
+    /// animated.
+    #[serde(
+        default = "default_displace_size",
+        skip_serializing_if = "is_default_displace_size"
+    )]
+    pub size: Animated<f64>,
+    /// Continuous evolution rate in cycles per second, from 0 to 20.
+    /// Default 0 (static unless `hold` steps the pattern).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub speed: f64,
+    /// How many frames each displacement pattern is held before stepping,
+    /// from 0 to 60: `0` (default) evolves smoothly with `speed` (or stays
+    /// static when `speed` is 0); `1..=60` steps every `hold` frames (`3`
+    /// or `4` gives hand-drawn animation line boil).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub hold: u32,
+    /// Another number gives another pattern of the same character.
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub seed: u32,
+    /// Seconds into the displacement at the clip's start, as for `grain`.
+    /// Default 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub phase: f64,
 }
@@ -119,9 +190,19 @@ macro_rules! default_value {
 default_value!(default_grain_amount, is_default_grain_amount, 0.3);
 default_value!(default_grain_size, is_default_grain_size, 0.002);
 default_value!(default_grain_response, is_default_grain_response, 0.8);
+default_value!(default_displace_amount, is_default_displace_amount, 0.008);
+default_value!(default_displace_size, is_default_displace_size, 0.06);
 default_value!(default_glitch_amount, is_default_glitch_amount, 0.5);
 default_value!(default_glitch_split, is_default_glitch_split, 0.5);
 default_value!(default_glitch_blocks, is_default_glitch_blocks, 0.5);
+
+fn default_grain_hold() -> u32 {
+    1
+}
+
+fn is_default_grain_hold(value: &u32) -> bool {
+    *value == default_grain_hold()
+}
 
 fn default_hold() -> u32 {
     2
@@ -131,8 +212,11 @@ fn is_default_hold(value: &u32) -> bool {
     *value == default_hold()
 }
 
-/// The most frames a glitch's pattern can be held.
+/// The most frames a grain, glitch or displace pattern can be held.
 pub const MOST_HOLD: u32 = 60;
+
+/// The fastest smooth evolution rate for [`Displace`], in cycles per second.
+pub const MOST_DISPLACE_SPEED: f64 = 20.0;
 
 impl Default for Grain {
     fn default() -> Self {
@@ -141,6 +225,20 @@ impl Default for Grain {
             size: default_grain_size(),
             chroma: fixed_zero(),
             response: default_grain_response(),
+            hold: default_grain_hold(),
+            seed: 0,
+            phase: 0.0,
+        }
+    }
+}
+
+impl Default for Displace {
+    fn default() -> Self {
+        Displace {
+            amount: default_displace_amount(),
+            size: default_displace_size(),
+            speed: 0.0,
+            hold: 0,
             seed: 0,
             phase: 0.0,
         }
@@ -162,13 +260,53 @@ impl Default for Glitch {
 
 impl Grain {
     /// Which frame of its noise the grain shows `local` seconds into its
-    /// clip, at `fps`.
+    /// clip, at `fps`. `hold == 0` stays fixed on frame 0; `hold >= 2`
+    /// steps every `hold` frames.
     pub fn frame_at(&self, local: f64, fps: FrameRate) -> i64 {
-        noise_frame(local, self.phase, fps)
+        match self.hold {
+            0 => 0,
+            1 => noise_frame(local, self.phase, fps),
+            hold => noise_frame(local, self.phase, fps).div_euclid(hold.min(MOST_HOLD) as i64),
+        }
     }
 
     /// Moves the grain the other way from the clip's start; see
     /// [`shifted_phase`].
+    pub(super) fn shift(&mut self, seconds: f64) {
+        self.phase = shifted_phase(self.phase, seconds);
+    }
+}
+
+impl Displace {
+    /// Whether the displacement changes from frame to frame on its own.
+    pub fn is_changing(&self) -> bool {
+        self.hold > 0 || self.speed != 0.0
+    }
+
+    /// The `(pattern, evolution)` of the displacement `local` seconds into
+    /// its clip, at `fps`.
+    /// - `hold == 0, speed == 0`: static organic warp `(0, 0.0)`.
+    /// - `hold > 0, speed == 0`: stepped hand-drawn line boil every `hold` frames.
+    /// - `hold == 0, speed > 0`: smooth continuous drift at `speed` cycles/s.
+    /// - `hold > 0, speed > 0`: smooth drift quantized to steps of `hold` frames.
+    pub fn sample_at(&self, local: f64, fps: FrameRate) -> (i64, f32) {
+        match (self.hold, self.speed != 0.0) {
+            (0, false) => (0, 0.0),
+            (0, true) => (0, ((local + self.phase) * self.speed) as f32),
+            (hold, false) => {
+                let h = hold.min(MOST_HOLD) as i64;
+                (noise_frame(local, self.phase, fps).div_euclid(h), 0.0)
+            }
+            (hold, true) => {
+                let h = hold.min(MOST_HOLD) as i64;
+                let stepped = noise_frame(local, self.phase, fps).div_euclid(h) * h;
+                let t = fps.frame_time(stepped).as_secs_f64();
+                (0, (t * self.speed) as f32)
+            }
+        }
+    }
+
+    /// See [`Grain::shift`].
     pub(super) fn shift(&mut self, seconds: f64) {
         self.phase = shifted_phase(self.phase, seconds);
     }
@@ -238,5 +376,37 @@ mod tests {
             .map(|n| glitch.pattern_at(n as f64 / 30.0, fps))
             .collect();
         assert_eq!(patterns, [0, 0, 0, 1, 1, 1, 2]);
+
+        // Grain with hold=0 stays static on frame 0; hold=3 steps every 3 frames.
+        let static_grain = Grain {
+            hold: 0,
+            ..Default::default()
+        };
+        assert_eq!(static_grain.frame_at(2.5, fps), 0);
+        let held_grain = Grain {
+            hold: 3,
+            ..Default::default()
+        };
+        let held: Vec<i64> = (0..7)
+            .map(|n| held_grain.frame_at(n as f64 / 30.0, fps))
+            .collect();
+        assert_eq!(held, [0, 0, 0, 1, 1, 1, 2]);
+
+        // Displace: static, stepped boil, and smooth shimmer modes.
+        let static_disp = Displace::default();
+        assert!(!static_disp.is_changing());
+        assert_eq!(static_disp.sample_at(1.0, fps), (0, 0.0));
+        let boil_disp = Displace {
+            hold: 4,
+            ..Default::default()
+        };
+        assert!(boil_disp.is_changing());
+        assert_eq!(boil_disp.sample_at(5.0 / 30.0, fps), (1, 0.0));
+        let wave_disp = Displace {
+            speed: 2.0,
+            ..Default::default()
+        };
+        assert!(wave_disp.is_changing());
+        assert_eq!(wave_disp.sample_at(0.5, fps), (0, 1.0));
     }
 }

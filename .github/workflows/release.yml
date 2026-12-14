@@ -28,11 +28,11 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            runner: blacksmith-8vcpu-ubuntu-2404
+            runner: ubuntu-24.04
             image: manylinux_2_28_x86_64
             arch: x86_64
           - target: aarch64-unknown-linux-gnu
-            runner: blacksmith-8vcpu-ubuntu-2404-arm
+            runner: ubuntu-24.04-arm
             image: manylinux_2_28_aarch64
             arch: aarch64
     env:
@@ -128,13 +128,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404, image: "debian:10" }
-          - { target: x86_64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404, image: "almalinux:8" }
-          - { target: x86_64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404, image: "ubuntu:24.04" }
-          - { target: x86_64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404, image: "fedora:latest" }
-          - { target: aarch64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404-arm, image: "debian:10" }
-          - { target: aarch64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404-arm, image: "almalinux:8" }
-          - { target: aarch64-unknown-linux-gnu, runner: blacksmith-2vcpu-ubuntu-2404-arm, image: "fedora:latest" }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "debian:10" }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "almalinux:8" }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "ubuntu:24.04" }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, image: "fedora:latest" }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, image: "debian:10" }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, image: "almalinux:8" }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, image: "fedora:latest" }
     container: ${{ matrix.image }}
     env:
       ARCHIVE: dukcut-${{ matrix.target }}
@@ -157,7 +157,7 @@ jobs:
     # Both architectures build on Apple silicon: x86_64 cross-compiles there
     # several times faster than on Intel macOS and avoids its queue, then
     # macos-verify runs it on a real Intel runner.
-    runs-on: blacksmith-6vcpu-macos-15
+    runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -340,9 +340,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, runner: blacksmith-6vcpu-macos-15 }
-          # Blacksmith only provides Apple silicon macOS runners, so native
-          # Intel verification stays on GitHub's runner.
+          - { target: aarch64-apple-darwin, runner: macos-15 }
           - { target: x86_64-apple-darwin, runner: macos-26-intel }
     env:
       ARCHIVE: dukcut-${{ matrix.target }}
@@ -653,7 +651,7 @@ jobs:
     name: Publish release
     needs: [linux-verify, macos-verify, windows-verify, showcase]
     if: github.ref_type == 'tag'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -696,9 +694,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Blacksmith only provides Apple silicon macOS runners, so macos-26-intel
-        # stays on GitHub's runner.
-        runner: [blacksmith-2vcpu-ubuntu-2404, blacksmith-2vcpu-ubuntu-2404-arm, blacksmith-6vcpu-macos-15, macos-26-intel]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-26-intel]
     steps:
       - uses: actions/checkout@v7
       - name: Install with install.sh
@@ -728,8 +724,7 @@ jobs:
     needs: publish
     if: github.ref_type == 'tag'
     # npm Trusted Publishing (OIDC) and --provenance require a GitHub-hosted
-    # runner (runner_environment == github-hosted) and reject third-party
-    # runners such as Blacksmith.
+    # runner (runner_environment == github-hosted).
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

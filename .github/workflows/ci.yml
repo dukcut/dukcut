@@ -17,12 +17,12 @@ env:
   CARGO_TERM_COLOR: always
 
 # Lint and three test suites (the engine, the CLI + SDK, and the other crates)
-# run side by side on Blacksmith runners, right-sized per workload. Each job
+# run side by side on GitHub-hosted runners. Each job
 # installs current Rust stable via dtolnay/rust-toolchain so CI stays aligned
 # with release builds and local toolchains even when the runner image lags.
 #
 # Each job restores the dependencies it built last time on main through
-# Blacksmith's co-located cache (used transparently by Swatinem/rust-cache);
+# Swatinem/rust-cache.
 # PRs restore main's caches without saving their own so they never churn or
 # poison shared caches. rust-cache's key covers Cargo.lock and the crates'
 # manifests but not the root one, whose profiles and workspace dependencies
@@ -31,7 +31,7 @@ env:
 jobs:
   lint:
     name: Format and lint
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -71,28 +71,24 @@ jobs:
 
   test:
     name: Test ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
           # All engine integration tests live in one test binary and run in
-          # parallel across all 8 cores, avoiding duplicate builds and manual
-          # sharding.
+          # parallel across available cores without manual sharding.
           - name: the engine
-            runner: blacksmith-8vcpu-ubuntu-2404
             cache: engine
             libs: -p dukcut-engine
             packages: -p dukcut-engine
           - name: the CLI and the SDK
-            runner: blacksmith-4vcpu-ubuntu-2404
             cache: cli
             libs: -p dukcut-engine
             packages: -p dukcut-cli
             binary: true
           - name: the other crates
-            runner: blacksmith-4vcpu-ubuntu-2404
             cache: crates
             libs: --workspace --exclude dukcut-engine --exclude dukcut-cli
             packages: --workspace --exclude dukcut-engine --exclude dukcut-cli

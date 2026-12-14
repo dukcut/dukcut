@@ -97,8 +97,8 @@ git tag v0.1.0 && git push origin v0.1.0
 The [Release workflow](../.github/workflows/release.yml) builds dukcut against
 static FFmpeg and its codec libraries (x264, x265, libvpx, SVT-AV1, Opus,
 Vorbis, LAME) for each system in the [table of supported systems](installation.md#install): on
-Linux in a glibc 2.28 (manylinux_2_28) container, on Blacksmith's x86_64 and arm64
-runners; on macOS on Apple silicon (`blacksmith-6vcpu-macos-15`, cross-compiling x86_64), for
+Linux in a glibc 2.28 (manylinux_2_28) container on GitHub-hosted x86_64 and arm64
+runners, on Apple silicon (`macos-15`, cross-compiling x86_64) for
 macOS 11 (`MACOSX_DEPLOYMENT_TARGET=11.0`), checking that the binary links
 nothing outside macOS itself; and on Windows (`windows-2025`, `x86_64-pc-windows-gnu`
 under MSYS2 MINGW64), linking MinGW runtimes statically and checking that

@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Color, black, is_black, is_default};
+use super::{Color, black, is_black, is_default, is_zero};
 
 /// How a clip comes in from the one before it. `duration` is in seconds,
 /// centred on the cut; the sound cross-fades over the same time.
@@ -18,11 +18,17 @@ pub enum Transition {
         #[serde(default = "black", skip_serializing_if = "is_black")]
         color: Color,
     },
-    /// A straight edge moving in `direction` uncovers the second picture.
+    /// An edge moving in `direction` uncovers the second picture. With
+    /// `softness` above 0, the edge is feathered across that fraction of the
+    /// travel axis.
     Wipe {
         duration: f64,
         #[serde(default, skip_serializing_if = "is_default")]
         direction: Direction,
+        /// Feather width as a fraction of the travel axis, from 0 (hard edge,
+        /// default) to 1.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        softness: f64,
     },
     /// The second picture slides in over the first, moving in `direction`.
     Slide {
@@ -110,6 +116,9 @@ pub const TRANSITION_SHUTTER_RANGE: (f64, f64, &str) = (0.0, 2.0, "between 0 and
 
 /// How far a `spin` may turn either way, in degrees.
 pub const MOST_SPIN: f64 = 1440.0;
+
+/// The values a `wipe` transition's `softness` may take, and how to say it.
+pub const WIPE_SOFTNESS_RANGE: (f64, f64, &str) = (0.0, 1.0, "between 0 and 1");
 
 impl Transition {
     pub fn duration(&self) -> f64 {

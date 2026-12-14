@@ -49,8 +49,8 @@ pub use check::{CheckRule, CheckSettings, check_ignore_entry};
 pub use clip::{Adjustment, Camera, Clip, Fit, Frames, Pitch, Plane, Shadow};
 pub use color::{Background, Color, ColorStop, Gradient, GradientKind, GradientStop, Transparent};
 pub use look::{
-    BlendMode, ChromaKey, Curves, DirectionalBlur, Effects, Glow, Grade, Lut, RgbSplit, SpinBlur,
-    ZoomBlur, is_identity_curve,
+    BlendMode, ChromaKey, Curves, DirectionalBlur, Effects, Glow, Grade, Lut, Posterize, RgbSplit,
+    SpinBlur, ZoomBlur, is_identity_curve,
 };
 pub use matte::{LumaKeep, LumaKey, Matte, MatteFrom};
 pub use motion_blur::{MotionBlur, SHUTTER_RANGE};
@@ -66,7 +66,8 @@ pub use text::{
 };
 pub use texture::{Displace, Glitch, Grain, MOST_DISPLACE_SPEED, MOST_HOLD};
 pub use transition::{
-    Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
+    Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition,
+    WIPE_SOFTNESS_RANGE, Zoom,
 };
 pub use variant::{MIDDLE as FOCUS_MIDDLE, Variant, VariantFit};
 pub use visualizer::{ANALYSIS_RATE, Layout, Listen, Visualizer, VisualizerKind};

@@ -25,7 +25,7 @@ shapes, images and freeze frames never run out.
 |---|---|
 | `dissolve` | The pictures blend into each other |
 | `dip` | The first fades to `color` (default `"#000000"`), then the second fades in from it |
-| `wipe` | A straight edge moving in `direction` uncovers the second |
+| `wipe` | An edge moving in `direction` uncovers the second; set `softness` (`0` to `1`, default `0`) to feather the edge |
 | `slide` | The second slides in over the first, moving in `direction` |
 | `push` | The second pushes the first out |
 | `zoom` | The first zooms in (or `out`) ever faster; the second takes over mid-zoom and slows to rest |

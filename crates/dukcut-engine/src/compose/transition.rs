@@ -68,7 +68,11 @@ impl<'a> Compositor<'a> {
                 };
                 self.draw_clip(incoming, &mut beside, &mut true)?;
                 let combine = |canvas: &mut Yuv420Mut<'_>, other: &Yuv420Mut<'_>| match style {
-                    Transition::Wipe { direction, .. } => wipe(canvas, other, *direction, progress),
+                    Transition::Wipe {
+                        direction,
+                        softness,
+                        ..
+                    } => wipe(canvas, other, *direction, progress, *softness as f32),
                     _ => mix(canvas, other, progress),
                 };
                 combine(surface.picture, &other);
@@ -245,28 +249,146 @@ fn tint(canvas: &mut Yuv420Mut<'_>, color: [u8; 3], amount: f32) {
 }
 
 /// Shows `other` on the part of `canvas` a wipe moving in `direction` has
-/// uncovered at `progress`. The edge falls on an even pixel, so the
-/// half-size chroma planes follow it exactly.
-fn wipe(canvas: &mut Yuv420Mut<'_>, other: &Yuv420Mut<'_>, direction: Direction, progress: f32) {
+/// uncovered at `progress`. At `softness == 0`, the edge falls on an even
+/// pixel so the half-size chroma planes follow it exactly. At `softness > 0`,
+/// a Hermite smoothstep band of width `softness * extent` sweeps across the
+/// travel axis from fully outgoing at `progress = 0` to fully incoming at `1`.
+fn wipe(
+    canvas: &mut Yuv420Mut<'_>,
+    other: &Yuv420Mut<'_>,
+    direction: Direction,
+    progress: f32,
+    softness: f32,
+) {
     let (width, height) = (canvas.width as usize, canvas.height as usize);
+    let progress = progress.clamp(0.0, 1.0);
+    let softness = softness.clamp(0.0, 1.0);
     let along = match direction {
         Direction::Left | Direction::Right => width,
         Direction::Up | Direction::Down => height,
     };
-    let edge = ((progress.clamp(0.0, 1.0) * along as f32 / 2.0).round() as usize) * 2;
-    // Uncovered positions, in luma pixels, along the direction of travel.
-    let uncovered = match direction {
-        Direction::Left | Direction::Up => along - edge..along,
-        Direction::Right | Direction::Down => 0..edge,
+    if softness <= 0.0 {
+        let edge = ((progress * along as f32 / 2.0).round() as usize) * 2;
+        // Uncovered positions, in luma pixels, along the direction of travel.
+        let uncovered = match direction {
+            Direction::Left | Direction::Up => along - edge..along,
+            Direction::Right | Direction::Down => 0..edge,
+        };
+        rows(canvas, |p, r, line| {
+            let scale = if p == 0 { 1 } else { 2 };
+            let span = uncovered.start / scale..uncovered.end / scale;
+            let from = row(other, p, r, line.len());
+            match direction {
+                Direction::Left | Direction::Right => {
+                    line[span.clone()].copy_from_slice(&from[span])
+                }
+                Direction::Up | Direction::Down if span.contains(&r) => line.copy_from_slice(from),
+                _ => {}
+            }
+        });
+        return;
+    }
+
+    let extent = along as f32;
+    let band = (softness * extent).max(2.0);
+    let front = progress * (extent + band);
+    let weight_at = |pos: f32| -> u32 {
+        let u = ((front - pos) / band).clamp(0.0, 1.0);
+        let smooth = u * u * (3.0 - 2.0 * u);
+        (smooth * 256.0).round() as u32
     };
-    rows(canvas, |p, r, line| {
-        let scale = if p == 0 { 1 } else { 2 };
-        let span = uncovered.start / scale..uncovered.end / scale;
-        let from = row(other, p, r, line.len());
+    let sample_pos = |idx: usize, scale: usize| -> f32 {
+        let center = (idx * scale) as f32 + scale as f32 * 0.5;
         match direction {
-            Direction::Left | Direction::Right => line[span.clone()].copy_from_slice(&from[span]),
-            Direction::Up | Direction::Down if span.contains(&r) => line.copy_from_slice(from),
-            _ => {}
+            Direction::Right | Direction::Down => center,
+            Direction::Left | Direction::Up => extent - center,
         }
-    });
+    };
+
+    match direction {
+        Direction::Left | Direction::Right => {
+            let luma_w: Vec<u32> = (0..width).map(|x| weight_at(sample_pos(x, 1))).collect();
+            let chroma_w: Vec<u32> = (0..width / 2)
+                .map(|x| weight_at(sample_pos(x, 2)))
+                .collect();
+            rows(canvas, |p, r, line| {
+                let from = row(other, p, r, line.len());
+                let weights = if p == 0 { &luma_w } else { &chroma_w };
+                for ((pixel, theirs), &w) in line.iter_mut().zip(from).zip(weights) {
+                    if w == 256 {
+                        *pixel = *theirs;
+                    } else if w > 0 {
+                        *pixel = toward(*pixel, *theirs, w);
+                    }
+                }
+            });
+        }
+        Direction::Up | Direction::Down => {
+            rows(canvas, |p, r, line| {
+                let scale = if p == 0 { 1 } else { 2 };
+                let w = weight_at(sample_pos(r, scale));
+                if w == 0 {
+                    return;
+                }
+                let from = row(other, p, r, line.len());
+                if w == 256 {
+                    line.copy_from_slice(from);
+                } else {
+                    for (pixel, theirs) in line.iter_mut().zip(from) {
+                        *pixel = toward(*pixel, *theirs, w);
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat_frame(w: u32, h: u32, y: u8, u: u8, v: u8) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        (
+            vec![y; (w * h) as usize],
+            vec![u; ((w / 2) * (h / 2)) as usize],
+            vec![v; ((w / 2) * (h / 2)) as usize],
+        )
+    }
+
+    #[test]
+    fn feathered_wipe_blends_smoothly_and_hits_exact_endpoints() {
+        let (w, h) = (32, 8);
+        let (mut y0, mut u0, mut v0) = flat_frame(w, h, 20, 100, 100);
+        let (mut y1, mut u1, mut v1) = flat_frame(w, h, 220, 160, 160);
+        let mut a = Yuv420Mut {
+            width: w,
+            height: h,
+            planes: [&mut y0, &mut u0, &mut v0],
+            strides: [w, w / 2, w / 2],
+        };
+        let b = Yuv420Mut {
+            width: w,
+            height: h,
+            planes: [&mut y1, &mut u1, &mut v1],
+            strides: [w, w / 2, w / 2],
+        };
+
+        // At progress 0, canvas stays untouched.
+        wipe(&mut a, &b, Direction::Left, 0.0, 0.4);
+        assert!(a.planes[0].iter().all(|&p| p == 20));
+
+        // At progress 0.5 with Left direction, right side is incoming (220),
+        // left side is outgoing (20), and middle increases smoothly left-to-right.
+        wipe(&mut a, &b, Direction::Left, 0.5, 0.4);
+        let row0 = &a.planes[0][..w as usize];
+        assert_eq!(row0[0], 20);
+        assert_eq!(row0[w as usize - 1], 220);
+        assert!(row0.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert!(row0.iter().any(|&p| p > 20 && p < 220));
+
+        // At progress 1.0, entire frame is incoming.
+        wipe(&mut a, &b, Direction::Left, 1.0, 0.4);
+        assert!(a.planes[0].iter().all(|&p| p == 220));
+        assert!(a.planes[1].iter().all(|&p| p == 160));
+    }
 }

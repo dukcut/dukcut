@@ -740,6 +740,14 @@ fn transition(entering: &Entering) -> String {
     let style = match &entering.style {
         Transition::Dissolve { .. } => "dissolve".to_string(),
         Transition::Dip { color, .. } => format!("dip {}", String::from(*color)),
+        Transition::Wipe {
+            direction,
+            softness,
+            ..
+        } if *softness > 0.0 => format!(
+            "wipe {} softness {softness}",
+            format!("{direction:?}").to_lowercase()
+        ),
         Transition::Wipe { direction, .. }
         | Transition::Slide { direction, .. }
         | Transition::Push { direction, .. }

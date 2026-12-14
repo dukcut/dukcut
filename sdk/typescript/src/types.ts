@@ -474,9 +474,9 @@ export interface Lut {
 /** Filters over what a clip draws, after its color correction, in this order. Every value can be animated. */
 /**
  * Filters over a clip's picture, after its color correction, in this
- * order: `lens`, `rgb_split`, `sharpen`, `glow`, `vignette`, `blur`,
- * `directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`, `glitch`,
- * `scan_lines`, `grain`. The defaults leave the
+ * order: `lens`, `displace`, `rgb_split`, `sharpen`, `glow`, `vignette`,
+ * `blur`, `directional_blur`, `zoom_blur`, `spin_blur`, `pixelate`,
+ * `posterize`, `glitch`, `scan_lines`, `grain`. The defaults leave the
  * picture as it is; an effect written as an object is on once given, with
  * typical settings by default. Lengths are fractions of the canvas height
  * at scale 1; angles are degrees clockwise.
@@ -504,6 +504,8 @@ export interface Effects {
   spin_blur?: SpinBlur;
   /** A mosaic: the side of a block as a fraction of the canvas height at scale 1, 0 to 0.5; each block is the mean of what it covers. Blocks are laid out from the middle of the clip's mask (or picture), so they move with it. Default 0. */
   pixelate?: Animated<number>;
+  /** Reduces tonal gradation into discrete bands for a graphic, cel-shaded, or painterly illustration look. */
+  posterize?: Posterize;
   /** Bands torn sideways with their colors pulled apart, and damaged blocks, in a pattern that jumps every `hold` frames. */
   glitch?: Glitch;
   /** Darkens every other band of lines like a CRT or VHS, 0 to 1: 1 takes half the light out of the dark ones. Bands are 1/540 of the canvas height. Default 0. */
@@ -528,6 +530,16 @@ export interface Grain {
   seed?: number;
   /** Seconds into the noise at the clip's start; set by edits that trim the clip's start. Default 0. */
   phase?: number;
+}
+
+/** Painterly or graphic tonal quantization per R'G'B' channel. */
+export interface Posterize {
+  /** Number of tonal steps per channel, 2 to 64. Default 6. */
+  levels?: Animated<number>;
+  /** Smoothness of transitions between adjacent bands, 0 (crisp graphic steps, default) to 1 (soft gouache transitions). */
+  softness?: Animated<number>;
+  /** Mix with the original picture, 0 (off) to 1 (full effect, default). */
+  amount?: Animated<number>;
 }
 
 /** Organic 2D turbulent displacement for line boil, heat haze or water ripple. */
@@ -703,7 +715,8 @@ export type Transition =
   | { kind: "dissolve"; duration: number }
   /** Through a color, default black. */
   | { kind: "dip"; duration: number; color?: Color }
-  | { kind: "wipe"; duration: number; direction?: Direction }
+  /** An edge moving in `direction` uncovers the new picture; optional `softness` (0 to 1) feathers the edge. */
+  | { kind: "wipe"; duration: number; direction?: Direction; softness?: number }
   /** The new picture slides in over the old one. */
   | { kind: "slide"; duration: number; direction?: Direction }
   /** The new picture pushes the old one out. */

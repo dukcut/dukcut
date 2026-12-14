@@ -553,3 +553,29 @@ fn fetch_rechecks_the_source_after_a_concurrent_edit() {
         }
     }
 }
+
+#[test]
+fn a_late_placement_failure_keeps_the_first_download_recorded() {
+    let dir = crate::common::TestDir::new("fetch-placement");
+    let bytes = wav_bytes(&dir, "m.wav", 1, 7);
+    let server = serve(Arc::new(Mutex::new(vec![
+        route("/a.wav", 200, &[], &bytes),
+        route("/b.wav", 200, &[], &bytes),
+    ])));
+    let second = format!("{server}/b.wav");
+    let media = dir.join("media");
+    std::fs::create_dir_all(media.join(dukcut_core::remote::file_name(&second, None))).unwrap();
+    let assets = json!({"a":{"url":format!("{server}/a.wav")},"b":{"url":second}});
+    std::fs::write(dir.join("project.json"), project(assets)).unwrap();
+    let (code, answer) = run(&dir, &["fetch", "project.json", "--allow-private"]);
+    assert_eq!(code, 1, "{answer}");
+    let first = asset(&dir, "a");
+    assert_eq!(
+        std::fs::read(dir.join(first["path"].as_str().unwrap())).unwrap(),
+        bytes
+    );
+    assert!(first["fingerprint"].is_object());
+    assert!(asset(&dir, "b")["path"].is_null());
+    ok(&dir, &["undo", "project.json"]);
+    assert!(asset(&dir, "a")["path"].is_null());
+}

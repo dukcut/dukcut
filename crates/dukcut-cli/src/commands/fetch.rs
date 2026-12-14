@@ -208,8 +208,13 @@ pub fn fetch_command(args: &FetchArgs, as_json: bool) -> Result<()> {
         let mut ops = Vec::new();
         for (index, kept, validators) in staged {
             let answer = &mut answers[index];
-            std::fs::rename(&kept.temporary, &kept.target)
-                .with_context(|| format!("cannot write {}", kept.target.display()))?;
+            if let Err(error) = std::fs::rename(&kept.temporary, &kept.target)
+                .with_context(|| format!("cannot write {}", kept.target.display()))
+            {
+                // Record files already published before reporting this failure.
+                failure = Some(error);
+                break;
+            }
             let path = written_path(&kept.target, &base);
             answer.bytes = Some(kept.bytes);
             answer.sha256 = Some(kept.sha256.clone());

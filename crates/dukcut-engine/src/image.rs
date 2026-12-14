@@ -126,6 +126,11 @@ impl Image {
         }
         let file = std::fs::File::create(path)
             .with_context(|| format!("cannot create {}", path.display()))?;
+        self.write_png(file)
+    }
+
+    /// Encode into an already opened file, including a staged preview.
+    pub fn write_png(&self, file: std::fs::File) -> Result<()> {
         let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);

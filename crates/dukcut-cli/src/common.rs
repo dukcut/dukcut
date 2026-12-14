@@ -137,7 +137,12 @@ pub fn compare_at(
     match stills::compare(&before, after, 4, 480)? {
         Some(image) => {
             check_output()?;
-            image.save_png(output).map(|()| true)
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            // Replace the directory entry, never truncate a hard-linked snapshot.
+            publish(output, |file| image.write_png(file))?;
+            Ok(true)
         }
         None => Ok(false),
     }
@@ -172,25 +177,39 @@ impl Hinted for Issue {
 
 /// Publish a complete auxiliary file without truncating the previous copy.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    publish(&dir.join(name), |mut file| Ok(file.write_all(bytes)?))
+}
+
+fn publish(path: &Path, write: impl FnOnce(std::fs::File) -> Result<()>) -> Result<()> {
     use anyhow::Context;
-    use std::fs;
-    use std::io::{self, Write};
-    let path = dir.join(name);
-    let result = (|| -> io::Result<()> {
+    use std::{fs, io};
+    let result = (|| -> Result<()> {
+        let name = path
+            .file_name()
+            .context("missing output filename")?
+            .to_string_lossy();
+        let permissions = match fs::metadata(path) {
+            Ok(meta) if meta.is_file() => Some(meta.permissions()),
+            Ok(_) => anyhow::bail!("destination is not a regular file"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
         for attempt in 0.. {
-            let temp = dir.join(format!(".{name}.{}.{attempt}.tmp", std::process::id()));
-            let mut file = match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-            {
+            let temp = path.with_file_name(format!(".{name}.{}.{attempt}.tmp", std::process::id()));
+            let file = match fs::File::create_new(&temp) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             };
-            let written = file.write_all(bytes);
-            drop(file);
-            let replaced = written.and_then(|()| fs::rename(&temp, &path));
+            let replaced = (|| -> Result<()> {
+                if let Some(permissions) = permissions {
+                    file.set_permissions(permissions)?;
+                }
+                write(file)?;
+                fs::rename(&temp, path)?;
+                Ok(())
+            })();
             if replaced.is_err() {
                 let _ = fs::remove_file(&temp);
             }

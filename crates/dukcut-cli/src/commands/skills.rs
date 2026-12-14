@@ -57,11 +57,10 @@ pub fn skills_command(command: &SkillsCommand, as_json: bool) -> Result<()> {
     };
     let mut skills = Vec::new();
     for path in paths {
-        // Lock a stable sibling, since both managed files are replaced by rename.
-        let _lock = if write
-            && !dry_run
-            && (matches!(command, SkillsCommand::Install { .. }) || kind(&path)?.is_some())
-        {
+        let mut found = inspect(&path)?;
+        let update = matches!(command, SkillsCommand::Update { .. });
+        let _lock = if write && !dry_run && found.state.needs_write(update, force) {
+            // Use a stable sibling because the two managed files are replaced.
             let parent = path.parent().unwrap();
             fs::create_dir_all(parent)?;
             let file = fs::File::options()
@@ -70,16 +69,16 @@ pub fn skills_command(command: &SkillsCommand, as_json: bool) -> Result<()> {
                 .read(true)
                 .open(parent.join(".dukcut-install.lock"))?;
             file.lock()?;
+            found = inspect(&path)?;
             Some(file)
         } else {
             None
         };
-        let found = inspect(&path)?;
-        if found.state == State::Missing && matches!(command, SkillsCommand::Update { .. }) {
+        if found.state == State::Missing && update {
             continue;
         }
-        let status = if write {
-            put(&path, &found, force, dry_run)?
+        let status = if write && found.state.needs_write(update, force) {
+            put(&path, &found, dry_run)?
         } else {
             found.state.label()
         };
@@ -189,6 +188,15 @@ enum State {
 }
 
 impl State {
+    fn needs_write(self, update: bool, force: bool) -> bool {
+        match self {
+            Self::Missing => !update,
+            Self::Modified => force,
+            Self::Outdated => true,
+            Self::Linked | Self::Blocked | Self::Current => false,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Missing => "missing",
@@ -279,18 +287,13 @@ fn is_managed(bytes: &[u8], expected: Option<&[u8]>) -> bool {
     }
 }
 
-fn put(path: &Path, found: &Found, force: bool, dry_run: bool) -> Result<&'static str> {
-    match found.state {
-        State::Linked | State::Blocked => return Ok(found.state.label()),
-        State::Modified if !force => return Ok(found.state.label()),
-        State::Current if dry_run => return Ok("current"),
-        State::Missing if dry_run => return Ok("would_install"),
-        _ if dry_run => return Ok("would_update"),
-        _ => {}
-    }
-    let checksum = digest(CONTENT);
-    if found.state == State::Current && found.checksum.as_deref() == Some(checksum.as_bytes()) {
-        return Ok("current");
+fn put(path: &Path, found: &Found, dry_run: bool) -> Result<&'static str> {
+    if dry_run {
+        return Ok(if found.state == State::Missing {
+            "would_install"
+        } else {
+            "would_update"
+        });
     }
     fs::create_dir_all(path).with_context(|| format!("cannot create {}", path.display()))?;
     // Check again before writing in case another process installed or linked it.
@@ -300,17 +303,9 @@ fn put(path: &Path, found: &Found, force: bool, dry_run: bool) -> Result<&'stati
             path.display()
         );
     }
-    if found.state != State::Current {
-        write_atomic(path, SKILL, CONTENT)?;
-    }
-    // Write the checksum last. If this fails, the skill already matches the
-    // binary and a later run can record its checksum.
-    write_atomic(path, CHECKSUM, checksum.as_bytes())?;
-    Ok(if found.state == State::Current {
-        "current"
-    } else {
-        "installed"
-    })
+    write_atomic(path, SKILL, CONTENT)?;
+    write_atomic(path, CHECKSUM, digest(CONTENT).as_bytes())?;
+    Ok("installed")
 }
 
 /// Whether a `dukcut` is on the PATH, where the skill runs it from.

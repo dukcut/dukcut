@@ -178,6 +178,14 @@ impl<'a> Editing<'a> {
         })
     }
 
+    pub fn has_receipt(&self, key: &str, digest: &str) -> bool {
+        self.transaction.receipt(key) == Some(digest)
+    }
+
+    pub fn set_receipt(&mut self, key: &'a str, digest: &'a str) {
+        self.receipt = Some((key, digest));
+    }
+
     pub fn project(&self) -> Result<Project> {
         Project::read_json(self.transaction.text()).map_err(|issue| Invalid::from(issue).into())
     }

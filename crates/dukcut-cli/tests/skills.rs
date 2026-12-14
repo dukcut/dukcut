@@ -252,6 +252,13 @@ fn install_and_update_preserve_links_even_with_force() {
             ])
         );
     }
+    assert!(
+        !claude
+            .parent()
+            .unwrap()
+            .join(".dukcut-install.lock")
+            .exists()
+    );
     assert!(fs::symlink_metadata(&claude).unwrap().is_symlink());
     assert!(
         fs::symlink_metadata(codex.join("SKILL.md"))
@@ -314,4 +321,33 @@ fn checkout_install_tracks_its_content_and_protects_edits() {
     let (_, answer) = skills(&home, &["update"]);
     assert_eq!(answer["skills"][0]["status"], "modified");
     assert_eq!(fs::read_to_string(file).unwrap(), "local");
+}
+
+#[test]
+fn no_op_install_and_update_do_not_need_a_writable_lock() {
+    let home = common::TestDir::new("skills-read-only");
+    fs::create_dir_all(home.join("project")).unwrap();
+    let parent = home.join(".agents/skills");
+    let copy = parent.join("dukcut");
+    fs::create_dir_all(&copy).unwrap();
+    // Even opening the lock would fail, regardless of the test user's permissions.
+    fs::create_dir(parent.join(".dukcut-install.lock")).unwrap();
+    for state in ["current", "modified", "blocked"] {
+        match state {
+            "current" => {
+                fs::copy(source().join("SKILL.md"), copy.join("SKILL.md")).unwrap();
+            }
+            "modified" => fs::write(copy.join("SKILL.md"), "local").unwrap(),
+            _ => {
+                fs::remove_file(copy.join("SKILL.md")).unwrap();
+                fs::create_dir(copy.join("SKILL.md")).unwrap();
+            }
+        }
+        for args in [&["install", "codex"][..], &["update"]] {
+            let (code, answer) = skills(&home, args);
+            assert_eq!(code, 0, "{answer}");
+            assert_eq!(answer["skills"][0]["status"], state);
+            assert!(!copy.join(".dukcut-skill.sha256").exists());
+        }
+    }
 }

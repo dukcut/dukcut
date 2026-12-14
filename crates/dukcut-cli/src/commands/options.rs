@@ -34,6 +34,9 @@ const SHEET: &str = "sheet.png";
 /// What `options.json` keeps of a round.
 #[derive(Serialize, Deserialize)]
 struct Round {
+    /// Distinguish even identical reruns in the same directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
     /// What is being chosen, as the page's heading says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
@@ -154,6 +157,17 @@ fn timeline_with(
     .map_err(named)
 }
 
+/// Serialize round generation, selection and repair across record replacements.
+fn lock_round(dir: &Path) -> Result<std::fs::File> {
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(dir.join(".dukcut-round.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// `dukcut options`.
 pub fn options_command(args: &OptionsArgs, as_json: bool) -> Result<()> {
     let OptionsArgs {
@@ -194,11 +208,14 @@ pub fn options_command(args: &OptionsArgs, as_json: bool) -> Result<()> {
         .collect::<Result<Vec<_>, Invalid>>()?;
 
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let _lock = lock_round(dir)?;
     let cache = (path.parent())
         .unwrap_or(Path::new(""))
         .join(".dukcut")
         .join("cache");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let mut round = Round {
+        generation: Some(format!("{}-{}", now.as_nanos(), std::process::id())),
         title: title.clone(),
         at: at.clone(),
         range: range.clone(),
@@ -322,6 +339,7 @@ pub fn choose_command(
     record_only: bool,
     as_json: bool,
 ) -> Result<()> {
+    let _lock = (!dry_run).then(|| lock_round(dir)).transpose()?;
     let record = dir.join(RECORD);
     let text = std::fs::read_to_string(&record)
         .with_context(|| format!("cannot read {}", record.display()))?;
@@ -341,8 +359,22 @@ pub fn choose_command(
         )
         .into());
     };
+    round.chosen = Some(chosen.id.clone());
+    // NUL reserves this receipt namespace from CLI-supplied edit keys.
+    let key = format!(
+        "\0choose:{}",
+        dukcut_core::sha256::hex(dir.canonicalize()?.as_os_str().as_encoded_bytes())
+    );
+    let digest = dukcut_core::sha256::hex(&serde_json::to_vec(&round)?);
+    let mut editing = Editing::open(project, dry_run)?;
     if record_only {
-        round.chosen = Some(chosen.id.clone());
+        if !editing.has_receipt(&key, &digest) {
+            return Err(invalid(
+                "no matching choice for this project and round".into(),
+                "check the project, round and selected option before repairing",
+            )
+            .into());
+        }
         write(dir, &round)?;
         if as_json {
             output::print(&output::ChoiceRecorded {
@@ -365,9 +397,8 @@ pub fn choose_command(
             })
         })
         .collect::<Result<Vec<Op>, Invalid>>()?;
-    let id = chosen.id.clone();
-    Editing::open(project, dry_run)?.apply_and_report(&ops, None, &[], as_json, || {
-        round.chosen = Some(id);
+    editing.set_receipt(&key, &digest);
+    editing.apply_and_report(&ops, None, &[], as_json, || {
         write(dir, &round).context("could not finish updating the options record and page; retry with choose --record-only")?;
         Ok(Some(true))
     })

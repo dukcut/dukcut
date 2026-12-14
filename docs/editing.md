@@ -170,9 +170,23 @@ Set directory inheritance appropriately for shared projects.
 The first history write copies older snapshots into a separate `v2`
 directory. Older binaries keep their own history and cannot update these
 receipts. After switching back, dukcut treats changes made by the older
-binary like manual edits. If a save was interrupted and neither recorded
-revision matches, recovery stops. Keep the history and restore a known
-before or after project file before retrying.
+binary like manual edits. If a save is interrupted, preserve any hidden
+`.dukcut-*.tmp` files beside the project. The journal uses the staged
+file's presence to tell whether the project rename completed. Older
+journals only have revisions. If neither matches, back up the intervening
+edit and history before restoring a known before or after revision.
+
+### When legacy history cannot be imported
+
+An unreadable or invalid legacy `head` or a missing snapshot can prevent
+the first write. Stop all writers and back up the project and its entire
+`.dukcut/history/<project filename>/` directory. If there is no `v2/head`,
+restore the legacy files from a good backup, or move the whole per-project
+directory to a safe location outside `.dukcut/history/`. Validate the project
+and resume editing. Moving the directory starts fresh history, so prior undo
+steps and retry receipts remain only in the backup. Check the current edit
+before resubmitting any earlier requests. If `v2/head` exists, keep it in
+place and investigate the current journal instead.
 
 ## Before and after pictures
 

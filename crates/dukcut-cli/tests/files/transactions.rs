@@ -258,3 +258,30 @@ fn preview_cannot_overwrite_symlinked_history() {
     );
     assert_eq!(fs::read(dir.join(path)).unwrap(), before);
 }
+
+#[test]
+fn preview_replaces_a_hard_link_without_changing_the_snapshot() {
+    let dir = project("transaction-preview-snapshot");
+    ok(&dir, &["edit", "p.json", TRIM]);
+    let snapshot = dir.join(".dukcut/history/p.json/v2/00000.json");
+    fs::hard_link(&snapshot, dir.join("alias.png")).unwrap();
+    ok(
+        &dir,
+        &[
+            "edit",
+            "p.json",
+            COLOR,
+            "--preview",
+            "alias.png",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(fs::read_to_string(snapshot).unwrap(), PROJECT);
+    assert!(
+        fs::read(dir.join("alias.png"))
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
+    ok(&dir, &["undo", "p.json"]);
+    assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+}

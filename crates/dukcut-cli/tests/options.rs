@@ -200,3 +200,81 @@ fn refuses_a_bad_option_before_writing_anything() {
             .contains("a (Yellow)")
     );
 }
+
+#[test]
+fn repair_requires_the_same_project_choice_and_round() {
+    let dir = project("choose-identity");
+    let video = "videos/main/project.json";
+    let generate = [
+        "options",
+        video,
+        "-o",
+        "round",
+        "--at",
+        "1",
+        "--try",
+        "Original=[]",
+        "--try",
+        YELLOW,
+    ];
+    let repair = ["choose", video, "round", "b", "--record-only"];
+    ok(&dir, &generate);
+    ok(&dir, &["choose", video, "round", "b"]);
+    fs::copy(dir.join(video), dir.join("other.json")).unwrap();
+    assert_eq!(
+        run(
+            &dir,
+            &["choose", "other.json", "round", "b", "--record-only"]
+        )
+        .0,
+        2
+    );
+    assert_eq!(
+        run(&dir, &["choose", video, "round", "a", "--record-only"]).0,
+        2
+    );
+    ok(&dir, &repair);
+    ok(&dir, &generate);
+    let before = fs::read(dir.join("round/index.html")).unwrap();
+    assert_eq!(run(&dir, &repair).0, 2);
+    assert!(record(&dir.join("round"))["chosen"].is_null());
+    assert_eq!(fs::read(dir.join("round/index.html")).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn round_publications_preserve_private_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project("options-private");
+    let video = "videos/main/project.json";
+    let generate = [
+        "options",
+        video,
+        "-o",
+        "round",
+        "--at",
+        "1",
+        "--try",
+        "Original=[]",
+        "--try",
+        YELLOW,
+    ];
+    ok(&dir, &generate);
+    let files = ["round/options.json", "round/index.html"].map(|path| dir.join(path));
+    for path in &files {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    for command in [
+        &generate[..],
+        &["choose", video, "round", "b"],
+        &["choose", video, "round", "b", "--record-only"],
+    ] {
+        ok(&dir, command);
+        for path in &files {
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+}

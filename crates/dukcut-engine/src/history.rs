@@ -25,10 +25,24 @@ fn state(directory: &Path, index: usize) -> PathBuf {
 /// Write in the destination directory so the final rename stays on one
 /// filesystem. A failed write never truncates the existing file.
 fn replace(path: &Path, text: &str) -> io::Result<()> {
+    let temporary = stage(path, text)?;
+    let result = fs::rename(&temporary, path);
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+fn stage(path: &Path, text: &str) -> io::Result<PathBuf> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
     let (temporary, mut file) = loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let temporary = path.with_file_name(format!(".dukcut-{}-{id}.tmp", std::process::id()));
+        let temporary =
+            path.with_file_name(format!(".dukcut-{}-{nonce}-{id}.tmp", std::process::id()));
         match File::create_new(&temporary) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             result => break (temporary, result?),
@@ -51,14 +65,14 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
             Err(error) => return Err(error),
         }
         file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)
+        file.sync_all()
     })();
-    if result.is_err() {
+    drop(file);
+    if let Err(error) = result {
         let _ = fs::remove_file(temporary);
+        return Err(error);
     }
-    result
+    Ok(temporary)
 }
 
 /// Resolve existing ancestors without creating directories for a preview.
@@ -100,9 +114,11 @@ enum Head {
     /// The original format, a number pointing into consecutive snapshots.
     Legacy(usize),
     Saved(History),
-    /// Publish both choices before replacing the project. If a process
-    /// stops between renames, the project itself decides which one won.
+    /// Renaming the staged file into place consumes its name at the same
+    /// instant the project changes, even if the final head write fails.
     Pending {
+        #[serde(default)]
+        staged: Option<String>,
         before: History,
         after: History,
         #[serde(default)]
@@ -112,7 +128,7 @@ enum Head {
 }
 
 impl History {
-    fn read(directory: &Path, current: &str) -> io::Result<Self> {
+    fn read(directory: &Path, project: &Path, current: &str) -> io::Result<Self> {
         let head = match fs::read(directory.join("head")) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
@@ -138,13 +154,32 @@ impl History {
             }
             Head::Saved(history) => history,
             Head::Pending {
+                staged,
                 before,
                 after,
                 before_revision,
                 revision,
             } => {
                 let actual = sha256::hex(current.as_bytes());
-                if actual == revision {
+                if let Some(name) = staged {
+                    if !name.starts_with(".dukcut-")
+                        || !name.ends_with(".tmp")
+                        || name.contains(['/', '\\'])
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "invalid staged project name",
+                        ));
+                    }
+                    // A later legacy edit may have changed the project again.
+                    // Only the commit rename removes the staged file while
+                    // this journal is live. Older journals only have hashes.
+                    if project.with_file_name(name).try_exists()? {
+                        before
+                    } else {
+                        after
+                    }
+                } else if actual == revision {
                     after
                 } else if before_revision.as_ref() == Some(&actual) {
                     before
@@ -223,7 +258,7 @@ impl Transaction {
             } else {
                 directory.parent().unwrap()
             };
-            History::read(source, &current)?
+            History::read(source, &project, &current)?
         };
         Ok(Self {
             project,
@@ -333,15 +368,23 @@ impl Transaction {
         if after == self.current {
             return replace(&head, &saved);
         }
+        let staged = stage(&self.project, after)?;
         let pending = Head::Pending {
+            staged: Some(staged.file_name().unwrap().to_string_lossy().into_owned()),
             before: self.history.clone(),
             after: next.clone(),
             before_revision: Some(sha256::hex(self.current.as_bytes())),
             revision: sha256::hex(after.as_bytes()),
         };
-        replace(&head, &serde_json::to_string(&pending)?)?;
-        if let Err(error) = replace(&self.project, after) {
-            let _ = replace(&head, &serde_json::to_string(&self.history)?);
+        if let Err(error) = replace(&head, &serde_json::to_string(&pending)?) {
+            let _ = fs::remove_file(staged);
+            return Err(error);
+        }
+        if let Err(error) = fs::rename(&staged, &self.project) {
+            // Keep the evidence of a failed rename if rollback itself fails.
+            if replace(&head, &serde_json::to_string(&self.history)?).is_ok() {
+                let _ = fs::remove_file(staged);
+            }
             return Err(error);
         }
         // Already committed. Compacting the journal and removing abandoned
@@ -448,6 +491,7 @@ mod tests {
         fs::write(state(&history, 0), "one").unwrap();
         fs::write(state(&history, 1), "two").unwrap();
         let pending = Head::Pending {
+            staged: None,
             before: History {
                 states: vec![0],
                 ..History::default()
@@ -478,6 +522,53 @@ mod tests {
             assert_eq!(after.receipt("retry"), Some("operation"));
         }
         assert_eq!(step(&project, -1).unwrap().unwrap().1, "one");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pending_commit_survives_a_later_legacy_edit() {
+        let dir =
+            std::env::temp_dir().join(format!("dukcut-legacy-after-commit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let project = dir.join("p.json");
+        let history = directory(&project).join("v2");
+        fs::create_dir_all(&history).unwrap();
+        fs::write(&project, "one").unwrap();
+        fs::write(state(&history, 0), "one").unwrap();
+        fs::write(state(&history, 1), "two").unwrap();
+        let staged = stage(&project, "two").unwrap();
+        let pending = Head::Pending {
+            staged: Some(staged.file_name().unwrap().to_str().unwrap().into()),
+            before: History {
+                states: vec![0],
+                ..History::default()
+            },
+            after: History {
+                states: vec![0, 1],
+                cursor: 1,
+                receipts: BTreeMap::from([(sha256::hex(b"retry"), "operation".to_owned())]),
+            },
+            before_revision: Some(sha256::hex(b"one")),
+            revision: sha256::hex(b"two"),
+        };
+        fs::write(history.join("head"), serde_json::to_vec(&pending).unwrap()).unwrap();
+        assert_eq!(
+            Transaction::open(&project, false).unwrap().receipt("retry"),
+            None
+        );
+        fs::rename(staged, &project).unwrap();
+        // No final head replacement. A legacy CLI then edits the same project.
+        fs::write(&project, "three").unwrap();
+        assert_eq!(
+            Transaction::open(&project, false).unwrap().receipt("retry"),
+            Some("operation")
+        );
+        assert_eq!(step(&project, -1).unwrap().unwrap().1, "two");
+        assert_eq!(step(&project, 1).unwrap().unwrap().1, "three");
+        assert_eq!(
+            Transaction::open(&project, false).unwrap().receipt("retry"),
+            Some("operation")
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

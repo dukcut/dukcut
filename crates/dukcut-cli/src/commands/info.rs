@@ -256,7 +256,8 @@ pub fn describe_command(
     variant: Option<&str>,
     as_json: bool,
 ) -> Result<()> {
-    let timeline = load_variant(project, variant)?;
+    let (timeline, revision) =
+        dukcut_engine::load_with_revision(project, variant).map_err(crate::common::Invalid)?;
     let at = at
         .as_deref()
         .map(|at| time_arg(&timeline, "--at", at))
@@ -277,7 +278,11 @@ pub fn describe_command(
         describe::overview(&timeline, range.map(|range| frames(&timeline, range)))
     };
     if as_json {
-        output::print(&Described { ok: Yes, text });
+        output::print(&Described {
+            ok: Yes,
+            revision,
+            text,
+        });
     } else {
         print!("{text}");
     }
@@ -561,7 +566,11 @@ pub fn schema_command(ops: bool, transcript: bool, answers: bool) -> Result<()> 
     } else {
         schemars::schema_for!(Project)
     };
-    println!("{}", serde_json::to_string_pretty(&schema)?);
+    if crate::progress::json() {
+        output::print(&schema);
+    } else {
+        println!("{}", serde_json::to_string_pretty(&schema)?);
+    }
     Ok(())
 }
 

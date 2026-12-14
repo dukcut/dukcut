@@ -129,20 +129,24 @@ impl Image {
         let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
+        encoder.set_color(if self.alpha.is_some() {
+            png::ColorType::Rgba
+        } else {
+            png::ColorType::Rgb
+        });
+        let mut writer = encoder.write_header()?;
         match &self.alpha {
-            None => {
-                encoder.set_color(png::ColorType::Rgb);
-                encoder.write_header()?.write_image_data(&self.pixels)?;
-            }
+            None => writer.write_image_data(&self.pixels)?,
             Some(alpha) => {
-                encoder.set_color(png::ColorType::Rgba);
                 let pixels: Vec<u8> = (self.pixels.as_chunks::<3>().0.iter())
                     .zip(alpha)
                     .flat_map(|(&[r, g, b], &a)| [r, g, b, a])
                     .collect();
-                encoder.write_header()?.write_image_data(&pixels)?;
+                writer.write_image_data(&pixels)?;
             }
         }
+        // Drop cannot report failures flushing the PNG to its destination.
+        writer.finish()?;
         Ok(())
     }
 }

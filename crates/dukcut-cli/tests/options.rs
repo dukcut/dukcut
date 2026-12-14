@@ -91,6 +91,23 @@ fn shows_a_frame_of_each_option_and_applies_the_one_chosen() {
 }
 
 #[test]
+fn a_failed_page_write_reports_the_saved_choice_once() {
+    let dir = project("choose_page_error");
+    let video = "videos/main/project.json";
+    fs::create_dir(dir.join("index.html")).unwrap();
+    fs::write(
+        dir.join("options.json"),
+        r#"{"options":[{"id":"a","label":"Shorter",
+        "ops":[{"op":"trim","clip":"placeholder","tail":0.5}],"image":"a.png"}]}"#,
+    )
+    .unwrap();
+    let answer = ok(&dir, &["choose", video, ".", "a"]);
+    assert_eq!(answer["saved"], true);
+    assert_eq!(answer["summary"]["duration"], 2.5);
+    assert!(answer["notes"][0].as_str().unwrap().contains("index.html"));
+}
+
+#[test]
 fn shows_a_stretch_of_each_option_as_a_clip() {
     let dir = project("options_range");
     let video = "videos/main/project.json";

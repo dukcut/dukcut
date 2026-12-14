@@ -1,0 +1,180 @@
+//! Project edits run in separate CLI processes, as they would for callers.
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use dukcut_core::sha256;
+use serde_json::{Value, json};
+
+use crate::common::{ok, run, workspace};
+
+const PROJECT: &str = r##"{"version":1,"output":{"width":160,"height":90,"fps":30},
+  "tracks":[{"id":"v","kind":"video","clips":[
+    {"id":"red","shape":{"size":[1,1],"color":"#ff0000"},"start":0,"duration":4}
+  ]}]}"##;
+const TRIM: &str = r#"{"op":"trim","clip":"red","tail":1}"#;
+const COLOR: &str = r##"{"op":"set","clip":"red","fields":{"shape.color":"#0000ff"}}"##;
+
+fn project(name: &str) -> PathBuf {
+    let dir = workspace(name);
+    fs::write(dir.join("p.json"), PROJECT).unwrap();
+    dir
+}
+
+#[test]
+fn retries_precede_revision_checks_and_survive_undo() {
+    let dir = project("transaction-retry");
+    let original = sha256::hex(PROJECT.as_bytes());
+    assert_eq!(ok(&dir, &["describe", "p.json"])["revision"], original);
+    let mut args = vec![
+        "edit",
+        "p.json",
+        TRIM,
+        "--idempotency-key",
+        "one",
+        "--if-revision",
+        &original,
+    ];
+    args.push("--dry-run");
+    let dry = ok(&dir, &args);
+    assert_eq!(dry["revision"], original);
+    assert_eq!(dry["saved"], false);
+    assert!(!dir.join(".dukcut/history").exists());
+    args.pop();
+    let first = ok(&dir, &args);
+    assert_eq!(first["saved"], true);
+    assert_eq!(first["replayed"], false);
+    let after = fs::read(dir.join("p.json")).unwrap();
+    assert_eq!(first["revision"], sha256::hex(&after));
+    assert_ne!(first["revision"], original);
+    args[2] = r#"[{ "tail":1, "op":"trim", "clip":"red" }]"#;
+    let replay = ok(&dir, &args);
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["saved"], false);
+    assert_eq!(replay["changes"], json!([]));
+    assert_eq!(replay["revision"], first["revision"]);
+
+    args[2] = COLOR;
+    let (code, conflict) = run(&dir, &args);
+    assert_eq!(code, 2);
+    assert_eq!(conflict["issues"][0]["code"], "idempotency_conflict");
+    args[4] = "two";
+    let (code, stale) = run(&dir, &args);
+    assert_eq!(code, 2);
+    assert_eq!(stale["issues"][0]["code"], "revision_conflict");
+    assert_eq!(fs::read(dir.join("p.json")).unwrap(), after);
+
+    assert_eq!(ok(&dir, &["undo", "p.json"])["moved"], true);
+    assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+    let replay = ok(&dir, &["edit", "p.json", TRIM, "--idempotency-key", "one"]);
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["revision"], original);
+    assert_eq!(ok(&dir, &["undo", "p.json"])["moved"], false);
+    assert_eq!(ok(&dir, &["redo", "p.json"])["moved"], true);
+    assert_eq!(fs::read(dir.join("p.json")).unwrap(), after);
+}
+
+#[test]
+fn preview_and_history_failures_do_not_apply_edits_or_consume_keys() {
+    let dir = project("transaction-failure");
+    let args = ["edit", "p.json", COLOR, "--idempotency-key", "color"];
+    fs::write(dir.join("blocked"), "file").unwrap();
+    for extra in [
+        vec!["--preview", "blocked/x.png"],
+        vec!["--preview", "./p.json", "--dry-run"],
+        vec!["--preview", ".dukcut/history/p.json/lock"],
+    ] {
+        let (code, answer) = run(&dir, &[&args[..], &extra].concat());
+        assert_ne!(code, 0, "{answer}");
+        assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+    }
+    let blocked = dir.join(".dukcut/history/p.json/00001.json");
+    fs::create_dir_all(&blocked).unwrap();
+    let (code, answer) = run(&dir, &args);
+    assert_ne!(code, 0, "{answer}");
+    assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+    fs::remove_dir(blocked).unwrap();
+    let with_preview = [&args[..], &["--preview", "nested/pictures/edit.png"]].concat();
+    let saved = ok(&dir, &with_preview);
+    assert_eq!(saved["saved"], true);
+    assert!(dir.join("nested/pictures/edit.png").is_file());
+    ok(&dir, &["undo", "p.json"]);
+    assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+    assert_eq!(ok(&dir, &["undo", "p.json"])["moved"], false);
+}
+
+#[test]
+fn simultaneous_edit_processes_keep_every_change_once() {
+    let dir = project("transaction-concurrent");
+    let children: Vec<_> = (0..8)
+        .map(|index| {
+            let marker = format!("m{}", index / 2);
+            let op = json!({"op":"add_marker", "at":1, "id":marker});
+            Command::new(env!("CARGO_BIN_EXE_dukcut"))
+                .current_dir(&dir)
+                .env("DUKCUT_LOG", "off")
+                .args([
+                    "--json",
+                    "edit",
+                    "p.json",
+                    &op.to_string(),
+                    "--idempotency-key",
+                    &marker,
+                ])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let mut saved = 0;
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{answer}");
+        if answer["saved"] == true {
+            saved += 1;
+        } else {
+            assert_eq!(answer["replayed"], true);
+        }
+    }
+    assert_eq!(saved, 4);
+    let markers = ok(&dir, &["markers", "p.json"]);
+    assert_eq!(markers["markers"].as_array().unwrap().len(), 4);
+    for _ in 0..4 {
+        assert_eq!(ok(&dir, &["undo", "p.json"])["moved"], true);
+    }
+    assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+}
+
+#[test]
+fn a_successful_no_op_records_the_key_without_an_undo_step() {
+    let dir = project("transaction-noop");
+    let args = ["edit", "p.json", "[]", "--idempotency-key", "noop"];
+    let answer = ok(&dir, &args);
+    assert_eq!(answer["saved"], false);
+    assert_eq!(answer["replayed"], false);
+    assert_eq!(ok(&dir, &args)["replayed"], true);
+    assert_eq!(ok(&dir, &["undo", "p.json"])["moved"], false);
+    assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_cannot_truncate_a_link_to_the_project() {
+    let dir = project("transaction-alias");
+    std::os::unix::fs::symlink("p.json", dir.join("alias")).unwrap();
+    fs::hard_link(dir.join("p.json"), dir.join("hard")).unwrap();
+    for alias in ["alias", "hard"] {
+        let (code, _) = run(
+            &dir,
+            &["edit", "p.json", COLOR, "--preview", alias, "--dry-run"],
+        );
+        assert_ne!(code, 0);
+        assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+    }
+    ok(&dir, &["edit", "alias", COLOR]);
+    assert!(dir.join("alias").is_symlink());
+    assert_ne!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+    ok(&dir, &["undo", "p.json"]);
+    assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
+}

@@ -85,16 +85,17 @@ instead.
 
 ## Agent skill
 
-[`skills/dukcut`](../skills/dukcut) teaches a coding agent to use dukcut: a
-short `SKILL.md` with the workflow, and three reference files the agent
-reads only when it needs them (project format, commands, recipes). Every
-`dukcut` carries the skill of its own version and installs it:
+[`skills/dukcut/SKILL.md`](../skills/dukcut/SKILL.md) teaches coding agents
+how to use dukcut and where to look up the project format and commands.
+Every `dukcut` carries the skill for its version.
 
 ```bash
 dukcut skills install              # Claude Code, Codex and OpenCode, for your user
 dukcut skills install claude       # only one of them
 dukcut skills install --project    # into the project in the current directory
-dukcut skills update               # replace the copies installed with this dukcut's
+dukcut skills status               # check all user and project locations
+dukcut skills update --dry-run     # preview changes to existing copies
+dukcut skills update               # update existing copies
 ```
 
 | Agent | For your user | In a project |
@@ -103,20 +104,24 @@ dukcut skills update               # replace the copies installed with this dukc
 | Codex | `~/.agents/skills/dukcut` | `.agents/skills/dukcut` |
 | OpenCode | `~/.config/opencode/skills/dukcut` | `.opencode/skills/dukcut` |
 
-`install` replaces any copy already there; `install agents` puts it in
-the shared `.agents/skills` directory that several other agents read too.
-`update` looks in each of those places, for your user and in the project in
-the current directory, and replaces every copy found that is not this
-version's. Both list each copy and whether it was `installed`, was already
-`current`, or is a link, which is left as it is (`linked`).
+`install agents` uses the shared `.agents/skills` directory that several
+agents read. `update` looks for installed copies in the user and current
+project directories. `status` also lists missing copies.
+
+`install` and `update` preserve symlinks and extra files. They can update
+an unchanged copy from an earlier release using its recorded checksum or
+a known release checksum. They report a locally edited or unrecognized
+copy as `modified`. Pass `--force` to replace that copy's `SKILL.md`.
+Both commands accept `--dry-run` to preview their actions without writing
+files. A file type that prevents installation is reported as `blocked`.
 
 Any other agent that follows the Agent Skills format works by copying the
 `skills/dukcut` folder into its skills directory, or with
 `npx skills add dukcut/dukcut`. The skill needs `dukcut` on the `PATH`.
 
-To work on the skill in a checkout, `skills/install.sh --link` links those
-places to it instead, so an edit shows at once; it takes the same agents and
-`--project`.
+To work on the skill in a checkout, `skills/install.sh --link` links empty
+install locations to it so edits show up at once. It accepts the same
+agents and `--project` and leaves existing paths in place.
 
 <!-- nav -->
 

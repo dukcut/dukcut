@@ -75,14 +75,17 @@ pub fn measure_text(timeline: &Timeline) -> anyhow::Result<Vec<(&str, u32, u32)>
 
 /// Reads and parses the project file at `path`.
 pub fn read(path: &Path) -> Result<Project, Vec<Issue>> {
-    let text = std::fs::read_to_string(path).map_err(|error| {
+    Project::read_json(&read_text(path)?).map_err(|issue| vec![issue])
+}
+
+fn read_text(path: &Path) -> Result<String, Vec<Issue>> {
+    std::fs::read_to_string(path).map_err(|error| {
         vec![Issue::new(
             "unreadable_project",
             "",
             format!("cannot read {}: {error}", path.display()),
         )]
-    })?;
-    Project::read_json(&text).map_err(|issue| vec![issue])
+    })
 }
 
 /// Validates `project` against the media it refers to. `path` is where the
@@ -428,9 +431,28 @@ pub const SHARP_VARIANTS: &str = "DUKCUT_SHARP_VARIANTS";
 
 /// Like [`load`], for the variant `name` when there is one.
 pub fn load_variant(path: &Path, name: Option<&str>) -> Result<Timeline, Vec<Issue>> {
-    let project = read(path)?;
+    resolve_named(&read(path)?, path, name)
+}
+
+/// Resolve and fingerprint the same snapshot, even if another editor saves
+/// the project while media is being resolved.
+pub fn load_with_revision(
+    path: &Path,
+    name: Option<&str>,
+) -> Result<(Timeline, String), Vec<Issue>> {
+    let text = read_text(path)?;
+    let project = Project::read_json(&text).map_err(|issue| vec![issue])?;
+    let timeline = resolve_named(&project, path, name)?;
+    Ok((timeline, dukcut_core::sha256::hex(text.as_bytes())))
+}
+
+fn resolve_named(
+    project: &Project,
+    path: &Path,
+    name: Option<&str>,
+) -> Result<Timeline, Vec<Issue>> {
     match name {
-        Some(name) => resolve_variant(&project, path, name),
-        None => resolve(&project, path),
+        Some(name) => resolve_variant(project, path, name),
+        None => resolve(project, path),
     }
 }

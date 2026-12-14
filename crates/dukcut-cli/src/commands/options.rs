@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cli::OptionsArgs;
-use crate::commands::edit::apply_ops;
+use crate::commands::edit::Editing;
 use crate::commands::render::PREVIEW_PRESET;
 use crate::common::{Hinted, Invalid, frame_at, frames, optional_range, time_arg};
 use crate::output::{self, OptionAnswer, OptionsAnswer, Yes};
@@ -352,12 +352,10 @@ pub fn choose_command(
         })
         .collect::<Result<Vec<Op>, Invalid>>()?;
     let id = chosen.id.clone();
-    apply_ops(project, &ops, dry_run, None, &[], as_json)?;
-    if !dry_run {
+    Editing::open(project, dry_run)?.apply_and_report(&ops, None, &[], as_json, || {
         round.chosen = Some(id);
-        write(dir, &round)?;
-    }
-    Ok(())
+        write(dir, &round).context("could not finish updating the options record and page")
+    })
 }
 
 /// Writes the record of a round and the page that shows it.

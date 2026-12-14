@@ -3,6 +3,7 @@
 //! what the user decides.
 
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -116,13 +117,16 @@ fn has_videos(videos: &Path) -> bool {
 /// Writes `text` to `path` unless something is there already: what the
 /// user or the agent wrote is never replaced. Says which.
 fn write_new(path: &Path, text: &str) -> Result<&'static str> {
-    if fs::symlink_metadata(path).is_ok() {
-        return Ok("kept");
-    }
     if let Some(parent) = path.parent() {
         make_dir(parent)?;
     }
-    fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))?;
+    // A second init may have created the file since we listed the videos.
+    let mut file = match fs::File::create_new(path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok("kept"),
+        result => result.with_context(|| format!("cannot create {}", path.display()))?,
+    };
+    file.write_all(text.as_bytes())
+        .with_context(|| format!("cannot write {}", path.display()))?;
     Ok("created")
 }
 

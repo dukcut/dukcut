@@ -8,6 +8,8 @@
 #   skills/install.sh --project          into the current directory's project
 #   skills/install.sh --link             link to this checkout instead of copying
 #
+# Existing skill paths are left in place. Use the CLI to update a copy.
+#
 # Agents: claude (Claude Code), codex (Codex CLI), opencode (OpenCode),
 # agents (the shared .agents/skills directory several agents read).
 set -eu
@@ -23,7 +25,7 @@ for argument in "$@"; do
     --link) link=true ;;
     claude | codex | opencode | agents) agents="$agents $argument" ;;
     -h | --help)
-      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -46,14 +48,26 @@ directory() {
   esac
 }
 
+shared=false
 for agent in $agents; do
+  case $agent in
+    codex | agents)
+      if $shared; then continue; fi
+      shared=true
+      ;;
+  esac
   target=$(directory "$agent")/dukcut
-  mkdir -p "$(dirname "$target")"
-  rm -rf "$target"
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    echo "$agent: $target already exists, left in place"
+    continue
+  fi
+  parent=$(dirname "$target")
+  mkdir -p "$parent"
   if $link; then
-    ln -s "$source_dir" "$target"
+    ln -s "$source_dir" "$parent"
   else
-    cp -R "$source_dir" "$target"
+    mkdir "$target"
+    cp -R "$source_dir/." "$target"
   fi
   echo "$agent: $target"
 done

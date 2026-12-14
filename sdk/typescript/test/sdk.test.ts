@@ -497,6 +497,24 @@ test("builder helpers cover styles, metadata, check, mattes, url assets, diff an
   expect(added.added.styles).toEqual(["alt_badge"]);
 });
 
+test("edits can require a revision and safely retry a lost response", async () => {
+  const path = await cards().save(join(dir, "retries.json"));
+  const before = await dukcut.describeWithRevision(path);
+  expect(before.text).toEqual(await dukcut.describe(path));
+  const options = { ifRevision: before.revision, idempotencyKey: "shorten-dot" };
+  const op = { op: "trim", clip: "dot", tail: 0.5 } as const;
+  const first = await dukcut.edit(path, op, options);
+  expect(first.saved).toBe(true);
+  expect(first.revision).not.toBe(before.revision);
+  const retry = await dukcut.edit(path, op, options);
+  expect(retry.saved).toBe(false);
+  expect(retry.replayed).toBe(true);
+  expect(retry.revision).toBe(first.revision);
+  const error = await dukcut.edit(path, op, { ifRevision: before.revision }).catch((e) => e);
+  expect(error.issues[0].code).toBe("revision_conflict");
+  expect((await dukcut.describeWithRevision(path)).revision).toBe(first.revision);
+});
+
 test("schema and skills wrappers return typed JSON answers", async () => {
   const projectSchema = await dukcut.schema();
   expect(projectSchema.title).toBe("Project");
@@ -516,9 +534,17 @@ test("schema and skills wrappers return typed JSON answers", async () => {
   expect(existsSync(join(skillDir, ".claude/skills/dukcut/SKILL.md"))).toBe(true);
   expect(existsSync(join(skillDir, ".agents/skills/dukcut/SKILL.md"))).toBe(true);
 
-  const updated = await dukcut.skillsUpdate({ cwd: skillDir });
+  const local = join(skillDir, ".agents/skills/dukcut/SKILL.md");
+  await writeFile(local, "local edits");
+  const status = await dukcut.skillsStatus({ cwd: skillDir });
+  expect(status.skills.some((s) => s.path.includes("skills-project") && s.status === "modified")).toBe(true);
+  const updated = await dukcut.skillsUpdate({ cwd: skillDir, dryRun: true });
   expect(updated.ok).toBe(true);
   expect(updated.skills.some((s) => s.path.includes("skills-project") && s.status === "current")).toBe(true);
+  await dukcut.skillsInstall({ agents: ["codex"], project: true, cwd: skillDir, force: true, dryRun: true });
+  expect(await readFile(local, "utf8")).toBe("local edits");
+  await dukcut.skillsInstall({ agents: ["codex"], project: true, cwd: skillDir, force: true });
+  expect(await readFile(local, "utf8")).not.toBe("local edits");
 });
 
 test("the showcase generator reproduces the published project and its local assets", async () => {

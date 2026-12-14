@@ -41,8 +41,9 @@ dukcut check project.json
 
 ## Edit operations
 
-`edit` validates the result before saving; if anything is wrong, nothing is
-written. Its reply lists only what changed:
+`edit` validates the result and writes any requested preview before saving
+the project. A failed operation, validation, preview or history write leaves
+the project unchanged. Its reply lists what changed.
 
 ```
 ~ c1 duration 4.0 -> 3.0
@@ -117,11 +118,45 @@ be a marker reference instead of a number, such as `"@hook_end"` (see
 [Markers and notes](markers-and-notes.md)). Times inside clips (`start`,
 `duration`, keyframes) stay numbers.
 
+## Concurrent edits and retries
+
+When several callers edit one project, each edit waits for the previous
+writer and reads the latest saved file. A single batch has one undo step.
+A reader sees either the complete old file or the complete new one.
+
+Use `--if-revision` when an edit depends on what you saw in `describe`.
+Use `--idempotency-key` when a timeout or lost reply might lead you to
+submit an operation twice. Both flags are optional.
+
+```bash
+revision=$(dukcut describe project.json --json | jq -r .revision)
+dukcut edit project.json '{"op":"trim","clip":"c3","tail":0.4}' \
+  --if-revision "$revision" --idempotency-key cut-237 --json
+```
+
+* `revision` is the lowercase SHA-256 of the project file bytes. Reformatting
+  JSON changes it. `edit --json` reports the saved revision, or the original
+  revision for a dry run. A stale revision gives `revision_conflict` (exit 2).
+  Read the project again and reconsider the edit before resubmitting it.
+* Give each intended edit its own nonempty key. On a retry, send the same
+  key and operations, even if the original `--if-revision` is now stale.
+  A matching receipt takes precedence over the revision check. The reply
+  has `replayed: true`, `saved: false`, no changes or new preview, and the
+  current summary and revision. Whitespace and JSON field order are ignored.
+  Reusing a key with different operations gives `idempotency_conflict` (exit 2).
+* Failed requests and dry runs leave keys available. A successful request
+  that makes no change still records its key. Receipts survive undo and redo.
+  Deleting the project's history also deletes its receipts.
+
 ## Undo, history and schemas
 
 `dukcut schema` prints the JSON Schema of the project format and
 `dukcut schema --ops` that of the operations. Undo history lives in `.dukcut/`
 next to the project and also captures changes made to the file by hand.
+`edit`, `undo`, `redo`, `subtitles`, `choose`, `templates add`, `fetch` and
+`relink` share a per-project file lock. Other programs editing the JSON by
+hand do not participate in this lock. Preview images and downloaded media
+are separate files and can remain on disk if a subsequent save fails.
 
 ## Before and after pictures
 

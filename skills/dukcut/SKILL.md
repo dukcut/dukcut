@@ -17,6 +17,11 @@ dukcut schema --answers
 ```
 
 Use `dukcut edit` for undoable changes. Asset paths start at the project file.
+Read `dukcut describe PROJECT --json` before editing a shared project. Pass
+its `revision` to `edit --if-revision` and choose a unique `--idempotency-key`
+for each intended edit. If the response is lost, retry the same request
+with the same key. A `replayed` response means it already ran. On
+`revision_conflict`, read the latest project and reconsider the edit.
 Check source times against timeline times before cutting on transcript words.
 Use `dukcut options` and `dukcut choose` for subjective alternatives.
 

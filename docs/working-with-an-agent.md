@@ -17,8 +17,14 @@ Then open the directory in your agent and say what `init` prints:
 Read AGENTS.md and set this project up with me.
 ```
 
-The agent needs the [agent skill](installation.md#agent-skill) to know
-dukcut's commands: `dukcut skills install`.
+Run `dukcut skills status` to see which copies of the
+[agent skill](installation.md#agent-skill) are available. Use
+`dukcut skills install` to install missing copies.
+
+If several agents edit the same video, have each one read the revision
+from `dukcut describe PROJECT --json` before deciding on a change. See
+[Concurrent edits and retries](editing.md#concurrent-edits-and-retries)
+for how to reject stale edits and retry a request after a lost response.
 
 ## The layout
 
@@ -170,7 +176,8 @@ dukcut choose project.json ../../references/caption-font b
 in `options.json` and on the page. `--dry-run` reports the change without
 saving or marking. A round can be applied to another project that has what
 its operations name, which is how the second video gets the first one's
-choices.
+choices. If the edit succeeds but the record or page cannot be written,
+`choose` reports the problem in `notes`. Check `saved` before retrying.
 
 Rounds are kept in `references/`, which is not ignored by git. The agent
 lists it at the start of every session and opens the pictures of the

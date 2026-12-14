@@ -15,7 +15,7 @@ use dukcut_core::{Issue, srt};
 use dukcut_engine::transcribe;
 use serde_json::{Value, json};
 
-use super::edit::apply_ops;
+use super::edit::Editing;
 use crate::cli::{CaptionStyle, CorrectArgs, SubtitlesArgs, TranscribeArgs};
 use crate::common::{Invalid, load, optional_range, round};
 use crate::output::{
@@ -1054,7 +1054,8 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         ..
     } = args;
     // A style that does not exist is named before anything is worked out.
-    let read = dukcut_engine::read(project);
+    let editing = Editing::open(project, *dry_run)?;
+    let read = editing.project();
     if let (Some(name), Ok(read)) = (use_style, &read)
         && !read.styles.contains_key(name)
     {
@@ -1308,7 +1309,7 @@ pub fn subtitles_command(args: &SubtitlesArgs, as_json: bool) -> Result<()> {
         ));
     }
     notes.extend(end_note(&placed));
-    apply_ops(project, &ops, *dry_run, preview.as_deref(), &notes, as_json)
+    editing.apply_ops(&ops, preview.as_deref(), &notes, as_json)
 }
 
 /// `dukcut subtitles --export`: the subtitles of the timeline (or of

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::cli::FetchArgs;
-use crate::commands::edit::save_ops;
+use crate::commands::edit::Editing;
 use crate::common::{Hinted, Invalid};
 use crate::output::{self, FetchAnswer, FetchedAsset, Yes};
 
@@ -59,7 +59,8 @@ enum Fetched {
 
 /// `dukcut fetch`.
 pub fn fetch_command(args: &FetchArgs, as_json: bool) -> Result<()> {
-    let project = dukcut_engine::read(&args.project).map_err(Invalid)?;
+    let editing = Editing::open(&args.project, args.dry_run)?;
+    let project = editing.project()?;
     let base = match args.project.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),
@@ -190,7 +191,7 @@ pub fn fetch_command(args: &FetchArgs, as_json: bool) -> Result<()> {
         }
     }
     // What was downloaded before a failure is kept and written.
-    let changes = save_ops(&args.project, &ops, args.dry_run)?;
+    let changes = editing.save_ops(&ops)?;
     if !args.dry_run && !ops.is_empty() {
         let text = serde_json::to_string_pretty(&remembered)?;
         // Only a convenience for --update: a failure to keep it is no

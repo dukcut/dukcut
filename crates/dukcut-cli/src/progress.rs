@@ -267,15 +267,12 @@ pub fn done(answer: Value) {
         return;
     };
     let mut state = reporter.finish();
-    let mut line = serde_json::Map::new();
+    let mut line = match answer {
+        Value::Object(answer) => answer,
+        other => serde_json::Map::from_iter([("answer".into(), other)]),
+    };
     line.insert("event".into(), "done".into());
     line.insert("t".into(), reporter.t().into());
-    match answer {
-        Value::Object(answer) => line.extend(answer),
-        other => {
-            line.insert("answer".into(), other);
-        }
-    }
     write_line(&mut state, &Value::Object(line));
     state.over = true;
 }

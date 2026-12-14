@@ -107,11 +107,24 @@ fn install_puts_the_skill_where_each_agent_reads_it() {
     same_as_source(&home.join("project/.agents/skills/dukcut"));
 }
 
-#[cfg(unix)]
 #[test]
-fn update_replaces_the_copies_there_are_and_leaves_links() {
-    let home = workspace("skills_update");
+fn status_and_dry_run_are_read_only() {
+    let home = workspace("skills_dry_run");
     fs::create_dir_all(home.join("project")).unwrap();
+
+    let (code, answer) = skills(&home, &["status"]);
+    assert_eq!(code, 0, "{answer}");
+    let found = copies(&home, &answer);
+    assert_eq!(found.len(), 6);
+    assert!(found.iter().all(|(_, status)| status == "missing"));
+
+    let (code, answer) = skills(&home, &["install", "claude", "--dry-run"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(
+        copies(&home, &answer),
+        pairs(&[(".claude/skills/dukcut", "would_install")])
+    );
+    assert!(!home.join(".claude").exists());
 
     let (code, answer) = skills(&home, &["update"]);
     assert_eq!(code, 1);
@@ -122,37 +135,155 @@ fn update_replaces_the_copies_there_are_and_leaves_links() {
             .contains("dukcut skills install"),
         "{answer}"
     );
+}
 
+#[test]
+fn update_preserves_local_edits_until_forced_and_keeps_extra_files() {
+    let home = workspace("skills_local_edits");
+    fs::create_dir_all(home.join("project")).unwrap();
     skills(&home, &["install", "claude", "codex"]);
     skills(&home, &["install", "opencode", "--project"]);
-    // An older skill: a changed file, and one it no longer has.
+
     let claude = home.join(".claude/skills/dukcut");
-    fs::write(claude.join("SKILL.md"), "an older skill").unwrap();
-    fs::create_dir(claude.join("references")).unwrap();
-    fs::write(claude.join("references/gone.md"), "gone").unwrap();
-    // One linked to a checkout, which must not be written through.
-    let checkout = home.join("checkout");
-    fs::create_dir_all(&checkout).unwrap();
-    fs::write(checkout.join("SKILL.md"), "being edited").unwrap();
-    let agents = home.join(".agents/skills/dukcut");
-    fs::remove_dir_all(&agents).unwrap();
-    std::os::unix::fs::symlink(&checkout, &agents).unwrap();
+    let extra = claude.join("references/local.md");
+    fs::write(claude.join("SKILL.md"), "local edits").unwrap();
+    fs::create_dir(extra.parent().unwrap()).unwrap();
+    fs::write(&extra, "local reference").unwrap();
+
+    let codex = home.join(".agents/skills/dukcut");
+    let old_skill = b"an older skill";
+    fs::write(codex.join("SKILL.md"), old_skill).unwrap();
+    fs::write(
+        codex.join(".dukcut-skill.sha256"),
+        format!("{}\n", dukcut_core::sha256::hex(old_skill)),
+    )
+    .unwrap();
+
+    let (code, answer) = skills(&home, &["status"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(
+        copies(&home, &answer),
+        pairs(&[
+            (".claude/skills/dukcut", "modified"),
+            (".agents/skills/dukcut", "outdated"),
+            (".config/opencode/skills/dukcut", "missing"),
+            ("project/.claude/skills/dukcut", "missing"),
+            ("project/.agents/skills/dukcut", "missing"),
+            ("project/.opencode/skills/dukcut", "current"),
+        ])
+    );
+
+    let (code, answer) = skills(&home, &["update", "--dry-run", "--force"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(
+        copies(&home, &answer),
+        pairs(&[
+            (".claude/skills/dukcut", "would_update"),
+            (".agents/skills/dukcut", "would_update"),
+            ("project/.opencode/skills/dukcut", "current"),
+        ])
+    );
+    assert_eq!(fs::read(codex.join("SKILL.md")).unwrap(), old_skill);
 
     let (code, answer) = skills(&home, &["update"]);
     assert_eq!(code, 0, "{answer}");
     assert_eq!(
         copies(&home, &answer),
         pairs(&[
-            (".claude/skills/dukcut", "installed"),
-            (".agents/skills/dukcut", "linked"),
+            (".claude/skills/dukcut", "modified"),
+            (".agents/skills/dukcut", "installed"),
             ("project/.opencode/skills/dukcut", "current"),
         ])
     );
+    same_as_source(&codex);
+
+    let (code, answer) = skills(&home, &["install", "claude"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(
+        copies(&home, &answer),
+        pairs(&[(".claude/skills/dukcut", "modified")])
+    );
+    assert_eq!(
+        fs::read_to_string(claude.join("SKILL.md")).unwrap(),
+        "local edits"
+    );
+
+    let (code, answer) = skills(&home, &["install", "claude", "--force"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(
+        copies(&home, &answer),
+        pairs(&[(".claude/skills/dukcut", "installed")])
+    );
     same_as_source(&claude);
-    assert!(!claude.join("references/gone.md").exists());
-    assert!(fs::symlink_metadata(&agents).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(extra).unwrap(), "local reference");
+}
+
+#[cfg(unix)]
+#[test]
+fn install_and_update_preserve_links_even_with_force() {
+    use std::os::unix::fs::symlink;
+
+    let home = workspace("skills_links");
+    fs::create_dir_all(home.join("project")).unwrap();
+    let checkout = home.join("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    fs::write(checkout.join("SKILL.md"), "being edited").unwrap();
+
+    let claude = home.join(".claude/skills/dukcut");
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    symlink(&checkout, &claude).unwrap();
+    let codex = home.join(".agents/skills/dukcut");
+    fs::create_dir_all(&codex).unwrap();
+    symlink(checkout.join("SKILL.md"), codex.join("SKILL.md")).unwrap();
+
+    let opencode = home.join(".config/opencode/skills/dukcut");
+    fs::create_dir_all(opencode.parent().unwrap()).unwrap();
+    symlink(home.join("missing"), &opencode).unwrap();
+
+    for action in ["install", "update"] {
+        let (code, answer) = skills(&home, &[action, "--force"]);
+        assert_eq!(code, 0, "{answer}");
+        assert_eq!(
+            copies(&home, &answer),
+            pairs(&[
+                (".claude/skills/dukcut", "linked"),
+                (".agents/skills/dukcut", "linked"),
+                (".config/opencode/skills/dukcut", "linked"),
+            ])
+        );
+    }
+    assert!(fs::symlink_metadata(&claude).unwrap().is_symlink());
+    assert!(
+        fs::symlink_metadata(codex.join("SKILL.md"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert!(fs::symlink_metadata(&opencode).unwrap().is_symlink());
     assert_eq!(
         fs::read_to_string(checkout.join("SKILL.md")).unwrap(),
         "being edited"
     );
+}
+
+#[test]
+fn force_keeps_non_file_collisions_in_place() {
+    let home = workspace("skills_blocked");
+    fs::create_dir_all(home.join("project")).unwrap();
+    let claude = home.join(".claude/skills/dukcut");
+    fs::create_dir_all(claude.join("SKILL.md")).unwrap();
+    let codex = home.join(".agents/skills/dukcut");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    fs::write(&codex, "another file").unwrap();
+
+    let (code, answer) = skills(&home, &["install", "claude", "codex", "--force"]);
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(
+        copies(&home, &answer),
+        pairs(&[
+            (".claude/skills/dukcut", "blocked"),
+            (".agents/skills/dukcut", "blocked"),
+        ])
+    );
+    assert!(claude.join("SKILL.md").is_dir());
+    assert_eq!(fs::read_to_string(codex).unwrap(), "another file");
 }

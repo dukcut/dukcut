@@ -322,6 +322,12 @@ pub enum Command {
         /// Write a before/after picture of what changed to this PNG file.
         #[arg(long)]
         preview: Option<PathBuf>,
+        /// Reuse the same key when retrying an edit to avoid applying it twice.
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        /// Only apply to this project revision (from describe --json).
+        #[arg(long)]
+        if_revision: Option<String>,
     },
     /// Add subtitles as text clips on their own track.
     ///
@@ -517,8 +523,7 @@ pub enum Command {
         /// A release tag such as v0.2.0, the latest release by default.
         tag: Option<String>,
     },
-    /// Install the agent skill that teaches coding agents to use dukcut,
-    /// or update the copies already installed.
+    /// Install, inspect or update the agent skill that teaches coding agents to use dukcut.
     ///
     /// The skill is built into dukcut, so what it installs documents this
     /// version's commands. After `dukcut update`, run `dukcut skills
@@ -564,8 +569,7 @@ pub struct MergeArgs {
 /// What `dukcut skills` does.
 #[derive(Subcommand)]
 pub enum SkillsCommand {
-    /// Put the skill where coding agents look for skills, replacing any
-    /// copy already there.
+    /// Put the skill where coding agents look for skills.
     Install {
         /// Which agents: claude (Claude Code), codex (Codex CLI), opencode
         /// (OpenCode), agents (the shared .agents/skills directory several
@@ -575,13 +579,24 @@ pub enum SkillsCommand {
         /// Into the project in the current directory instead of for your user.
         #[arg(long)]
         project: bool,
+        /// Replace locally modified skill files. Leave links and other files in place.
+        #[arg(long)]
+        force: bool,
+        /// Show what would change without writing files.
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Replace the copies already installed with this dukcut's skill.
-    ///
-    /// Looks where `install` puts it for your user, and in the project in
-    /// the current directory. A copy that is a link (to a checkout) is left
-    /// as it is.
-    Update,
+    /// Update the copies already present for your user or the current project.
+    Update {
+        /// Replace locally modified skill files. Leave links and other files in place.
+        #[arg(long)]
+        force: bool,
+        /// Show what would change without writing files.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show the skill status for your user and the current project.
+    Status,
 }
 
 /// A coding agent `dukcut skills install` knows where to install for.

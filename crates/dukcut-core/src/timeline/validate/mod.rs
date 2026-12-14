@@ -62,7 +62,9 @@ pub fn look_range(name: &str) -> (f64, f64, &'static str) {
         "blur" | "glow/radius" | "directional_blur/amount" | "pixelate" => {
             (0.0, 0.5, "between 0 and 0.5")
         }
-        "vignette" | "glow/threshold" | "zoom_blur/amount" => (0.0, 1.0, "between 0 and 1"),
+        "vignette" | "glow/threshold" | "zoom_blur/amount" | "posterize/softness"
+        | "posterize/amount" => (0.0, 1.0, "between 0 and 1"),
+        "posterize/levels" => (2.0, 64.0, "between 2 and 64"),
         "grain/amount" | "grain/chroma" | "grain/response" | "glitch/amount" | "glitch/split"
         | "glitch/blocks" | "scan_lines" => (0.0, 1.0, "between 0 and 1"),
         "grain/size" => (0.0, 0.02, "between 0 and 0.02"),
@@ -97,6 +99,11 @@ pub fn look_hint(name: &str) -> Option<&'static str> {
         }
         "spin_blur/angle" => "degrees of arc: 8 is a quick turn, 30 a fast spin",
         "pixelate" => "the side of a block, a fraction of the canvas height: 0.04 hides a face",
+        "posterize/levels" => {
+            "6 gives bold graphic bands, 12 to 18 a subtle painterly illustration look"
+        }
+        "posterize/softness" => "0 is crisp cel bands, 0.3 to 0.6 blends softly like gouache",
+        "posterize/amount" => "0 leaves the picture unchanged, 1 applies the full posterization",
         "grain/amount" => "0.15 is barely there, 0.3 fine film grain, 0.6 heavy",
         "grain/size" => "a fraction of the canvas height: 0.002 is about two pixels at 1080p",
         "glitch/amount" => "0.15 is a flicker of bad signal, 0.5 a clear glitch, 1 a wreck",

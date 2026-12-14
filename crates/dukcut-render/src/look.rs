@@ -284,6 +284,34 @@ impl Tone<'_> {
     }
 }
 
+/// Reduces each R'G'B' channel to `levels` tonal steps, optionally softened
+/// across band boundaries for a painterly gouache/illustration look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Posterize {
+    /// Tonal steps per channel, 2 to 64.
+    pub levels: f32,
+    /// Smoothness of transitions between adjacent bands, 0 (hard) to 1 (soft).
+    pub softness: f32,
+    /// Mix with the original picture, 0 (off) to 1 (full).
+    pub amount: f32,
+}
+
+impl Default for Posterize {
+    fn default() -> Self {
+        Posterize {
+            levels: 6.0,
+            softness: 0.0,
+            amount: 0.0,
+        }
+    }
+}
+
+impl Posterize {
+    pub fn is_neutral(&self) -> bool {
+        self.amount <= 0.0 || self.levels < 2.0
+    }
+}
+
 /// Everything [`apply`] does to a picture. The default changes nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look<'a> {
@@ -312,6 +340,8 @@ pub struct Look<'a> {
     pub spin_blur: Spin,
     /// See [`pixelate`].
     pub pixelate: Pixelate,
+    /// See [`posterize`].
+    pub posterize: Posterize,
     /// See [`glitch`].
     pub glitch: Glitch,
     /// See [`scan_lines`].
@@ -335,6 +365,7 @@ impl Look<'_> {
             && self.zoom_blur.is_neutral()
             && self.spin_blur.is_neutral()
             && self.pixelate.is_neutral()
+            && self.posterize.is_neutral()
             && self.glitch.is_neutral()
             && self.scan_lines.is_neutral()
             && self.grain.is_neutral()
@@ -372,6 +403,7 @@ pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 
             ..look.pixelate
         },
     );
+    posterize(picture, &look.posterize);
     glitch(picture, &look.glitch);
     scan_lines(picture, &look.scan_lines);
     grain(picture, &look.grain);
@@ -585,16 +617,14 @@ impl Table {
 /// and the block's chroma becomes the mean of its pixels'. Code values end
 /// inside the limited range; a neutral `tone` changes nothing.
 pub fn tone(picture: &mut Picture, tone: &Tone<'_>) {
-    let (w, h) = (picture.width as usize, picture.height as usize);
-    if tone.is_neutral() || w == 0 || h == 0 {
+    if tone.is_neutral() {
         return;
     }
-    let (cw, ch) = picture.chroma_size();
     let curves = &tone.curves;
     let tables = [curves.r, curves.g, curves.b].map(|own| Table::of(curves.master, own));
     let lut = tone.lut.filter(|_| tone.intensity > 0.0);
     let mix = tone.intensity.min(1.0);
-    let change = |mut rgb: [f32; 3]| -> [f32; 3] {
+    map_rgb(picture, |mut rgb| {
         for (value, table) in rgb.iter_mut().zip(&tables) {
             if let Some(table) = table {
                 *value = table.at(*value);
@@ -607,7 +637,49 @@ pub fn tone(picture: &mut Picture, tone: &Tone<'_>) {
             }
         }
         rgb
+    });
+}
+
+/// Posterizes each R'G'B' channel to `posterize.levels` steps, optionally
+/// softened across band boundaries via Hermite smoothstep and blended back
+/// with the original by `posterize.amount`.
+pub fn posterize(picture: &mut Picture, posterize: &Posterize) {
+    if posterize.is_neutral() {
+        return;
+    }
+    let steps = (posterize.levels - 1.0).max(1.0);
+    let softness = posterize.softness.clamp(0.0, 1.0);
+    let amount = posterize.amount.clamp(0.0, 1.0);
+    let quant = |x: f32| -> f32 {
+        let clamped = x.clamp(0.0, 1.0);
+        let s = clamped * steps;
+        let q = if softness <= 0.0 {
+            s.round() / steps
+        } else {
+            let base = s.floor();
+            if base >= steps {
+                1.0
+            } else {
+                let frac = s - base;
+                let half = 0.5 * softness;
+                let u = ((frac - (0.5 - half)) / (2.0 * half)).clamp(0.0, 1.0);
+                let smooth = u * u * (3.0 - 2.0 * u);
+                ((base + smooth) / steps).clamp(0.0, 1.0)
+            }
+        };
+        clamped + (q - clamped) * amount
     };
+    map_rgb(picture, |[r, g, b]| [quant(r), quant(g), quant(b)]);
+}
+
+/// Runs `change` on every pixel in full-range R'G'B', processing one 2×2
+/// luma block with its shared chroma sample at a time.
+fn map_rgb(picture: &mut Picture, change: impl Fn([f32; 3]) -> [f32; 3] + Sync) {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let (cw, ch) = picture.chroma_size();
     let [y, u, v] = &mut picture.planes;
     let rows = |(lumas, (us, vs)): (&mut [u8], (&mut [u8], &mut [u8]))| {
         let lines = lumas.len() / w;
@@ -1650,5 +1722,69 @@ mod tests {
         assert_eq!(&out.planes[1][..], &[44, 33, 22, 11]);
         assert_eq!(&out.planes[2][..], &[88, 77, 66, 55]);
         assert_eq!(&out.alpha.as_ref().unwrap()[0..4], &[16, 15, 14, 13]);
+    }
+
+    #[test]
+    fn posterize_quantizes_softens_and_respects_neutral() {
+        // Horizontal luma ramp across 32x2 neutral gray image.
+        let mut ramp = Picture {
+            width: 32,
+            height: 2,
+            planes: [
+                (0..64)
+                    .map(|i| 16 + ((i % 32) as u32 * 219 / 31) as u8)
+                    .collect(),
+                vec![128; 16],
+                vec![128; 16],
+            ],
+            alpha: None,
+        };
+        let original = ramp.clone();
+        posterize(&mut ramp, &Posterize::default());
+        assert_eq!(ramp, original, "default amount 0 is neutral");
+
+        // Hard 4-level posterize produces only 4 distinct luma steps.
+        let mut hard = original.clone();
+        posterize(
+            &mut hard,
+            &Posterize {
+                levels: 4.0,
+                softness: 0.0,
+                amount: 1.0,
+            },
+        );
+        let mut distinct: Vec<u8> = hard.planes[0][..32].to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            4,
+            "4 levels => 4 distinct bands: {distinct:?}"
+        );
+        assert_eq!(hard.planes[0][0], 16);
+        assert_eq!(hard.planes[0][31], 235);
+
+        // Soft posterize stays monotonic and produces intermediate tones between bands.
+        let mut soft = original.clone();
+        posterize(
+            &mut soft,
+            &Posterize {
+                levels: 4.0,
+                softness: 0.5,
+                amount: 1.0,
+            },
+        );
+        let row = &soft.planes[0][..32];
+        assert!(
+            row.windows(2).all(|w| w[0] <= w[1]),
+            "soft posterize stays monotonic"
+        );
+        let mut soft_distinct = row.to_vec();
+        soft_distinct.sort_unstable();
+        soft_distinct.dedup();
+        assert!(
+            soft_distinct.len() > 4,
+            "softness blends across band boundaries"
+        );
     }
 }

@@ -191,9 +191,10 @@ order they are written in:
 9. `zoom_blur`
 10. `spin_blur`
 11. `pixelate`
-12. `glitch`
-13. `scan_lines`
-14. `grain`
+12. `posterize`
+13. `glitch`
+14. `scan_lines`
+15. `grain`
 
 So a glow is darkened by the vignette and streaked by a zoom blur, and the
 colors a split pulls apart are blurred with the rest. Grain comes last, so
@@ -223,6 +224,7 @@ turns them off.
 | `effects.zoom_blur` | Streaks outward from a point: see [Zoom blur](#zoom-blur) |
 | `effects.spin_blur` | Whirls about a point: see [Spin blur](#spin-blur) |
 | `effects.pixelate` | A mosaic of flat blocks, `0` to `0.5`: the side of a block as a fraction of the canvas height at scale `1`, like `blur`. See [Pixelate](#pixelate) |
+| `effects.posterize` | Tonal banding for a graphic, cel-shaded or painterly illustration look: see [Posterize](#posterize) |
 | `effects.glitch` | Bands torn sideways and damaged blocks, in a pattern that jumps every few frames: see [Glitch](#glitch) |
 | `effects.scan_lines` | Every other band of lines darker, as on a CRT or a VHS tape, `0` to `1`: see [Scan lines](#scan-lines) |
 | `effects.grain` | Film grain, different on every frame: see [Grain](#grain) |
@@ -414,6 +416,20 @@ opacity, and each block is as opaque as the mean of its pixels. It comes
 after the blurs, so whatever else is on, the result is flat blocks; a
 `glitch` on the same clip then tears those blocks, and `grain` lies over
 them, neither of which shows what they hide.
+
+### Posterize
+
+```json
+"effects": {"posterize": {"levels": 10, "softness": 0.4, "amount": 0.8}}
+```
+
+| Field | Meaning |
+|---|---|
+| `posterize.levels` | Number of tonal steps per R'G'B' channel, `2` to `64`, default `6`: `4`–`6` gives bold graphic poster bands, `12`–`18` a subtle painterly illustration look. Can be animated |
+| `posterize.softness` | How smoothly adjacent bands blend into each other, `0` to `1`, default `0`: `0` makes crisp cel-shaded steps, `0.3`–`0.6` gives soft gouache-like transitions. Can be animated |
+| `posterize.amount` | Mix with the original picture, `0` (unchanged) to `1` (full effect, default). Can be animated |
+
+Quantizes each R'G'B' component per pixel after blurs and mosaic and before `grain`, so smooth glows and gradients step into painterly bands while film or paper grain remains crisp on top.
 
 ### Grain
 

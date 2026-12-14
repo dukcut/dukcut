@@ -233,6 +233,21 @@ fn montage_issue(path: &str, id: &str, style: &Transition) -> Option<Issue> {
         );
     }
     match style {
+        Transition::Wipe { softness, .. }
+            if !(softness.is_finite()
+                && (crate::project::WIPE_SOFTNESS_RANGE.0..=crate::project::WIPE_SOFTNESS_RANGE.1)
+                    .contains(softness)) =>
+        {
+            let (_, _, range) = crate::project::WIPE_SOFTNESS_RANGE;
+            Some(
+                Issue::new(
+                    "invalid_value",
+                    format!("{path}/softness"),
+                    format!("clip {id}: the wipe has a softness of {softness}, must be {range}"),
+                )
+                .hint("0 is a hard edge (the default), 0.2 a gentle feather, 1 spans the whole frame"),
+            )
+        }
         Transition::Spin { angle, .. }
             if !(angle.is_finite() && *angle != 0.0 && angle.abs() <= MOST_SPIN) =>
         {

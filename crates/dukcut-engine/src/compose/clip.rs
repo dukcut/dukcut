@@ -1461,6 +1461,13 @@ pub(super) fn look_at<'a>(
             size: within("pixelate", &effects.pixelate, 0.0) * unit,
             origin: [0.0; 2],
         },
+        posterize: (effects.posterize.as_ref()).map_or_else(Default::default, |p| {
+            look::Posterize {
+                levels: within("posterize/levels", &p.levels, 6.0),
+                softness: within("posterize/softness", &p.softness, 0.0),
+                amount: within("posterize/amount", &p.amount, 1.0),
+            }
+        }),
         glitch: (effects.glitch.as_ref()).map_or_else(Default::default, |glitch| look::Glitch {
             amount: within("glitch/amount", &glitch.amount, 0.0),
             split: within("glitch/split", &glitch.split, 0.0),

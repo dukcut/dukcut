@@ -375,7 +375,7 @@ impl Grade {
 /// Filters over a clip's picture, applied after its color correction in
 /// the order they are listed: `lens`, `displace`, `rgb_split`, `sharpen`, `glow`,
 /// `vignette`, `blur`, `directional_blur`, `zoom_blur`, `spin_blur`,
-/// `pixelate`, `glitch`, `scan_lines`, `grain`. Every
+/// `pixelate`, `posterize`, `glitch`, `scan_lines`, `grain`. Every
 /// number can be animated, and the defaults leave the picture as it is:
 /// an effect written as an object is off until it is given, and its own
 /// defaults make a typical one.
@@ -432,6 +432,10 @@ pub struct Effects {
     /// one, so they move with it.
     #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
     pub pixelate: Animated<f64>,
+    /// Reduces tonal gradation into discrete bands for a graphic, cel-shaded,
+    /// or painterly illustration look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posterize: Option<Posterize>,
     /// Tears bands of the picture sideways and damages blocks of it, in a
     /// pattern that jumps every few frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -462,6 +466,7 @@ impl Default for Effects {
             zoom_blur: None,
             spin_blur: None,
             pixelate: fixed_zero(),
+            posterize: None,
             glitch: None,
             scan_lines: fixed_zero(),
             grain: None,
@@ -501,6 +506,9 @@ impl std::fmt::Debug for Effects {
         }
         if !is_fixed_zero(&self.pixelate) {
             out.field("pixelate", &self.pixelate);
+        }
+        if let Some(posterize) = self.posterize.as_ref().filter(|p| on(&p.amount)) {
+            out.field("posterize", posterize);
         }
         // Grain and a glitch that are off draw nothing, so they do not
         // change keys either.
@@ -589,6 +597,26 @@ pub struct ZoomBlur {
     pub center: Animated<[f64; 2]>,
 }
 
+/// Reduces each R'G'B' channel to `levels` tonal steps, optionally softened
+/// across band boundaries for a painterly gouache/illustration look.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Posterize {
+    /// Number of tonal steps per channel, from 2 to 64. Default 6.
+    #[serde(
+        default = "default_posterize_levels",
+        skip_serializing_if = "is_default_posterize_levels"
+    )]
+    pub levels: Animated<f64>,
+    /// Smoothness of transitions between adjacent bands, from 0 (crisp graphic
+    /// cel steps, default) to 1 (soft painterly gouache transitions).
+    #[serde(default = "fixed_zero", skip_serializing_if = "is_fixed_zero")]
+    pub softness: Animated<f64>,
+    /// Mix with the original picture, from 0 (off) to 1 (full effect, default).
+    #[serde(default = "fixed_one", skip_serializing_if = "is_fixed_one")]
+    pub amount: Animated<f64>,
+}
+
 /// A blur along circles about `center`: each point sweeps an arc.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -623,6 +651,7 @@ default_value!(default_glow_threshold, is_default_glow_threshold, 0.6);
 default_value!(default_streak, is_default_streak, 0.05);
 default_value!(default_zoom, is_default_zoom, 0.2);
 default_value!(default_spin, is_default_spin, 8.0);
+default_value!(default_posterize_levels, is_default_posterize_levels, 6.0);
 
 impl Effects {
     /// Each number by name (`glow/radius` for one inside an effect that is
@@ -657,6 +686,11 @@ impl Effects {
             values.push(("spin_blur/angle", &blur.angle, 8.0));
         }
         values.push(("pixelate", &self.pixelate, 0.0));
+        if let Some(posterize) = &self.posterize {
+            values.push(("posterize/levels", &posterize.levels, 6.0));
+            values.push(("posterize/softness", &posterize.softness, 0.0));
+            values.push(("posterize/amount", &posterize.amount, 1.0));
+        }
         if let Some(glitch) = &self.glitch {
             values.push(("glitch/amount", &glitch.amount, 0.5));
             values.push(("glitch/split", &glitch.split, 0.5));
@@ -701,6 +735,11 @@ impl Effects {
             values.push(("spin_blur/angle", &mut blur.angle));
         }
         values.push(("pixelate", &mut self.pixelate));
+        if let Some(posterize) = &mut self.posterize {
+            values.push(("posterize/levels", &mut posterize.levels));
+            values.push(("posterize/softness", &mut posterize.softness));
+            values.push(("posterize/amount", &mut posterize.amount));
+        }
         if let Some(glitch) = &mut self.glitch {
             values.push(("glitch/amount", &mut glitch.amount));
             values.push(("glitch/split", &mut glitch.split));
@@ -749,6 +788,7 @@ impl Effects {
         found.extend(self.zoom_blur.iter().map(|b| ("zoom_blur", &b.amount)));
         found.extend(self.spin_blur.iter().map(|b| ("spin_blur", &b.angle)));
         found.push(("pixelate", &self.pixelate));
+        found.extend(self.posterize.iter().map(|p| ("posterize", &p.amount)));
         found.extend(self.glitch.iter().map(|g| ("glitch", &g.amount)));
         found.push(("scan_lines", &self.scan_lines));
         found.extend(self.grain.iter().map(|g| ("grain", &g.amount)));

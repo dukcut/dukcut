@@ -278,12 +278,13 @@ pub(in crate::timeline) fn shutter_issue(
     })
 }
 
-/// Problems with the settings of the clip's grain and glitch that cannot
-/// be animated.
+/// Problems with the settings of the clip's grain, glitch and displace that
+/// cannot be animated.
 fn noise_issues(effects: &project::Effects, at: ClipAt) -> Vec<Issue> {
     let mut issues = Vec::new();
     let phases = (effects.glitch.iter().map(|g| ("glitch", g.phase)))
-        .chain(effects.grain.iter().map(|g| ("grain", g.phase)));
+        .chain(effects.grain.iter().map(|g| ("grain", g.phase)))
+        .chain(effects.displace.iter().map(|d| ("displace", d.phase)));
     for (name, phase) in phases {
         if !phase.is_finite() {
             issues.push(
@@ -311,6 +312,54 @@ fn noise_issues(effects: &project::Effects, at: ClipAt) -> Vec<Issue> {
             )
             .hint("frames each pattern is held: 1 changes it every frame, 2 or 3 stutters"),
         );
+    }
+    if let Some(grain) = &effects.grain
+        && grain.hold > project::MOST_HOLD
+    {
+        issues.push(
+            at.issue(
+                "invalid_value",
+                "effects/grain/hold",
+                format!(
+                    "grain hold is {}, must be between 0 and {}",
+                    grain.hold,
+                    project::MOST_HOLD
+                ),
+            )
+            .hint("0 keeps grain fixed like paper stock, 1 changes every frame, 2 or 3 boils"),
+        );
+    }
+    if let Some(displace) = &effects.displace {
+        if displace.hold > project::MOST_HOLD {
+            issues.push(
+                at.issue(
+                    "invalid_value",
+                    "effects/displace/hold",
+                    format!(
+                        "displace hold is {}, must be between 0 and {}",
+                        displace.hold,
+                        project::MOST_HOLD
+                    ),
+                )
+                .hint("0 evolves smoothly or stays static, 3 or 4 gives hand-drawn line boil"),
+            );
+        }
+        if !displace.speed.is_finite()
+            || !(0.0..=project::MOST_DISPLACE_SPEED).contains(&displace.speed)
+        {
+            issues.push(
+                at.issue(
+                    "invalid_value",
+                    "effects/displace/speed",
+                    format!(
+                        "displace speed is {}, must be between 0 and {}",
+                        displace.speed,
+                        project::MOST_DISPLACE_SPEED
+                    ),
+                )
+                .hint("cycles per second: 0 stays static (or steps with hold), 0.5 to 2 shimmers"),
+            );
+        }
     }
     issues
 }
@@ -730,19 +779,14 @@ pub(in crate::timeline) fn inapplicable_issues(clip: &project::Clip, at: ClipAt)
             }
         }
     }
-    if clip.looped && clip.asset.is_none() {
+    if clip.looped && clip.asset.is_none() && clip.composition.is_none() {
         issues.push(
             at.issue(
                 "invalid_value",
                 "loop",
-                "loop applies only to clips that play an asset",
+                "loop applies only to clips that play an asset or a composition",
             )
-            .hint(match clip.composition.is_some() {
-                true => {
-                    "a composition cannot loop; place more clips that play it one after the other"
-                }
-                false => "text, shapes and adjustments last as long as the clip already",
-            }),
+            .hint("text, shapes and adjustments last as long as the clip already"),
         );
     }
     if clip.composition.is_none() && !clip.params.is_empty() {

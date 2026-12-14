@@ -799,7 +799,7 @@ fn playing(timeline: &Timeline, frame: i64, heard: bool) -> Vec<String> {
                         },
                         playing(
                             &nested.timeline,
-                            frame - clip.start_frame + nested.first,
+                            nested.frame_at(frame, clip.start_frame),
                             heard
                         )
                         .join(" | ")

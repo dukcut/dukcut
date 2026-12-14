@@ -753,7 +753,36 @@ fn nested_source(
     }
     let first = Time::from_secs_f64(clip.source_in).round_to_frame(output.fps);
     let seconds = |frames: i64| output.fps.frame_time(frames).as_secs_f64();
-    if first + length > nested.frames {
+    if clip.looped {
+        if kind == TrackKind::Audio || !has_picture {
+            env.issues.push(
+                at.issue(
+                    "invalid_value",
+                    "loop",
+                    format!(
+                        "loops composition {id}, but a looping clip plays no sound and this one shows no picture"
+                    ),
+                )
+                .hint("remove loop; to repeat sound, place clips one after the other"),
+            );
+            return None;
+        }
+        if nested.frames <= 0 || first >= nested.frames {
+            env.issues.push(
+                at.issue(
+                    "invalid_value",
+                    "loop",
+                    format!(
+                        "starts its loop at {:.3}s, past the end of composition {id} ({:.3}s)",
+                        clip.source_in,
+                        seconds(nested.frames)
+                    ),
+                )
+                .hint(format!("set in below {:.3}", seconds(nested.frames))),
+            );
+            return None;
+        }
+    } else if first + length > nested.frames {
         let fix = match nested.frames - first {
             left if left <= 0 => format!("set in below {:.3}", seconds(nested.frames)),
             left => format!("set duration to at most {:.3}", seconds(left)),
@@ -777,7 +806,8 @@ fn nested_source(
         id: id.to_string(),
         first,
         picture: has_picture && kind == TrackKind::Video,
-        audio: has_sound && !clip.mute,
+        audio: has_sound && !clip.mute && !clip.looped,
+        looped: clip.looped,
         fitted: false,
         sharp: false,
         timeline: Box::new(nested),

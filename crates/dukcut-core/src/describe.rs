@@ -383,12 +383,21 @@ fn source(timeline: &Timeline, clip: &Clip) -> String {
         Source::Scene(s) => format!("scene ({} objects)", s.scene.objects.len()),
         Source::Shape(shape) => shape_summary(shape),
         Source::Visualizer(visualizer) => visualizer_summary(&visualizer.look),
-        Source::Composition(nested) => format!(
-            "composition {} {:.3}-{:.3}",
-            nested.id,
-            seconds(timeline, nested.first),
-            seconds(timeline, nested.first + clip.end_frame - clip.start_frame)
-        ),
+        Source::Composition(nested) => {
+            let shown = format!(
+                "composition {} {:.3}-{:.3}",
+                nested.id,
+                seconds(timeline, nested.first),
+                seconds(timeline, nested.first + clip.end_frame - clip.start_frame)
+            );
+            match nested.looped {
+                true => format!(
+                    "{shown} looped (every {:.3}s)",
+                    seconds(timeline, nested.timeline.frames)
+                ),
+                false => shown,
+            }
+        }
         Source::Adjustment => "adjustment".into(),
     }
 }
@@ -1186,7 +1195,7 @@ fn playing(out: &mut String, timeline: &Timeline, frame: i64, indent: &str) -> b
                 Source::Composition(nested) => format!(
                     "composition {} @ {:.3}s",
                     nested.id,
-                    seconds(timeline, frame - clip.start_frame + nested.first)
+                    seconds(timeline, nested.frame_at(frame, clip.start_frame))
                 ),
                 _ => source(timeline, clip),
             };

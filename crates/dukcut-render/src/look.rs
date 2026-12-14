@@ -24,7 +24,7 @@ pub use planes::sample;
 pub use streaks::{
     Spin, Streak, Zoom, directional_blur, directional_blur_plane, spin_blur, zoom_blur,
 };
-pub use warp::{Split, lens, rgb_split};
+pub use warp::{Displace, Split, displace, lens, rgb_split};
 
 /// Below this many samples of work, one thread does all of it.
 const PARALLEL_WORK: usize = 1 << 15;
@@ -292,6 +292,8 @@ pub struct Look<'a> {
     pub tone: Tone<'a>,
     /// Strength of [`lens`].
     pub lens: f32,
+    /// See [`displace`].
+    pub displace: Displace,
     /// See [`rgb_split`].
     pub rgb_split: Split,
     /// Strength of [`sharpen`].
@@ -323,6 +325,7 @@ impl Look<'_> {
         self.grade.is_neutral()
             && self.tone.is_neutral()
             && self.lens == 0.0
+            && self.displace.is_neutral()
             && self.rgb_split.is_neutral()
             && self.sharpen == 0.0
             && self.glow.is_neutral()
@@ -352,6 +355,7 @@ pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 
     grade(picture, &look.grade);
     tone(picture, &look.tone);
     let mut grown = lens(picture, look.lens);
+    grown += displace(picture, &look.displace);
     grown += rgb_split(picture, &look.rgb_split);
     sharpen(picture, look.sharpen);
     grown += glow(picture, &look.glow);
@@ -386,6 +390,7 @@ pub fn apply(layer: &Yuv420<'_>, look: &Look<'_>, picture: &mut Picture) -> u32 
 /// for the rounding of the blur's running sums.
 pub fn reach(look: &Look<'_>) -> Option<u32> {
     let local = look.lens == 0.0
+        && look.displace.is_neutral()
         && look.rgb_split.is_neutral()
         && look.glow.is_neutral()
         && look.vignette == 0.0

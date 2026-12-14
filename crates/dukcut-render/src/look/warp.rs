@@ -102,6 +102,117 @@ fn swelling(k: f32, w: f32, h: f32) -> f32 {
     most
 }
 
+/// Organic turbulent displacement, see [`displace`]. The default changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Displace {
+    /// Maximum displacement distance in pixels of the picture.
+    pub amount: f32,
+    /// Wavelength of the displacement noise in pixels of the picture.
+    pub size: f32,
+    pub seed: u32,
+    /// Pattern index (steps when `hold > 0` and `speed == 0`).
+    pub pattern: i64,
+    /// Continuous evolution offset in noise cycles.
+    pub evolution: f32,
+}
+
+impl Displace {
+    pub fn is_neutral(&self) -> bool {
+        self.amount.is_nan() || self.amount <= 0.0
+    }
+}
+
+/// Warps `picture` smoothly using deterministic 2-octave 2D value noise:
+/// ideal for hand-drawn animation line boil, organic woodblock edges, heat
+/// shimmer, or water ripple. Transparent pictures grow on every side by
+/// enough clear pixels that displaced outlines are never clipped.
+pub fn displace(picture: &mut Picture, spec: &Displace) -> u32 {
+    if spec.is_neutral() || picture.width == 0 || picture.height == 0 {
+        return 0;
+    }
+    let amount = spec.amount.max(0.0);
+    let size = if spec.size.is_finite() {
+        spec.size.max(2.0)
+    } else {
+        32.0
+    };
+    let evolution = if spec.evolution.is_finite() {
+        spec.evolution
+    } else {
+        0.0
+    };
+    let transparent = picture.alpha.is_some();
+    let margin = match transparent {
+        true => (amount.ceil() as usize + 2).div_ceil(2) * 2,
+        false => 0,
+    };
+    let base_key =
+        mix64(mix64((spec.seed as u64) ^ 0x6469_7370_6c61_6365) ^ mix64(spec.pattern as u64));
+    let key_x = mix64(base_key ^ 0x1111_2222_3333_4444);
+    let key_y = mix64(base_key ^ 0x5555_6666_7777_8888);
+    let inv_size = 1.0 / size;
+    let margin_f = margin as f32;
+    let drift_x = evolution * 0.35;
+    let drift_y = -evolution;
+    spread(picture, margin, |plane| {
+        let from = plane.values.clone();
+        let (pw, ph, step) = (plane.width, plane.height, plane.step);
+        by_rows(plane.values, pw, ph, |y, line| {
+            let py = step * (y as f32 + 0.5) - margin_f;
+            let v = py * inv_size + drift_y;
+            for (x, out) in line.iter_mut().enumerate() {
+                let px = step * (x as f32 + 0.5) - margin_f;
+                let u = px * inv_size + drift_x;
+                let dx = fbm2(key_x, u, v) * amount;
+                let dy = fbm2(key_y, u, v) * amount;
+                let sx = (step * (x as f32 + 0.5) + dx) / step - 0.5;
+                let sy = (step * (y as f32 + 0.5) + dy) / step - 0.5;
+                *out = sample(&from, pw, ph, sx, sy);
+            }
+        });
+    })
+}
+
+/// Two-octave smooth 2D value noise in `[-1, 1]`.
+#[inline]
+fn fbm2(key: u64, u: f32, v: f32) -> f32 {
+    let n1 = value_noise2(key, u, v);
+    let n2 = value_noise2(key ^ 0x9e37_79b9_7f4a_7c15, u * 2.03 + 11.7, v * 2.03 - 7.3);
+    n1 * 0.72 + n2 * 0.28
+}
+
+/// Quintic-interpolated 2D lattice noise in `[-1, 1]`.
+#[inline]
+fn value_noise2(key: u64, x: f32, y: f32) -> f32 {
+    let xi = x.floor() as i64;
+    let yi = y.floor() as i64;
+    let fx = x - xi as f32;
+    let fy = y - yi as f32;
+    let ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+    let uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+    let a = lattice(key, xi, yi);
+    let b = lattice(key, xi + 1, yi);
+    let c = lattice(key, xi, yi + 1);
+    let d = lattice(key, xi + 1, yi + 1);
+    let top = a + (b - a) * ux;
+    let bottom = c + (d - c) * ux;
+    top + (bottom - top) * uy
+}
+
+#[inline]
+fn lattice(key: u64, x: i64, y: i64) -> f32 {
+    let h = mix64(key ^ mix64(x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (y as u64));
+    // Map top 24 bits evenly to [-1, 1].
+    ((h >> 40) as f32) * (2.0 / 16_777_215.0) - 1.0
+}
+
+#[inline]
+fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
 /// Red and blue pulled apart, as by a cheap lens: each moves `distance`
 /// pixels of the picture, red along `angle` and blue the opposite way;
 /// green stays. The default changes nothing.
@@ -511,5 +622,45 @@ mod tests {
         assert_eq!(alpha[row + grown + 5], 0);
         let [r, g, b] = rgb(&picture, grown + 13, 9);
         assert!(r > 0.85 && g < 0.15 && b < 0.15, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn displace_preserves_flat_pictures_and_grows_transparent_ones() {
+        let mut flat = plain(32, 24, [120, 110, 150]);
+        let before = flat.clone();
+        let grown = displace(
+            &mut flat,
+            &Displace {
+                amount: 4.0,
+                size: 16.0,
+                seed: 7,
+                pattern: 0,
+                evolution: 0.25,
+            },
+        );
+        assert_eq!(grown, 0);
+        assert_eq!(flat, before);
+
+        let mut picture = plain(24, 24, [235, 128, 128]);
+        let mut alpha = vec![0u8; 24 * 24];
+        for y in 8..16 {
+            for x in 8..16 {
+                alpha[y * 24 + x] = 255;
+            }
+        }
+        picture.alpha = Some(alpha);
+        let grown = displace(
+            &mut picture,
+            &Displace {
+                amount: 3.0,
+                size: 10.0,
+                seed: 3,
+                pattern: 1,
+                evolution: 0.0,
+            },
+        );
+        assert!(grown >= 4, "{grown}");
+        assert_eq!(picture.width, 24 + 2 * grown);
+        assert_eq!(picture.height, 24 + 2 * grown);
     }
 }

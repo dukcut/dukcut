@@ -161,15 +161,31 @@ impl Timeline {
             edges.extend([clip.start_frame, clip.end_frame]);
             if let Source::Composition(nested) = &clip.source {
                 let shown = clip.shown();
-                let offset = clip.start_frame - nested.first;
-                edges.extend(
-                    nested
-                        .timeline
-                        .edges(pictures)
-                        .into_iter()
-                        .map(|edge| edge + offset)
-                        .filter(|edge| shown.contains(edge)),
-                );
+                let inner_edges = nested.timeline.edges(pictures);
+                if nested.looped && nested.timeline.frames > 0 {
+                    let period = nested.timeline.frames;
+                    let first_pass =
+                        (shown.start - clip.start_frame + nested.first).div_euclid(period);
+                    let last_pass =
+                        (shown.end - 1 - clip.start_frame + nested.first).div_euclid(period);
+                    for pass in first_pass..=last_pass {
+                        let offset = clip.start_frame - nested.first + pass * period;
+                        edges.extend(
+                            inner_edges
+                                .iter()
+                                .map(|edge| edge + offset)
+                                .filter(|edge| shown.contains(edge)),
+                        );
+                    }
+                } else {
+                    let offset = clip.start_frame - nested.first;
+                    edges.extend(
+                        inner_edges
+                            .into_iter()
+                            .map(|edge| edge + offset)
+                            .filter(|edge| shown.contains(edge)),
+                    );
+                }
             }
         }
         edges
@@ -197,15 +213,31 @@ impl Timeline {
                     }
                 }
                 Source::Composition(nested) => {
-                    let offset = clip.start_frame - nested.first;
-                    frames.extend(
-                        nested
-                            .timeline
-                            .caption_changes()
-                            .into_iter()
-                            .map(|frame| frame + offset)
-                            .filter(|frame| shown.contains(frame)),
-                    );
+                    let inner = nested.timeline.caption_changes();
+                    if nested.looped && nested.timeline.frames > 0 {
+                        let period = nested.timeline.frames;
+                        let first_pass =
+                            (shown.start - clip.start_frame + nested.first).div_euclid(period);
+                        let last_pass =
+                            (shown.end - 1 - clip.start_frame + nested.first).div_euclid(period);
+                        for pass in first_pass..=last_pass {
+                            let offset = clip.start_frame - nested.first + pass * period;
+                            frames.extend(
+                                inner
+                                    .iter()
+                                    .map(|frame| frame + offset)
+                                    .filter(|frame| shown.contains(frame)),
+                            );
+                        }
+                    } else {
+                        let offset = clip.start_frame - nested.first;
+                        frames.extend(
+                            inner
+                                .into_iter()
+                                .map(|frame| frame + offset)
+                                .filter(|frame| shown.contains(frame)),
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -638,6 +670,8 @@ pub struct Nested {
     pub picture: bool,
     /// Whether the clip contributes its sound.
     pub audio: bool,
+    /// Whether the composition repeats from frame 0 when it reaches its end.
+    pub looped: bool,
     /// The whole project fitted into a variant's canvas: drawn at the
     /// size of its own timeline, then fitted like a picture of that size,
     /// rather than at the size of the canvas it is drawn on.
@@ -648,6 +682,18 @@ pub struct Nested {
     /// enlarged, which is several times faster. Asked for with
     /// `DUKCUT_SHARP_VARIANTS=1` (see `dukcut_engine::resolve_variant`).
     pub sharp: bool,
+}
+
+impl Nested {
+    /// The frame of this composition shown when its outer clip (starting at
+    /// `start_frame`) is at `frame`. Wraps seamlessly when `looped` is set.
+    pub fn frame_at(&self, frame: i64, start_frame: i64) -> i64 {
+        let inside = frame - start_frame + self.first;
+        match self.looped && self.timeline.frames > 0 {
+            true => inside.rem_euclid(self.timeline.frames),
+            false => inside,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -767,7 +813,7 @@ impl Clip {
     /// frame `frame` shows.
     pub fn nested(&self, frame: i64) -> Option<(&Nested, i64)> {
         match &self.source {
-            Source::Composition(nested) => Some((nested, frame - self.start_frame + nested.first)),
+            Source::Composition(nested) => Some((nested, nested.frame_at(frame, self.start_frame))),
             _ => None,
         }
     }
@@ -997,6 +1043,9 @@ impl Clip {
     /// and its end before it runs out of source; `None` when unlimited.
     pub fn spare(&self, fps: FrameRate) -> (Option<f64>, Option<f64>) {
         if let Source::Composition(nested) = &self.source {
+            if nested.looped {
+                return (None, None);
+            }
             let seconds = |frames: i64| fps.frame_time(frames.max(0)).as_secs_f64();
             let out = nested.first + self.end_frame - self.start_frame;
             return (

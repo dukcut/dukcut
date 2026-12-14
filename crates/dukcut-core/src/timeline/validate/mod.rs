@@ -67,6 +67,8 @@ pub fn look_range(name: &str) -> (f64, f64, &'static str) {
         | "glitch/blocks" | "scan_lines" => (0.0, 1.0, "between 0 and 1"),
         "grain/size" => (0.0, 0.02, "between 0 and 0.02"),
         "lens" => (-1.0, 1.0, "between -1 and 1"),
+        "displace/amount" => (0.0, 0.2, "between 0 and 0.2"),
+        "displace/size" => (0.002, 1.0, "between 0.002 and 1"),
         "rgb_split/amount" => (0.0, 0.1, "between 0 and 0.1"),
         "glow/amount" => (0.0, 4.0, "between 0 and 4"),
         "spin_blur/angle" => (0.0, 90.0, "between 0 and 90"),
@@ -79,6 +81,10 @@ pub fn look_range(name: &str) -> (f64, f64, &'static str) {
 pub fn look_hint(name: &str) -> Option<&'static str> {
     Some(match name {
         "lens" => "0.3 is a fisheye punch, -0.3 a pinch",
+        "displace/amount" => {
+            "a fraction of the canvas height: 0.002 is subtle line boil, 0.01 heat shimmer"
+        }
+        "displace/size" => "wavelength as a fraction of the canvas height: 0.04 to 0.1 is typical",
         "rgb_split/amount" => {
             "a fraction of the canvas height: 0.004 is a subtle fringe, 0.02 a hard hit"
         }

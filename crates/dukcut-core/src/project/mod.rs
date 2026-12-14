@@ -64,7 +64,7 @@ pub use text::{
     Align, Digits, Entrance, Karaoke, ShadowSetting, Text, TextRepr, TextShadow, TextStyle, Word,
     joined,
 };
-pub use texture::{Glitch, Grain, MOST_HOLD};
+pub use texture::{Displace, Glitch, Grain, MOST_DISPLACE_SPEED, MOST_HOLD};
 pub use transition::{
     Direction, MOST_SPIN, TRANSITION_SHUTTER, TRANSITION_SHUTTER_RANGE, Transition, Zoom,
 };

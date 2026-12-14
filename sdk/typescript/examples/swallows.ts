@@ -273,8 +273,9 @@ function makeSwallowsScore(durationSeconds: number): Buffer {
         0.22 * Math.sin(phase * 3.005) * Math.exp(-dt / (n.decay * 0.32)) +
         0.09 * Math.sin(phase * 4.01) * Math.exp(-dt / (n.decay * 0.18));
       const s = body * attack * n.gain;
-      left[start + k] += s * panL;
-      right[start + k] += s * panR;
+      const idx = start + k;
+      left[idx] = (left[idx] ?? 0) + s * panL;
+      right[idx] = (right[idx] ?? 0) + s * panR;
     }
   }
 
@@ -295,8 +296,8 @@ function makeSwallowsScore(durationSeconds: number): Buffer {
   buf.writeUInt32LE(dataSize, 40);
   let pos = 44;
   for (let i = 0; i < totalSamples; i++) {
-    const l = Math.tanh(left[i] * 1.15);
-    const r = Math.tanh(right[i] * 1.15);
+    const l = Math.tanh((left[i] ?? 0) * 1.15);
+    const r = Math.tanh((right[i] ?? 0) * 1.15);
     buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(l * 31000))), pos);
     buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(r * 31000))), pos + 2);
     pos += 4;

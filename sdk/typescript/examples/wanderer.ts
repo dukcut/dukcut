@@ -1931,30 +1931,33 @@ const PLANET_POS: [number, number] = [0, PLANET_CENTER_Y / (CANVAS_H / 2) - 1];
 const PLANET_SCALE = PLANET_SCREEN_R / (540 * (PLANET_R / (PLANET_TEX / 2)));
 
 // Exact physical stride speed:
-// 1 step = STRIDE_STEP_UNITS (38) => 1 full 2-step cycle = 76 SVG units * (0.24 * 1080 / 240) = 82.08 px
-// Ground speed = 82.08 px / 1.20 s = 68.4 px/s => angular speed on R=2500 px = 1.568 deg/s!
+// 1 step = STRIDE_STEP_UNITS (34) => 1 full 2-step cycle = 68 SVG units * (0.24 * 1080 / 240) = 73.44 px
+// Ground speed = 73.44 px / 1.20 s = 61.2 px/s => angular speed on R=2500 px = 1.403 deg/s!
 const GROUND_OMEGA_DEG_PER_SEC =
   ((STRIDE_STEP_UNITS * 2 * (0.24 * CANVAS_H / 240)) / WALK_CYCLE / PLANET_SCREEN_R) *
   (180 / Math.PI);
 
 /**
  * Hiker screen angle along the planet curve (degrees: 0 = crest, negative = left).
- * Derivative is always <= 1.25 deg/s so the planet ALWAYS rotates counter-clockwise
- * while maintaining exact zero foot-slip: hikerTheta'(t) - planetAngle'(t) === GROUND_OMEGA!
+ * Peak derivative in every segment stays <= 1.125 deg/s (< GROUND_OMEGA_DEG_PER_SEC ~= 1.403 deg/s),
+ * so the planet ALWAYS rotates monotonically counter-clockwise while maintaining exact zero
+ * foot-slip: hikerTheta'(t) - planetAngle'(t) === GROUND_OMEGA_DEG_PER_SEC!
  */
 function hikerThetaAt(t: number): number {
   const clamped = Math.max(0, Math.min(DURATION, t));
-  if (clamped <= 12.0) {
-    // Calm climb from far-left (-17.5 deg, matching the reference image) up to crest (-2.5 deg)
-    return lerp(-17.5, -2.5, smoothstep(0, 12.0, clamped));
+  if (clamped <= 14.0) {
+    // Calm climb from far-left (-17.5 deg, matching the reference image) toward crest (-7.0 deg)
+    // Peak smoothstep slope = 1.5 * 10.5 / 14 = 1.125 deg/s < GROUND_OMEGA_DEG_PER_SEC
+    return lerp(-17.5, -7.0, smoothstep(0, 14.0, clamped));
   }
-  if (clamped <= 28.0) {
-    // Serene near-crest walk through meadow & rocky canyon
-    const u = (clamped - 12.0) / 16.0;
-    return lerp(-2.5, 1.0, smoothstep(0, 1, u));
+  if (clamped <= 27.0) {
+    // Serene climb over the crest through meadow & rocky canyon (-7.0 deg -> +1.5 deg)
+    // Peak smoothstep slope = 1.5 * 8.5 / 13 = 0.981 deg/s < GROUND_OMEGA_DEG_PER_SEC
+    return lerp(-7.0, 1.5, smoothstep(14.0, 27.0, clamped));
   }
-  // Gentle descent down the right twilight horizon (+1.0 deg -> +10.0 deg)
-  return lerp(1.0, 10.0, smoothstep(28.0, DURATION, clamped));
+  // Gentle descent down the right twilight horizon (+1.5 deg -> +8.2 deg)
+  // Peak smoothstep slope = 1.5 * 6.7 / 9 = 1.117 deg/s < GROUND_OMEGA_DEG_PER_SEC
+  return lerp(1.5, 8.2, smoothstep(27.0, DURATION, clamped));
 }
 
 /**
@@ -1973,13 +1976,20 @@ function planetAngleAt(t: number): number {
   return hikerThetaAt(t) - hikerThetaAt(0) - GROUND_OMEGA_DEG_PER_SEC * t;
 }
 
-/** Sample clip-local rotation keyframes across [-2, ACT_DUR + 2] for exact wipe lockstep. */
+/** Sample clip-local rotation keyframes across [-2, ACT_DUR + 2] for exact lockstep. */
 function planetRotationKeys(clipStart: number): Key<number>[] {
   const keys: Key<number>[] = [];
   for (let local = -2.0; local <= ACT_DUR + 2.0 + 0.001; local += 0.5) {
+    const v = Number(planetAngleAt(clipStart + local).toFixed(4));
+    const prev = keys[keys.length - 1];
+    if (prev !== undefined && v >= prev.v) {
+      throw new Error(
+        `Non-monotonic planet rotation at t=${(clipStart + local).toFixed(2)}s: ${prev.v} -> ${v}`,
+      );
+    }
     keys.push({
       t: Number(local.toFixed(3)),
-      v: Number(planetAngleAt(clipStart + local).toFixed(4)),
+      v,
     });
   }
   return keys;

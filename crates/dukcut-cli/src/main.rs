@@ -327,7 +327,7 @@ fn run(cli: &Cli) -> Result<()> {
             ops,
             *dry_run,
             preview.as_deref(),
-            as_json,
+            edit::cli_reply(as_json),
             idempotency_key.as_deref(),
             if_revision.as_deref(),
         ),

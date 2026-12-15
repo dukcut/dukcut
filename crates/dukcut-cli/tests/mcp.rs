@@ -158,3 +158,42 @@ fn global_flags_cannot_mix_cli_events_into_mcp() {
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn preview_never_publishes_analysis_beside_shared_media() {
+    let dir = TestDir::new("mcp-preview-cache");
+    ok(&dir, &["init"]);
+    let samples: Vec<i16> = (0..4 * 48000)
+        .map(|i| {
+            if (48000..144000).contains(&i) {
+                0
+            } else {
+                ((i as f64 * 0.1).sin() * 16000.0) as i16
+            }
+        })
+        .collect();
+    common::write_wav(&dir.join("shared.wav"), 48000, 1, &samples);
+    let project = json!({"version":1,"output":{"width":320,"height":180,"fps":20},
+        "assets":{"talk":{"path":"../../shared.wav"}},
+        "tracks":[{"id":"a","kind":"audio","clips":[{"id":"talk","asset":"talk","start":0,"duration":4}]}]});
+    std::fs::write(dir.join(PROJECT), project.to_string()).unwrap();
+    let before = ok(&dir, &["context", PROJECT]);
+    let mut args =
+        json!({"revision":before["revision"],"key":"pause","ops":[{"op":"cut_silences"}]});
+    let preview = call("dukcut_edit", args.clone());
+    args["ops"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"op":"remove_clip","clip":"missing"}));
+    let replies = session(&dir, true, vec![preview, call("dukcut_edit", args)]);
+    assert_eq!(payload(&replies[0])["saved"], false);
+    assert!(
+        payload(&replies[0])["summary"]["duration"]
+            .as_f64()
+            .unwrap()
+            < 3.0
+    );
+    assert_eq!(replies[1]["result"]["isError"], true);
+    assert_eq!(ok(&dir, &["context", PROJECT]), before);
+    assert!(!dir.join(".dukcut").exists());
+}

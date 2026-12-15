@@ -52,7 +52,13 @@ for how to reject stale edits and retry a request after a lost response.
 The CLI and skill work without a server. If a client needs structured tool
 calls, have it launch `dukcut mcp /absolute/path/to/project.json` over
 stdio. Neither `init` nor skill installation enables MCP. No network listener
-or separate runtime is needed. Closing stdin ends the session.
+or separate runtime is needed. To shut down, close stdin, keep reading
+replies and wait for the server to exit before starting a read-only
+replacement. EOF drains submitted requests. Edits run in the server
+process, so terminating it stops unfinished work. An edit may already
+have committed before its reply arrived. If you still want the edit,
+retry with the original key, operations and revision. Otherwise inspect
+the project without resubmitting the request.
 
 For clients that accept a command and argument list, the read-only launch
 settings look like this.
@@ -101,7 +107,9 @@ use a fresh key for each intended edit.
 }
 ```
 
-Omitting `apply` also previews the change. To commit, send the same
+Omitting `apply` also previews the change. MCP previews may read existing
+media analysis caches but never publish new entries. Applied edits can
+cache analysis beside referenced media. To commit, send the same
 arguments with `apply: true`. Keep the same key, revision and operations
 if the reply is lost. A replay confirms the original commit. On
 `revision_conflict`, read the latest context and reconsider the change.

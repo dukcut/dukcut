@@ -1,8 +1,7 @@
 //! Local, opt-in MCP adapter. Each call uses the installed CLI's JSON contract.
-//! Child processes also isolate renderer output from the protocol stream.
+//! Edits run in this process so they cannot outlive the server.
 mod protocol;
 
-use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -69,7 +68,7 @@ fn catalog(allow_edits: bool) -> Value {
     if allow_edits {
         tools.push(tool::<Edit>(
             "dukcut_edit",
-            "Preview an operation batch. Set apply=true to save. Use the context revision and a unique key per edit. Retry with the same key and ops.",
+            "Preview an operation batch. Set apply=true to save. Use the context revision and a unique key per edit. Retry with the same key and ops. Closing stdin drains submitted requests. Wait for server exit before switching modes.",
         ));
     }
     Value::Array(tools)
@@ -103,7 +102,6 @@ fn call(exe: &Path, project: &Path, allow_edits: bool, name: &str, args: &Value)
     cmd.arg("--json")
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
-    let mut input = None;
     let mut pointer = String::new();
     match name {
         "dukcut_context" | "dukcut_capabilities" => {
@@ -133,34 +131,19 @@ fn call(exe: &Path, project: &Path, allow_edits: bool, name: &str, args: &Value)
                 "expected the revision from dukcut_context"
             );
             ensure!(
-                !edit.key.trim().is_empty() && edit.key.len() <= 256,
-                "key must be 1–256 bytes"
+                !edit.key.trim().is_empty() && edit.key.len() <= 256 && !edit.key.contains('\0'),
+                "key must be 1–256 bytes, nonblank and free of NUL characters"
             );
-            cmd.arg("edit")
-                .arg(project)
-                .arg("-")
-                .arg(format!("--if-revision={}", edit.revision))
-                .arg(format!("--idempotency-key={}", edit.key))
-                .stdin(Stdio::piped());
-            if !edit.apply {
-                cmd.arg("--dry-run");
-            }
-            input = Some(serde_json::to_vec(&edit.ops)?);
+            return run_edit(project, &edit);
         }
         _ => bail!("unknown or disabled tool"),
     }
-    let mut child = cmd.spawn()?;
-    let written = match input {
-        Some(bytes) => child.stdin.take().unwrap().write_all(&bytes),
-        None => Ok(()),
-    };
-    let output = child.wait_with_output()?;
+    let output = cmd.output()?;
     let mut answer: Value = serde_json::from_slice(&output.stdout)?;
     if !output.status.success() {
         limit_lists(&mut answer);
         bail!("{answer}");
     }
-    written?;
     if name == "dukcut_schema" {
         let part = answer
             .pointer_mut(&pointer)
@@ -177,6 +160,39 @@ fn call(exe: &Path, project: &Path, allow_edits: bool, name: &str, args: &Value)
         answer.to_string().len() <= MAX_RESULT,
         "Result exceeds 12 KiB. Use the CLI for full output."
     );
+    Ok(answer)
+}
+
+fn run_edit(project: &Path, edit: &Edit) -> Result<Value> {
+    let ops = serde_json::to_string(&edit.ops)?;
+    let mut answer = Value::Null;
+    let mut execute = || {
+        crate::commands::edit::edit_command(
+            project,
+            &ops,
+            !edit.apply,
+            None,
+            Some(|result: &crate::output::Edited| {
+                answer = serde_json::to_value(result).expect("edit answers serialize");
+            }),
+            Some(&edit.key),
+            Some(&edit.revision),
+        )
+    };
+    let result = if edit.apply {
+        execute()
+    } else {
+        dukcut_engine::analyze::without_cache_writes(execute)
+    };
+    if let Err(error) = result {
+        let mut failure = match error.downcast_ref::<crate::common::Invalid>() {
+            Some(invalid) => json!({"ok":false, "issues":invalid.0}),
+            None => json!({"ok":false, "error":format!("{error:#}")}),
+        };
+        limit_lists(&mut failure);
+        bail!("{failure}");
+    }
+    limit_lists(&mut answer);
     Ok(answer)
 }
 

@@ -1,6 +1,7 @@
 mod cli;
 mod commands;
 mod common;
+mod mcp;
 mod output;
 mod progress;
 mod runlog;
@@ -37,9 +38,22 @@ fn main() -> ExitCode {
         Ok(parsed) => parsed,
         Err(error) => return usage_error(error, started),
     };
+    // No CLI progress or JSON envelopes may enter the stdio transport.
+    let serving = matches!(cli.command, Command::Mcp { .. });
+    if serving && (cli.json || cli.progress) {
+        return usage_error(
+            Cli::command().error(
+                ErrorKind::ArgumentConflict,
+                "mcp speaks JSON-RPC and cannot use --json or --progress",
+            ),
+            started,
+        );
+    }
     let command = command_name(&matches);
     let running = runlog::begin(&command);
-    progress::begin(&command, cli.json, cli.progress);
+    if !serving {
+        progress::begin(&command, cli.json, cli.progress);
+    }
     let outcome = run(&cli);
     let cancelled = match &outcome {
         Err(error) if error.is::<dukcut_engine::progress::Cancelled>() => {
@@ -187,6 +201,10 @@ fn report_invalid(issues: &[Issue], message: &str, json: bool) {
 fn run(cli: &Cli) -> Result<()> {
     let as_json = cli.json;
     match &cli.command {
+        Command::Mcp {
+            project,
+            allow_edits,
+        } => mcp::serve(project, *allow_edits),
         Command::Init { dir, video } => {
             init::init_command(dir.as_deref(), video.as_deref(), as_json)
         }
@@ -371,6 +389,7 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Fonts { query, project } => {
             info::fonts_command(query.as_deref(), project.as_deref(), as_json)
         }
+        Command::Capabilities => info::capabilities_command(as_json),
         Command::Schema(args) => info::schema_command(args),
         Command::Update { tag } => update::update_command(tag.as_deref(), as_json),
         Command::Skills(command) => skills::skills_command(command, as_json),

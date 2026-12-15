@@ -14,6 +14,8 @@ Every command at a glance, with a link to where it is explained.
 | `correct TRANSCRIPT` | Replace words of a transcript (`--replace 'FROM=TO'`, `--dry-run`, `-o`), or list those recognition was unsure of (`--unsure [P]`); say who speaks (`--speaker ID` with `--range`/`--find`, `--rename OLD=NEW`, `--name ID=NAME`, `--by-channel LEFT,RIGHT`) | [Correcting a transcript](transcripts.md#correcting-a-transcript), [Speakers](transcripts.md#speakers) |
 | `transcripts merge FILE FILE… --speaker ID… -o OUT` | One transcript of the transcripts of one recording per person, each word with its speaker; `--offset ID=SECONDS` from `dukcut sync`, bleed between mics dropped | [Speakers](transcripts.md#speakers) |
 | `validate PROJECT` | Check a project (or with `--variant`, one of its variants) without rendering it | [Project format](project-format.md) |
+| `capabilities` | List this binary's version, build features, commands, flags and operations | [Project context](working-with-an-agent.md#project-context) |
+| `mcp PROJECT` | Serve local JSON-RPC tools over stdio. Use `--allow-edits` to expose editing | [Optional MCP server](working-with-an-agent.md#optional-mcp-server) |
 | `context PROJECT` | Read the revision, clips, validation problems and decisions in notes | [Working with an agent](working-with-an-agent.md#project-context) |
 | `describe PROJECT` | The timeline, compactly; or what plays at `--at`, one `--clip`, a `--range` | [Editing](editing.md) |
 | `beats PROJECT --clip ID` | A music clip's beats at their timeline times | [Beats on the timeline](beats.md#beats-on-the-timeline) |

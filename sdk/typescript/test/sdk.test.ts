@@ -540,6 +540,10 @@ test("large edit batches are sent through stdin", async () => {
 
 test("context and focused schemas support an edit without fetching the whole project", async () => {
   const path = await cards().save(join(dir, "context.json"));
+  const capabilities = await dukcut.capabilities();
+  expect(capabilities.ops).toContain("trim");
+  expect(capabilities.commands).toContain("context");
+  expect(capabilities.options.edit).toContain("--if-revision");
   const snapshot = await dukcut.context(path);
   expect(snapshot.problems).toEqual([]);
   expect(snapshot.truncated).toBe(false);

@@ -83,6 +83,10 @@ dukcut init my-channel             # a directory to edit videos in with the agen
 your videos edited the first time, and keep your decisions in `STYLE.md`
 and each video's `NOTES.md`: see [Working with an agent](docs/working-with-an-agent.md).
 
+Use `dukcut capabilities --json` to discover the installed commands and edit
+operations. An [optional local MCP server](docs/working-with-an-agent.md#optional-mcp-server)
+exposes a small set of tools for one project. It starts only when requested.
+
 More options are in [Installation](docs/installation.md#agent-skill).
 
 ## License

@@ -23,6 +23,12 @@ Run `dukcut skills status` to see which copies of the
 
 ## Project context
 
+When the installed version is unfamiliar, run `dukcut capabilities --json`
+once. It lists command names, long flags by command (shared flags under
+`options.global`), edit operation names and enabled build features. It
+requires no project. Use `dukcut encoders` and `dukcut fonts` separately
+to check the host.
+
 Run `dukcut context videos/main/project.json --json` to start a session.
 It returns the revision, output settings, track and clip counts, duration,
 up to 50 top-level clips in project order, 10 validation problems and 20
@@ -40,6 +46,67 @@ If several agents edit the same video, have each one read the revision
 from `context` or `describe` with `--json` before deciding on a change. See
 [Concurrent edits and retries](editing.md#concurrent-edits-and-retries)
 for how to reject stale edits and retry a request after a lost response.
+
+## Optional MCP server
+
+The CLI and skill work without a server. If a client needs structured tool
+calls, have it launch `dukcut mcp /absolute/path/to/project.json` over
+stdio. Neither `init` nor skill installation enables MCP. No network listener
+or separate runtime is needed. Closing stdin ends the session.
+
+For clients that accept a command and argument list, the read-only launch
+settings look like this.
+
+```json
+{
+  "command": "dukcut",
+  "args": ["mcp", "/absolute/path/to/project.json"]
+}
+```
+
+Use a trusted project. Tools are bound to its canonical path. The process
+runs with the local user's permissions and can read media referenced by
+the project, including files outside its directory. Reserve stdin and
+stdout for JSON-RPC. Omit `--json` and `--progress`.
+
+The server advertises three tools by default.
+
+| Tool | When to call it |
+|---|---|
+| `dukcut_context` | Read the current revision, clips, problems and decisions. Takes no arguments. |
+| `dukcut_capabilities` | Discover the underlying CLI's commands and build features when needed. Takes no arguments. |
+| `dukcut_schema` | Request one schema, e.g. `{"kind":"op","name":"trim"}`. Other kinds are `section` and `command`. |
+
+The catalog stays under 2 KiB in tests even with editing enabled. The
+server sends one text block per tool result, with compact JSON on success.
+Tool text is limited to 12 KiB. Large lists set `truncated` when shortened.
+For a large schema request a JSON Pointer within the selected schema,
+e.g. `{"kind":"section","name":"text","pointer":"/properties/content"}`.
+Use the CLI when the full result matters. Calls run sequentially, with a
+maximum request line of 8 MiB.
+
+### Editing through MCP
+
+Only add `--allow-edits` to the launch arguments when the client should
+be able to change this project. This adds `dukcut_edit`. For example,
+replace the revision below with the one read from `dukcut_context` and
+use a fresh key for each intended edit.
+
+```json
+{
+  "ops": [{"op": "trim", "clip": "placeholder", "tail": 0.5}],
+  "revision": "<revision>",
+  "key": "intro-trim-237",
+  "apply": false
+}
+```
+
+Omitting `apply` also previews the change. To commit, send the same
+arguments with `apply: true`. Keep the same key, revision and operations
+if the reply is lost. A replay confirms the original commit. On
+`revision_conflict`, read the latest context and reconsider the change.
+Keep keys nonblank and at most 256 bytes. A tool failure sets `isError`.
+CLI validation failures carry their JSON issues in the text block.
 
 ## The layout
 

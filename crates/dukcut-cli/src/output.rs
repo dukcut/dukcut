@@ -56,6 +56,10 @@ pub fn schema() -> Schema {
             generator.subschema_for::<MergedAnswer>(),
         ),
         ("validate", generator.subschema_for::<Validated>()),
+        (
+            "capabilities",
+            generator.subschema_for::<CapabilitiesAnswer>(),
+        ),
         ("context", generator.subschema_for::<ContextAnswer>()),
         ("describe", generator.subschema_for::<Described>()),
         ("beats", generator.subschema_for::<BeatsAnswer>()),
@@ -642,6 +646,21 @@ pub struct UnsureWord {
 pub struct Validated {
     pub ok: Yes,
     pub summary: Summary,
+}
+
+/// `dukcut capabilities`. Describes the binary without probing the host.
+#[derive(Serialize, JsonSchema)]
+pub struct CapabilitiesAnswer {
+    pub ok: Yes,
+    pub version: &'static str,
+    /// Enabled optional Cargo features.
+    pub features: Vec<&'static str>,
+    /// Runnable command names, including paths such as `templates find`.
+    pub commands: Vec<String>,
+    /// Long flags by command, with shared flags under `global`.
+    pub options: std::collections::BTreeMap<String, Vec<String>>,
+    /// Edit operation names accepted by `schema --op`.
+    pub ops: Vec<String>,
 }
 
 /// `dukcut context`. Success means the project could be read. Check
@@ -1775,8 +1794,8 @@ mod tests {
             .unwrap();
         for command in Cli::command().get_subcommands() {
             let name = command.get_name();
-            // `schema` prints a schema, not an answer.
-            if name == "schema" {
+            // These commands emit JSON Schema or a JSON-RPC stream.
+            if matches!(name, "schema" | "mcp") {
                 continue;
             }
             let mut names: Vec<String> = command

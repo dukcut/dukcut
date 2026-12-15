@@ -61,6 +61,15 @@ pub enum CaptionStyle {
 // their function takes whole.
 #[derive(Subcommand)]
 pub enum Command {
+    /// Serve local MCP tools over stdio for one trusted project.
+    ///
+    /// Read-only by default. This process speaks JSON-RPC until stdin closes.
+    Mcp {
+        project: PathBuf,
+        /// Offer revision-checked, idempotent edits to the connected client.
+        #[arg(long)]
+        allow_edits: bool,
+    },
     /// Lay out a directory to edit videos in with a coding agent.
     ///
     /// Writes AGENTS.md (how the agent works there, and what it asks you
@@ -512,6 +521,8 @@ pub enum Command {
     /// Measure top-level text clips in pixels before scale and placement.
     /// Use - to read project JSON from stdin, relative to the working directory.
     Measure { project: PathBuf },
+    /// List this build's features, commands, options and edit operations.
+    Capabilities,
     /// Print the JSON Schema of the project format.
     Schema(SchemaArgs),
     /// Replace this dukcut with the latest release, or another one.

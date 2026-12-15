@@ -15,6 +15,7 @@ If `truncated` is true, verify exact IDs in the project and use
 Asset paths start at the project file. Check source times against timeline
 times before cutting on transcript words.
 
+If unsure what the installed build supports, check `dukcut capabilities --json` once.
 Use `dukcut COMMAND --help` for flags. Request just the relevant schema.
 
 ```sh

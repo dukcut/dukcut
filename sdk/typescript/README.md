@@ -32,6 +32,10 @@ bun add dukcut
 
 ## Reading a project
 
+Use `await dukcut.capabilities()` to check the installed CLI's version,
+enabled features, command names, flags and edit operation names without
+opening a project.
+
 `await dukcut.context(path)` returns a bounded snapshot with a revision,
 clips, validation problems and decisions from notes. Check `problems` even
 when the call succeeds. If `truncated` is true, inspect the project for

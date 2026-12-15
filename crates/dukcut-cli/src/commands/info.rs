@@ -1,9 +1,11 @@
 //! `probe`, `validate`, `describe`, `markers` and `schema`: what a file or
 //! a project holds.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use clap::CommandFactory;
 use dukcut_core::edit::Op;
 use dukcut_core::transcript::Transcript;
 use dukcut_core::{FrameRate, Project, Time, Timeline, describe};
@@ -559,6 +561,83 @@ pub fn fonts_command(query: Option<&str>, project: Option<&Path>, as_json: bool)
     Ok(())
 }
 
+/// Walk the unbuilt clap tree, before it adds help and copies global flags.
+fn command_options(cmd: &clap::Command, path: &str, options: &mut BTreeMap<String, Vec<String>>) {
+    if path.is_empty() || !cmd.has_subcommands() {
+        let mut flags: Vec<_> = cmd
+            .get_arguments()
+            .filter(|arg| !arg.is_hide_set())
+            .filter_map(|arg| arg.get_long())
+            .map(|flag| format!("--{flag}"))
+            .collect();
+        flags.sort();
+        let key = if path.is_empty() { "global" } else { path };
+        options.insert(key.to_owned(), flags);
+    }
+    for sub in cmd.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+        let name = format!("{path} {}", sub.get_name());
+        command_options(sub, name.trim_start(), options);
+    }
+}
+
+fn operation_schemas(root: &Value) -> Result<&[Value]> {
+    root["$defs"]["Op"]["oneOf"]
+        .as_array()
+        .map(Vec::as_slice)
+        .context("missing operation schemas")
+}
+
+/// `dukcut capabilities`.
+pub fn capabilities_command(as_json: bool) -> Result<()> {
+    let mut options = BTreeMap::new();
+    command_options(&crate::cli::Cli::command(), "", &mut options);
+    let mut ops = operation_schemas(schemars::schema_for!(Vec<Op>).as_value())?
+        .iter()
+        .map(|op| {
+            op["properties"]["op"]["const"]
+                .as_str()
+                .map(str::to_owned)
+                .context("missing operation name")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ops.sort();
+    let answer = output::CapabilitiesAnswer {
+        ok: Yes,
+        version: env!("CARGO_PKG_VERSION"),
+        features: vec![
+            #[cfg(feature = "static-ffmpeg")]
+            "static-ffmpeg",
+            #[cfg(feature = "whisper")]
+            "whisper",
+        ],
+        commands: options
+            .keys()
+            .filter(|name| *name != "global")
+            .cloned()
+            .collect(),
+        options,
+        ops,
+    };
+    if as_json {
+        output::print(&answer);
+    } else {
+        println!("dukcut {}", answer.version);
+        println!(
+            "features  {}",
+            if answer.features.is_empty() {
+                "none".to_owned()
+            } else {
+                answer.features.join(", ")
+            }
+        );
+        for (name, flags) in answer.options {
+            println!("{name}  {}", flags.join(" "));
+        }
+        println!("edit operations  {}", answer.ops.join(", "));
+    }
+    Ok(())
+}
+
 /// `dukcut schema`.
 pub fn schema_command(args: &SchemaArgs) -> Result<()> {
     let schema = if args.answers || args.command.is_some() {
@@ -580,9 +659,7 @@ pub fn schema_command(args: &SchemaArgs) -> Result<()> {
     };
     let root = schema.as_value();
     let schema = if let Some(name) = &args.op {
-        let op = root["$defs"]["Op"]["oneOf"]
-            .as_array()
-            .context("missing operation schemas")?
+        let op = operation_schemas(root)?
             .iter()
             .find(|op| op["properties"]["op"]["const"] == *name)
             .ok_or_else(|| unknown("operation", name, " --ops"))?;

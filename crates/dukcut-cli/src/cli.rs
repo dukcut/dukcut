@@ -153,6 +153,11 @@ pub enum Command {
         #[arg(long, value_name = "NAME")]
         variant: Option<String>,
     },
+    /// Show the revision, clips, validation problems and decisions in notes.
+    ///
+    /// Reports up to 50 top-level clips, 10 problems and 20 notes. A readable
+    /// project still gets a summary when media is missing or validation fails.
+    Context { project: PathBuf },
     /// Summarize a project's timeline, or one part of it.
     ///
     /// Times and ranges take markers too: --at @hook_end, --range
@@ -312,7 +317,8 @@ pub enum Command {
     ///
     /// OPS is one JSON operation or an array of them, e.g.
     /// '{"op":"trim","clip":"c3","tail":0.4,"ripple":true}'. Use - to read
-    /// them from standard input, and `dukcut schema --ops` to list them.
+    /// them from standard input. Inspect one with `dukcut schema --op trim`
+    /// or list all with `dukcut schema --ops`.
     Edit {
         project: PathBuf,
         ops: String,
@@ -325,7 +331,7 @@ pub enum Command {
         /// Reuse the same key when retrying an edit to avoid applying it twice.
         #[arg(long)]
         idempotency_key: Option<String>,
-        /// Require the revision from describe --json. Coordinates cooperating dukcut writers only.
+        /// Require the revision from context or describe --json. Coordinates cooperating dukcut writers only.
         #[arg(long)]
         if_revision: Option<String>,
     },
@@ -507,17 +513,7 @@ pub enum Command {
     /// Use - to read project JSON from stdin, relative to the working directory.
     Measure { project: PathBuf },
     /// Print the JSON Schema of the project format.
-    Schema {
-        /// Print the schema of edit operations instead.
-        #[arg(long, conflicts_with_all = ["transcript", "answers"])]
-        ops: bool,
-        /// Print the schema of transcripts instead.
-        #[arg(long, conflicts_with = "answers")]
-        transcript: bool,
-        /// Print the schema of what each command prints with --json instead.
-        #[arg(long)]
-        answers: bool,
-    },
+    Schema(SchemaArgs),
     /// Replace this dukcut with the latest release, or another one.
     ///
     /// Downloads the build for this system, checks it and puts it where
@@ -545,6 +541,31 @@ pub enum TranscriptsCommand {
     /// the other person (the same word at the same time in both) is kept
     /// once, from the transcript recognition was surer of it in.
     Merge(MergeArgs),
+}
+
+#[derive(Args)]
+pub struct SchemaArgs {
+    /// Print the schema of edit operations instead.
+    #[arg(long, group = "selector")]
+    pub ops: bool,
+    /// Print the schema of transcripts instead.
+    #[arg(long, group = "selector")]
+    pub transcript: bool,
+    /// Print the schema of what each command prints with --json instead.
+    #[arg(long, group = "selector")]
+    pub answers: bool,
+    /// Print one edit operation by name, e.g. trim.
+    #[arg(long, group = "selector")]
+    pub op: Option<String>,
+    /// Print one command's JSON answer by key, e.g. render or "words --find".
+    #[arg(long, group = "selector")]
+    pub command: Option<String>,
+    /// Print a project definition or field, e.g. text or tracks.
+    #[arg(long, group = "selector")]
+    pub section: Option<String>,
+    /// Print on one line without indentation.
+    #[arg(long)]
+    pub compact: bool,
 }
 
 #[derive(Args)]

@@ -7,8 +7,12 @@ use anyhow::{Context, Result};
 use dukcut_core::edit::Op;
 use dukcut_core::transcript::Transcript;
 use dukcut_core::{FrameRate, Project, Time, Timeline, describe};
+use serde_json::{Map, Value};
 
-use crate::common::{frame_at, frames, load_variant, optional_range, summary, time_arg};
+use crate::cli::SchemaArgs;
+use crate::common::{
+    Hinted, Invalid, frame_at, frames, load_variant, optional_range, summary, time_arg,
+};
 use crate::output::{
     self, ChapterEntry, ChaptersAnswer, Described, FileChapter, MarkerEntry, Markers, Playing,
     Probed, Summary, Validated, Yes,
@@ -16,7 +20,7 @@ use crate::output::{
 
 /// `dukcut measure`.
 pub fn measure_command(path: &Path, as_json: bool) -> Result<()> {
-    use crate::common::{Invalid, load};
+    use crate::common::load;
     let timeline = if path == Path::new("-") {
         let json = std::io::read_to_string(std::io::stdin().lock())?;
         let project = Project::read_json(&json).map_err(Invalid::from)?;
@@ -556,20 +560,106 @@ pub fn fonts_command(query: Option<&str>, project: Option<&Path>, as_json: bool)
 }
 
 /// `dukcut schema`.
-pub fn schema_command(ops: bool, transcript: bool, answers: bool) -> Result<()> {
-    let schema = if answers {
+pub fn schema_command(args: &SchemaArgs) -> Result<()> {
+    let schema = if args.answers || args.command.is_some() {
         output::schema()
-    } else if ops {
+    } else if args.ops || args.op.is_some() {
         schemars::schema_for!(Vec<Op>)
-    } else if transcript {
+    } else if args.transcript {
         schemars::schema_for!(Transcript)
     } else {
         schemars::schema_for!(Project)
     };
-    if crate::progress::json() {
+    let unknown = |kind: &str, name: &str, command: &str| {
+        Invalid::from(
+            dukcut_core::Issue::new("invalid_argument", "", format!("unknown {kind} {name:?}"))
+                .with_hint(format!(
+                    "run `dukcut schema{command}` to see available names"
+                )),
+        )
+    };
+    let root = schema.as_value();
+    let schema = if let Some(name) = &args.op {
+        let op = root["$defs"]["Op"]["oneOf"]
+            .as_array()
+            .context("missing operation schemas")?
+            .iter()
+            .find(|op| op["properties"]["op"]["const"] == *name)
+            .ok_or_else(|| unknown("operation", name, " --ops"))?;
+        scoped_schema(root, op, name)?
+    } else if let Some(name) = &args.command {
+        let answer = root["properties"]
+            .get(name)
+            .ok_or_else(|| unknown("command answer", name, " --answers"))?;
+        scoped_schema(root, answer, name)?
+    } else if let Some(name) = &args.section {
+        let (key, section) = ["$defs", "properties"]
+            .into_iter()
+            .filter_map(|key| root[key].as_object())
+            .flatten()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            // The nullable field `metadata` differs from its type `Metadata`.
+            .min_by_key(|(key, _)| *key != name)
+            .ok_or_else(|| unknown("project section", name, ""))?;
+        scoped_schema(root, section, key)?
+    } else {
+        schema
+    };
+    if args.compact || crate::progress::json() {
         output::print(&schema);
     } else {
         println!("{}", serde_json::to_string_pretty(&schema)?);
+    }
+    Ok(())
+}
+
+/// Lift a single schema to the root, carrying only definitions it uses.
+fn scoped_schema(root: &Value, node: &Value, title: &str) -> Result<schemars::Schema> {
+    let mut selected = node.clone();
+    if let Some(reference) = node["$ref"]
+        .as_str()
+        .filter(|_| node.as_object().is_some_and(|o| o.len() == 1))
+    {
+        selected = root
+            .pointer(reference.trim_start_matches('#'))
+            .context("missing schema definition")?
+            .clone();
+    }
+    let mut defs = Map::new();
+    collect_defs(root, &selected, &mut defs)?;
+    selected["$schema"] = root["$schema"].clone();
+    selected["title"] = title.into();
+    if !defs.is_empty() {
+        selected["$defs"] = Value::Object(defs);
+    }
+    Ok(schemars::Schema::try_from(selected)?)
+}
+
+fn collect_defs(root: &Value, node: &Value, defs: &mut Map<String, Value>) -> Result<()> {
+    match node {
+        Value::Object(fields) => {
+            if let Some(name) = node["$ref"]
+                .as_str()
+                .and_then(|r| r.strip_prefix("#/$defs/"))
+                && !defs.contains_key(name)
+            {
+                let definition = root["$defs"]
+                    .get(name)
+                    .with_context(|| format!("missing schema definition {name}"))?;
+                // Insert before descending so recursive types terminate.
+                defs.insert(name.to_owned(), definition.clone());
+                collect_defs(root, definition, defs)?;
+            }
+            for child in fields.values() {
+                collect_defs(root, child, defs)?;
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_defs(root, child, defs)?;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }

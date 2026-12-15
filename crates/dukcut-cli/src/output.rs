@@ -56,6 +56,7 @@ pub fn schema() -> Schema {
             generator.subschema_for::<MergedAnswer>(),
         ),
         ("validate", generator.subschema_for::<Validated>()),
+        ("context", generator.subschema_for::<ContextAnswer>()),
         ("describe", generator.subschema_for::<Described>()),
         ("beats", generator.subschema_for::<BeatsAnswer>()),
         ("markers", generator.subschema_for::<Markers>()),
@@ -641,6 +642,44 @@ pub struct UnsureWord {
 pub struct Validated {
     pub ok: Yes,
     pub summary: Summary,
+}
+
+/// `dukcut context`. Success means the project could be read. Check
+/// `problems` before rendering it.
+#[derive(Serialize, JsonSchema)]
+pub struct ContextAnswer {
+    pub ok: Yes,
+    /// SHA-256 of the project file, for `edit --if-revision`.
+    pub revision: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: FrameRate,
+    /// Resolved duration in seconds, null when validation failed.
+    pub duration: Option<Time>,
+    pub tracks: usize,
+    pub clip_count: usize,
+    /// Up to 50 top-level clips in project order.
+    pub clips: Vec<ContextClip>,
+    /// Up to 10 validation issues.
+    pub problems: Vec<Issue>,
+    /// Up to 20 notes from the project, markers, tracks and clips.
+    pub decisions: Vec<String>,
+    /// Some entries were omitted or strings shortened with an ellipsis.
+    pub truncated: bool,
+}
+
+/// A top-level clip as written in the project. Times are seconds.
+#[derive(Serialize, JsonSchema)]
+pub struct ContextClip {
+    pub track: String,
+    pub id: String,
+    pub kind: &'static str,
+    /// Asset or composition id, text excerpt, or null for other kinds.
+    pub source: Option<String>,
+    pub start: f64,
+    #[serde(rename = "in")]
+    pub source_in: f64,
+    pub duration: f64,
 }
 
 /// `dukcut describe`.

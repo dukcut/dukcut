@@ -515,6 +515,44 @@ test("edits can require a revision and safely retry a lost response", async () =
   expect((await dukcut.describeWithRevision(path)).revision).toBe(first.revision);
 });
 
+test("large edit batches are sent through stdin", async () => {
+  const build = cards().marker("batch", 0);
+  const path = await build.save(join(dir, "large-edit.json"));
+  const ops = Array.from({ length: 4000 }, (_, i) => ({
+    op: "set_marker" as const,
+    id: "batch",
+    note: `Operación ${i}`,
+  }));
+  expect(Buffer.byteLength(JSON.stringify(ops))).toBeGreaterThan(128 * 1024);
+
+  const rejected = await dukcut.edit(path, ops, { idempotencyKey: "" }).catch((error) => error);
+  expect(rejected).toBeInstanceOf(DukcutError);
+  expect(rejected.issues[0].code).toBe("invalid_argument");
+
+  const result = await dukcut.edit(path, ops);
+  expect(result.saved).toBe(true);
+  expect(JSON.parse(await readFile(path, "utf8")).markers).toContainEqual({
+    id: "batch",
+    at: 0,
+    note: "Operación 3999",
+  });
+});
+
+test("context and focused schemas support an edit without fetching the whole project", async () => {
+  const path = await cards().save(join(dir, "context.json"));
+  const snapshot = await dukcut.context(path);
+  expect(snapshot.problems).toEqual([]);
+  expect(snapshot.truncated).toBe(false);
+  expect(snapshot.duration).toBe(3);
+  expect(snapshot.clips.map(c => c.id)).toContain("dot");
+  const trim = await dukcut.schema({ op: "trim" });
+  expect(trim.properties).toHaveProperty("tail");
+  expect((await dukcut.schema({ command: "context" })).properties).toHaveProperty("revision");
+  expect((await dukcut.schema({ section: "text" })).properties).toHaveProperty("font");
+  const result = await dukcut.edit(path, { op: "trim", clip: "dot", tail: 0.5 }, { ifRevision: snapshot.revision });
+  expect(result.saved).toBe(true);
+});
+
 test("schema and skills wrappers return typed JSON answers", async () => {
   const projectSchema = await dukcut.schema();
   expect(projectSchema.title).toBe("Project");

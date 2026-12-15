@@ -29,6 +29,7 @@ export interface Answers {
   "transcripts merge": MergeResult;
   validate: ValidateResult;
   describe: DescribeResult;
+  context: ContextResult;
   beats: BeatsResult;
   markers: MarkersResult;
   track: TrackResult;
@@ -646,6 +647,32 @@ export interface CueFile {
 export interface ValidateResult {
   ok: true;
   summary: Summary;
+}
+
+export interface ContextClip {
+  track: string;
+  id: string;
+  kind: string;
+  source: string | null;
+  start: number;
+  in: number;
+  duration: number;
+}
+
+export interface ContextResult {
+  ok: true;
+  revision: string;
+  width: number;
+  height: number;
+  fps: number | string;
+  /** Timeline seconds, or null when the project cannot resolve. */
+  duration: number | null;
+  tracks: number;
+  clip_count: number;
+  clips: ContextClip[];
+  problems: Issue[];
+  decisions: string[];
+  truncated: boolean;
 }
 
 export interface DescribeResult {

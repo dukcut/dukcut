@@ -203,6 +203,7 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Validate { project, variant } => {
             info::validate_command(project, variant.as_deref(), as_json)
         }
+        Command::Context { project } => commands::context::context_command(project, as_json),
         Command::Describe {
             project,
             at,
@@ -370,11 +371,7 @@ fn run(cli: &Cli) -> Result<()> {
         Command::Fonts { query, project } => {
             info::fonts_command(query.as_deref(), project.as_deref(), as_json)
         }
-        Command::Schema {
-            ops,
-            transcript,
-            answers,
-        } => info::schema_command(*ops, *transcript, *answers),
+        Command::Schema(args) => info::schema_command(args),
         Command::Update { tag } => update::update_command(tag.as_deref(), as_json),
         Command::Skills(command) => skills::skills_command(command, as_json),
     }

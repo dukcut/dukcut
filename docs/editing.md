@@ -14,6 +14,7 @@ dukcut undo project.json
 dukcut redo project.json
 
 # Read only the part that matters
+dukcut context project.json --json          # revision, clips, problems and decisions
 dukcut describe project.json                # whole timeline, compact
 dukcut describe project.json --at 12.5      # what plays at an instant
 dukcut describe project.json --at @hook_end # ... at a marker
@@ -124,7 +125,7 @@ When several callers edit one project, each edit waits for the previous
 writer and reads the latest saved file. A single batch has one undo step.
 A reader sees either the complete old file or the complete new one.
 
-Use `--if-revision` when an edit depends on what you saw in `describe`.
+Use `--if-revision` when an edit depends on what you saw in `context` or `describe`.
 The check coordinates dukcut writers that share the project lock. An
 external editor can still save between the final check and replacement.
 Use `--idempotency-key` when a timeout or lost reply might lead you to

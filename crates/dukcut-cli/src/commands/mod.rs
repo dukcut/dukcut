@@ -2,6 +2,7 @@
 
 pub mod bench;
 pub mod check;
+pub mod context;
 pub mod cues;
 pub mod edit;
 pub mod fetch;

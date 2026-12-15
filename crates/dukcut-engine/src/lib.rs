@@ -440,10 +440,16 @@ pub fn load_with_revision(
     path: &Path,
     name: Option<&str>,
 ) -> Result<(Timeline, String), Vec<Issue>> {
+    let (project, revision) = read_with_revision(path)?;
+    let timeline = resolve_named(&project, path, name)?;
+    Ok((timeline, revision))
+}
+
+/// Read and fingerprint the same project snapshot without resolving media.
+pub fn read_with_revision(path: &Path) -> Result<(Project, String), Vec<Issue>> {
     let text = read_text(path)?;
     let project = Project::read_json(&text).map_err(|issue| vec![issue])?;
-    let timeline = resolve_named(&project, path, name)?;
-    Ok((timeline, dukcut_core::sha256::hex(text.as_bytes())))
+    Ok((project, dukcut_core::sha256::hex(text.as_bytes())))
 }
 
 fn resolve_named(

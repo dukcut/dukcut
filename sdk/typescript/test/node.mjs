@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { before, describe, test } from "node:test";
@@ -101,6 +101,29 @@ describe("dukcut Node.js runtime", () => {
 
     const schema = await dukcut.schema("answers");
     assert.equal(schema.title, "Answers");
+  });
+
+  test("sends large edit batches through stdin in Node", async () => {
+    const build = project({ width: 160, height: 90, fps: 30 }).marker("batch", 0);
+    build.track("v").shape({ size: [1, 1], color: "#204080" }, { duration: 1 });
+    const path = await build.save(join(dir, "large-edit.json"));
+    const ops = Array.from({ length: 4000 }, (_, i) => ({
+      op: "set_marker",
+      id: "batch",
+      note: `Operación ${i}`,
+    }));
+    assert.ok(Buffer.byteLength(JSON.stringify(ops)) > 128 * 1024);
+
+    await assert.rejects(
+      () => dukcut.edit(path, ops, { idempotencyKey: "" }),
+      (err) => err instanceof DukcutError && err.issues[0]?.code === "invalid_argument",
+    );
+
+    const result = await dukcut.edit(path, ops);
+    assert.equal(result.saved, true);
+    assert.deepEqual(JSON.parse(await readFile(path, "utf8")).markers, [
+      { id: "batch", at: 0, note: "Operación 3999" },
+    ]);
   });
 });
 

@@ -7,23 +7,50 @@ Read the project's AGENTS.md, STYLE.md and video NOTES.md when present.
 Keep dialogue and captions in the video's language. Preserve the user's exact wording.
 Use the installed binary as the reference. If missing, ask before switching tools.
 
+## Inspect only what you need
+
+Start with `dukcut context PROJECT --json`. Check `problems` even on success.
+If `truncated` is true, verify exact IDs in the project and use
+`dukcut describe PROJECT --clip ID` or `--range 10:20` for details.
+Asset paths start at the project file. Check source times against timeline
+times before cutting on transcript words.
+
+Use `dukcut COMMAND --help` for flags. Request just the relevant schema.
+
 ```sh
-dukcut --version
-dukcut --help
-dukcut schema
-dukcut schema --ops
-dukcut schema --transcript
-dukcut schema --answers
+dukcut schema --op trim --compact
+dukcut schema --section text --compact
+dukcut schema --command render --compact
 ```
 
-Use `dukcut edit` for undoable changes. Asset paths start at the project file.
-Read `dukcut describe PROJECT --json` before editing a shared project. Pass
-its `revision` to `edit --if-revision` and choose a unique `--idempotency-key`
-for each intended edit. If the response is lost, retry the same request
-with the same key. A `replayed` response means it already ran. On
-`revision_conflict`, read the latest project and reconsider the edit.
-Check source times against timeline times before cutting on transcript words.
-Use `dukcut options` and `dukcut choose` for subjective alternatives.
+## Edit and recover
+
+Use `dukcut edit` for undoable changes. For example, to shorten the
+placeholder in a fresh project by half a second, inspect the context, then
+set `revision` to its exact revision and `key` to a unique ID for this edit.
+Keep both with the request across retries.
+
+```sh
+p=videos/main/project.json
+ops='[{"op":"trim","clip":"placeholder","tail":0.5}]'
+printf '%s' "$ops" | dukcut edit "$p" - --json --if-revision "$revision" --dry-run
+```
+
+Review the changes before saving. For large batches, redirect a JSON array
+from a file into the same command with `- < ops.json`.
+
+```sh
+printf '%s' "$ops" | dukcut edit "$p" - --json --if-revision "$revision" --idempotency-key "$key"
+```
+
+- Lost reply? Retry the same request with the original key. A `replayed`
+  response confirms the earlier edit even when `issues` now reports missing media.
+- On `revision_conflict`, read fresh context and reconsider the edit. On
+  `idempotency_conflict`, check which request used that key before continuing.
+- For invalid input, inspect each issue's `path` and `hint`, then dry-run the correction.
+- Use `options` and `choose` for subjective alternatives. If `recorded` is
+  false after a saved choice, fix the output problem and repeat the same
+  `choose` with `--record-only` before another choice or regeneration.
 
 Review the delivered cut yourself. Inspect text, crop and contrast with
 `frame` or `sheet`. Watch transitions and listen across cuts with a range

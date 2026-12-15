@@ -388,6 +388,52 @@ fn a_cancelled_render_keeps_its_pieces_and_leaves_no_output() {
 
 #[cfg(unix)]
 #[test]
+fn a_cancelled_render_without_progress_returns_one_json_error() {
+    let dir = workspace("json-cancelled");
+    moving(&dir, "p.json", 3600);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dukcut"))
+        .current_dir(&dir)
+        .env("DUKCUT_LOG", "off")
+        .args(["--json", "render", "p.json", "-o", "result/out.mp4"])
+        .args(["--workers", "1"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // The renderer creates the output directory after installing its signal handler.
+    let waited = std::time::Instant::now();
+    while !dir.join("result").is_dir() {
+        if child.try_wait().unwrap().is_some() {
+            panic!(
+                "the render exited early: {:?}",
+                child.wait_with_output().unwrap()
+            );
+        }
+        if waited.elapsed().as_secs() >= 30 {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the render never started");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let cancelled = child.wait_with_output().unwrap();
+    assert_eq!(cancelled.status.code(), Some(143), "{cancelled:?}");
+    let answer: Value = serde_json::from_slice(&cancelled.stdout).unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({"ok": false, "error": "cancelled by SIGTERM"})
+    );
+    assert!(!dir.join("result/out.mp4").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn watch_reports_each_renders_progress_and_a_signal_stops_it_cleanly() {
     use std::io::BufRead;
 

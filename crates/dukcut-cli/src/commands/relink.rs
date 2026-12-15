@@ -12,7 +12,7 @@ use dukcut_core::sequence::is_sequence;
 use serde_json::{Map, Value};
 
 use crate::cli::RelinkArgs;
-use crate::commands::edit::save_ops;
+use crate::commands::edit::Editing;
 use crate::commands::fetch::written_path;
 use crate::common::{Hinted, Invalid};
 use crate::output::{self, RelinkAnswer, RelinkedFile, Yes};
@@ -35,7 +35,8 @@ struct Seen {
 
 /// `dukcut relink`.
 pub fn relink_command(args: &RelinkArgs, as_json: bool) -> Result<()> {
-    let project = dukcut_engine::read(&args.project).map_err(Invalid)?;
+    let editing = Editing::open(&args.project, args.dry_run)?;
+    let project = editing.project()?;
     let base = match args.project.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),
@@ -259,8 +260,7 @@ pub fn relink_command(args: &RelinkArgs, as_json: bool) -> Result<()> {
         fields.insert("fonts".into(), serde_json::to_value(&fonts)?);
         ops.push(Op::SetProject { fields });
     }
-    let changes = save_ops(&args.project, &ops, args.dry_run)?;
-    let saved = !args.dry_run && !changes.is_empty();
+    let (saved, changes) = editing.save_ops(&ops)?;
     outside.sort();
     outside.dedup();
     if as_json {

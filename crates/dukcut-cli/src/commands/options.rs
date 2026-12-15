@@ -8,7 +8,7 @@
 //! and which one was chosen, for later sessions to read.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use dukcut_core::edit::{self, Op};
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cli::OptionsArgs;
-use crate::commands::edit::apply_ops;
+use crate::commands::edit::Editing;
 use crate::commands::render::PREVIEW_PRESET;
 use crate::common::{Hinted, Invalid, frame_at, frames, optional_range, time_arg};
 use crate::output::{self, OptionAnswer, OptionsAnswer, Yes};
@@ -30,10 +30,14 @@ use crate::progress::{self, Watcher, signals};
 const RECORD: &str = "options.json";
 const PAGE: &str = "index.html";
 const SHEET: &str = "sheet.png";
+const GENERATING: &str = ".dukcut-generating";
 
 /// What `options.json` keeps of a round.
 #[derive(Serialize, Deserialize)]
 struct Round {
+    /// Distinguish even identical reruns in the same directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
     /// What is being chosen, as the page's heading says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
@@ -47,6 +51,9 @@ struct Round {
     options: Vec<Choice>,
     /// The id of the option `dukcut choose` applied; null until then.
     chosen: Option<String>,
+    /// Advance on every selection, including choices made on other projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection_version: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -154,6 +161,17 @@ fn timeline_with(
     .map_err(named)
 }
 
+/// Serialize round generation, selection and repair across record replacements.
+fn lock_round(dir: &Path) -> Result<std::fs::File> {
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(dir.join(".dukcut-round.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// `dukcut options`.
 pub fn options_command(args: &OptionsArgs, as_json: bool) -> Result<()> {
     let OptionsArgs {
@@ -194,17 +212,21 @@ pub fn options_command(args: &OptionsArgs, as_json: bool) -> Result<()> {
         .collect::<Result<Vec<_>, Invalid>>()?;
 
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let _lock = lock_round(dir)?;
     let cache = (path.parent())
         .unwrap_or(Path::new(""))
         .join(".dukcut")
         .join("cache");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let mut round = Round {
+        generation: Some(format!("{}-{}", now.as_nanos(), std::process::id())),
         title: title.clone(),
         at: at.clone(),
         range: range.clone(),
         variant: variant.clone(),
         options: Vec::new(),
         chosen: None,
+        selection_version: None,
     };
     let mut cells = Vec::new();
     signals::catch();
@@ -232,7 +254,13 @@ pub fn options_command(args: &OptionsArgs, as_json: bool) -> Result<()> {
         };
         let (width, _) = dukcut_engine::preview::size(timeline.width, timeline.height, *scale);
         let image = format!("{id}.png");
-        stills::frame(timeline, still, Some(width))?.save_png(&dir.join(&image))?;
+        let frame = stills::frame(timeline, still, Some(width))?;
+        if n == 0 {
+            // Preview names are reused. Invalidate the old record just before
+            // replacing media, even if this process stops before publication.
+            crate::common::write_atomic(dir, GENERATING, b"")?;
+        }
+        frame.save_png(&dir.join(&image))?;
         cells.push((
             format!("{id}  {label}"),
             stills::frame(timeline, still, Some(SHEET_CELL))?,
@@ -277,6 +305,7 @@ pub fn options_command(args: &OptionsArgs, as_json: bool) -> Result<()> {
     progress::clear();
     sheet(&cells).save_png(&dir.join(SHEET))?;
     write(dir, &round)?;
+    std::fs::remove_file(dir.join(GENERATING))?;
 
     let answers: Vec<OptionAnswer> = round
         .options
@@ -319,8 +348,17 @@ pub fn choose_command(
     dir: &Path,
     option: &str,
     dry_run: bool,
+    record_only: bool,
     as_json: bool,
 ) -> Result<()> {
+    let _lock = (!dry_run).then(|| lock_round(dir)).transpose()?;
+    if dir.join(GENERATING).try_exists()? {
+        return Err(invalid(
+            "incomplete options round".into(),
+            "rerun options to finish regenerating the previews before choosing",
+        )
+        .into());
+    }
     let record = dir.join(RECORD);
     let text = std::fs::read_to_string(&record)
         .with_context(|| format!("cannot read {}", record.display()))?;
@@ -340,6 +378,50 @@ pub fn choose_command(
         )
         .into());
     };
+    // NUL reserves this receipt namespace from CLI-supplied edit keys.
+    let key = format!(
+        "\0choose:{}",
+        dukcut_core::sha256::hex(dir.canonicalize()?.as_os_str().as_encoded_bytes())
+    );
+    let mut editing = Editing::open(project, dry_run)?;
+    // A page failure leaves the exact receipted record on disk. A record
+    // failure leaves its predecessor. Never repair over a later selection.
+    let published = record_only
+        && round.chosen.as_ref() == Some(&chosen.id)
+        && editing.has_receipt(
+            &key,
+            &dukcut_core::sha256::hex(&serde_json::to_vec(&round)?),
+        );
+    if !published {
+        round.chosen = Some(chosen.id.clone());
+        round.selection_version = Some(
+            round
+                .selection_version
+                .unwrap_or_default()
+                .checked_add(1)
+                .context("too many selections in this round")?,
+        );
+    }
+    let digest = dukcut_core::sha256::hex(&serde_json::to_vec(&round)?);
+    if record_only {
+        if !editing.has_receipt(&key, &digest) {
+            return Err(invalid(
+                "no matching choice for this project and round".into(),
+                "check the project, round and selected option before repairing",
+            )
+            .into());
+        }
+        write(dir, &round)?;
+        if as_json {
+            output::print(&output::ChoiceRecorded {
+                ok: Yes,
+                recorded: Yes,
+            });
+        } else {
+            println!("recorded {option} in {}", dir.display());
+        }
+        return Ok(());
+    }
     let ops = (chosen.ops.iter().enumerate())
         .map(|(index, op)| {
             serde_json::from_value(op.clone()).map_err(|error| {
@@ -351,25 +433,19 @@ pub fn choose_command(
             })
         })
         .collect::<Result<Vec<Op>, Invalid>>()?;
-    let id = chosen.id.clone();
-    apply_ops(project, &ops, dry_run, None, &[], as_json)?;
-    if !dry_run {
-        round.chosen = Some(id);
-        write(dir, &round)?;
-    }
-    Ok(())
+    editing.set_receipt(&key, &digest);
+    editing.apply_and_report(&ops, None, &[], as_json, || {
+        write(dir, &round).context("could not finish updating the options record and page; retry with choose --record-only")?;
+        Ok(Some(true))
+    })
 }
 
 /// Writes the record of a round and the page that shows it.
 fn write(dir: &Path, round: &Round) -> Result<()> {
-    let put = |name: &str, text: String| {
-        let path: PathBuf = dir.join(name);
-        std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
-    };
     // Every field has string keys and plain values, which cannot fail.
     let record = serde_json::to_string_pretty(round).expect("a round serializes");
-    put(RECORD, record + "\n")?;
-    put(PAGE, page(round))
+    crate::common::write_atomic(dir, RECORD, (record + "\n").as_bytes())?;
+    crate::common::write_atomic(dir, PAGE, page(round).as_bytes())
 }
 
 /// Width of each option's picture in `sheet.png`.

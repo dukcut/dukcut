@@ -4,6 +4,8 @@
 mod common;
 #[path = "files/fetch_relink.rs"]
 mod fetch_relink;
+#[path = "files/transactions.rs"]
+mod transactions;
 
 use std::fs;
 

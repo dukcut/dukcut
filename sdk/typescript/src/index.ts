@@ -567,6 +567,25 @@ export type SchemaKind = "project" | "ops" | "transcript" | "answers";
 /** A coding agent `dukcut skills install` knows where to install for. */
 export type SkillAgent = "claude" | "codex" | "opencode" | "agents";
 
+export interface SkillWriteOptions {
+  cwd?: string;
+  /** Replace a locally modified skill file. */
+  force?: boolean;
+  /** Report planned actions without writing. */
+  dryRun?: boolean;
+}
+
+function skillFlags(options: SkillWriteOptions): string[] {
+  return [...(options.force ? ["--force"] : []), ...(options.dryRun ? ["--dry-run"] : [])];
+}
+
+export interface DescribeOptions {
+  at?: At;
+  clip?: string;
+  range?: TimeRange;
+  variant?: string;
+}
+
 /** Options for `Dukcut.run`. */
 export interface RunOptions {
   /** Working directory for the `dukcut` process. */
@@ -956,9 +975,22 @@ export class Dukcut {
   }
 
   /** The timeline as compact text, for reading rather than parsing: all of it, one clip, one instant (`at`, seconds or `"@marker"`) or one stretch; of a variant with `variant`. */
-  async describe(project: string, options: { at?: At; clip?: string; range?: TimeRange; variant?: string } = {}): Promise<string> {
+  async describe(project: string, options: DescribeOptions = {}): Promise<string> {
+    return (await this.description(project, options)).text;
+  }
+
+  /** Read the timeline and its revision together for a subsequent conditional edit. */
+  async describeWithRevision(project: string, options: DescribeOptions = {}): Promise<DescribeResult> {
+    const result = await this.description(project, options);
+    if (typeof result.revision !== "string" || !/^[a-f0-9]{64}$/.test(result.revision)) {
+      throw new DukcutError("The dukcut CLI returned no valid project revision. Update dukcut before making conditional edits.");
+    }
+    return result;
+  }
+
+  private description(project: string, options: DescribeOptions): Promise<DescribeResult> {
     const extra = options.clip !== undefined ? ["--clip", options.clip] : options.at !== undefined ? ["--at", options.at] : rangeFlag(options.range);
-    return (await this.ask<DescribeResult>(["describe", project, ...extra, ...variantFlag(options.variant)])).text;
+    return this.ask<DescribeResult>(["describe", project, ...extra, ...variantFlag(options.variant)]);
   }
 
   /** Every marker: where it is on the timeline, its note, what plays there. */
@@ -999,8 +1031,20 @@ export class Dukcut {
   }
 
   /** Applies all the operations, or none. */
-  edit(project: string, ops: Op | Op[], options: { dryRun?: boolean; preview?: string } = {}): Promise<EditResult> {
-    const flags = [...(options.dryRun ? ["--dry-run"] : []), ...(options.preview ? ["--preview", options.preview] : [])];
+  edit(project: string, ops: Op | Op[], options: {
+    dryRun?: boolean;
+    preview?: string;
+    /** Reuse this key only for retries of this edit. */
+    idempotencyKey?: string;
+    /** Reject changes since describeWithRevision returned this revision. */
+    ifRevision?: string;
+  } = {}): Promise<EditResult> {
+    const flags = [
+      ...(options.dryRun ? ["--dry-run"] : []),
+      ...(options.preview ? ["--preview", options.preview] : []),
+      ...(options.idempotencyKey !== undefined ? [`--idempotency-key=${options.idempotencyKey}`] : []),
+      ...(options.ifRevision !== undefined ? [`--if-revision=${options.ifRevision}`] : []),
+    ];
     return this.ask<EditResult>(["edit", project, JSON.stringify(ops), ...flags]);
   }
 
@@ -1066,6 +1110,11 @@ export class Dukcut {
   /** Applies an option (its letter or its label) of a round `options` wrote into `dir`, and marks it as the one chosen there. */
   choose(project: string, dir: string, option: string, options: { dryRun?: boolean } = {}): Promise<EditResult> {
     return this.ask<EditResult>(["choose", project, dir, option, ...(options.dryRun ? ["--dry-run"] : [])]);
+  }
+
+  /** Repair a choice's record and page without repeating the edit. */
+  recordChoice(project: string, dir: string, option: string): Promise<{ ok: true; recorded: true }> {
+    return this.ask(["choose", project, dir, option, "--record-only"]);
   }
 
   /** Looks for likely mistakes: gaps, black pictures, flashes, soft footage, text that is small, brief, faint or near the edge, clipping, clicks, cuts inside words, music over speech. Findings the project's `check.ignore` names are left out. */
@@ -1288,8 +1337,9 @@ export class Dukcut {
    * and opencode by default). With `project: true`, installs into the project
    * in `cwd` (or the current working directory) instead of for the user.
    */
-  skillsInstall(options: { agents?: SkillAgent[]; project?: boolean; cwd?: string } = {}): Promise<SkillsResult> {
+  skillsInstall(options: SkillWriteOptions & { agents?: SkillAgent[]; project?: boolean } = {}): Promise<SkillsResult> {
     const flags = [
+      ...skillFlags(options),
       ...(options.agents ?? []),
       ...(options.project ? ["--project"] : []),
     ];
@@ -1297,7 +1347,12 @@ export class Dukcut {
   }
 
   /** Updates copies of the agent skill already installed for the user or in `cwd` (or the current working directory). */
-  skillsUpdate(options: { cwd?: string } = {}): Promise<SkillsResult> {
-    return this.ask<SkillsResult>(["skills", "update"], { cwd: options.cwd });
+  skillsUpdate(options: SkillWriteOptions = {}): Promise<SkillsResult> {
+    return this.ask<SkillsResult>(["skills", "update", ...skillFlags(options)], { cwd: options.cwd });
+  }
+
+  /** Inspect user and project copies without changing them. */
+  skillsStatus(options: { cwd?: string } = {}): Promise<SkillsResult> {
+    return this.ask<SkillsResult>(["skills", "status"], { cwd: options.cwd });
   }
 }

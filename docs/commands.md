@@ -20,7 +20,7 @@ Every command at a glance, with a link to where it is explained.
 | `reframe PROJECT [--variant NAME]` | Plan where a frame of another aspect sits over the footage, shot by shot, to keep the subject in view, as the `reframe` edit writes it: each shot's behaviour (locked, pan, cut, centred), confidence and path; `--clip ID` (repeatable), `--smooth`, `--sheet OUT.png` draws the frame and the subject found on the whole picture | [Reframing automatically](variants.md#reframing-automatically) |
 | `markers PROJECT` | The markers, their notes and what plays there; `--chapters` lists the chapters a render writes as lines for a video description (`--range` those of a ranged render) | [Markers and notes](markers-and-notes.md), [Chapters](markers-and-notes.md#chapters) |
 | `words PROJECT` | What is said on the timeline; `--find` searches it, `--fillers` finds hesitation sounds, `--cut` prints the `cut_ranges` edit that removes the matches (`--pad` keeps air), `--speaker ID` keeps one person's words, `--dialogue` prints it turn by turn | [Words on the timeline](transcripts.md#words-on-the-timeline) |
-| `edit PROJECT OPS` | Apply edit operations, all or nothing (`--dry-run`, `--preview`) | [Edit operations](editing.md#edit-operations) |
+| `edit PROJECT OPS` | Apply edit operations, all or nothing (`--dry-run`, `--preview`, `--if-revision`, `--idempotency-key`) | [Edit operations](editing.md#edit-operations) |
 | `subtitles PROJECT [FILE]` | Add subtitles as text clips, from an `.srt`/`.vtt` or the transcripts; `--font`, `--color`, `--outline`, `--outline-color`, `--upper` style them, `--use STYLE` gives them a project style; `--use-speaker ID=STYLE` and `--names` style and name each speaker; `--export OUT.srt` (or `.vtt`, or `.json` cues to translate) writes a subtitle file of the timeline instead, `--from TRACK` of a track's text clips; a `.json` FILE is a translation, checked with `--against SOURCE` (or only checked, with `--check`) | [Cutting by words](transcripts.md#cutting-by-words), [Exporting](transcripts.md#exporting-a-subtitle-file), [Translating subtitles](transcripts.md#translating-subtitles) |
 | `undo PROJECT`, `redo PROJECT` | Step back and forward through changes | [Undo and history](editing.md#undo-history-and-schemas) |
 | `diff OLD NEW` | What changed between two versions of a project | [Editing](editing.md) |
@@ -40,7 +40,7 @@ Every command at a glance, with a link to where it is explained.
 | `templates find`, `show`, `use`, `add` | Search reusable project templates and building blocks (`dukcut/templates` by default), inspect them, combine them into a new project, or merge blocks into an existing one | [Template registry](templates-and-sdk.md#template-registry-dukcut-templates) |
 | `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |
 | `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
-| `skills install`, `skills update` | Install the agent skill, or update the copies installed | [Agent skill](installation.md#agent-skill) |
+| `skills install`, `skills update`, `skills status` | Install, update or inspect agent skills. Preview writes with `--dry-run` | [Agent skill](installation.md#agent-skill) |
 
 `render`, `watch`, `frame`, `sheet`, `options`, `check`, `describe`, `markers` and `validate`
 take `--variant NAME` to work on one of the project's
@@ -96,20 +96,30 @@ folder is safe.
 
 ## Machine-readable output
 
-Add `--json` to any command for machine-readable output. Exit status is `0` on
-success, `2` when the project or an edit is invalid (each problem is printed
-with a stable code, a JSON pointer to the offending value and a suggested fix),
-`130` or `143` when SIGINT or SIGTERM stopped a `render`, `bench` or `watch`
-(see below; `watch` only ends that way), and `1` for any other failure. `dukcut schema --answers` prints the JSON
-Schema of every command's answer, keyed by command, and of the two failures.
+Add `--json` to a command for machine-readable output. Most commands write a
+single JSON answer to stdout. `watch` writes a stream of events. Explicit
+`--help` and `--version` requests print text.
+
+Exit status is `0` on success, `2` for invalid arguments, projects or edits,
+`130` or `143` when SIGINT or SIGTERM stops a `render`, `bench` or `watch`, and
+`1` for any other failure. Invalid input produces `{"ok":false,"issues":[…]}`.
+Each issue has a stable `code`, a `path` with a JSON pointer where applicable,
+a `message` and an optional `hint`. Usage errors, including unknown commands
+and missing or incompatible flags, use `invalid_argument` with an empty `path`.
+Other failures produce `{"ok":false,"error":"…"}`. A cancelled `render` or
+`bench` uses that same answer when run with `--json` alone.
+
+`dukcut schema --answers` prints the JSON Schema of the command answers and
+failure shapes. `dukcut schema` and its variants write raw JSON Schema. With
+`--json --progress`, the schema fields are part of the `done` line.
 
 ### Progress
 
 With `--json --progress`, stdout carries one JSON object per line, each
 with an `event` and `t` (seconds since the command started), and the last
 line is `done` (the usual answer with `event` and `t` added), `failed` or
-`cancelled`. Without `--progress`, stdout holds the answer alone, as
-always; stderr is never part of the stream.
+`cancelled`. Usage errors also produce `started` and `failed` lines.
+Stderr is separate from the JSON stream.
 
 | `event` | When | Fields |
 |---|---|---|
@@ -149,16 +159,14 @@ second means the process is alive; a `done` that stops moving for long
 while the `stage` stays the same means it is stuck on something; no line for
 several seconds means it is gone.
 
-SIGINT or SIGTERM stops a `render` (or `bench`) at the next frame: the
-pieces already encoded stay in the cache, so the next render starts from
-them; the output is written under a hidden name beside it
-(`.out.<pid>.partial.mp4`) and only renamed when complete, so nothing is
-left under the output's name, and the hidden file is removed; and it exits
-with `130` (SIGINT) or `143` (SIGTERM) after the `cancelled` line. `watch`
-renders the same way and ends the same way, whether it was rendering (its
-`cancelled` line names the render's `stage` and `done`) or waiting for a
-change (`stage` `watching`). A second signal ends any of them at once.
-Other commands end on the signal as before.
+SIGINT or SIGTERM stops a `render` or `bench` at the next frame. Encoded pieces
+stay in the cache for the next render. The command writes the output under a
+hidden name such as `.out.<pid>.partial.mp4` and renames it when complete. On
+cancellation, it removes the hidden file and exits with `130` for SIGINT or
+`143` for SIGTERM. With `--json --progress`, it emits `cancelled` before exiting.
+The `cancelled` line for `watch` names the render's `stage` and `done` or the
+`watching` stage if it was waiting for a change. A second signal ends any of
+these commands at once.
 
 Without `--json`, a render draws one line on stderr that updates in place
 (done, rate, time left) when stderr is a terminal; `--progress` prints such

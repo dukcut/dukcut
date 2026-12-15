@@ -8,6 +8,8 @@
 #   skills/install.sh --project          into the current directory's project
 #   skills/install.sh --link             link to this checkout instead of copying
 #
+# Existing skill paths are left in place. Use the CLI to update a copy.
+#
 # Agents: claude (Claude Code), codex (Codex CLI), opencode (OpenCode),
 # agents (the shared .agents/skills directory several agents read).
 set -eu
@@ -23,7 +25,7 @@ for argument in "$@"; do
     --link) link=true ;;
     claude | codex | opencode | agents) agents="$agents $argument" ;;
     -h | --help)
-      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -46,16 +48,46 @@ directory() {
   esac
 }
 
+shared=false
 for agent in $agents; do
+  case $agent in
+    codex | agents)
+      if $shared; then continue; fi
+      shared=true
+      ;;
+  esac
   target=$(directory "$agent")/dukcut
-  mkdir -p "$(dirname "$target")"
-  rm -rf "$target"
-  if $link; then
-    ln -s "$source_dir" "$target"
-  else
-    cp -R "$source_dir" "$target"
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    echo "$agent: $target already exists, left in place"
+    continue
   fi
-  echo "$agent: $target"
+  parent=$(dirname "$target")
+  mkdir -p "$parent"
+  (
+    # Use the same advisory lock as the CLI, including on macOS without flock(1).
+    if command -v flock >/dev/null 2>&1; then
+      flock 9
+    else
+      perl -e 'flock(STDIN, 2) or die "cannot lock skill installation: $!"' <&9
+    fi
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      echo "$agent: $target already exists, left in place"
+      exit 0
+    fi
+    if $link; then
+      ln -s "$source_dir" "$parent"
+    else
+      if command -v sha256sum >/dev/null 2>&1; then
+        digest=$(sha256sum < "$source_dir/SKILL.md")
+      else
+        digest=$(shasum -a 256 < "$source_dir/SKILL.md")
+      fi
+      mkdir "$target"
+      cp -R "$source_dir/." "$target"
+      printf '%s\n' "${digest%% *}" > "$target/.dukcut-skill.sha256"
+    fi
+    echo "$agent: $target"
+  ) 9>> "$parent/.dukcut-install.lock"
 done
 
 command -v dukcut >/dev/null 2>&1 ||

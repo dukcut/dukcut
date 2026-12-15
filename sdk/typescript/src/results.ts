@@ -47,6 +47,7 @@ export interface Answers {
   sheet: SheetResult;
   options: OptionsResult;
   choose: EditResult;
+  "choose --record-only": { ok: true; recorded: true };
   check: CheckResult;
   render: RenderResult;
   cycles: CyclesResult;
@@ -66,6 +67,7 @@ export interface Answers {
   update: UpdateResult;
   "skills install": SkillsResult;
   "skills update": SkillsResult;
+  "skills status": SkillsResult;
   /** What any command answers when the project, an argument or the edit is at fault (exit status 2). */
   invalid: InvalidAnswer;
   /** What any command answers when anything else goes wrong (exit status 1). */
@@ -147,7 +149,7 @@ export interface NoteEvent {
 export interface DoneEvent {
   event: "done";
   t: number;
-  ok: true;
+  ok?: true;
 }
 
 /** The last line of a failure, with the exit status and, when the input is at fault, the issues. */
@@ -427,6 +429,10 @@ export interface BenchBackground {
 }
 
 export interface EditResult {
+  /** SHA-256 of the saved project, unchanged for a dry run. */
+  revision: string;
+  /** This key had already been applied. */
+  replayed: boolean;
   ok: true;
   /** Written to the file: not a dry run, and something changed. */
   saved: boolean;
@@ -434,7 +440,12 @@ export interface EditResult {
   changes: string[];
   /** The before/after picture, when one was asked for and a frame changed. */
   preview: string | null;
-  summary: Summary;
+  /** Omitted if a replay acknowledges an edit but the current project cannot resolve. */
+  summary?: Summary;
+  issues?: Issue[];
+  receipt?: string;
+  /** Whether choose finished updating both the record and the page. */
+  recorded?: boolean;
   /** Things worth knowing about the result, such as word times that were guessed. */
   notes: string[];
 }
@@ -638,6 +649,8 @@ export interface ValidateResult {
 }
 
 export interface DescribeResult {
+  /** SHA-256 of the project file used for the description. */
+  revision: string;
   ok: true;
   text: string;
 }
@@ -1209,8 +1222,8 @@ export interface SkillsResult {
   skills: {
     /** The skill's directory. */
     path: string;
-    /** `installed` when this dukcut's skill was put there, `current` when it already was there, `linked` when it is a link, left as it is. */
-    status: "installed" | "current" | "linked";
+    /** Current state, action taken or proposed change for a dry run. */
+    status: "installed" | "current" | "linked" | "missing" | "outdated" | "modified" | "blocked" | "would_install" | "would_update";
   }[];
 }
 

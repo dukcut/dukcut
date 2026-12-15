@@ -474,3 +474,108 @@ fn relink_finds_moved_and_renamed_files() {
     let moved = ok(&dir, &["render", "project.json", "-o", "out.mp4"]);
     assert_eq!(moved["encoded_frames"], 0, "{moved}");
 }
+
+#[test]
+fn repair_distinguishes_unreadable_projects_from_history_failures() {
+    let dir = crate::common::TestDir::new("repair-open");
+    for command in ["fetch", "relink"] {
+        let (code, answer) = run(&dir, &[command, "missing.json"]);
+        assert_eq!(code, 2);
+        assert_eq!(codes(&answer), ["unreadable_project"]);
+    }
+    std::fs::write(dir.join("project.json"), project(json!({}))).unwrap();
+    std::fs::write(dir.join(".dukcut"), "blocked").unwrap();
+    let (code, answer) = run(&dir, &["relink", "project.json"]);
+    assert_eq!(code, 1);
+    assert!(answer["error"].is_string());
+}
+
+#[test]
+fn fetch_rechecks_the_source_after_a_concurrent_edit() {
+    for changed in [false, true] {
+        let dir = crate::common::TestDir::new("fetch-concurrent");
+        let bytes = wav_bytes(&dir, "source.wav", 1, 7);
+        std::fs::write(dir.join("old.wav"), &bytes).unwrap();
+        std::fs::create_dir(dir.join("media")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/take.wav", listener.local_addr().unwrap());
+        std::fs::write(
+            dir.join("project.json"),
+            project(json!({"music":{"path":"old.wav","url":url}})),
+        )
+        .unwrap();
+        let cwd = dir.to_path_buf();
+        // The server withholds the response until a cooperating writer finishes.
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let op = if changed {
+                r#"{"op":"set_asset","id":"music","fields":{"url":"https://example.org/changed.wav"}}"#
+            } else {
+                r#"{"op":"add_marker","id":"keep","at":0.2}"#
+            };
+            ok(&cwd, &["edit", "project.json", op]);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )
+            .unwrap();
+            stream.write_all(&bytes).unwrap();
+        });
+        let (code, answer) = run(
+            &dir,
+            &[
+                "fetch",
+                "project.json",
+                "--allow-private",
+                "--update",
+                "--timeout",
+                "10",
+            ],
+        );
+        assert_eq!(code, if changed { 2 } else { 0 }, "{answer}");
+        server.join().unwrap();
+        if changed {
+            assert_eq!(codes(&answer), ["revision_conflict"]);
+            assert_eq!(asset(&dir, "music")["path"], "old.wav");
+            assert_eq!(std::fs::read_dir(dir.join("media")).unwrap().count(), 0);
+        } else {
+            assert_eq!(answer["saved"], true);
+            assert_eq!(
+                ok(&dir, &["markers", "project.json"])["markers"][0]["id"],
+                "keep"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_late_placement_failure_keeps_the_first_download_recorded() {
+    let dir = crate::common::TestDir::new("fetch-placement");
+    let bytes = wav_bytes(&dir, "m.wav", 1, 7);
+    let server = serve(Arc::new(Mutex::new(vec![
+        route("/a.wav", 200, &[], &bytes),
+        route("/b.wav", 200, &[], &bytes),
+    ])));
+    let second = format!("{server}/b.wav");
+    let media = dir.join("media");
+    std::fs::create_dir_all(media.join(dukcut_core::remote::file_name(&second, None))).unwrap();
+    let assets = json!({"a":{"url":format!("{server}/a.wav")},"b":{"url":second}});
+    std::fs::write(dir.join("project.json"), project(assets)).unwrap();
+    let (code, answer) = run(&dir, &["fetch", "project.json", "--allow-private"]);
+    assert_eq!(code, 1, "{answer}");
+    let first = asset(&dir, "a");
+    assert_eq!(
+        std::fs::read(dir.join(first["path"].as_str().unwrap())).unwrap(),
+        bytes
+    );
+    assert!(first["fingerprint"].is_object());
+    assert!(asset(&dir, "b")["path"].is_null());
+    ok(&dir, &["undo", "project.json"]);
+    assert!(asset(&dir, "a")["path"].is_null());
+}

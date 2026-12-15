@@ -30,6 +30,26 @@ npm install dukcut
 bun add dukcut
 ```
 
+## Editing a shared project
+
+Use the revision you inspected to avoid applying decisions to a changed
+timeline. Save the request key with your job so a retry can reuse it.
+
+```ts
+const { text, revision } = await dukcut.describeWithRevision(path);
+// After reviewing text, shorten the intro once.
+const options = { ifRevision: revision, idempotencyKey: job.id };
+const result = await dukcut.edit(path, { op: "trim", clip: "intro", tail: 0.5 }, options);
+```
+
+If a response is lost, repeat the same request with the original options.
+`replayed: true` means the edit already ran. If media has since gone
+missing, check `issues` instead of expecting a current `summary`.
+`describeWithRevision` rejects a CLI response without a valid revision.
+Plain `describe` remains available with older binaries. For a `revision_conflict`
+issue, read the project again before deciding what to change. The local
+undo history holds the request keys, so keep it across retries.
+
 ## Motion graphics
 
 Import `motion`, `web` and `preview` from `dukcut` to build synchronized

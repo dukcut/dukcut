@@ -71,3 +71,31 @@ pub fn write_wav(path: &Path, rate: u32, channels: u16, samples: &[i16]) {
     }
     std::fs::write(path, bytes).unwrap();
 }
+
+/// Per-process fixtures that concurrent invocations never reset under each other.
+pub struct TestDir(PathBuf);
+
+impl TestDir {
+    pub fn new(name: &str) -> Self {
+        Self(workspace(&format!("{name}-{}", std::process::id())))
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        self
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

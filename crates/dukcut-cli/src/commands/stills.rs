@@ -9,7 +9,7 @@ use dukcut_engine::stills;
 
 use crate::cli::SheetArgs;
 use crate::common::{
-    Invalid, compare_at, frame_at, frames, load, load_variant, optional_range, report, time_arg,
+    Invalid, compare_at, frame_at, frames, load, load_variant, optional_range, time_arg,
 };
 use crate::output::{self, Compared, FrameAnswer, SheetAnswer, Yes};
 
@@ -17,10 +17,9 @@ use crate::output::{self, Compared, FrameAnswer, SheetAnswer, Yes};
 pub fn diff_command(old: &Path, new: &Path, image: &Option<PathBuf>, as_json: bool) -> Result<()> {
     let (before, after) = match (dukcut_engine::read(old), dukcut_engine::read(new)) {
         (Ok(before), Ok(after)) => (before, after),
-        // When both are at fault, the problems of each are reported in turn.
-        (Err(first), Err(second)) => {
-            report(&first, as_json);
-            return Err(Invalid(second).into());
+        (Err(mut issues), Err(more)) => {
+            issues.extend(more);
+            return Err(Invalid(issues).into());
         }
         (Err(issues), _) | (_, Err(issues)) => return Err(Invalid(issues).into()),
     };
@@ -28,7 +27,7 @@ pub fn diff_command(old: &Path, new: &Path, image: &Option<PathBuf>, as_json: bo
     let pictured = match image {
         Some(path) => {
             let timeline = load(new)?;
-            compare_at(&before, old, &timeline, path)?
+            compare_at(&before, old, &timeline, path, || Ok(()))?
         }
         None => false,
     };

@@ -759,9 +759,9 @@ fn add_command(args: &TemplatesAddArgs, as_json: bool) -> Result<()> {
     let registry = Registry::resolve(args.registry.as_deref())?;
     let loaded = load_template(&args.template, &registry, args.refresh, false)?;
 
-    let before_text = std::fs::read_to_string(&args.project)
-        .with_context(|| format!("cannot read {}", args.project.display()))?;
-    let before = Project::read_json(&before_text).map_err(Invalid::from)?;
+    let transaction = history::Transaction::open(&args.project, args.dry_run)
+        .with_context(|| format!("cannot open {} for editing", args.project.display()))?;
+    let before = Project::read_json(transaction.text()).map_err(Invalid::from)?;
 
     let sets = parse_var_sets(args.vars.as_deref(), &args.set)?;
     anyhow::ensure!(
@@ -810,11 +810,9 @@ fn add_command(args: &TemplatesAddArgs, as_json: bool) -> Result<()> {
     let saved = !args.dry_run && !changes.is_empty();
 
     if saved {
-        let after_text = after.to_json();
-        std::fs::write(&args.project, &after_text)
-            .with_context(|| format!("cannot write {}", args.project.display()))?;
-        history::record(&args.project, &before_text, &after_text)
-            .context("cannot record undo history")?;
+        transaction
+            .save(&after.to_json(), None)
+            .with_context(|| format!("cannot save {}", args.project.display()))?;
     }
 
     if as_json {

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::cli::FetchArgs;
-use crate::commands::edit::save_ops;
+use crate::commands::edit::Editing;
 use crate::common::{Hinted, Invalid};
 use crate::output::{self, FetchAnswer, FetchedAsset, Yes};
 
@@ -109,12 +109,14 @@ pub fn fetch_command(args: &FetchArgs, as_json: bool) -> Result<()> {
             || std::env::var("DUKCUT_FETCH_ALLOW_PRIVATE").is_ok_and(|value| value == "1"),
     };
     let remembered_at = base.join(".dukcut").join("fetched.json");
-    let mut remembered: BTreeMap<String, Validators> = std::fs::read_to_string(&remembered_at)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-
-    let mut ops = Vec::new();
+    let read_validators = || -> BTreeMap<String, Validators> {
+        std::fs::read_to_string(&remembered_at)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    };
+    let remembered = read_validators();
+    let mut staged = Vec::new();
     let mut answers = Vec::new();
     let mut failure = None;
     for (id, asset, url) in wanted {
@@ -149,14 +151,13 @@ pub fn fetch_command(args: &FetchArgs, as_json: bool) -> Result<()> {
                     temporary,
                     content_type,
                     validators,
-                } => keep(
+                } => stage(
                     id,
                     asset,
                     url,
                     &temporary,
                     content_type.as_deref(),
-                    &folder,
-                    &base,
+                    staged.len(),
                 )
                 .map(|kept| Some((kept, validators))),
             });
@@ -167,20 +168,7 @@ pub fn fetch_command(args: &FetchArgs, as_json: bool) -> Result<()> {
             }
             Ok(Some((kept, validators))) => {
                 answer.status = if present { "updated" } else { "downloaded" }.into();
-                answer.bytes = Some(kept.bytes);
-                answer.sha256 = Some(kept.sha256);
-                remembered.insert(kept.path.clone(), validators);
-                let mut fields = Map::new();
-                fields.insert("path".into(), Value::String(kept.path.clone()));
-                fields.insert(
-                    "fingerprint".into(),
-                    serde_json::to_value(&kept.fingerprint)?,
-                );
-                ops.push(Op::SetAsset {
-                    id: id.clone(),
-                    fields,
-                });
-                answer.path = Some(kept.path);
+                staged.push((answers.len(), kept, validators));
                 answers.push(answer);
             }
             Err(error) => {
@@ -189,18 +177,68 @@ pub fn fetch_command(args: &FetchArgs, as_json: bool) -> Result<()> {
             }
         }
     }
-    // What was downloaded before a failure is kept and written.
-    let changes = save_ops(&args.project, &ops, args.dry_run)?;
-    if !args.dry_run && !ops.is_empty() {
-        let text = serde_json::to_string_pretty(&remembered)?;
-        // Only a convenience for --update: a failure to keep it is no
-        // failure of the download.
-        let _ = std::fs::write(&remembered_at, text);
-    }
+    // Only publish checked files after re-reading the project under its lock.
+    // Keep successes preceding a transfer failure, as for a partial repair.
+    let (saved, changes) = if staged.is_empty() {
+        (false, Vec::new())
+    } else {
+        let editing = Editing::open(&args.project, false)?;
+        let current = editing.project()?;
+        for (index, _, _) in &staged {
+            let id = &answers[*index].id;
+            let original = &project.assets[id];
+            if !current.assets.get(id).is_some_and(|asset| {
+                asset.url == original.url
+                    && asset.sha256 == original.sha256
+                    && asset.path == original.path
+                    && asset.fingerprint == original.fingerprint
+            }) {
+                return Err(Invalid::from(
+                    Issue::new(
+                        "revision_conflict",
+                        format!("/assets/{id}"),
+                        format!("asset {id} changed during download"),
+                    )
+                    .with_hint("review the asset and fetch again"),
+                )
+                .into());
+            }
+        }
+        let mut remembered = read_validators();
+        let mut ops = Vec::new();
+        for (index, kept, validators) in staged {
+            let answer = &mut answers[index];
+            if let Err(error) = std::fs::rename(&kept.temporary, &kept.target)
+                .with_context(|| format!("cannot write {}", kept.target.display()))
+            {
+                // Record files already published before reporting this failure.
+                failure = Some(error);
+                break;
+            }
+            let path = written_path(&kept.target, &base);
+            answer.bytes = Some(kept.bytes);
+            answer.sha256 = Some(kept.sha256.clone());
+            remembered.insert(path.clone(), validators);
+            let mut fields = Map::new();
+            fields.insert("path".into(), Value::String(path.clone()));
+            fields.insert(
+                "fingerprint".into(),
+                serde_json::to_value(&kept.fingerprint)?,
+            );
+            ops.push(Op::SetAsset {
+                id: answer.id.clone(),
+                fields,
+            });
+            answer.path = Some(path);
+        }
+        let result = editing.save_ops(&ops)?;
+        // Validators are a convenience for --update.
+        let _ = std::fs::write(&remembered_at, serde_json::to_string_pretty(&remembered)?);
+        result
+    };
     if let Some(error) = failure {
         return Err(error);
     }
-    let saved = !args.dry_run && !changes.is_empty();
     if as_json {
         output::print(&FetchAnswer {
             ok: Yes,
@@ -250,28 +288,32 @@ fn about(error: anyhow::Error, id: &str) -> anyhow::Error {
     }
 }
 
-/// A downloaded file put in its place.
-struct Kept {
-    /// As the asset's `path` writes it.
-    path: String,
+/// Checked media, kept off the final path until the project lock is held.
+struct Staged {
+    temporary: PathBuf,
+    target: PathBuf,
     bytes: u64,
     sha256: String,
     fingerprint: dukcut_core::project::Fingerprint,
 }
 
-/// Checks the download at `temporary` and puts it in `folder` under the
-/// name its address gives it; deletes it when it fails a check.
-fn keep(
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.temporary);
+    }
+}
+
+fn stage(
     id: &str,
     asset: &Asset,
     url: &str,
     temporary: &Path,
     content_type: Option<&str>,
-    folder: &Path,
-    base: &Path,
-) -> Result<Kept> {
-    let checked = (|| -> Result<Kept> {
-        let name = remote::file_name(url, content_type.and_then(remote::extension_of));
+    index: usize,
+) -> Result<Staged> {
+    let name = remote::file_name(url, content_type.and_then(remote::extension_of));
+    let probe_as = temporary.with_file_name(format!(".part-{}-{index}-{name}", std::process::id()));
+    let checked = (|| -> Result<Staged> {
         let bytes = std::fs::metadata(temporary)?.len();
         if bytes == 0 {
             return Err(refusal("fetch_empty", id, "the server sent an empty file"));
@@ -292,29 +334,26 @@ fn keep(
         }
         // Read under its own extension, which is what some formats are
         // known by.
-        let probe_as = folder.join(format!(".part-{name}"));
         std::fs::rename(temporary, &probe_as)?;
         let readable = dukcut_media::probe(&probe_as).is_ok() || is_svg_file(&probe_as);
         if !readable {
-            let _ = std::fs::remove_file(&probe_as);
             return Err(refusal(
                 "fetch_not_media",
                 id,
                 "what the address gave is not a video, sound or image dukcut can read",
             ));
         }
-        let target = folder.join(&name);
-        std::fs::rename(&probe_as, &target)
-            .with_context(|| format!("cannot write {}", target.display()))?;
-        let fingerprint = dukcut_engine::fingerprint::of(&target)?;
-        Ok(Kept {
-            path: written_path(&target, base),
+        let fingerprint = dukcut_engine::fingerprint::of(&probe_as)?;
+        Ok(Staged {
+            temporary: probe_as.clone(),
+            target: temporary.with_file_name(name),
             bytes,
             sha256,
             fingerprint,
         })
     })();
     if checked.is_err() {
+        let _ = std::fs::remove_file(&probe_as);
         let _ = std::fs::remove_file(temporary);
     }
     checked

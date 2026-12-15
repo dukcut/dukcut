@@ -78,6 +78,10 @@ pub fn schema() -> Schema {
         ("sheet", generator.subschema_for::<SheetAnswer>()),
         ("options", generator.subschema_for::<OptionsAnswer>()),
         ("choose", generator.subschema_for::<Edited>()),
+        (
+            "choose --record-only",
+            generator.subschema_for::<ChoiceRecorded>(),
+        ),
         ("check", generator.subschema_for::<Checked>()),
         ("render", generator.subschema_for::<Rendered>()),
         ("cycles", generator.subschema_for::<Baked>()),
@@ -100,6 +104,7 @@ pub fn schema() -> Schema {
         ("update", generator.subschema_for::<Updated>()),
         ("skills install", generator.subschema_for::<SkillsAnswer>()),
         ("skills update", generator.subschema_for::<SkillsAnswer>()),
+        ("skills status", generator.subschema_for::<SkillsAnswer>()),
         ("invalid", generator.subschema_for::<InvalidAnswer>()),
         ("error", generator.subschema_for::<ErrorAnswer>()),
         ("events", generator.subschema_for::<Events>()),
@@ -307,7 +312,9 @@ pub struct NoteEvent {
 pub struct DoneEvent {
     pub event: DoneName,
     pub t: f64,
-    pub ok: Yes,
+    /// Absent for bare answers such as a schema.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ok: Option<Yes>,
 }
 
 /// The last line when the command failed: `exit` is its exit status, and
@@ -640,6 +647,8 @@ pub struct Validated {
 #[derive(Serialize, JsonSchema)]
 pub struct Described {
     pub ok: Yes,
+    /// SHA-256 of the project file used to produce this description.
+    pub revision: String,
     pub text: String,
 }
 
@@ -941,15 +950,35 @@ pub struct Match {
 #[derive(Serialize, JsonSchema)]
 pub struct Edited {
     pub ok: Yes,
+    /// SHA-256 of the saved project, unchanged for a dry run.
+    pub revision: String,
+    /// This request was already applied under the same idempotency key.
+    pub replayed: bool,
     /// Written to the file: not a dry run, and something changed.
     pub saved: bool,
     /// One line per change.
     pub changes: Vec<String>,
     /// The before/after picture, when one was asked for and a frame changed.
     pub preview: Option<PathBuf>,
-    pub summary: Summary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<Summary>,
+    /// Digest of the keyed request, including on replay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    /// Current validation problems on an acknowledged replay.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
+    /// Whether choose updated both the round record and the page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<bool>,
     /// Things worth knowing about the result.
     pub notes: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ChoiceRecorded {
+    pub ok: Yes,
+    pub recorded: Yes,
 }
 
 /// `dukcut subtitles --export`.
@@ -1667,7 +1696,7 @@ pub struct InitFile {
     pub status: &'static str,
 }
 
-/// `dukcut skills install` and `dukcut skills update`.
+/// `dukcut skills install`, `update` and `status`.
 #[derive(Serialize, JsonSchema)]
 pub struct SkillsAnswer {
     pub ok: Yes,
@@ -1682,9 +1711,8 @@ pub struct SkillsAnswer {
 pub struct SkillCopy {
     /// The skill's directory.
     pub path: PathBuf,
-    /// `installed` when this dukcut's skill was put there, `current` when
-    /// it already was there, `linked` when it is a link, left as it is.
-    #[schemars(extend("enum" = ["installed", "current", "linked"]))]
+    /// State of this copy or the action taken (planned for a dry run).
+    #[schemars(extend("enum" = ["installed", "current", "linked", "missing", "outdated", "modified", "blocked", "would_install", "would_update"]))]
     pub status: &'static str,
 }
 

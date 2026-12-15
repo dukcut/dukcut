@@ -9,7 +9,10 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::Result;
-use clap::{CommandFactory, FromArgMatches};
+use clap::error::ErrorKind;
+use clap::{ArgMatches, CommandFactory, FromArgMatches};
+use dukcut_core::Issue;
+
 use cli::{Cli, Command};
 use commands::{
     bench, check, edit, info, init, motion, options, render, rhythm, skills, stills, template,
@@ -17,8 +20,7 @@ use commands::{
 };
 use common::{Invalid, report};
 
-/// Exit status when the project or the requested edit is at fault, so callers
-/// can tell "fix your input" from "something else went wrong".
+/// Exit status when the arguments, project or requested edit are at fault.
 const INVALID: u8 = 2;
 
 fn main() -> ExitCode {
@@ -33,25 +35,9 @@ fn main() -> ExitCode {
         .and_then(|matches| Ok((Cli::from_arg_matches(&matches)?, matches)));
     let (cli, matches) = match parsed {
         Ok(parsed) => parsed,
-        Err(error) => {
-            // Help and --version are not failures; a mistyped command is.
-            if error.use_stderr() {
-                let message = error.to_string();
-                let first = message.lines().next().unwrap_or_default();
-                let first = first.strip_prefix("error: ").unwrap_or(first);
-                runlog::write("", 2, started.elapsed(), Some(first), &[]);
-            }
-            error.exit();
-        }
+        Err(error) => return usage_error(error, started),
     };
-    // `skills install` and the like are named in full.
-    let mut names = Vec::new();
-    let mut at = &matches;
-    while let Some((name, inner)) = at.subcommand() {
-        names.push(name);
-        at = inner;
-    }
-    let command = names.join(" ");
+    let command = command_name(&matches);
     let running = runlog::begin(&command);
     progress::begin(&command, cli.json, cli.progress);
     let outcome = run(&cli);
@@ -69,23 +55,25 @@ fn main() -> ExitCode {
             let signal = cancelled.unwrap_or_default();
             let exit = progress::signals::exit(signal);
             let name = progress::signals::name(signal);
+            let message = format!("cancelled by {name}");
             if progress::json() {
                 progress::cancelled(exit, name);
+            } else if cli.json && !matches!(&cli.command, Command::Watch(_)) {
+                output::print(&output::ErrorAnswer {
+                    ok: output::No,
+                    error: message.clone(),
+                });
             } else {
                 progress::clear();
-                eprintln!("cancelled by {name}: finished pieces stay in the cache");
+                eprintln!("{message}: finished pieces stay in the cache");
             }
-            (exit, Some(format!("cancelled by {name}")), &[][..])
+            (exit, Some(message), &[][..])
         }
         Err(error) => match error.downcast_ref::<Invalid>() {
             Some(Invalid(issues)) => {
-                if progress::json() {
-                    progress::failed(INVALID, &error.to_string(), issues);
-                } else {
-                    progress::clear();
-                    report(issues, cli.json);
-                }
-                (INVALID, Some(error.to_string()), issues.as_slice())
+                let message = error.to_string();
+                report_invalid(issues, &message, cli.json);
+                (INVALID, Some(message), issues.as_slice())
             }
             None => {
                 let message = format!("{error:#}");
@@ -109,6 +97,91 @@ fn main() -> ExitCode {
     runlog::write(&command, exit, started.elapsed(), error.as_deref(), issues);
     drop(running);
     ExitCode::from(exit)
+}
+
+fn usage_error(error: clap::Error, started: Instant) -> ExitCode {
+    // Explicit help and version requests keep clap's successful text output.
+    if !error.use_stderr() {
+        error.exit();
+    }
+    let rendered = error.to_string();
+    let message = rendered.strip_prefix("error: ").unwrap_or(&rendered);
+    // The parser can fail before reaching a global flag. Look for the flags
+    // before `--`, which begins positional arguments such as a file name.
+    let mut json = false;
+    let mut progress = false;
+    for arg in std::env::args_os().skip(1).take_while(|arg| arg != "--") {
+        json |= arg == "--json";
+        progress |= arg == "--progress";
+    }
+    if !json {
+        let first = message.lines().next().unwrap_or_default();
+        runlog::write("", INVALID, started.elapsed(), Some(first), &[]);
+        error.exit();
+    }
+
+    let command = Cli::command()
+        .ignore_errors(true)
+        .try_get_matches()
+        .map(|matches| command_name(&matches))
+        .unwrap_or_default();
+    let help = if command.is_empty() {
+        "dukcut --help".to_owned()
+    } else {
+        format!("dukcut {command} --help")
+    };
+    let message = if error.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand {
+        // clap prints the help screen for an incomplete command group.
+        let name = if command.is_empty() {
+            "dukcut"
+        } else {
+            &command
+        };
+        format!("'{name}' requires a subcommand but one was not provided")
+    } else {
+        // Keep multiline diagnostics such as the list of missing arguments.
+        message
+            .split("\n\n")
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_owned()
+    };
+    let issues = [Issue {
+        hint: Some(format!("Run {help} for usage.")),
+        ..Issue::new("invalid_argument", "", &message)
+    }];
+    progress::begin(&command, json, progress);
+    report_invalid(&issues, &message, json);
+    progress::end();
+    runlog::write(
+        &command,
+        INVALID,
+        started.elapsed(),
+        Some(&message),
+        &issues,
+    );
+    ExitCode::from(INVALID)
+}
+
+fn command_name(matches: &ArgMatches) -> String {
+    // `skills install` and the like are named in full.
+    let mut names = Vec::new();
+    let mut at = matches;
+    while let Some((name, inner)) = at.subcommand() {
+        names.push(name);
+        at = inner;
+    }
+    names.join(" ")
+}
+
+fn report_invalid(issues: &[Issue], message: &str, json: bool) {
+    if progress::json() {
+        progress::failed(INVALID, message, issues);
+    } else {
+        progress::clear();
+        report(issues, json);
+    }
 }
 
 fn run(cli: &Cli) -> Result<()> {
@@ -228,7 +301,17 @@ fn run(cli: &Cli) -> Result<()> {
             ops,
             dry_run,
             preview,
-        } => edit::edit_command(project, ops, *dry_run, preview.as_deref(), as_json),
+            idempotency_key,
+            if_revision,
+        } => edit::edit_command(
+            project,
+            ops,
+            *dry_run,
+            preview.as_deref(),
+            as_json,
+            idempotency_key.as_deref(),
+            if_revision.as_deref(),
+        ),
         Command::Subtitles(args) => words::subtitles_command(args, as_json),
         Command::Undo { project } => edit::history_command(project, -1, "undo", as_json),
         Command::Redo { project } => edit::history_command(project, 1, "redo", as_json),
@@ -247,7 +330,8 @@ fn run(cli: &Cli) -> Result<()> {
             dir,
             option,
             dry_run,
-        } => options::choose_command(project, dir, option, *dry_run, as_json),
+            record_only,
+        } => options::choose_command(project, dir, option, *dry_run, *record_only, as_json),
         Command::Check(args) => check::check_command(args, as_json),
         Command::Render { args, progressive } => {
             render::render_command(args, as_json, *progressive)

@@ -41,8 +41,9 @@ dukcut check project.json
 
 ## Edit operations
 
-`edit` validates the result before saving; if anything is wrong, nothing is
-written. Its reply lists only what changed:
+`edit` validates the result and writes any requested preview before saving
+the project. A failed operation, validation, preview or history write leaves
+the project unchanged. Its reply lists what changed.
 
 ```
 ~ c1 duration 4.0 -> 3.0
@@ -117,11 +118,85 @@ be a marker reference instead of a number, such as `"@hook_end"` (see
 [Markers and notes](markers-and-notes.md)). Times inside clips (`start`,
 `duration`, keyframes) stay numbers.
 
+## Concurrent edits and retries
+
+When several callers edit one project, each edit waits for the previous
+writer and reads the latest saved file. A single batch has one undo step.
+A reader sees either the complete old file or the complete new one.
+
+Use `--if-revision` when an edit depends on what you saw in `describe`.
+The check coordinates dukcut writers that share the project lock. An
+external editor can still save between the final check and replacement.
+Use `--idempotency-key` when a timeout or lost reply might lead you to
+submit an operation twice. Both flags are optional.
+
+```bash
+revision=$(dukcut describe project.json --json | jq -r .revision)
+dukcut edit project.json '{"op":"trim","clip":"c3","tail":0.4}' \
+  --if-revision "$revision" --idempotency-key cut-237 --json
+```
+
+* `revision` is the lowercase SHA-256 of the project file bytes. Reformatting
+  JSON changes it. `edit --json` reports the saved revision, or the original
+  revision for a dry run. A stale revision gives `revision_conflict` (exit 2).
+  Read the project again and reconsider the edit before resubmitting it.
+* Give each intended edit its own nonempty key. On a retry, send the same
+  key and operations, even if the original `--if-revision` is now stale.
+  A matching receipt takes precedence over the revision check. The reply
+  has `replayed: true`, `saved: false`, no changes or new preview, and the
+  current revision and the original request digest in `receipt`. If the
+  current timeline cannot resolve, the reply includes `issues` and omits
+  `summary`. Whitespace and JSON field order are ignored.
+  Reusing a key with different operations gives `idempotency_conflict` (exit 2).
+* Rejected edits and dry runs leave keys available. A successful request
+  that makes no change still records its key. Receipts survive undo and redo.
+  Deleting the project's history also deletes its receipts. Dukcut tracks
+  the project file across its own saves. Replacing the file externally
+  (including an editor's save by rename) can invalidate receipts even if
+  the replacement has identical contents. Check the project before retrying.
+
 ## Undo, history and schemas
 
 `dukcut schema` prints the JSON Schema of the project format and
 `dukcut schema --ops` that of the operations. Undo history lives in `.dukcut/`
 next to the project and also captures changes made to the file by hand.
+`edit`, `undo`, `redo`, `subtitles`, `choose`, `templates add`, `fetch` and
+`relink` share a per-project file lock. Other programs editing the JSON by
+hand do not participate in this lock. Preview images and downloaded media
+are separate files and can remain on disk if a subsequent save fails.
+
+On Unix, replacement requires write access to both the file and its
+directory. The new file copies the original mode bits. Its owner is the
+saving user, and its group and ACL follow the directory's creation rules.
+Set directory inheritance appropriately for shared projects.
+
+On Unix, dukcut syncs the history and project directories during a save.
+If it reports a sync failure after replacement, the edit may already be
+visible. Retry with the same idempotency key or inspect the project before
+reapplying an unkeyed edit.
+
+The first history write copies older snapshots into a separate `v2`
+directory beside the canonical project. If you used a file symlink with
+the old CLI, use that same path for the first write to import its history.
+Older binaries keep their own history and cannot update these
+receipts. After switching back, dukcut treats changes made by the older
+binary like manual edits. If a save is interrupted, preserve any hidden
+`.dukcut-*.tmp` files beside the project. The journal uses the staged
+file's presence to tell whether the project rename completed. Older
+journals only have revisions. If neither matches, back up the intervening
+edit and history before restoring a known before or after revision.
+
+### When legacy history cannot be imported
+
+An unreadable or invalid legacy `head` or a missing snapshot can prevent
+the first write. Stop all writers and back up the project and its entire
+`.dukcut/history/<project filename>/` directory. If there is no `v2/head`,
+restore the legacy files from a good backup, or move the whole per-project
+directory to a safe location outside `.dukcut/history/`. Validate the project
+and resume editing. Moving the directory starts fresh history, so prior undo
+steps and retry receipts remain only in the backup. Check the current edit
+before resubmitting any earlier requests. If `v2/head` exists, keep it in
+place and investigate the current journal instead.
 
 ## Before and after pictures
 

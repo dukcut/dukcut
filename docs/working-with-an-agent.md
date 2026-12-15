@@ -17,8 +17,14 @@ Then open the directory in your agent and say what `init` prints:
 Read AGENTS.md and set this project up with me.
 ```
 
-The agent needs the [agent skill](installation.md#agent-skill) to know
-dukcut's commands: `dukcut skills install`.
+Run `dukcut skills status` to see which copies of the
+[agent skill](installation.md#agent-skill) are available. Use
+`dukcut skills install` to install missing copies.
+
+If several agents edit the same video, have each one read the revision
+from `dukcut describe PROJECT --json` before deciding on a change. See
+[Concurrent edits and retries](editing.md#concurrent-edits-and-retries)
+for how to reject stale edits and retry a request after a lost response.
 
 ## The layout
 
@@ -170,7 +176,16 @@ dukcut choose project.json ../../references/caption-font b
 in `options.json` and on the page. `--dry-run` reports the change without
 saving or marking. A round can be applied to another project that has what
 its operations name, which is how the second video gets the first one's
-choices.
+choices. If the edit succeeds but the record or page cannot be written,
+`choose` returns `recorded: false` and explains the problem in `notes`.
+After fixing the destination, repeat the same choice with `--record-only`
+(or call `recordChoice` in the SDK) to update both files without applying
+the edit again. Repair requires a matching receipt in the original project's
+local history. Use the same round directory and option. Regenerating the
+round or recording a later choice on any project invalidates the old repair.
+If regeneration stops while replacing previews, rerun `options` successfully
+before choosing or repairing that round. Choices made before receipts were
+introduced cannot be repaired this way.
 
 Rounds are kept in `references/`, which is not ignored by git. The agent
 lists it at the start of every session and opens the pictures of the

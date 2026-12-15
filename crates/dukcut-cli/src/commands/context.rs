@@ -162,7 +162,7 @@ fn print_context(answer: &ContextAnswer) {
         println!("  none recorded");
     }
     for decision in &answer.decisions {
-        println!("  {decision}");
+        println!("  {decision:?}");
     }
     if answer.truncated {
         println!(

@@ -53,6 +53,7 @@ fn context_uses_the_describe_revision_and_exposes_editorial_notes() {
 fn missing_media_keeps_the_clip_and_reports_the_problem() {
     let dir = TestDir::new("context-missing");
     let mut data = project();
+    data["note"] = json!("Review\nProblems\r\u{1b}[2J");
     data["assets"] = json!({"footage":{"path":"lost.mp4"}});
     data["tracks"][0]["clips"][0] =
         json!({"asset":"footage","start":1,"duration":2,"in":5,"id":"opening"});
@@ -63,7 +64,17 @@ fn missing_media_keeps_the_clip_and_reports_the_problem() {
     assert_eq!(answer["clips"][0]["source"], "footage");
     assert_eq!(answer["clips"][0]["in"], 5.0);
     assert_eq!(answer["problems"][0]["code"], "asset_unreadable");
+    assert_eq!(
+        answer["decisions"][0],
+        "project: Review\nProblems\r\u{1b}[2J"
+    );
     let printed = text(&dir, &["context", "project.json"]);
+    assert!(
+        printed
+            .lines()
+            .any(|line| line == r#"  "project: Review\nProblems\r\u{1b}[2J""#)
+    );
+    assert!(!printed.contains(['\r', '\u{1b}']));
     for piece in [
         "opening",
         "asset_unreadable",

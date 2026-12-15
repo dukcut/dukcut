@@ -109,6 +109,30 @@ fn canonical_destination(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Track the file across our own renames, while allowing in-place edits.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct ProjectFile {
+    created: Option<std::time::SystemTime>,
+    unix_id: Option<(u64, u64)>,
+}
+
+impl ProjectFile {
+    fn read(path: &Path) -> io::Result<Self> {
+        let metadata = path.metadata()?;
+        #[cfg(unix)]
+        let unix_id = {
+            use std::os::unix::fs::MetadataExt;
+            Some((metadata.dev(), metadata.ino()))
+        };
+        #[cfg(not(unix))]
+        let unix_id = None;
+        Ok(Self {
+            created: metadata.created().ok(),
+            unix_id,
+        })
+    }
+}
+
 /// Snapshot numbers are immutable while in use. An edit after undo can
 /// therefore prepare a new branch without overwriting the redo states.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -116,6 +140,8 @@ struct History {
     states: Vec<usize>,
     cursor: usize,
     receipts: BTreeMap<String, String>,
+    #[serde(default)]
+    receipt_file: Option<ProjectFile>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,7 +170,7 @@ impl History {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(error),
         };
-        let history = match head {
+        let mut history = match head {
             Head::Legacy(cursor) => {
                 let mut states = Vec::new();
                 while state(directory, states.len()).try_exists()? {
@@ -212,6 +238,21 @@ impl History {
                 "invalid undo history",
             ));
         }
+        if !history.receipts.is_empty() {
+            let file = ProjectFile::read(project)?;
+            let replaced = match &history.receipt_file {
+                Some(previous) => *previous != file,
+                // Pre-identity receipts cannot belong to a file created after the head.
+                None => file
+                    .created
+                    .zip(directory.join("head").metadata()?.modified().ok())
+                    .is_some_and(|(created, written)| created > written),
+            };
+            if replaced {
+                history.receipts.clear();
+            }
+            history.receipt_file = Some(file);
+        }
         Ok(history)
     }
 }
@@ -236,6 +277,7 @@ fn project_access(error: io::Error) -> io::Error {
 pub struct Transaction {
     project: PathBuf,
     directory: PathBuf,
+    legacy: PathBuf,
     lock: Option<File>,
     current: String,
     history: History,
@@ -245,6 +287,7 @@ impl Transaction {
     pub fn open(project: &Path, dry_run: bool) -> io::Result<Self> {
         // Resolve symlinks so edits through different spellings share a
         // lock, and rename replaces the file the symlink points to.
+        let alias = directory(project);
         let project = project.canonicalize().map_err(project_access)?;
         let directory = directory(&project);
         let lock = if dry_run {
@@ -262,20 +305,23 @@ impl Transaction {
         let current = fs::read_to_string(&project).map_err(project_access)?;
         // Older binaries reset an unrecognized head and reuse snapshot numbers.
         // Leave their files intact and keep our own snapshots in a separate tree.
-        let directory = directory.join("v2");
+        let mut legacy = directory;
+        let directory = legacy.join("v2");
         let history = if dry_run {
             History::default()
+        } else if directory.join("head").try_exists()? {
+            History::read(&directory, &project, &current)?
         } else {
-            let source = if directory.join("head").try_exists()? {
-                directory.as_path()
-            } else {
-                directory.parent().unwrap()
-            };
-            History::read(source, &project, &current)?
+            // The old CLI used the supplied spelling, including file symlinks.
+            if alias != legacy && alias.join("head").try_exists()? {
+                legacy = alias;
+            }
+            History::read(&legacy, &project, &current)?
         };
         Ok(Self {
             project,
             directory,
+            legacy,
             lock,
             current,
             history,
@@ -295,7 +341,7 @@ impl Transaction {
                 }
             }
             for &index in &self.history.states {
-                let old = state(self.directory.parent().unwrap(), index);
+                let old = state(&self.legacy, index);
                 replace(&state(&self.directory, index), &fs::read_to_string(old)?)?;
             }
         }
@@ -379,20 +425,22 @@ impl Transaction {
         self.commit(next, after)
     }
 
-    fn commit(&self, next: History, after: &str) -> io::Result<()> {
+    fn commit(&self, mut next: History, after: &str) -> io::Result<()> {
         if fs::read_to_string(&self.project)? != self.current {
             return Err(io::Error::other("project changed while editing"));
         }
         let head = self.directory.join("head");
-        let saved = serde_json::to_string(&next)?;
         // The new head must never refer to snapshots lost on restart.
         sync_directory(&self.directory)?;
         if after == self.current {
-            replace(&head, &saved)?;
+            next.receipt_file = Some(ProjectFile::read(&self.project)?);
+            replace(&head, &serde_json::to_string(&next)?)?;
             return sync_directory(&self.directory);
         }
         let parent = self.project.parent().unwrap();
         let staged = stage(&self.project, after)?;
+        next.receipt_file = Some(ProjectFile::read(&staged)?);
+        let saved = serde_json::to_string(&next)?;
         let pending = Head::Pending {
             staged: Some(staged.file_name().unwrap().to_string_lossy().into_owned()),
             before: self.history.clone(),
@@ -544,12 +592,13 @@ mod tests {
                 states: vec![0, 1],
                 cursor: 1,
                 receipts: BTreeMap::from([(sha256::hex(b"retry"), "operation".to_owned())]),
+                ..History::default()
             },
             before_revision: Some(sha256::hex(b"one")),
             revision: sha256::hex(b"two"),
         };
-        fs::write(history.join("head"), serde_json::to_vec(&pending).unwrap()).unwrap();
         fs::write(&project, "unrelated").unwrap();
+        fs::write(history.join("head"), serde_json::to_vec(&pending).unwrap()).unwrap();
         assert!(
             matches!(Transaction::open(&project, false), Err(e) if e.kind() == ErrorKind::InvalidData)
         );
@@ -591,6 +640,7 @@ mod tests {
                 states: vec![0, 1],
                 cursor: 1,
                 receipts: BTreeMap::from([(sha256::hex(b"retry"), "operation".to_owned())]),
+                ..History::default()
             },
             before_revision: Some(sha256::hex(b"one")),
             revision: sha256::hex(b"two"),

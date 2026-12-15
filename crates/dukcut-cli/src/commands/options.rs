@@ -30,6 +30,7 @@ use crate::progress::{self, Watcher, signals};
 const RECORD: &str = "options.json";
 const PAGE: &str = "index.html";
 const SHEET: &str = "sheet.png";
+const GENERATING: &str = ".dukcut-generating";
 
 /// What `options.json` keeps of a round.
 #[derive(Serialize, Deserialize)]
@@ -253,7 +254,13 @@ pub fn options_command(args: &OptionsArgs, as_json: bool) -> Result<()> {
         };
         let (width, _) = dukcut_engine::preview::size(timeline.width, timeline.height, *scale);
         let image = format!("{id}.png");
-        stills::frame(timeline, still, Some(width))?.save_png(&dir.join(&image))?;
+        let frame = stills::frame(timeline, still, Some(width))?;
+        if n == 0 {
+            // Preview names are reused. Invalidate the old record just before
+            // replacing media, even if this process stops before publication.
+            crate::common::write_atomic(dir, GENERATING, b"")?;
+        }
+        frame.save_png(&dir.join(&image))?;
         cells.push((
             format!("{id}  {label}"),
             stills::frame(timeline, still, Some(SHEET_CELL))?,
@@ -298,6 +305,7 @@ pub fn options_command(args: &OptionsArgs, as_json: bool) -> Result<()> {
     progress::clear();
     sheet(&cells).save_png(&dir.join(SHEET))?;
     write(dir, &round)?;
+    std::fs::remove_file(dir.join(GENERATING))?;
 
     let answers: Vec<OptionAnswer> = round
         .options
@@ -344,6 +352,13 @@ pub fn choose_command(
     as_json: bool,
 ) -> Result<()> {
     let _lock = (!dry_run).then(|| lock_round(dir)).transpose()?;
+    if dir.join(GENERATING).try_exists()? {
+        return Err(invalid(
+            "incomplete options round".into(),
+            "rerun options to finish regenerating the previews before choosing",
+        )
+        .into());
+    }
     let record = dir.join(RECORD);
     let text = std::fs::read_to_string(&record)
         .with_context(|| format!("cannot read {}", record.display()))?;

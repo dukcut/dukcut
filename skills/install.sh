@@ -63,19 +63,31 @@ for agent in $agents; do
   fi
   parent=$(dirname "$target")
   mkdir -p "$parent"
-  if $link; then
-    ln -s "$source_dir" "$parent"
-  else
-    mkdir "$target"
-    cp -R "$source_dir/." "$target"
-    if command -v sha256sum >/dev/null 2>&1; then
-      digest=$(sha256sum < "$target/SKILL.md")
+  (
+    # Use the same advisory lock as the CLI, including on macOS without flock(1).
+    if command -v flock >/dev/null 2>&1; then
+      flock 9
     else
-      digest=$(shasum -a 256 < "$target/SKILL.md")
+      perl -e 'flock(STDIN, 2) or die "cannot lock skill installation: $!"' <&9
     fi
-    printf '%s\n' "${digest%% *}" > "$target/.dukcut-skill.sha256"
-  fi
-  echo "$agent: $target"
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      echo "$agent: $target already exists, left in place"
+      exit 0
+    fi
+    if $link; then
+      ln -s "$source_dir" "$parent"
+    else
+      if command -v sha256sum >/dev/null 2>&1; then
+        digest=$(sha256sum < "$source_dir/SKILL.md")
+      else
+        digest=$(shasum -a 256 < "$source_dir/SKILL.md")
+      fi
+      mkdir "$target"
+      cp -R "$source_dir/." "$target"
+      printf '%s\n' "${digest%% *}" > "$target/.dukcut-skill.sha256"
+    fi
+    echo "$agent: $target"
+  ) 9>> "$parent/.dukcut-install.lock"
 done
 
 command -v dukcut >/dev/null 2>&1 ||

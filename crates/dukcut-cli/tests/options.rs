@@ -341,7 +341,6 @@ fn round_publications_require_write_access_to_existing_files() {
         let path = dir.join(name);
         let before = fs::read(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
-        assert_ne!(run(&dir, &generate).0, 0);
         let choice = ok(&dir, &["choose", video, "round", "b"]);
         assert_eq!(choice["recorded"], false);
         assert_ne!(run(&dir, &repair).0, 0);
@@ -349,5 +348,73 @@ fn round_publications_require_write_access_to_existing_files() {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         ok(&dir, &repair);
         assert_eq!(record(&dir.join("round"))["chosen"], "b");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        assert_ne!(run(&dir, &generate).0, 0);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        ok(&dir, &generate);
     }
+}
+
+#[test]
+fn recreating_a_project_does_not_inherit_receipts() {
+    let dir = project("choose-recreated");
+    let video = "videos/main/project.json";
+    let edit = [
+        "edit",
+        video,
+        r#"{"op":"trim","clip":"placeholder","tail":0.5}"#,
+        "--idempotency-key",
+        "trim",
+    ];
+    ok(&dir, &edit);
+    fs::write(
+        dir.join("options.json"),
+        r#"{"options":[{"id":"a","label":"Keep","ops":[],"image":"a.png"}]}"#,
+    )
+    .unwrap();
+    ok(&dir, &["choose", video, ".", "a"]);
+    fs::remove_file(dir.join(video)).unwrap();
+    ok(&dir, &["init", "--video", "main"]);
+    assert_eq!(
+        run(&dir, &["choose", video, ".", "a", "--record-only"]).0,
+        2
+    );
+    let result = ok(&dir, &edit);
+    assert_eq!(result["replayed"], false);
+    assert_eq!(result["summary"]["duration"], 2.5);
+}
+
+#[test]
+fn interrupted_regeneration_invalidates_the_previous_choice() {
+    let dir = project("choose-interrupted");
+    let video = "videos/main/project.json";
+    let generate = [
+        "options",
+        video,
+        "-o",
+        "round",
+        "--at",
+        "1",
+        "--try",
+        "Original=[]",
+        "--try",
+        YELLOW,
+    ];
+    ok(&dir, &generate);
+    ok(&dir, &["choose", video, "round", "b"]);
+    let page = fs::read(dir.join("round/index.html")).unwrap();
+    let image = fs::read(dir.join("round/a.png")).unwrap();
+    let sheet = dir.join("round/sheet.png");
+    fs::remove_file(&sheet).unwrap();
+    fs::create_dir(&sheet).unwrap();
+    assert_ne!(run(&dir, &generate).0, 0);
+    assert_ne!(fs::read(dir.join("round/a.png")).unwrap(), image);
+    assert_eq!(
+        run(&dir, &["choose", video, "round", "b", "--record-only"]).0,
+        2
+    );
+    assert_eq!(fs::read(dir.join("round/index.html")).unwrap(), page);
+    fs::remove_dir(sheet).unwrap();
+    ok(&dir, &generate);
+    ok(&dir, &["choose", video, "round", "a"]);
 }

@@ -382,3 +382,33 @@ fn update_repairs_only_a_stale_checksum_for_current_content() {
     );
     assert_eq!(fs::read(marker).unwrap(), expected);
 }
+
+#[cfg(unix)]
+#[test]
+fn checkout_installer_does_not_adopt_edits_made_after_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = common::TestDir::new("shell-skill-edit");
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    let cp = home.join("cp");
+    fs::write(
+        &cp,
+        "#!/bin/sh\n/bin/cp \"$@\" || exit 1\nprintf local > .agents/skills/dukcut/SKILL.md\n",
+    )
+    .unwrap();
+    fs::set_permissions(cp, fs::Permissions::from_mode(0o755)).unwrap();
+    let status = Command::new("sh")
+        .arg(source().parent().unwrap().join("install.sh"))
+        .args(["--project", "codex"])
+        .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+        .current_dir(&project)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let (_, answer) = skills(&home, &["update"]);
+    assert_eq!(answer["skills"][0]["status"], "modified");
+    assert_eq!(
+        fs::read(project.join(".agents/skills/dukcut/SKILL.md")).unwrap(),
+        b"local"
+    );
+}

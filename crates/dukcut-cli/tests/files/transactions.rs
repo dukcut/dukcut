@@ -285,3 +285,36 @@ fn preview_replaces_a_hard_link_without_changing_the_snapshot() {
     ok(&dir, &["undo", "p.json"]);
     assert_eq!(fs::read_to_string(dir.join("p.json")).unwrap(), PROJECT);
 }
+
+#[cfg(unix)]
+#[test]
+fn first_upgrade_imports_legacy_history_from_the_symlink_spelling() {
+    let dir = project("legacy-alias");
+    std::os::unix::fs::symlink("p.json", dir.join("alias.json")).unwrap();
+    let legacy = dir.join(".dukcut/history/alias.json");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("head"), "1").unwrap();
+    for (index, duration) in [3, 4, 5].into_iter().enumerate() {
+        fs::write(
+            legacy.join(format!("{index:05}.json")),
+            PROJECT.replace("duration\":4", &format!("duration\":{duration}")),
+        )
+        .unwrap();
+    }
+    ok(
+        &dir,
+        &["edit", "alias.json", "[]", "--idempotency-key", "key"],
+    );
+    ok(&dir, &["redo", "p.json"]);
+    assert_eq!(
+        fs::read(dir.join("p.json")).unwrap(),
+        fs::read(legacy.join("00002.json")).unwrap()
+    );
+    ok(&dir, &["undo", "alias.json"]);
+    ok(&dir, &["undo", "p.json"]);
+    assert_eq!(
+        fs::read(dir.join("p.json")).unwrap(),
+        fs::read(legacy.join("00000.json")).unwrap()
+    );
+    assert_eq!(fs::read_to_string(legacy.join("head")).unwrap(), "1");
+}

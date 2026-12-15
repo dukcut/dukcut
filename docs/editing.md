@@ -150,7 +150,10 @@ dukcut edit project.json '{"op":"trim","clip":"c3","tail":0.4}' \
   Reusing a key with different operations gives `idempotency_conflict` (exit 2).
 * Rejected edits and dry runs leave keys available. A successful request
   that makes no change still records its key. Receipts survive undo and redo.
-  Deleting the project's history also deletes its receipts.
+  Deleting the project's history also deletes its receipts. Dukcut tracks
+  the project file across its own saves. Replacing the file externally
+  (including an editor's save by rename) can invalidate receipts even if
+  the replacement has identical contents. Check the project before retrying.
 
 ## Undo, history and schemas
 
@@ -173,7 +176,9 @@ visible. Retry with the same idempotency key or inspect the project before
 reapplying an unkeyed edit.
 
 The first history write copies older snapshots into a separate `v2`
-directory. Older binaries keep their own history and cannot update these
+directory beside the canonical project. If you used a file symlink with
+the old CLI, use that same path for the first write to import its history.
+Older binaries keep their own history and cannot update these
 receipts. After switching back, dukcut treats changes made by the older
 binary like manual edits. If a save is interrupted, preserve any hidden
 `.dukcut-*.tmp` files beside the project. The journal uses the staged

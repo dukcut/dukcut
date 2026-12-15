@@ -198,12 +198,7 @@ pub fn features_cached(path: &Path) -> Result<(Features, bool)> {
         return Ok((found, true));
     }
     let found = features(path)?;
-    if std::fs::create_dir_all(&folder).is_ok() {
-        let temporary = entry.with_extension(format!("{}.tmp", std::process::id()));
-        if std::fs::write(&temporary, write_features(&found)).is_ok() {
-            let _ = std::fs::rename(&temporary, &entry);
-        }
-    }
+    crate::analyze::keep(&folder, &entry, write_features(&found));
     Ok((found, false))
 }
 

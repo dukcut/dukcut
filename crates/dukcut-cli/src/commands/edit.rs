@@ -14,13 +14,18 @@ use serde_json::Value;
 use crate::common::{Hinted, Invalid, compare_at, summary};
 use crate::output::{self, Edited, Stepped, Summary, Yes};
 
+/// The CLI prints JSON directly. MCP supplies its own reply sink.
+pub fn cli_reply(as_json: bool) -> Option<impl FnOnce(&Edited)> {
+    as_json.then_some(|answer: &Edited| output::print(answer))
+}
+
 /// `dukcut edit`.
 pub fn edit_command(
     project: &Path,
     ops: &str,
     dry_run: bool,
     preview: Option<&Path>,
-    as_json: bool,
+    reply: Option<impl FnOnce(&Edited)>,
     idempotency_key: Option<&str>,
     if_revision: Option<&str>,
 ) -> Result<()> {
@@ -55,7 +60,7 @@ pub fn edit_command(
             .into());
         }
         // A retry may still carry the revision from before the first save.
-        return editing.acknowledge(previous, as_json);
+        return editing.acknowledge(previous, reply);
     } else if let Some(expected) = if_revision {
         let actual = sha256::hex(editing.transaction.text().as_bytes());
         if !actual.eq_ignore_ascii_case(expected) {
@@ -72,7 +77,7 @@ pub fn edit_command(
             .into());
         }
     }
-    editing.apply_ops(&ops, preview, &[], as_json)
+    editing.apply_and_report(&ops, preview, &[], reply, || Ok(None))
 }
 
 /// `dukcut undo` (`steps` -1) and `dukcut redo` (1).
@@ -191,13 +196,13 @@ impl<'a> Editing<'a> {
     }
 
     /// The receipt is authoritative even if today's project or media is invalid.
-    fn acknowledge(&self, receipt: &str, as_json: bool) -> Result<()> {
+    fn acknowledge(&self, receipt: &str, reply: Option<impl FnOnce(&Edited)>) -> Result<()> {
         let text = self.transaction.text();
         let resolved = Project::read_json(text)
             .map_err(|issue| vec![issue])
             .and_then(|project| dukcut_engine::resolve(&project, self.path));
-        if as_json {
-            output::print(&Edited {
+        if let Some(reply) = reply {
+            reply(&Edited {
                 ok: Yes,
                 revision: sha256::hex(text.as_bytes()),
                 replayed: true,
@@ -256,7 +261,7 @@ impl<'a> Editing<'a> {
         notes: &[String],
         as_json: bool,
     ) -> Result<()> {
-        self.apply_and_report(ops, preview, notes, as_json, || Ok(None))
+        self.apply_and_report(ops, preview, notes, cli_reply(as_json), || Ok(None))
     }
 
     /// A failed auxiliary write after commit must not invite a second edit.
@@ -265,7 +270,7 @@ impl<'a> Editing<'a> {
         ops: &[Op],
         preview: Option<&Path>,
         notes: &[String],
-        as_json: bool,
+        reply: Option<impl FnOnce(&Edited)>,
         record: impl FnOnce() -> Result<Option<bool>>,
     ) -> Result<()> {
         let Self { path, dry_run, .. } = self;
@@ -299,8 +304,8 @@ impl<'a> Editing<'a> {
                 Some(false)
             })
         };
-        if as_json {
-            output::print(&Edited {
+        if let Some(reply) = reply {
+            reply(&Edited {
                 ok: Yes,
                 revision,
                 replayed: false,

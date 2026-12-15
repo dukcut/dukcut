@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cli::OptionsArgs;
-use crate::commands::edit::Editing;
+use crate::commands::edit::{Editing, cli_reply};
 use crate::commands::render::PREVIEW_PRESET;
 use crate::common::{Hinted, Invalid, frame_at, frames, optional_range, time_arg};
 use crate::output::{self, OptionAnswer, OptionsAnswer, Yes};
@@ -434,7 +434,7 @@ pub fn choose_command(
         })
         .collect::<Result<Vec<Op>, Invalid>>()?;
     editing.set_receipt(&key, &digest);
-    editing.apply_and_report(&ops, None, &[], as_json, || {
+    editing.apply_and_report(&ops, None, &[], cli_reply(as_json), || {
         write(dir, &round).context("could not finish updating the options record and page; retry with choose --record-only")?;
         Ok(Some(true))
     })

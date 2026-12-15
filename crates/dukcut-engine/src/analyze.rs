@@ -2,6 +2,7 @@
 //! picture cuts, and the rhythm of its sound. All are heuristics meant to
 //! suggest edit points.
 
+use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -57,12 +58,28 @@ pub fn rhythm_cached(path: &Path, folder: &Path) -> Result<(Rhythm, bool)> {
     Ok((found, false))
 }
 
-/// Writes `text` to `entry` in `folder` whole or not at all. Not being able
+thread_local! {
+    static WRITE_CACHE: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Allow synchronous analysis to reuse caches without publishing new entries.
+pub fn without_cache_writes<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WRITE_CACHE.set(self.0);
+        }
+    }
+    let _restore = Restore(WRITE_CACHE.replace(false));
+    f()
+}
+
+/// Writes `bytes` to `entry` in `folder` whole or not at all. Not being able
 /// to keep it is no reason to fail.
-pub(crate) fn keep(folder: &Path, entry: &Path, text: &str) {
-    if std::fs::create_dir_all(folder).is_ok() {
+pub(crate) fn keep(folder: &Path, entry: &Path, bytes: impl AsRef<[u8]>) {
+    if WRITE_CACHE.get() && std::fs::create_dir_all(folder).is_ok() {
         let temporary = entry.with_extension(format!("{}.tmp", std::process::id()));
-        if std::fs::write(&temporary, text).is_ok() {
+        if std::fs::write(&temporary, bytes).is_ok() {
             let _ = std::fs::rename(&temporary, entry);
         }
     }

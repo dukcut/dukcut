@@ -21,8 +21,23 @@ Run `dukcut skills status` to see which copies of the
 [agent skill](installation.md#agent-skill) are available. Use
 `dukcut skills install` to install missing copies.
 
+## Project context
+
+Run `dukcut context videos/main/project.json --json` to start a session.
+It returns the revision, output settings, track and clip counts, duration,
+up to 50 top-level clips in project order, 10 validation problems and 20
+decisions from notes on the project, markers, tracks and clips. Read
+STYLE.md and NOTES.md separately for decisions kept outside the JSON.
+
+A readable project can have missing media. Check `problems` even on success.
+When validation fails, `duration` is null. If `truncated` is true, entries
+were omitted or shortened. Verify IDs against the project before editing.
+Use `describe --clip` for details and `validate` for the complete issue list.
+[Focused schemas](commands.md#machine-readable-output) describe individual
+operations, project sections and command answers.
+
 If several agents edit the same video, have each one read the revision
-from `dukcut describe PROJECT --json` before deciding on a change. See
+from `context` or `describe` with `--json` before deciding on a change. See
 [Concurrent edits and retries](editing.md#concurrent-edits-and-retries)
 for how to reject stale edits and retry a request after a lost response.
 

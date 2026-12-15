@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFile } from "node:fs/promises";
 
-import type { CompositeResult, CyclesResult, Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SkillsResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, UpdateResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
+import type { Answers, ContextResult, CompositeResult, CyclesResult, Event, AnalyzeResult, FetchResult, RelinkResult, CueCheckResult, MergeResult, SpeakersResult, SyncResult, BeatsResult, BenchResult, CheckResult, CorrectResult, CutRangesOp, DescribeResult, DiffResult, EditResult, FindResult, Finding, FrameResult, InitResult, OptionsResult, HistoryResult, ChapterInfo, ChaptersResult, MarkerInfo, MarkersResult, Preset, PresetsResult, ProbeResult, RenderResult, EncoderInfo, EncodersResult, FontFace, FontQuery, FontsResult, SheetResult, SkillsResult, SubtitlesExportResult, TemplateAddResult, TemplateKind, TemplateListResult, TemplateResult, TemplateShowResult, TemplatesFindResult, TemplatesUseResult, ReframeResult, TrackResult, TranscribeResult, UnsureResult, UpdateResult, ValidateResult, WatchEvent, WordMatch, WordsResult } from "./results.js";
 import type { Asset, At, BeatPick, CheckSettings, Clip, Color, Composition, Duck, Issue, Marker, Metadata, Op, Output, Placement, Project, Scene, Shape, Summary, TextStyle, Visualizer, Text, Track, TrackAudio, TrackKind, Variant } from "./types.js";
 
 export * as web from "./web.js";
@@ -284,6 +284,13 @@ export class DukcutError extends Error {
 
 /** A stretch of the timeline for a command: `[start, end]`, each seconds or a marker reference such as `"@intro"`, or `"@id"` for a marker that spans a stretch. */
 export type TimeRange = [At, At] | string;
+
+function requireRevision<T extends { revision: string }>(result: T): T {
+  if (typeof result.revision !== "string" || !/^[a-f0-9]{64}$/.test(result.revision)) {
+    throw new DukcutError("The dukcut CLI returned no valid project revision. Update dukcut before making conditional edits.");
+  }
+  return result;
+}
 
 function variantFlag(variant: string | undefined): string[] {
   return variant === undefined ? [] : ["--variant", variant];
@@ -564,6 +571,9 @@ export interface CheckOptions {
 /** A JSON Schema `dukcut schema` can print. */
 export type SchemaKind = "project" | "ops" | "transcript" | "answers";
 
+/** Request a whole schema or one independently usable part of it. */
+export type SchemaQuery = SchemaKind | { op: Op["op"] } | { command: keyof Answers } | { section: string };
+
 /** A coding agent `dukcut skills install` knows where to install for. */
 export type SkillAgent = "claude" | "codex" | "opencode" | "agents";
 
@@ -590,6 +600,8 @@ export interface DescribeOptions {
 export interface RunOptions {
   /** Working directory for the `dukcut` process. */
   cwd?: string;
+  /** Text to write to the `dukcut` process's standard input before closing it. */
+  stdin?: string;
 }
 
 type Answer = Record<string, any>;
@@ -625,7 +637,8 @@ export class Dukcut {
   run(args: (string | number)[], options: RunOptions = {}): Promise<Answer> {
     return new Promise((resolve, reject) => {
       const all = ["--json", ...args.map(String)];
-      execFile(this.bin, all, { maxBuffer: 256 * 1024 * 1024, cwd: options.cwd }, (error, stdout, stderr) => {
+      let inputError: Error | undefined;
+      const child = execFile(this.bin, all, { maxBuffer: 256 * 1024 * 1024, cwd: options.cwd }, (error, stdout, stderr) => {
         let answer: Answer | undefined;
         try {
           answer = JSON.parse(stdout);
@@ -633,13 +646,19 @@ export class Dukcut {
           // Reported below.
         }
         // Not every answer is an object with `ok`: `probe` answers with the bare facts.
-        if (!error && answer !== undefined && answer.ok !== false) {
+        if (!error && !inputError && answer !== undefined && answer.ok !== false) {
           return resolve(answer);
         }
         const issues: Issue[] = answer?.issues ?? [];
         const said = issues.map((issue) => issue.message).join("; ");
-        reject(new DukcutError(said || answer?.error || stderr.trim() || error?.message || "dukcut gave no answer", issues));
+        reject(new DukcutError(said || answer?.error || stderr.trim() || error?.message || inputError?.message || "dukcut gave no answer", issues));
       });
+      if (options.stdin !== undefined && child.stdin) {
+        // An early exit can close the pipe before all input is written. Keep
+        // collecting the CLI's response, which may explain why it stopped.
+        child.stdin.on("error", (error) => { inputError = error; });
+        child.stdin.end(options.stdin);
+      }
     });
   }
 
@@ -982,10 +1001,12 @@ export class Dukcut {
   /** Read the timeline and its revision together for a subsequent conditional edit. */
   async describeWithRevision(project: string, options: DescribeOptions = {}): Promise<DescribeResult> {
     const result = await this.description(project, options);
-    if (typeof result.revision !== "string" || !/^[a-f0-9]{64}$/.test(result.revision)) {
-      throw new DukcutError("The dukcut CLI returned no valid project revision. Update dukcut before making conditional edits.");
-    }
-    return result;
+    return requireRevision(result);
+  }
+
+  /** A bounded snapshot of the project. Inspect problems even on a successful read. */
+  async context(project: string): Promise<ContextResult> {
+    return requireRevision(await this.ask<ContextResult>(["context", project]));
   }
 
   private description(project: string, options: DescribeOptions): Promise<DescribeResult> {
@@ -1045,7 +1066,7 @@ export class Dukcut {
       ...(options.idempotencyKey !== undefined ? [`--idempotency-key=${options.idempotencyKey}`] : []),
       ...(options.ifRevision !== undefined ? [`--if-revision=${options.ifRevision}`] : []),
     ];
-    return this.ask<EditResult>(["edit", project, JSON.stringify(ops), ...flags]);
+    return this.ask<EditResult>(["edit", project, "-", ...flags], { stdin: JSON.stringify(ops) ?? "" });
   }
 
   undo(project: string): Promise<HistoryResult> {
@@ -1320,11 +1341,17 @@ export class Dukcut {
   /**
    * Returns the JSON Schema of the project format (`"project"`, default),
    * edit operations (`"ops"`), transcripts (`"transcript"`), or command
-   * `--json` answers (`"answers"`).
+   * `--json` answers (`"answers"`). Select a single operation, command
+   * answer or project section with e.g. `{ op: "trim" }`.
    */
-  schema(kind: SchemaKind = "project"): Promise<Record<string, unknown>> {
-    const flag = kind === "project" ? [] : [`--${kind}`];
-    return this.ask<Record<string, unknown>>(["schema", ...flag]);
+  schema(query: SchemaQuery = "project"): Promise<Record<string, unknown>> {
+    if (typeof query === "string") {
+      return this.ask(["schema", ...(query === "project" ? [] : [`--${query}`])]);
+    }
+    const selector = "op" in query ? ["--op", query.op]
+      : "command" in query ? ["--command", query.command]
+      : ["--section", query.section];
+    return this.ask(["schema", ...selector, "--compact"]);
   }
 
   /** Replaces this `dukcut` binary with the latest release, or `tag` (such as `"v0.5.0"`). */

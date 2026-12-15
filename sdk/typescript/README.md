@@ -30,7 +30,22 @@ npm install dukcut
 bun add dukcut
 ```
 
+## Reading a project
+
+`await dukcut.context(path)` returns a bounded snapshot with a revision,
+clips, validation problems and decisions from notes. Check `problems` even
+when the call succeeds. If `truncated` is true, inspect the project for
+omitted entries or shortened IDs before editing.
+
+Fetch just the relevant schema with `dukcut.schema({ op: "trim" })`,
+`dukcut.schema({ section: "text" })` or `dukcut.schema({ command: "render" })`.
+The existing whole-schema calls still work.
+
 ## Editing a shared project
+
+`edit` sends operations through standard input, so even large batches fit
+in a single edit. If you override `Dukcut.run`, forward its options argument
+to preserve the edit payload in `options.stdin`.
 
 Use the revision you inspected to avoid applying decisions to a changed
 timeline. Save the request key with your job so a retry can reuse it.

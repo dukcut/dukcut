@@ -14,6 +14,7 @@ Every command at a glance, with a link to where it is explained.
 | `correct TRANSCRIPT` | Replace words of a transcript (`--replace 'FROM=TO'`, `--dry-run`, `-o`), or list those recognition was unsure of (`--unsure [P]`); say who speaks (`--speaker ID` with `--range`/`--find`, `--rename OLD=NEW`, `--name ID=NAME`, `--by-channel LEFT,RIGHT`) | [Correcting a transcript](transcripts.md#correcting-a-transcript), [Speakers](transcripts.md#speakers) |
 | `transcripts merge FILE FILE… --speaker ID… -o OUT` | One transcript of the transcripts of one recording per person, each word with its speaker; `--offset ID=SECONDS` from `dukcut sync`, bleed between mics dropped | [Speakers](transcripts.md#speakers) |
 | `validate PROJECT` | Check a project (or with `--variant`, one of its variants) without rendering it | [Project format](project-format.md) |
+| `context PROJECT` | Read the revision, clips, validation problems and decisions in notes | [Working with an agent](working-with-an-agent.md#project-context) |
 | `describe PROJECT` | The timeline, compactly; or what plays at `--at`, one `--clip`, a `--range` | [Editing](editing.md) |
 | `beats PROJECT --clip ID` | A music clip's beats at their timeline times | [Beats on the timeline](beats.md#beats-on-the-timeline) |
 | `track PROJECT --clip ID --at T --point X,Y` | Follow a point of a video clip through it: the track as keys (`--tolerance` pixels), every frame with `--all`, and where it was lost; `--range`, `--size` | [Following a point](animation.md#following-a-point) |
@@ -38,7 +39,7 @@ Every command at a glance, with a link to where it is explained.
 | `bench [PROJECT]` | How fast a project renders, and where the time goes; a standard project without one | [Benchmarking](rendering.md#benchmarking) |
 | `template FILE` | Make projects by filling a template's `{{placeholders}}` | [Templates](templates-and-sdk.md#templates) |
 | `templates find`, `show`, `use`, `add` | Search reusable project templates and building blocks (`dukcut/templates` by default), inspect them, combine them into a new project, or merge blocks into an existing one | [Template registry](templates-and-sdk.md#template-registry-dukcut-templates) |
-| `schema` | The JSON Schema of the project (`--ops`, `--answers`, `--transcript` for the others) | [Machine-readable output](#machine-readable-output) |
+| `schema` | JSON Schemas for a project, edit operations, transcripts or answers. Select one with `--op`, `--section` or `--command` | [Machine-readable output](#machine-readable-output) |
 | `update [VERSION]` | Replace the binary with a release | [Update](installation.md#update) |
 | `skills install`, `skills update`, `skills status` | Install, update or inspect agent skills. Preview writes with `--dry-run` | [Agent skill](installation.md#agent-skill) |
 
@@ -110,7 +111,20 @@ Other failures produce `{"ok":false,"error":"…"}`. A cancelled `render` or
 `bench` uses that same answer when run with `--json` alone.
 
 `dukcut schema --answers` prints the JSON Schema of the command answers and
-failure shapes. `dukcut schema` and its variants write raw JSON Schema. With
+failure shapes. For a smaller response, pick one selector. Each result
+includes the definitions it references.
+
+```sh
+dukcut schema --op trim                 # one operation object
+dukcut schema --section text            # a project definition
+dukcut schema --section tracks          # a top-level project field
+dukcut schema --command render          # a JSON answer
+dukcut schema --command 'words --find'  # exact key from --answers
+```
+
+Add `--compact` to any schema query for one line without indentation.
+The full schemas remain available with `schema`, `schema --ops`,
+`schema --transcript` and `schema --answers`. With
 `--json --progress`, the schema fields are part of the `done` line.
 
 ### Progress

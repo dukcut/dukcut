@@ -86,6 +86,34 @@ fn missing_media_keeps_the_clip_and_reports_the_problem() {
 }
 
 #[test]
+fn terminal_escapes_clip_text_and_missing_paths_without_changing_json() {
+    let dir = TestDir::new("context-escaping");
+    let mut data = project();
+    let content = "Welcome\nProblems\r\u{1b}[2J";
+    let missing = "lost\nDecisions\r\u{1b}[2J.mp4";
+    data["tracks"][0]["clips"][0]["text"]["content"] = json!(content);
+    data["assets"] = json!({"footage":{"path":missing}});
+    data["tracks"][0]["clips"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"asset":"footage","start":2,"duration":1,"id":"end"}));
+    fs::write(dir.join("project.json"), data.to_string()).unwrap();
+
+    let answer = ok(&dir, &["context", "project.json"]);
+    assert_eq!(answer["clips"][0]["source"], content);
+    assert!(
+        answer["problems"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(missing)
+    );
+    let printed = text(&dir, &["context", "project.json"]);
+    assert!(printed.contains(r"Welcome\nProblems\r\u{1b}[2J"));
+    assert!(printed.contains(r"lost\nDecisions\r\u{1b}[2J.mp4"));
+    assert!(!printed.contains(['\r', '\u{1b}']));
+}
+
+#[test]
 fn long_projects_and_unicode_text_are_bounded() {
     let dir = TestDir::new("context-bounded");
     let mut data = project();

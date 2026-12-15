@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::Result;
-use dukcut_core::project::Clip;
+use dukcut_core::{Issue, project::Clip};
 
 use crate::common::{Invalid, report};
 use crate::output::{self, ContextAnswer, ContextClip, Yes};
@@ -40,8 +40,24 @@ fn source(clip: &Clip) -> (&'static str, Option<&str>) {
     }
 }
 
+// The shared reporter prints these fields verbatim, including project paths.
+fn escape_diagnostics(issues: &mut [Issue]) {
+    for issue in issues {
+        issue.path = issue.path.escape_debug().to_string();
+        issue.message = issue.message.escape_debug().to_string();
+        if let Some(hint) = &mut issue.hint {
+            *hint = hint.escape_debug().to_string();
+        }
+    }
+}
+
 pub fn context_command(path: &Path, as_json: bool) -> Result<()> {
-    let (project, revision) = dukcut_engine::read_with_revision(path).map_err(Invalid)?;
+    let (project, revision) = dukcut_engine::read_with_revision(path).map_err(|mut issues| {
+        if !as_json {
+            escape_diagnostics(&mut issues);
+        }
+        Invalid(issues)
+    })?;
     let (duration, mut problems) = match dukcut_engine::resolve(&project, path) {
         Ok(timeline) => (Some(timeline.duration()), Vec::new()),
         Err(issues) => (None, issues),
@@ -125,12 +141,12 @@ pub fn context_command(path: &Path, as_json: bool) -> Result<()> {
     if as_json {
         output::print(&answer);
     } else {
-        print_context(&answer);
+        print_context(answer);
     }
     Ok(())
 }
 
-fn print_context(answer: &ContextAnswer) {
+fn print_context(mut answer: ContextAnswer) {
     println!("revision {}", answer.revision);
     println!(
         "{}x{} at {} fps, {} tracks, {} clips",
@@ -142,19 +158,20 @@ fn print_context(answer: &ContextAnswer) {
     for clip in &answer.clips {
         println!(
             "  {} / {}  {}s +{}s (in {}s)  {} {}",
-            clip.track,
-            clip.id,
+            clip.track.escape_debug(),
+            clip.id.escape_debug(),
             clip.start,
             clip.duration,
             clip.source_in,
             clip.kind,
-            clip.source.as_deref().unwrap_or_default()
+            clip.source.as_deref().unwrap_or_default().escape_debug()
         );
     }
     println!("Problems");
     if answer.problems.is_empty() {
         println!("  none");
     } else {
+        escape_diagnostics(&mut answer.problems);
         report(&answer.problems, false);
     }
     println!("Decisions");

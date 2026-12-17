@@ -11,7 +11,7 @@ pub enum Event {
     First(PathBuf, f64),
     Ready(PathBuf),
     Review(crate::review::Proposal),
-    Info(String),
+    Notice(crate::Notice),
     Reload,
 
     Strip(Vec<PathBuf>, Vec<f32>),
@@ -49,10 +49,12 @@ pub fn preview(project: &Path, dir: &Path, duration: f64, tx: &Sender<Event>) ->
             ])
             .arg(&movie),
     )?;
-    tx.send(Event::Info(format!(
-        "Preview  ·  {} frames rendered   /   {} reused",
-        report["encoded_frames"], report["cached_frames"]
-    )))?;
+    if std::env::var_os("DUKCUT_SMOKE").is_some() {
+        eprintln!(
+            "Preview: {} frames rendered, {} reused",
+            report["encoded_frames"], report["cached_frames"]
+        );
+    }
     tx.send(Event::Ready(movie.clone()))?;
     strips(
         &[crate::live::Cut {
@@ -205,14 +207,21 @@ pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String>
                 continue;
             }
             let msg = match v["type"].as_str() {
-                Some("turn.started") => Some("Thinking…"),
-                Some("item.started") => v["item"]["type"].as_str(),
+                Some("turn.started") => {
+                    let _ = tx.send(Event::Notice(crate::Notice::progress("Thinking…")));
+                    None
+                }
                 Some("item.completed") if v["item"]["type"] == "agent_message" => {
                     answer = v["item"]["text"].as_str().unwrap_or_default().to_owned();
                     Some(answer.as_str())
                 }
-                Some("error") => v["message"].as_str(),
-                Some("turn.failed") => v["error"]["message"].as_str(),
+                Some("error" | "turn.failed") => {
+                    let _ = tx.send(Event::Notice(crate::Notice::error(
+                        "Agent request failed",
+                        line.clone(),
+                    )));
+                    None
+                }
                 _ => None,
             };
             if let Some(m) = msg {
@@ -273,10 +282,7 @@ fn live_codex() {
             _ => None,
         })
         .collect();
-    assert!(
-        lines.len() > 1 && lines.iter().any(|s| s.contains("READY")),
-        "{lines:?}"
-    );
+    assert!(lines.iter().any(|s| s.contains("READY")), "{lines:?}");
 }
 
 #[test]

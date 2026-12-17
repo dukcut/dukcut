@@ -1,3 +1,4 @@
+use super::notice::{Notice, Unreadable};
 use super::{Event, Layout, Studio, rect, review};
 use anyhow::{Context as _, Result, ensure};
 use dukcut_core::{Project, TrackKind, sha256};
@@ -78,9 +79,9 @@ fn import(
     let mut next = 1;
     for file in files {
         let info = review::run(review::cli().arg("probe").arg(&file))
-            .with_context(|| format!("Cannot import {}", file.display()))?;
+            .with_context(|| Unreadable(file.clone()))?;
         let audio = info["video"].is_null();
-        ensure!(!audio || !info["audio"].is_null(), "No playable streams");
+        anyhow::ensure!(!audio || !info["audio"].is_null(), Unreadable(file.clone()));
         let duration = if info["still"] == true {
             4.
         } else {
@@ -148,6 +149,7 @@ impl Studio {
         self.name = self.path.file_name().unwrap().to_string_lossy().into();
         self.annotations = notes;
         self.history.clear();
+        self.notice = None;
         self.messages.clear();
         self.draft.clear();
         self.note = None;
@@ -158,10 +160,7 @@ impl Studio {
         Ok(())
     }
     fn report(&mut self, msg: String) {
-        self.library = false;
-        self.notes_open = false;
-        self.manual.inspect = false;
-        self.messages.push(msg);
+        self.notice = Some(Notice::info(msg));
     }
     pub(super) fn picked(
         &mut self,
@@ -184,14 +183,11 @@ impl Studio {
         }
         self.busy = true;
         self.exported = None;
-        self.report(
-            if action == Action::Export {
-                "Exporting H.264 · full resolution…"
-            } else {
-                "Checking media… "
-            }
-            .into(),
-        );
+        self.notice = Some(Notice::progress(if action == Action::Export {
+            "Exporting video…"
+        } else {
+            "Checking media…"
+        }));
         let path = self.path.clone();
         let revision = self.revision.clone();
         let tx = self.tx.clone();
@@ -206,7 +202,7 @@ impl Studio {
             } else {
                 import(&path, &revision, files, reuse, image).map(Event::Review)
             };
-            let _ = tx.send(result.unwrap_or_else(|e| Event::Info(format!("{e:#}"))));
+            let _ = tx.send(result.unwrap_or_else(|e| Event::Notice(Notice::file(action, e))));
             let _ = tx.send(Event::Done);
         });
         Ok(())
@@ -275,7 +271,7 @@ impl Studio {
             .await;
             let _ = this.update(cx, |s, cx| {
                 if let Err(e) = result.and_then(|files| s.picked(action, files, None)) {
-                    s.report(format!("{e:#}"))
+                    s.notice = Some(Notice::file(action, e))
                 }
                 cx.notify()
             });
@@ -519,8 +515,8 @@ impl Studio {
                         .text_color(rgb(t.muted))
                         .child("New projects start at 1920 × 1080, 30 fps"),
                 );
-            if let Some(msg) = self.messages.last() {
-                home = home.child(div().text_color(rgb(t.alert)).child(msg.clone()));
+            if self.notice.is_some() {
+                home = home.child(self.notice_view(cx).w(px(width)));
             }
             return home;
         }
@@ -617,7 +613,7 @@ impl Studio {
                             if let Err(e) =
                                 s.picked(Action::Import, vec![file.clone()], Some(id.clone()))
                             {
-                                s.report(e.to_string())
+                                s.notice = Some(Notice::file(Action::Import, e))
                             }
                         }),
                     ));

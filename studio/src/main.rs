@@ -3,6 +3,8 @@ mod files;
 mod jobs;
 mod live;
 mod manual;
+mod notice;
+use notice::Notice;
 mod review;
 #[cfg(feature = "review-smoke")]
 mod smoke;
@@ -67,6 +69,7 @@ enum Drag {
 }
 type Card = (String, Option<PathBuf>);
 struct Studio {
+    notice: Option<Notice>,
     theme: theme::Palette,
     mode: theme::Mode,
     hover_time: Option<f64>,
@@ -192,6 +195,7 @@ impl Studio {
         }
         self.manual.inspect = false;
         self.notes_open = false;
+        self.notice = None;
         self.busy = true;
         let clips: Vec<_> = self
             .project
@@ -225,8 +229,8 @@ impl Studio {
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<()> {
                 let answer = jobs::agent(claude, prompt, &tx)?;
-                if let Some((summary, ops)) = review::parse(&answer)? {
-                    tx.send(Event::Info(format!("{summary} · Validating…")))?;
+                if let Some((_summary, ops)) = review::parse(&answer)? {
+                    tx.send(Event::Notice(Notice::progress("Validating edits…")))?;
                     tx.send(Event::Review(review::validate(
                         &path, revision, ops, image,
                     )?))?;
@@ -234,7 +238,10 @@ impl Studio {
                 Ok(())
             })();
             if let Err(e) = result {
-                let _ = tx.send(Event::Info(format!("Request failed: {e:#}")));
+                let _ = tx.send(Event::Notice(Notice::error(
+                    "Agent request failed",
+                    format!("{e:#}"),
+                )));
             }
             let _ = tx.send(Event::Done);
         });
@@ -243,7 +250,7 @@ impl Studio {
         if let Err(e) = review::save(&self.path, &self.annotations) {
             self.manual.inspect = false;
             self.notes_open = false;
-            self.messages.push(format!("Could not save notes: {e}"))
+            self.notice = Some(Notice::error("Couldn’t save notes", e.to_string()))
         }
     }
     fn finish_drag(&mut self) {
@@ -287,6 +294,7 @@ impl Studio {
         let revision = self.revision.clone();
         let proposal = self.proposal.take();
         self.compare = false;
+        self.notice = None;
         self.busy = true;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -305,7 +313,10 @@ impl Studio {
                 Ok(())
             })();
             if let Err(e) = result {
-                let _ = tx.send(Event::Info(format!("{action}: {e:#}")));
+                let _ = tx.send(Event::Notice(Notice::error(
+                    "Project update failed",
+                    format!("{action}: {e:#}"),
+                )));
             }
             let _ = tx.send(Event::Done);
         });
@@ -439,13 +450,19 @@ impl Studio {
         );
     }
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.notice.as_ref().is_some_and(Notice::expired) {
+            self.notice = None;
+        }
         if let Some(rx) = &self.catalog {
             self.cards.extend(rx.try_iter());
         }
         while let Ok(e) = self.rx.try_recv().or_else(|_| self.preview_rx.try_recv()) {
             match e {
                 Event::Exported(path) => {
-                    self.messages.push(format!("Exported {}", path.display()));
+                    self.notice = Some(Notice::success(
+                        "Export complete",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                    ));
                     self.exported = Some(path);
                 }
                 Event::Review(p) => {
@@ -461,10 +478,10 @@ impl Studio {
                 }
                 Event::Reload => {
                     if let Err(e) = self.reload() {
-                        self.messages.push(format!("Reload: {e}"))
+                        self.notice = Some(Notice::error("Couldn’t reload project", e.to_string()))
                     }
                 }
-                Event::Info(s) => self.messages.push(s),
+                Event::Notice(n) => self.notice = Some(n),
                 Event::Direct(cuts) => {
                     self.direct = true;
                     self.loading = Instant::now();
@@ -528,9 +545,14 @@ impl Studio {
                     if self.player.is_none() {
                         self.status = "Preview failed · see details in panel".into();
                     }
-                    self.messages.push(s)
+                    self.notice = Some(Notice::error("Preview unavailable", s));
                 }
-                Event::Done => self.busy = false,
+                Event::Done => {
+                    self.busy = false;
+                    if self.notice.as_ref().is_some_and(Notice::is_progress) {
+                        self.notice = None;
+                    }
+                }
                 Event::Stats(s) => self.stats = s,
             }
         }
@@ -582,6 +604,7 @@ impl Studio {
                 self.seek(self.duration / 2.);
                 self.zoom(2.);
                 if std::env::var_os("DUKCUT_SMOKE_AGENT").is_some() {
+                    self.notice = None;
                     self.busy = true;
                     let tx = self.tx.clone();
                     let claude = self.claude;
@@ -1035,7 +1058,7 @@ impl Render for Studio {
                     cx.listener(|this, _, _, _| {
                         this.proposal = None;
                         this.compare = false;
-                        this.messages.push("Proposal discarded".into())
+                        this.notice = Some(Notice::info("Proposal discarded"))
                     }),
                 ));
             if p.image.is_some() {
@@ -1126,6 +1149,7 @@ impl Render for Studio {
                         ),
                 )
                 .child(div().h(px(1.)).bg(rgb(t.line)))
+                .when(self.notice.is_some(), |p| p.child(self.notice_view(cx)))
                 .child(log)
                 .child(
                     div()
@@ -1409,7 +1433,10 @@ fn start_preview(
             if worker.send(Event::Direct(cuts.clone())).is_ok()
                 && let Err(e) = jobs::strips(&cuts, dir.path(), duration, &worker)
             {
-                let _ = worker.send(Event::Info(format!("Timeline: {e}")));
+                let _ = worker.send(Event::Notice(Notice::error(
+                    "Timeline unavailable",
+                    e.to_string(),
+                )));
             }
             return;
         }
@@ -1498,6 +1525,7 @@ fn main() -> anyhow::Result<()> {
                     })
                     .detach();
                     Studio {
+                        notice: None,
                         theme: theme::DARK,
                         mode: Default::default(),
                         hover_time: None,

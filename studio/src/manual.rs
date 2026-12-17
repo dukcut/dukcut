@@ -44,6 +44,7 @@ impl Studio {
         if self.busy || self.proposal.is_some() {
             return;
         }
+        self.notice = Some(super::Notice::progress("Validating edit…"));
         self.busy = true;
         self.manual.inspect = false;
         self.notes_open = false;
@@ -58,7 +59,7 @@ impl Studio {
         std::thread::spawn(move || {
             let event = match review::validate(&path, revision, json!([op]).to_string(), image) {
                 Ok(p) => Event::Review(p),
-                Err(e) => Event::Info(format!("Edit rejected: {e:#}")),
+                Err(e) => Event::Notice(super::Notice::error("Edit rejected", format!("{e:#}"))),
             };
             let _ = tx.send(event);
             let _ = tx.send(Event::Done);

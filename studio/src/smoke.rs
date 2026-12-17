@@ -131,6 +131,18 @@ impl Fixture {
             }
             13 => {
                 assert_eq!(s.duration, 0.);
+                let file = self.dir.path().join("incident-report.md");
+                std::fs::write(&file, "# A document, not media").unwrap();
+                s.picked(Action::Import, vec![file], None).unwrap();
+                assert!(s.notice.as_ref().unwrap().is_progress());
+                self.stage = 20;
+            }
+            20 if !s.busy => {
+                assert!(s.notice.as_ref().unwrap().is_import_error());
+                assert!(s.messages.is_empty() && s.history.is_empty() && s.proposal.is_none());
+                self.stage = 21;
+            }
+            21 => {
                 s.picked(
                     Action::Import,
                     vec![self.dir.path().join("source.mp4")],

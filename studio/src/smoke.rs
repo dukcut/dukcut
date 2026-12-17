@@ -36,10 +36,15 @@ impl Fixture {
         let ready = s.player.as_ref().is_some_and(|p| p.frame.is_some()) && !s.busy;
         match self.stage {
             0 if ready => {
+                s.mode = super::theme::Mode::Light;
                 s.welcome = true;
                 self.stage = 18;
             }
             18 => {
+                s.mode = super::theme::Mode::Dark;
+                self.stage = 19;
+            }
+            19 => {
                 s.welcome = false;
                 s.annotations
                     .push(super::Note::new(1., [0.2, 0.2, 0.6, 0.7]));
@@ -139,6 +144,7 @@ impl Fixture {
                 self.stage = 15;
             }
             15 if ready => {
+                s.mode = super::theme::Mode::Light;
                 s.show_library();
                 self.stage = 16;
             }

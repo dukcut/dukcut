@@ -7,6 +7,8 @@ use std::{
 };
 pub enum Event {
     Exported(PathBuf),
+    Direct(Vec<crate::live::Cut>),
+    First(PathBuf, f64),
     Ready(PathBuf),
     Review(crate::review::Proposal),
     Info(String),
@@ -52,64 +54,105 @@ pub fn preview(project: &Path, dir: &Path, duration: f64, tx: &Sender<Event>) ->
         report["encoded_frames"], report["cached_frames"]
     )))?;
     tx.send(Event::Ready(movie.clone()))?;
+    strips(
+        &[crate::live::Cut {
+            file: movie,
+            source: 0.,
+            start: 0.,
+            duration,
+            audio: true,
+        }],
+        dir,
+        duration,
+        tx,
+    )
+}
+pub fn strips(
+    cuts: &[crate::live::Cut],
+    dir: &Path,
+    duration: f64,
+    tx: &Sender<Event>,
+) -> Result<()> {
     let count = (duration * 2.).ceil().clamp(1., 96.) as usize;
-    let filter = format!(
-        "fps={}:round=up,scale=100:54:force_original_aspect_ratio=decrease,pad=100:54:(ow-iw)/2:(oh-ih)/2",
-        count as f64 / duration
-    );
-    run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&movie)
-        .args(["-vf", &filter, "-frames:v", &count.to_string()])
-        .arg(dir.join("%d.jpg")))?;
-    let images = (1..=count)
-        .map(|i| dir.join(format!("{i}.jpg")))
-        .take_while(|p| p.exists())
-        .collect();
-    tx.send(Event::Strip(images, vec![]))?;
-    let audio = run(Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=index",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(&movie))?;
-    if audio.is_empty() {
-        return Ok(());
-    }
-    // Reduce PCM as it arrives, keeping memory independent of the movie length.
-    let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(movie)
-        .args(["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
-        .stdout(Stdio::piped())
-        .spawn()?;
+    let mut images = Vec::new();
     let mut peaks = vec![0f32; 4096];
-    let mut input = BufReader::new(child.stdout.take().unwrap());
-    let mut sample = [0; 2];
-    let mut n = 0usize;
-    use std::io::Read;
-    while input.read_exact(&mut sample).is_ok() {
-        let i = ((n as f64 * 4096. / (8000. * duration)) as usize).min(4095);
-        peaks[i] = peaks[i].max(i16::from_le_bytes(sample).unsigned_abs() as f32 / 32768.);
-        n += 1;
+    for (i, c) in cuts.iter().enumerate() {
+        let n = (((c.start + c.duration) / duration * count as f64).round() as usize)
+            .saturating_sub(images.len());
+        let input = || {
+            let mut cmd = crate::review::tool("ffmpeg");
+            cmd.args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-ss",
+                &c.source.to_string(),
+                "-i",
+            ])
+            .arg(&c.file)
+            .args(["-t", &c.duration.to_string()]);
+            cmd
+        };
+        if n > 0 {
+            let filter = format!(
+                "fps={}:round=up,scale=100:54:force_original_aspect_ratio=decrease,pad=100:54:(ow-iw)/2:(oh-ih)/2",
+                n as f64 / c.duration
+            );
+            run(input()
+                .args(["-vf", &filter, "-frames:v", &n.to_string()])
+                .arg(dir.join(format!("strip-{i}-%d.jpg"))))?;
+            images.extend(
+                (1..=n)
+                    .map(|j| dir.join(format!("strip-{i}-{j}.jpg")))
+                    .take_while(|p| p.exists()),
+            );
+        }
+        if !c.audio {
+            continue;
+        }
+        if cuts.len() == 1
+            && run(crate::review::tool("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=index",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&c.file))?
+            .is_empty()
+        {
+            continue;
+        }
+        let mut child = input()
+            .args(["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut sample = [0; 2];
+        let mut j = 0usize;
+        use std::io::Read;
+        while reader.read_exact(&mut sample).is_ok() {
+            let index = (((c.start + j as f64 / 8000.) / duration * 4096.) as usize).min(4095);
+            peaks[index] =
+                peaks[index].max(i16::from_le_bytes(sample).unsigned_abs() as f32 / 32768.);
+            j += 1;
+        }
+        ensure!(child.wait()?.success(), "Could not decode waveform");
     }
-    ensure!(child.wait()?.success(), "Could not decode waveform");
-    tx.send(Event::Strip(vec![], peaks))?;
+    tx.send(Event::Strip(images, peaks))?;
     Ok(())
 }
 pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String> {
     let mut answer = String::new();
     let dir = tempfile::tempdir()?;
     let mut command = if claude {
-        Command::new("claude")
+        crate::review::tool("claude")
     } else {
-        Command::new("codex")
+        crate::review::tool("codex")
     };
     if claude {
         command.args([

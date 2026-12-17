@@ -1,10 +1,12 @@
 #![allow(unexpected_cfgs)]
 mod files;
 mod jobs;
+mod live;
 mod manual;
 mod review;
 #[cfg(feature = "review-smoke")]
 mod smoke;
+mod theme;
 use review::{Note, Proposal};
 mod player;
 use dukcut_core::Project;
@@ -17,8 +19,7 @@ use std::{
     sync::mpsc::{Receiver, Sender, channel},
     time::Instant,
 };
-const MINT: u32 = 0x73e4c0;
-const PANEL: u32 = 0x191c23;
+
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Div {
     div()
         .absolute()
@@ -66,6 +67,13 @@ enum Drag {
 }
 type Card = (String, Option<PathBuf>);
 struct Studio {
+    theme: theme::Palette,
+    mode: theme::Mode,
+    hover_time: Option<f64>,
+    cinema: bool,
+    direct: bool,
+    loading: Instant,
+    partial: Option<f64>,
     cards: std::collections::HashMap<String, Card>,
     catalog: Option<Receiver<(String, Card)>>,
     welcome: bool,
@@ -120,6 +128,16 @@ impl Studio {
     fn seek(&mut self, t: f64) {
         self.manual.stop_at = None;
         self.compare = false;
+        if let Some(end) = self.partial
+            && t >= end
+        {
+            self.resume = t;
+            if let Some(p) = &mut self.player {
+                p.play(false)
+            }
+            return;
+        }
+        self.resume = 0.;
         if let Some(p) = &mut self.player {
             p.seek(t.clamp(
                 0.,
@@ -301,6 +319,11 @@ impl Studio {
             .pos()
             .min((duration - 1. / project.output.fps.as_f64()).max(0.));
         self.player = None;
+        self.cinema = false;
+        self.hover_time = None;
+        self.direct = false;
+        self.partial = None;
+        self.loading = Instant::now();
         self.images.clear();
         self.peaks.clear();
         self.pending = None;
@@ -312,7 +335,7 @@ impl Studio {
         self.project = project;
         self.revision = dukcut_core::sha256::hex(text.as_bytes());
         self.status = "Updating preview…".into();
-        self.preview_rx = start_preview(self.path.clone(), dir.clone(), duration);
+        self.preview_rx = start_preview(self.path.clone(), dir.clone(), duration, true);
         self.catalog = None;
         self.cards.clear();
         self.library = false;
@@ -373,7 +396,16 @@ impl Studio {
             }
         } else {
             match k.key.as_str() {
+                "f" if self.player.is_some() => {
+                    self.cinema = !self.cinema;
+                    self.library = false;
+                    self.compare = false;
+                }
+                "escape" if self.cinema => self.cinema = false,
+                "home" => self.seek(0.),
+                "end" => self.seek(self.duration),
                 "m" if self.player.is_some() => {
+                    self.cinema = false;
                     self.annotations
                         .push(Note::new(self.pos(), [0., 0., 1., 1.]));
                     self.persist();
@@ -394,6 +426,18 @@ impl Studio {
         }
         cx.notify()
     }
+    fn fallback(&mut self) {
+        self.direct = false;
+        self.resume = self.pos().max(self.resume);
+        self.player = None;
+        self.status = "Preparing compatible preview…".into();
+        self.preview_rx = start_preview(
+            self.path.clone(),
+            self.preview_dir.clone(),
+            self.duration,
+            false,
+        );
+    }
     fn tick(&mut self, cx: &mut Context<Self>) {
         if let Some(rx) = &self.catalog {
             self.cards.extend(rx.try_iter());
@@ -407,6 +451,7 @@ impl Studio {
                 Event::Review(p) => {
                     self.library = false;
                     self.compare = p.image.is_some();
+                    self.cinema = false;
                     self.proposal = Some(p);
                     self.manual.inspect = false;
                     self.notes_open = false;
@@ -420,12 +465,43 @@ impl Studio {
                     }
                 }
                 Event::Info(s) => self.messages.push(s),
+                Event::Direct(cuts) => {
+                    self.direct = true;
+                    self.loading = Instant::now();
+                    self.player = Player::direct(&cuts);
+                    if self.player.is_none() {
+                        self.fallback()
+                    } else {
+                        self.status = "Opening sources…".into();
+                        if self.resume > 0. {
+                            self.seek(self.resume);
+                            self.resume = 0.;
+                        }
+                    }
+                }
+                Event::First(path, end) => {
+                    if self.resume < end {
+                        self.partial = Some(end);
+                        self.player = Some(Player::new(&path));
+                        if self.resume > 0. {
+                            self.seek(self.resume);
+                            self.resume = 0.;
+                        }
+                    }
+                }
                 Event::Ready(path) => {
+                    let playing = self.player.as_ref().is_some_and(|p| p.playing);
+                    if self.partial.take().is_some() && self.resume == 0. {
+                        self.resume = self.pos();
+                    }
                     self.player = Some(Player::new(&path));
                     self.status = "Loading video…".into();
                     if self.resume > 0. {
                         self.seek(self.resume);
                         self.resume = 0.;
+                    }
+                    if playing {
+                        self.toggle();
                     }
                 }
                 Event::Strip(images, peaks) => {
@@ -472,6 +548,12 @@ impl Studio {
                         self.latency = format!("Seek {} ms", at.elapsed().as_millis());
                     }
                 }
+                Err(_) if self.direct => self.fallback(),
+                Ok(false)
+                    if self.direct && p.frame.is_none() && self.loading.elapsed().as_secs() > 5 =>
+                {
+                    self.fallback()
+                }
                 Err(e) => self.status = e.into(),
                 _ => {}
             }
@@ -492,7 +574,11 @@ impl Studio {
             self.fixture = Some(f);
         }
         if let Some(start) = self.smoke {
-            if self.frames == 1 && self.pending.is_none() && self.latency.is_empty() {
+            if self.partial.is_none()
+                && self.frames == 1
+                && self.pending.is_none()
+                && self.latency.is_empty()
+            {
                 self.seek(self.duration / 2.);
                 self.zoom(2.);
                 if std::env::var_os("DUKCUT_SMOKE_AGENT").is_some() {
@@ -510,7 +596,7 @@ impl Studio {
                 }
             }
             if !self.latency.is_empty()
-                && !self.player.as_ref().unwrap().playing
+                && self.player.as_ref().is_some_and(|p| !p.playing)
                 && self.frames >= 2
                 && self.frames < 4
             {
@@ -523,7 +609,8 @@ impl Studio {
                     && !self.stats.is_empty())
             {
                 eprintln!(
-                    "frames={} position={} thumbs={} peaks={} {} {} {} {:?}",
+                    "direct={} frames={} position={} thumbs={} peaks={} {} {} {} {:?}",
+                    self.direct,
                     self.frames,
                     self.pos(),
                     self.images.len(),
@@ -540,29 +627,53 @@ impl Studio {
 }
 impl Studio {
     fn timeline(&self, l: Layout) -> Div {
+        let t = self.theme;
         let w = l.width;
         if self.duration == 0. {
             return rect(0., l.top, w, l.height - l.top)
-                .bg(rgb(PANEL))
+                .bg(rgb(t.panel))
                 .flex()
                 .justify_center()
                 .items_center()
-                .text_color(rgb(0x95a4bc))
+                .text_color(rgb(t.muted))
                 .child("TIMELINE    /    Import media to begin");
         }
         let scale = (self.zoom / self.duration) as f32 * w;
         let x = |t: f64| (t - self.offset) as f32 * scale;
         let mut bar = rect(0., l.top, w, l.height - l.top)
-            .bg(rgb(PANEL))
+            .bg(rgb(t.panel))
             .cursor_pointer();
-        for i in 0..10 {
-            let t = self.offset + self.duration / self.zoom * i as f64 / 10.;
+        let divisions = (w / 110.).floor().max(2.) as usize;
+        for i in 0..divisions * 5 {
+            let at = w * i as f32 / (divisions * 5) as f32;
+            let major = i % 5 == 0;
             bar = bar.child(
-                rect(x(t), 6., 100., 22.)
-                    .text_color(rgb(0x9baaba))
-                    .child(format!("│ {t:.2}s")),
+                rect(
+                    at,
+                    if major { 12. } else { 22. },
+                    1.,
+                    if major { 16. } else { 6. },
+                )
+                .bg(rgb(if major { t.muted } else { t.line })),
             );
+            if major {
+                let tick =
+                    self.offset + self.duration / self.zoom * i as f64 / (divisions * 5) as f64;
+                bar = bar.child(
+                    rect(at + 5., 3., 102., 20.)
+                        .text_xs()
+                        .text_color(rgb(t.muted))
+                        .child(format!(
+                            "{:02}:{:05.2}",
+                            (tick / 60.).floor() as u64,
+                            tick % 60.
+                        )),
+                );
+            }
         }
+        bar = bar
+            .child(rect(0., 80., w, 40.).bg(rgb(t.bg)))
+            .child(rect(0., 100., w, 1.).bg(rgb(t.line)));
         let span = w * self.zoom as f32 / self.images.len().max(1) as f32;
         for (i, path) in self.images.iter().enumerate() {
             let left = x(0.) + i as f32 * span;
@@ -584,11 +695,24 @@ impl Studio {
                 let b = index(i + 1).clamp(a + 1, self.peaks.len());
                 let h = self.peaks[a..b].iter().copied().fold(0., f32::max).sqrt() * 36.;
                 bar =
-                    bar.child(rect(i as f32 * 4., 100. - h / 2., 2., h.max(1.)).bg(rgb(0x5eb59f)));
+                    bar.child(rect(i as f32 * 4., 100. - h / 2., 2., h.max(1.)).bg(rgb(t.accent)));
             }
         }
         let row = manual::row_height(l, self.project.tracks.len());
         for (i, track) in self.project.tracks.iter().enumerate() {
+            let lane = 122. + row * i as f32;
+            bar = bar.child(
+                rect(0., lane, w, row - 2.)
+                    .bg(rgb(t.raised))
+                    .pl_2()
+                    .text_xs()
+                    .text_color(rgb(t.muted))
+                    .child(if track.clips.is_empty() {
+                        track.id.clone()
+                    } else {
+                        String::new()
+                    }),
+            );
             for (j, c) in track.clips.iter().enumerate() {
                 let a = x(c.start).max(0.);
                 let b = x(c.start + c.duration).min(w);
@@ -596,15 +720,32 @@ impl Studio {
                     bar = bar.child(
                         rect(a, 122. + row * i as f32, b - a - 1., row - 2.)
                             .bg(rgb(if self.manual.selected == Some((i, j)) {
-                                0x24695e
+                                t.accent
                             } else {
-                                [0x364779, 0x475569][i % 2]
+                                if matches!(track.kind, dukcut_core::TrackKind::Audio) {
+                                    t.audio
+                                } else {
+                                    t.track
+                                }
+                            }))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if self.manual.selected == Some((i, j)) {
+                                t.bg
+                            } else {
+                                t.fg
                             }))
                             .border_x_2()
-                            .border_color(rgb(MINT))
+                            .border_color(rgb(t.accent))
                             .rounded_sm()
                             .pl_2()
-                            .child(format!("{}   /   {}", track.id, c.id)),
+                            .child(format!("{}   ·   {}", track.id, c.id))
+                            .when(b - a > 180., |d| {
+                                d.child(div().flex_1())
+                                    .child(div().pr_2().child(format!("{:.2} s", c.duration)))
+                            }),
                     );
                 }
             }
@@ -612,34 +753,61 @@ impl Studio {
         if let Some([a, b]) = self.manual.range {
             bar = bar.child(
                 rect(x(a), 0., x(b) - x(a), l.height - l.top)
-                    .bg(rgba(0x73e4c033))
+                    .bg(rgba((t.accent << 8) | 0x36))
                     .border_x_2()
-                    .border_color(rgb(MINT)),
+                    .border_color(rgb(t.accent)),
             );
         }
-        if let Some((r, t, len)) = self.ghost() {
+        if let Some((r, start, len)) = self.ghost() {
             bar = bar.child(
-                rect(x(t), 122. + row * r as f32, len as f32 * scale, row - 2.)
-                    .bg(rgba(0x112c32dd))
-                    .border_1()
-                    .border_color(rgb(MINT))
-                    .child(format!("  {t:.3} → {:.3}", t + len)),
+                rect(
+                    x(start),
+                    122. + row * r as f32,
+                    len as f32 * scale,
+                    row - 2.,
+                )
+                .bg(rgba((t.tint << 8) | 0xee))
+                .border_1()
+                .border_color(rgb(t.accent))
+                .child(format!("  {start:.3} → {:.3}", start + len)),
             );
         }
         for (i, note) in self.annotations.iter().enumerate() {
             bar = bar.child(
                 rect(x(note.time), 12., 20., 18.)
-                    .bg(rgb(MINT))
-                    .text_color(rgb(PANEL))
+                    .bg(rgb(t.accent))
+                    .text_color(rgb(t.bg))
                     .child(format!(" {}", i + 1)),
             );
         }
-        bar.child(rect(x(self.pos()).min(w - 2.), 0., 2., l.height - l.top).bg(rgb(0xff946b)))
+        if let Some(tip) = self.hover_time
+            && self.drag.is_none()
+        {
+            let at = x(tip);
+            bar = bar
+                .child(rect(at, 0., 1., l.height - l.top).bg(rgba((t.fg << 8) | 0x66)))
+                .child(
+                    rect((at + 5.).min(w - 82.), 2., 78., 23.)
+                        .rounded_md()
+                        .bg(rgb(t.raised))
+                        .text_center()
+                        .child(format!("{tip:.3}s")),
+                );
+        }
+        let head = x(self.pos()).clamp(0., w.max(2.) - 2.);
+        bar.child(rect(head, 0., 2., l.height - l.top).bg(rgb(t.alert)))
+            .child(
+                rect(head - 5., 0., 12., 10.)
+                    .rounded_b_md()
+                    .bg(rgb(t.alert)),
+            )
     }
 }
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(cx);
+        self.theme = self.mode.resolve(window.appearance());
+        let t = self.theme;
         if self.player.as_ref().is_some_and(|p| p.playing)
             || self.pending.is_some_and(|t| t.elapsed().as_secs() < 1)
         {
@@ -657,17 +825,61 @@ impl Render for Studio {
             return div()
                 .size_full()
                 .relative()
-                .bg(rgb(PANEL))
+                .bg(rgb(t.panel))
                 .text_sm()
-                .text_color(rgb(0xe3e8f0))
+                .text_color(rgb(t.fg))
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::key))
                 .child(self.toolbar(l, cx))
                 .child(self.media_view(l, cx));
         }
+        if self.cinema
+            && let Some(frame) = self.player.as_ref().and_then(|p| p.frame.clone())
+        {
+            return div()
+                .relative()
+                .size_full()
+                .bg(rgb(0x000000))
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::key))
+                .child(surface(frame).size_full())
+                .child(
+                    rect(16., 16., 196., 32.)
+                        .rounded_md()
+                        .bg(rgba(0x09090bdd))
+                        .text_color(rgb(t.accent))
+                        .text_center()
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, _| s.cinema = false),
+                        )
+                        .child("Esc   ·   Back to editor"),
+                )
+                .child(
+                    rect(16., l.height - 46., 200., 32.)
+                        .rounded_md()
+                        .bg(rgba(0x09090bdd))
+                        .text_color(rgb(0xffffff))
+                        .text_center()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| s.toggle()))
+                        .child(format!(
+                            "{}    {:.3} / {:.3}",
+                            if self.player.as_ref().unwrap().playing {
+                                "Ⅱ"
+                            } else {
+                                "▶"
+                            },
+                            self.pos(),
+                            self.duration
+                        )),
+                );
+        }
         let [x, y, w, h] = l.video;
         let mut screen = rect(x, y, w, h)
-            .bg(rgb(0x08090b))
+            .bg(rgb(theme::DARK.bg))
+            .text_color(rgb(theme::DARK.fg))
             .child(self.status.clone());
         if let Some(frame) = self.player.as_ref().and_then(|p| p.frame.clone()) {
             screen = screen.child(surface(frame).size_full());
@@ -685,8 +897,8 @@ impl Render for Studio {
                     ((coord(3) - coord(1)) * h).max(6.),
                 )
                 .border_2()
-                .border_color(rgb(MINT))
-                .text_color(rgb(MINT))
+                .border_color(rgb(t.accent))
+                .text_color(rgb(t.accent))
                 .child(format!(" {}", i + 1)),
             );
         }
@@ -695,24 +907,16 @@ impl Render for Studio {
             && let Some(path) = self.proposal.as_ref().and_then(|p| p.image.as_ref())
         {
             screen = rect(0., 42., l.split, l.top - 94.)
-                .bg(rgb(0x08090b))
+                .bg(rgb(theme::DARK.bg))
+                .text_color(rgb(theme::DARK.fg))
                 .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
                 .child(
                     rect(10., 4., 260., 24.)
-                        .text_color(rgb(MINT))
+                        .text_color(rgb(t.accent))
                         .child("BEFORE    /    AFTER"),
                 );
         }
-        let button = |text: &str| {
-            div()
-                .cursor_pointer()
-                .rounded_md()
-                .bg(rgb(0x292e39))
-                .px_2()
-                .py_1()
-                .text_sm()
-                .child(text.to_string())
-        };
+        let button = |label: &str| t.control(label);
         let mut log = div()
             .id(if self.manual.inspect && !self.notes_open {
                 "inspector"
@@ -744,12 +948,12 @@ impl Render for Studio {
                         .mb_3()
                         .p_2()
                         .rounded_md()
-                        .bg(rgb(0x20252e))
+                        .bg(rgb(t.raised))
                         .child(
                             div()
                                 .flex()
                                 .justify_between()
-                                .child(button(&label).text_color(rgb(MINT)).on_mouse_down(
+                                .child(button(&label).text_color(rgb(t.accent)).on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, _| this.edit_note(i)),
                                 ))
@@ -785,7 +989,7 @@ impl Render for Studio {
             if let Some(p) = &self.proposal {
                 log = log.child(
                     div()
-                        .bg(rgb(0x203630))
+                        .bg(rgb(t.tint))
                         .rounded_md()
                         .p_2()
                         .mb_3()
@@ -795,22 +999,37 @@ impl Render for Studio {
                         )),
                 );
             }
+            if self.messages.is_empty() {
+                log=log.child(div().mt_5().p_3().flex().flex_col().gap_2().child(t.logo(34.,true)).child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Direct the edit")).child(div().text_sm().text_color(rgb(t.muted)).child("Select a clip or mark a range, then describe your edit. You can review changes before applying them.")));
+            }
             for msg in self.messages.iter().rev() {
-                log = log.child(div().mb_3().child(msg.clone()));
+                let user = msg.strip_prefix("You   ");
+                log = log.child(
+                    div()
+                        .mb_2()
+                        .rounded_lg()
+                        .p_3()
+                        .bg(rgb(if user.is_some() { t.tint } else { t.raised }))
+                        .when(user.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.accent))
+                                    .mb_1()
+                                    .child("YOU"),
+                            )
+                        })
+                        .child(user.unwrap_or(msg).to_owned()),
+                );
             }
         }
         let mut actions = div().flex().gap_2();
         if let Some(p) = &self.proposal {
             actions = actions
-                .child(
-                    button("Apply")
-                        .bg(rgb(MINT))
-                        .text_color(rgb(PANEL))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, _| this.change("apply")),
-                        ),
-                )
+                .child(t.primary("Apply").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.change("apply")),
+                ))
                 .child(button("Discard").on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| {
@@ -835,121 +1054,160 @@ impl Render for Studio {
                 ));
             }
         }
-        let panel = rect(l.split + 6., 42., side, l.top - 42.)
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .bg(rgb(PANEL))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .child(
-                        button(if self.busy {
-                            "Working…"
-                        } else if self.proposal.is_some() {
-                            "Review"
-                        } else if self.claude {
-                            "Claude Code"
-                        } else {
-                            "Codex"
-                        })
-                        .text_color(rgb(if self.notes_open || self.manual.inspect {
-                            0xa2aabb
-                        } else {
-                            MINT
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, _| {
-                                this.blur();
-                                this.manual.inspect = false;
-                                this.notes_open = false
-                            }),
-                        ),
-                    )
-                    .child(
-                        button("Inspector")
-                            .text_color(rgb(if self.manual.inspect && !self.notes_open {
-                                MINT
+        let panel =
+            rect(l.split + 6., 42., side, l.top - 42.)
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .bg(rgb(t.panel))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child(
+                            button(if self.busy {
+                                "Working…"
+                            } else if self.proposal.is_some() {
+                                "Review"
+                            } else if self.claude {
+                                "Claude Code"
                             } else {
-                                0xa2aabb
+                                "Codex"
+                            })
+                            .bg(rgb(if self.notes_open || self.manual.inspect {
+                                t.panel
+                            } else {
+                                t.tint
+                            }))
+                            .text_color(rgb(if self.notes_open || self.manual.inspect {
+                                t.muted
+                            } else {
+                                t.accent
                             }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, _| {
                                     this.blur();
-                                    this.notes_open = false;
-                                    this.manual.inspect = true
+                                    this.manual.inspect = false;
+                                    this.notes_open = false
                                 }),
                             ),
-                    )
-                    .child(
-                        button(&format!("Notes  {}", self.annotations.len()))
-                            .text_color(rgb(if self.notes_open { MINT } else { 0xa2aabb }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, _| this.notes_open = true),
-                            ),
-                    ),
-            )
-            .child(log)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x95a4bc))
-                    .child(format!("{} {}", self.latency, self.stats)),
-            )
-            .child(actions)
-            .child(
-                div()
-                    .bg(rgb(0x242933))
-                    .border_1()
-                    .border_color(rgb(if self.typing { MINT } else { 0x393d48 }))
-                    .rounded_md()
-                    .p_2()
-                    .max_h(px(100.))
-                    .overflow_hidden()
-                    .cursor_text()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.typing = true),
-                    )
-                    .child(if self.draft.is_empty() {
-                        if self.note.is_some() {
-                            "Write a note…".into()
+                        )
+                        .child(
+                            button("Inspector")
+                                .bg(rgb(if self.manual.inspect && !self.notes_open {
+                                    t.tint
+                                } else {
+                                    t.panel
+                                }))
+                                .text_color(rgb(if self.manual.inspect && !self.notes_open {
+                                    t.accent
+                                } else {
+                                    t.muted
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, _| {
+                                        this.blur();
+                                        this.notes_open = false;
+                                        this.manual.inspect = true
+                                    }),
+                                ),
+                        )
+                        .child(
+                            button(&format!("Notes  {}", self.annotations.len()))
+                                .bg(rgb(if self.notes_open { t.tint } else { t.panel }))
+                                .text_color(rgb(if self.notes_open { t.accent } else { t.muted }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, _| this.notes_open = true),
+                                ),
+                        ),
+                )
+                .child(div().h(px(1.)).bg(rgb(t.line)))
+                .child(log)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.muted))
+                        .child(format!("{} {}", self.latency, self.stats)),
+                )
+                .child(actions)
+                .child(
+                    div()
+                        .bg(rgb(t.raised))
+                        .border_1()
+                        .border_color(rgb(if self.typing { t.accent } else { t.line }))
+                        .rounded_md()
+                        .p_2()
+                        .max_h(px(100.))
+                        .overflow_hidden()
+                        .min_h(px(58.))
+                        .text_color(rgb(if self.draft.is_empty() { t.muted } else { t.fg }))
+                        .cursor_text()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| this.typing = true),
+                        )
+                        .child(if self.draft.is_empty() {
+                            if self.note.is_some() {
+                                "Write a note…".into()
+                            } else {
+                                "Describe an edit…".into()
+                            }
                         } else {
-                            "Describe an edit…".into()
-                        }
-                    } else {
-                        self.draft.clone()
-                    }),
-            )
-            .child(
-                div()
-                    .cursor_pointer()
-                    .text_color(rgb(MINT))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.send()))
-                    .child(if self.note.is_some() {
-                        "Save note  ↵    ·    Esc cancels"
-                    } else if self.proposal.is_some() {
-                        "Apply or discard to continue"
-                    } else {
-                        "Send  ↵    ·    M to mark"
-                    }),
-            );
+                            self.draft.clone()
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_xs().text_color(rgb(t.muted)).child(
+                            if self.note.is_some() {
+                                "Esc to cancel"
+                            } else if self.proposal.is_some() {
+                                "Review pending"
+                            } else {
+                                "M   Add note"
+                            },
+                        ))
+                        .when(self.note.is_some() || self.proposal.is_none(), |d| {
+                            d.child(
+                                t.primary(if self.note.is_some() {
+                                    "Save note  ↵"
+                                } else {
+                                    "Send  ↵"
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, _| this.send()),
+                                ),
+                            )
+                        }),
+                );
         let playing = self.player.as_ref().is_some_and(|p| p.playing);
         div()
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgb(0x101216))
-            .text_color(rgb(0xe3e8f0))
+            .bg(rgb(t.bg))
+            .text_color(rgb(t.fg))
             .text_sm()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                let hover = (e.position.y >= px(l.top) && this.duration > 0.).then(|| {
+                    this.offset
+                        + this.duration / this.zoom * f32::from(e.position.x) as f64
+                            / l.width as f64
+                });
+                if this.hover_time != hover {
+                    this.hover_time = hover;
+                    cx.notify();
+                }
                 if this.drag.is_some() {
                     this.move_pointer(l, e.position.x.into(), e.position.y.into());
                     cx.notify();
@@ -993,14 +1251,37 @@ impl Render for Studio {
             )
             .child(
                 rect(0., l.top - 48., l.split, 42.)
+                    .bg(rgb(t.panel))
+                    .border_t_1()
+                    .border_color(rgb(t.line))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap_4()
+                    .gap_3()
+                    .when(l.split > 620., |bar| {
+                        bar.child(
+                            div()
+                                .cursor_pointer()
+                                .text_color(rgb(t.muted))
+                                .child("⛶  F")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, _, _| {
+                                        s.blur();
+                                        s.cinema = s.player.is_some();
+                                    }),
+                                ),
+                        )
+                    })
                     .child(
                         div()
+                            .rounded_md()
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(t.tint))
+                            .hover(move |d| d.bg(rgb(t.hover)))
                             .cursor_pointer()
-                            .text_color(rgb(MINT))
+                            .text_color(rgb(t.accent))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, _| {
@@ -1010,7 +1291,29 @@ impl Render for Studio {
                             )
                             .child(if playing { "Ⅱ   Pause" } else { "▶   Play" }),
                     )
-                    .child(format!("{:.3} / {:.3} s", self.pos(), self.duration))
+                    .child(div().text_color(rgb(t.fg)).child(format!(
+                        "{:07.3}   /   {:.3} s",
+                        self.pos(),
+                        self.duration
+                    )))
+                    .child(
+                        div()
+                            .text_xs()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(t.tint))
+                            .text_color(rgb(t.accent))
+                            .child(if self.direct {
+                                "● LIVE"
+                            } else if self.partial.is_some() {
+                                "0–2s · BUILDING"
+                            } else if self.player.is_none() {
+                                "PREVIEW"
+                            } else {
+                                "COMPOSITE"
+                            }),
+                    )
                     .child(
                         div()
                             .cursor_pointer()
@@ -1034,7 +1337,7 @@ impl Render for Studio {
             .child(panel)
             .child(
                 rect(l.split, 42., 6., l.top - 42.)
-                    .bg(rgb(0x323640))
+                    .bg(rgb(t.line))
                     .cursor_col_resize()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1043,7 +1346,7 @@ impl Render for Studio {
             )
             .child(
                 rect(0., l.top - 6., l.width, 6.)
-                    .bg(rgb(0x323640))
+                    .bg(rgb(t.line))
                     .cursor_row_resize()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1095,12 +1398,44 @@ fn start_preview(
     path: PathBuf,
     dir: std::sync::Arc<tempfile::TempDir>,
     duration: f64,
+    direct: bool,
 ) -> Receiver<Event> {
     let (worker, rx) = channel();
     if duration == 0. {
         return rx;
     }
     std::thread::spawn(move || {
+        if direct && let Ok(cuts) = live::plan(&path) {
+            if worker.send(Event::Direct(cuts.clone())).is_ok()
+                && let Err(e) = jobs::strips(&cuts, dir.path(), duration, &worker)
+            {
+                let _ = worker.send(Event::Info(format!("Timeline: {e}")));
+            }
+            return;
+        }
+        if duration > 5. {
+            let first = dir.path().join("first.mp4");
+            if review::run(
+                review::cli()
+                    .arg("render")
+                    .arg(&path)
+                    .args([
+                        "--range",
+                        "0:2",
+                        "--preset",
+                        "ultrafast",
+                        "--keyint",
+                        "15",
+                        "-o",
+                    ])
+                    .arg(&first),
+            )
+            .is_ok()
+                && worker.send(Event::First(first, 2.)).is_err()
+            {
+                return;
+            }
+        }
         if let Err(e) = jobs::preview(&path, dir.path(), duration, &worker) {
             let _ = worker.send(Event::PreviewError(format!("Preview: {e}")));
         }
@@ -1138,7 +1473,7 @@ fn main() -> anyhow::Result<()> {
 
     let preview_dir = std::sync::Arc::new(tempfile::tempdir()?);
     let (tx, rx) = channel();
-    let preview_rx = start_preview(path.clone(), preview_dir.clone(), duration);
+    let preview_rx = start_preview(path.clone(), preview_dir.clone(), duration, true);
     let metrics = tx.clone();
     std::thread::spawn(move || jobs::stats(metrics));
     Application::new().run(move |cx| {
@@ -1163,6 +1498,13 @@ fn main() -> anyhow::Result<()> {
                     })
                     .detach();
                     Studio {
+                        theme: theme::DARK,
+                        mode: Default::default(),
+                        hover_time: None,
+                        cinema: false,
+                        direct: false,
+                        loading: Instant::now(),
+                        partial: None,
                         cards: Default::default(),
                         catalog: None,
                         welcome,

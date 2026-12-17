@@ -1,4 +1,4 @@
-use super::{Event, Layout, MINT, PANEL, Studio, rect, review};
+use super::{Event, Layout, Studio, rect, review};
 use anyhow::{Context as _, Result, ensure};
 use dukcut_core::{Project, TrackKind, sha256};
 use gpui::{prelude::*, *};
@@ -323,7 +323,7 @@ impl Studio {
                     )
                 };
                 let ok = !info["video"].is_null()
-                    && std::process::Command::new("ffmpeg")
+                    && review::tool("ffmpeg")
                         .args(["-nostdin", "-v", "error", "-i"])
                         .arg(file)
                         .args([
@@ -343,31 +343,34 @@ impl Studio {
         });
     }
     pub fn toolbar(&self, l: Layout, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let control = |label: &str| t.control(label);
+        let switch = control(self.mode.label()).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|s, _, _, cx| {
+                s.mode = s.mode.next();
+                cx.notify()
+            }),
+        );
         let mut bar = rect(0., 0., l.width, 42.)
             .flex()
             .items_center()
             .gap_2()
             .px_3()
-            .bg(rgb(0x11151d))
+            .bg(rgb(t.panel))
             .border_b_1()
-            .border_color(rgb(0x303644))
+            .border_color(rgb(t.line))
+            .child(t.logo(26., l.width < 970.))
             .child(
                 div()
-                    .text_color(rgb(MINT))
-                    .font_weight(FontWeight::BOLD)
-                    .child(if l.width > 900. {
-                        "◩  DUKCUT   STUDIO"
-                    } else {
-                        "◩"
-                    }),
-            );
-        if self.welcome {
-            return bar.child(
-                div()
                     .text_xs()
-                    .text_color(rgb(0x95a4bc))
-                    .child("  /   WORKSPACE"),
-            );
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(t.accent))
+                    .child("STUDIO"),
+            )
+            .child(div().mx_1().w(px(1.)).h(px(18.)).bg(rgb(t.line)));
+        if self.welcome {
+            return bar.child(div().flex_1()).child(switch);
         }
         for (label, action) in [
             ("New", Action::New),
@@ -399,8 +402,8 @@ impl Studio {
                     .text_center()
                     .child(self.name.clone()),
             );
-        if l.width > 1050. {
-            bar = bar.child(div().text_xs().text_color(rgb(0x99a9c0)).child(format!(
+        if l.width > 1160. {
+            bar = bar.child(div().text_xs().text_color(rgb(t.muted)).child(format!(
                 "{} × {}    {} fps",
                 self.project.output.width, self.project.output.height, self.project.output.fps
             )));
@@ -411,82 +414,136 @@ impl Studio {
                 cx.listener(move |_, _, _, cx| cx.reveal_path(&out)),
             ));
         }
-        bar.child(
-            control("Export  ↗")
-                .bg(rgb(MINT))
-                .text_color(rgb(PANEL))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| s.choose(Action::Export, cx)),
-                ),
-        )
+        bar.child(switch)
+            .child(t.primary("Export  ↗").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| s.choose(Action::Export, cx)),
+            ))
     }
     pub fn media_view(&self, l: Layout, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let control = |label: &str| t.control(label);
         let mut view = rect(0., 42., l.split, l.top - 94.)
-            .bg(rgb(0x10141c))
+            .bg(rgb(t.bg))
             .flex()
             .flex_col()
             .p_6()
             .gap_3();
         if self.welcome {
-            view = rect(0., 42., l.width, l.height - 42.)
-                .bg(rgb(0x10141c))
+            // The short timeline mirrors the editor's frames, waveform and playhead.
+            let width = (l.width - 70.).clamp(260., 510.);
+            let mut strip = div()
+                .relative()
+                .overflow_hidden()
+                .w(px(width))
+                .h(px(84.))
+                .mb_5();
+            for i in 0..72 {
+                let step = width / 72.;
+                let h = 4. + ((i as f32 * 0.65).sin() * (i as f32 * 0.17).cos()).abs() * 26.;
+                let ink = if (19..48).contains(&i) {
+                    t.accent
+                } else {
+                    t.line
+                };
+                strip = strip.child(
+                    rect(step * i as f32, 55. - h / 2., (step - 2.).max(1.), h)
+                        .rounded_sm()
+                        .bg(rgb(ink)),
+                );
+            }
+            for (a, b, color) in [
+                (0., 0.26, t.raised),
+                (0.26, 0.67, t.tint),
+                (0.67, 1., t.raised),
+            ] {
+                strip = strip.child(
+                    rect(a * width, 10., (b - a) * width - 3., 20.)
+                        .rounded_md()
+                        .bg(rgb(color))
+                        .border_1()
+                        .border_color(rgb(t.line)),
+                );
+            }
+            strip = strip
+                .child(rect(width * 0.54, 3., 2., 76.).bg(rgb(t.accent)))
+                .child(
+                    rect(width * 0.54 - 4., 0., 10., 9.)
+                        .rounded_sm()
+                        .bg(rgb(t.accent)),
+                );
+            let mut home = rect(0., 42., l.width, l.height - 42.)
+                .bg(rgb(t.bg))
                 .flex()
                 .flex_col()
-                .gap_4()
-                .p_6();
-            if let Some(msg) = self.messages.last() {
-                view = view.child(div().text_color(rgb(0xffac91)).child(msg.clone()));
-            }
-        }
-        if self.welcome || self.project.assets.is_empty() {
-            return view
-                .justify_center()
                 .items_center()
+                .justify_center()
+                .gap_4()
+                .child(t.logo(82., false))
                 .child(
                     div()
-                        .text_color(rgb(MINT))
-                        .text_xs()
-                        .child("DUKCUT   /   STUDIO"),
-                )
-                .child(
-                    div()
-                        .text_2xl()
+                        .text_color(rgb(t.accent))
+                        .text_sm()
                         .font_weight(FontWeight::BOLD)
-                        .child(if self.welcome {
-                            "Start a new cut"
-                        } else {
-                            "Add your first source"
-                        }),
+                        .child("S T U D I O"),
                 )
-                .child(div().text_color(rgb(0xa4afc3)).child(if self.welcome {
-                    "Create a 1080p project or open an existing JSON file."
-                } else {
-                    "Video, audio and still images · linked in place"
-                }))
-                .child(if self.welcome {
+                .when(l.height > 490., |d| d.child(strip))
+                .child(
                     div()
                         .flex()
-                        .gap_2()
+                        .gap_3()
                         .child(
-                            control("New project   ⌘N")
-                                .bg(rgb(MINT))
-                                .text_color(rgb(PANEL))
+                            t.primary("＋   New project     ⌘N")
+                                .py_3()
+                                .px_5()
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|s, _, _, cx| s.choose(Action::New, cx)),
                                 ),
                         )
-                        .child(control("Open project   ⌘O").on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, _, cx| s.choose(Action::Open, cx)),
-                        ))
-                } else {
-                    control("+ Import files").on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, cx| s.choose(Action::Import, cx)),
-                    )
-                });
+                        .child(
+                            control("Open project     ⌘O")
+                                .py_3()
+                                .px_5()
+                                .border_1()
+                                .border_color(rgb(t.line))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, _, cx| s.choose(Action::Open, cx)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(t.muted))
+                        .child("New projects start at 1920 × 1080, 30 fps"),
+                );
+            if let Some(msg) = self.messages.last() {
+                home = home.child(div().text_color(rgb(t.alert)).child(msg.clone()));
+            }
+            return home;
+        }
+        if self.project.assets.is_empty() {
+            return view
+                .items_center()
+                .justify_center()
+                .child(t.logo(44., true))
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Add your first source"),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(t.muted))
+                        .child("Video, audio and still images · linked in place"),
+                )
+                .child(t.primary("＋  Import files    ⌘I").py_2().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| s.choose(Action::Import, cx)),
+                ));
         }
         let mut list = div().id("assets").flex_1().min_h_0().overflow_y_scroll();
         for (id, asset) in &self.project.assets {
@@ -503,7 +560,7 @@ impl Studio {
                 .h(px(48.))
                 .rounded_md()
                 .overflow_hidden()
-                .bg(rgb(0x10141c))
+                .bg(rgb(t.bg))
                 .flex()
                 .items_center()
                 .justify_center();
@@ -521,7 +578,10 @@ impl Studio {
                 .mb_2()
                 .p_3()
                 .rounded_lg()
-                .bg(rgb(0x1c2230))
+                .bg(rgb(t.panel))
+                .border_1()
+                .border_color(rgb(t.line))
+                .hover(move |d| d.border_color(rgb(t.accent)))
                 .flex()
                 .items_center()
                 .gap_3()
@@ -531,9 +591,18 @@ impl Studio {
                         .flex_1()
                         .min_w_0()
                         .child(div().truncate().child(asset.path.clone()))
-                        .child(div().text_color(rgb(MINT)).text_xs().child(detail)),
+                        .child(div().text_color(rgb(t.accent)).text_xs().child(detail)),
                 )
-                .child(format!("{count} uses"));
+                .child(
+                    div()
+                        .rounded_md()
+                        .text_xs()
+                        .text_color(rgb(t.muted))
+                        .bg(rgb(t.raised))
+                        .px_2()
+                        .py_1()
+                        .child(format!("{count} uses")),
+                );
             if file.is_file() {
                 let source = file.clone();
                 let id = id.clone();
@@ -542,7 +611,7 @@ impl Studio {
                         MouseButton::Left,
                         cx.listener(move |_, _, _, cx| cx.reveal_path(&source)),
                     ))
-                    .child(control("+ Append").on_mouse_down(
+                    .child(t.primary("+ Append").on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, _, _| {
                             if let Err(e) =
@@ -570,17 +639,6 @@ impl Studio {
         view.child(list)
     }
 }
-fn control(label: &str) -> Div {
-    div()
-        .rounded_md()
-        .bg(rgb(0x252d3c))
-        .px_3()
-        .py_1()
-        .cursor_pointer()
-        .hover(|d| d.bg(rgb(0x536783)))
-        .child(label.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Project, create, export, import, review, sha256};

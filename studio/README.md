@@ -1,4 +1,4 @@
-# DukCut Studio · Milestone 3
+# DukCut Studio
 
 Native macOS editor using Rust, GPUI, AVFoundation and Metal. The nested
 Cargo workspace keeps graphical dependencies out of the CLI build. Install
@@ -17,6 +17,47 @@ Studio uses DUKCUT_BIN if set, then the local target/debug/dukcut binary,
 then dukcut on PATH. The CLI must support edit --if-revision. The demo
 creates six seconds of 1080p footage with a tone and deletes the temporary
 project, including notes, on exit. Use your own project to keep work.
+
+## Appearance
+
+The toolbar cycles through Auto, Dark and Light. Auto follows macOS and
+is the default at launch. The selection lasts for the session. The viewer
+keeps a dark surround in both modes. Theme colors and controls live in
+`src/theme.rs`. The logo and compact mark are embedded at build time.
+
+The artwork in `brand/` comes from the private dukcut/assets repository,
+revision `5baf45c5dd94d5ae97dc2720abac5f07c236741d`. The macOS icon uses
+the official 512 px PNG. Check redistribution rights before publishing the
+artwork or app. The source repository did not specify a separate asset license.
+
+## macOS app
+
+Run `python3 studio/macos/bundle.py` from the repository root with Swift,
+Python 3, the macOS developer tools and Homebrew FFmpeg installed. Open
+`studio/target/DukCut Studio.app` in Finder. The script rebuilds the two
+debug binaries, generates the icon, copies FFmpeg and ffprobe, rewrites
+library paths, signs the bundle locally and verifies the embedded tools.
+It replaces the previous generated bundle in target. Move the app out of
+target to keep it across cargo clean. This is a host-architecture development
+build for local use, without Developer ID signing or notarization.
+Agent CLIs are external. Studio checks PATH, ~/.local/bin, /opt/homebrew/bin
+and /usr/local/bin for them.
+
+## Playback
+
+- LIVE uses AVFoundation directly with the original files and their audio.
+  The fast path covers contiguous cuts and trims on one populated video
+  track with matching dimensions, H.264, HEVC or ProRes, no rotation, and
+  no extra processing. It probes each distinct source before playback.
+  The display uses source timing and color handling. Use the DukCut export
+  to check final output. Seeking depends on source keyframe spacing.
+- COMPOSITE uses the DukCut renderer for other projects and as a decoder
+  fallback. For timelines longer than five seconds Studio first requests a
+  two-second preview. Playback may stop at its end while the full movie is
+  rendering. Shorter composites wait for the complete render.
+- F toggles a video-only view. Esc returns to the editor. Space toggles
+  playback. Home and End jump to the first and last frames. Moving over
+  the timeline shows the time without moving the playhead.
 
 ## Projects and media
 
@@ -77,11 +118,10 @@ to step the playhead inside a selected clip.
    Discard leaves the project unchanged. Undo and Redo use DukCut history.
    Reload reads an externally edited project. Request a fresh proposal after
    a revision conflict. Only cooperating CLI writers use the project lock.
-5. Rendering runs in the background. The first preview builds the entire
-   movie. Later renders reuse unchanged H.264 pieces from DukCut's cache,
-   remux the movie and rebuild thumbnails and waveform. Studio shows the
-   frame counts and restores the playhead. The timeline displays top-level
-   clips. Long timelines and complex projects have not been benchmarked.
+5. Composite renders reuse unchanged H.264 pieces from DukCut's cache.
+   Direct previews generate thumbnails and waveforms from source ranges.
+   The timeline displays top-level clips. Long timelines and complex projects
+   have not been benchmarked.
 
 ## Agent access
 
@@ -102,6 +142,7 @@ From studio/ run the following local checks.
 ```sh
 cargo test --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked trimmed_sources -- --ignored
 cargo test --locked media_roundtrip -- --ignored
 cargo test --locked review_commit -- --ignored --nocapture
 cargo run --locked --features review-smoke -- --review-smoke

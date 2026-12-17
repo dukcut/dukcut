@@ -29,6 +29,20 @@ fn time(seconds: f64) -> Time {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TimeRange {
+    start: Time,
+    duration: Time,
+}
+
+fn url(path: &Path) -> Id {
+    unsafe {
+        let name = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        let string: Id = msg_send![class!(NSString),stringWithUTF8String:name.as_ptr()];
+        msg_send![class!(NSURL),fileURLWithPath:string]
+    }
+}
 pub struct Player {
     player: Id,
     output: Id,
@@ -39,13 +53,34 @@ pub struct Player {
 }
 impl Player {
     pub fn new(path: &Path) -> Self {
-        // SAFETY: Cocoa objects are created on the app thread. init returns +1;
-        // the player retains the item and the item retains its output.
+        unsafe { Self::from_item(msg_send![class!(AVPlayerItem),playerItemWithURL:url(path)]) }
+    }
+    pub fn direct(cuts: &[crate::live::Cut]) -> Option<Self> {
+        // AVMutableComposition retains the source segments and uses one
+        // continuous audio clock across edits. CMTimeRange is two CMTimes.
         unsafe {
-            let name = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-            let string: Id = msg_send![class!(NSString),stringWithUTF8String:name.as_ptr()];
-            let url: Id = msg_send![class!(NSURL),fileURLWithPath:string];
-            let item: Id = msg_send![class!(AVPlayerItem),playerItemWithURL:url];
+            let composition: Id = msg_send![class!(AVMutableComposition), composition];
+            for cut in cuts {
+                let asset: Id = msg_send![class!(AVURLAsset),URLAssetWithURL:url(&cut.file) options:std::ptr::null_mut::<Object>()];
+                let range = TimeRange {
+                    start: time(cut.source),
+                    duration: time(cut.duration),
+                };
+                let ok: objc::runtime::BOOL = msg_send![composition,insertTimeRange:range ofAsset:asset atTime:time(cut.start) error:std::ptr::null_mut::<Id>()];
+                if ok == objc::runtime::NO {
+                    return None;
+                }
+            }
+            let item: Id = msg_send![class!(AVPlayerItem),playerItemWithAsset:composition];
+            if item.is_null() {
+                return None;
+            }
+            Some(Self::from_item(item))
+        }
+    }
+    fn from_item(item: Id) -> Self {
+        // init returns +1. The player retains its item and the item its output.
+        unsafe {
             let fmt: Id = msg_send![class!(NSNumber),numberWithUnsignedInt:FORMAT];
             let attrs: Id = msg_send![class!(NSDictionary),dictionaryWithObject:fmt forKey:kCVPixelBufferPixelFormatTypeKey];
             let output: Id = msg_send![class!(AVPlayerItemVideoOutput), alloc];

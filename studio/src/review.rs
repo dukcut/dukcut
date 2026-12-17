@@ -9,7 +9,30 @@ use std::{
     process::Command,
 };
 
+pub fn tool(name: &str) -> Command {
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.parent()?.join(name)))
+        .filter(|p| p.parent().is_some_and(|d| d.ends_with("Contents/MacOS")) && p.is_file());
+    let mut cmd = Command::new(bundled.unwrap_or_else(|| name.into()));
+    let mut paths: Vec<_> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        paths.push(PathBuf::from(home).join(".local/bin"));
+    }
+    paths.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ]);
+    if let Ok(path) = std::env::join_paths(paths) {
+        cmd.env("PATH", path);
+    }
+    cmd
+}
 pub fn cli() -> Command {
+    if std::env::current_exe().is_ok_and(|p| p.ends_with("Contents/MacOS/dukcut-studio")) {
+        return tool("dukcut");
+    }
     let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/dukcut");
     Command::new(std::env::var_os("DUKCUT_BIN").unwrap_or_else(|| {
         if local.is_file() {

@@ -1,4 +1,4 @@
-use super::{Drag, Event, Layout, MINT, Studio, review};
+use super::{Drag, Event, Layout, Studio, review};
 use dukcut_core::project::Animated;
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -182,25 +182,19 @@ impl Studio {
         })
     }
     pub fn inspector(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
         let button = |label: &str, op: Value| {
-            div()
-                .rounded_md()
-                .bg(rgb(0x303846))
-                .px_2()
-                .py_1()
-                .cursor_pointer()
-                .child(label.to_owned())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, _| s.manual_review(op.clone())),
-                )
+            t.control(label).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, _| s.manual_review(op.clone())),
+            )
         };
         let mut panel = div().flex().flex_col().gap_2();
         if let Some([a, b]) = self.manual.range {
             panel = panel
                 .child(
                     div()
-                        .text_color(rgb(MINT))
+                        .text_color(rgb(t.accent))
                         .child(format!("IN  {a:.3}    OUT  {b:.3}    Δ {:.3}s", b - a)),
                 )
                 .child(
@@ -210,7 +204,7 @@ impl Studio {
                         .child(
                             div()
                                 .cursor_pointer()
-                                .text_color(rgb(MINT))
+                                .text_color(rgb(t.accent))
                                 .child("▶ Range")
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -245,15 +239,38 @@ impl Studio {
         panel = panel
             .child(
                 div()
-                    .text_color(rgb(MINT))
+                    .text_color(rgb(t.accent))
                     .child(format!("{}   /   {}", self.project.tracks[row].id, c.id)),
             )
-            .child(format!("Start  {start:.3}s     Length  {len:.3}s"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .children([("START", start), ("DURATION", len)].map(|(name, value)| {
+                        div()
+                            .flex_1()
+                            .p_2()
+                            .rounded_md()
+                            .bg(rgb(t.raised))
+                            .child(div().text_xs().text_color(rgb(t.muted)).child(name))
+                            .child(format!("{value:.3} s"))
+                    })),
+            )
             .child(format!(
                 "Source  {}    In  {:.3}s",
                 c.asset.as_deref().unwrap_or("Generated"),
                 c.source_in
             ));
+        panel = panel.child(
+            div()
+                .mt_2()
+                .pt_2()
+                .border_t_1()
+                .border_color(rgb(t.line))
+                .text_xs()
+                .text_color(rgb(t.muted))
+                .child("CLIP PROPERTIES"),
+        );
         for (key, label, value, step) in [
             ("gain_db", "Gain dB", &c.gain_db, 1.),
             ("opacity", "Opacity", &c.opacity, 0.05),

@@ -125,6 +125,15 @@ to step the playhead inside a selected clip.
 
 ## Agent access
 
+For a single numeric punch-in proposal, Studio renders a temporary video
+of the affected range and plays it automatically. Replay repeats the proposed
+zoom. Apply commits it and Discard leaves the original unchanged. Other edits
+use the still comparison. Copy technical details includes the operations.
+
+Studio starts Codex with --ignore-user-config to skip unrelated MCP startup.
+This retains the local login but skips custom config.toml settings, including
+model and provider overrides. Use a Codex CLI supporting that option.
+
 Sign in to the selected CLI before use. Codex is the default. Claude Code
 streams partial text and Codex streams events and completed messages.
 Sending shares the question, session conversation, clip and track IDs,

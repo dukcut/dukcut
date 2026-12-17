@@ -170,6 +170,9 @@ pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String>
     } else {
         command.args([
             "exec",
+            // Studio supplies its own editing context. Skip unrelated user MCP
+            // servers and plugins while retaining the signed-in Codex session.
+            "--ignore-user-config",
             "--ephemeral",
             "--skip-git-repo-check",
             "--sandbox",
@@ -178,6 +181,10 @@ pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String>
             "-",
         ]);
     }
+    // Keep non-interactive CLI diagnostics out of the editor terminal.
+    // A file avoids blocking the child when stderr fills a pipe.
+    let diagnostics = dir.path().join("agent.stderr");
+    command.stderr(std::fs::File::create(&diagnostics)?);
     let mut streamed = false;
     let mut child = command
         .current_dir(dir.path())
@@ -231,7 +238,10 @@ pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String>
     }
     let status = child.wait()?;
     sent?;
-    ensure!(status.success(), "Agent exited with {status}");
+    if !status.success() {
+        let details = std::fs::read_to_string(diagnostics).unwrap_or_default();
+        anyhow::bail!("Agent exited with {status}\n{details}");
+    }
     Ok(answer)
 }
 pub fn stats(tx: Sender<Event>) {

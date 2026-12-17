@@ -164,6 +164,38 @@ impl Fixture {
                 self.stage = 17;
             }
             17 => {
+                s.library = false;
+                let ops = r#"[{"op":"punch_in","track":"V1","range":[0.5666666666666667,1.5666666666666667],"scale":1.15,"ramp":0.2}]"#;
+                let mut p = super::review::validate(
+                    &s.path,
+                    s.revision.clone(),
+                    ops.into(),
+                    self.dir.path().join("zoom.png"),
+                )
+                .unwrap();
+                p.summary = Some("Zoom del 15 %".into());
+                assert!(super::review::description(&p).contains("0.57 – 1.57"));
+                p.movie =
+                    super::review::zoom_preview(&s.path, &p, self.dir.path().join("zoom.mp4"))
+                        .unwrap();
+                assert!(p.movie.is_some());
+                s.tx.send(super::Event::Review(p)).unwrap();
+                self.stage = 22;
+            }
+            22 if s
+                .audition
+                .as_ref()
+                .is_some_and(|(p, _)| p.frame.is_some() && p.position > 0.8) =>
+            {
+                assert_eq!(
+                    s.revision,
+                    dukcut_core::sha256::hex(&std::fs::read(&s.path).unwrap())
+                );
+                s.change("apply");
+                self.stage = 23;
+            }
+            23 if ready && s.proposal.is_none() => {
+                assert!(std::fs::read_to_string(&s.path).unwrap().contains("1.15"));
                 s.picked(Action::Open, vec![self.path()], None).unwrap();
                 assert_eq!(s.annotations.len(), 1);
                 eprintln!(

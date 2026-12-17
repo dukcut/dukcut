@@ -69,6 +69,7 @@ enum Drag {
 }
 type Card = (String, Option<PathBuf>);
 struct Studio {
+    audition: Option<(Player, f64)>,
     notice: Option<Notice>,
     theme: theme::Palette,
     mode: theme::Mode,
@@ -126,9 +127,13 @@ struct Studio {
 }
 impl Studio {
     fn pos(&self) -> f64 {
+        if let Some((p, start)) = &self.audition {
+            return start + p.position;
+        }
         self.player.as_ref().map_or(0., |p| p.position)
     }
     fn seek(&mut self, t: f64) {
+        self.audition = None;
         self.manual.stop_at = None;
         self.compare = false;
         if let Some(end) = self.partial
@@ -149,7 +154,24 @@ impl Studio {
             self.pending = Some(Instant::now());
         }
     }
+    fn play_proposal(&mut self) {
+        if let Some((path, start)) = self.proposal.as_ref().and_then(|p| p.movie.as_ref()) {
+            self.compare = false;
+            self.library = false;
+            self.manual.stop_at = None;
+            if let Some(p) = &mut self.player {
+                p.play(false)
+            }
+            let mut player = Player::new(path);
+            player.play(true);
+            self.audition = Some((player, *start));
+        }
+    }
     fn toggle(&mut self) {
+        if let Some((p, _)) = &mut self.audition {
+            p.play(!p.playing);
+            return;
+        }
         self.manual.stop_at = None;
         self.compare = false;
         if self.pos() >= self.duration - 0.001 {
@@ -229,11 +251,19 @@ impl Studio {
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<()> {
                 let answer = jobs::agent(claude, prompt, &tx)?;
-                if let Some((_summary, ops)) = review::parse(&answer)? {
+                if let Some((summary, ops)) = review::parse(&answer)? {
                     tx.send(Event::Notice(Notice::progress("Validating edits…")))?;
-                    tx.send(Event::Review(review::validate(
-                        &path, revision, ops, image,
-                    )?))?;
+                    let movie = image.with_extension("mp4");
+                    let mut p = review::validate(&path, revision, ops, image)?;
+                    p.summary = Some(summary);
+                    match review::zoom_preview(&path, &p, movie) {
+                        Ok(m) => p.movie = m,
+                        Err(e) => tx.send(Event::Notice(Notice::error(
+                            "Zoom preview failed",
+                            e.to_string(),
+                        )))?,
+                    }
+                    tx.send(Event::Review(p))?;
                 }
                 Ok(())
             })();
@@ -292,6 +322,9 @@ impl Studio {
         self.notes_open = false;
         let path = self.path.clone();
         let revision = self.revision.clone();
+        if let Some((_, start)) = self.proposal.as_ref().and_then(|p| p.movie.clone()) {
+            self.seek(start)
+        }
         let proposal = self.proposal.take();
         self.compare = false;
         self.notice = None;
@@ -470,6 +503,7 @@ impl Studio {
                     self.compare = p.image.is_some();
                     self.cinema = false;
                     self.proposal = Some(p);
+                    self.play_proposal();
                     self.manual.inspect = false;
                     self.notes_open = false;
                     if let Some(player) = &mut self.player {
@@ -509,11 +543,11 @@ impl Studio {
                 Event::Ready(path) => {
                     let playing = self.player.as_ref().is_some_and(|p| p.playing);
                     if self.partial.take().is_some() && self.resume == 0. {
-                        self.resume = self.pos();
+                        self.resume = self.player.as_ref().map_or(0., |p| p.position);
                     }
                     self.player = Some(Player::new(&path));
                     self.status = "Loading video…".into();
-                    if self.resume > 0. {
+                    if self.resume > 0. && self.audition.is_none() {
                         self.seek(self.resume);
                         self.resume = 0.;
                     }
@@ -579,6 +613,12 @@ impl Studio {
                 Err(e) => self.status = e.into(),
                 _ => {}
             }
+        }
+        if let Some((player, _)) = &mut self.audition
+            && let Err(e) = player.poll()
+        {
+            self.audition = None;
+            self.notice = Some(Notice::error("Preview unavailable", e.into()));
         }
         if let Some(end) = self.manual.stop_at
             && self.pos() >= end
@@ -831,7 +871,12 @@ impl Render for Studio {
         self.tick(cx);
         self.theme = self.mode.resolve(window.appearance());
         let t = self.theme;
-        if self.player.as_ref().is_some_and(|p| p.playing)
+        if self
+            .audition
+            .as_ref()
+            .map(|(p, _)| p)
+            .or(self.player.as_ref())
+            .is_some_and(|p| p.playing)
             || self.pending.is_some_and(|t| t.elapsed().as_secs() < 1)
         {
             window.request_animation_frame();
@@ -857,7 +902,12 @@ impl Render for Studio {
                 .child(self.media_view(l, cx));
         }
         if self.cinema
-            && let Some(frame) = self.player.as_ref().and_then(|p| p.frame.clone())
+            && let Some(frame) = self
+                .audition
+                .as_ref()
+                .map(|(p, _)| p)
+                .or(self.player.as_ref())
+                .and_then(|p| p.frame.clone())
         {
             return div()
                 .relative()
@@ -904,7 +954,13 @@ impl Render for Studio {
             .bg(rgb(theme::DARK.bg))
             .text_color(rgb(theme::DARK.fg))
             .child(self.status.clone());
-        if let Some(frame) = self.player.as_ref().and_then(|p| p.frame.clone()) {
+        if let Some(frame) = self
+            .audition
+            .as_ref()
+            .map(|(p, _)| p)
+            .or(self.player.as_ref())
+            .and_then(|p| p.frame.clone())
+        {
             screen = screen.child(surface(frame).size_full());
         }
         for (i, note) in self.annotations.iter().enumerate() {
@@ -1016,16 +1072,51 @@ impl Render for Studio {
                         .rounded_md()
                         .p_2()
                         .mb_3()
-                        .child(format!(
-                            "REVIEW   /   {:.3} s now\n{}\n\n{}",
-                            self.duration, p.diff, p.ops
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(t.accent))
+                                .child("PROPOSED  ·  NOT SAVED"),
+                        )
+                        .child(p.summary.clone().unwrap_or_default())
+                        .child(review::description(p))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(t.muted))
+                                .child(p.diff.lines().last().unwrap_or_default().to_owned()),
+                        )
+                        .child(t.control("Copy technical details").text_xs().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| {
+                                if let Some(p) = &s.proposal {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                        "{}\n{}",
+                                        p.diff, p.ops
+                                    )))
+                                }
+                            }),
                         )),
                 );
             }
-            if self.messages.is_empty() {
+            if self.messages.is_empty() && self.proposal.is_none() {
                 log=log.child(div().mt_5().p_3().flex().flex_col().gap_2().child(t.logo(34.,true)).child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Direct the edit")).child(div().text_sm().text_color(rgb(t.muted)).child("Select a clip or mark a range, then describe your edit. You can review changes before applying them.")));
             }
             for msg in self.messages.iter().rev() {
+                let summary;
+                let msg = if let Ok(Some((text, _))) = review::parse(msg) {
+                    if self.proposal.as_ref().and_then(|p| p.summary.as_ref()) == Some(&text) {
+                        continue;
+                    }
+                    summary = text;
+                    &summary
+                } else if msg.trim_start().starts_with('{')
+                    || msg.trim_start().starts_with("```json")
+                {
+                    continue;
+                } else {
+                    msg
+                };
                 let user = msg.strip_prefix("You   ");
                 log = log.child(
                     div()
@@ -1056,16 +1147,26 @@ impl Render for Studio {
                 .child(button("Discard").on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| {
+                        this.audition = None;
                         this.proposal = None;
                         this.compare = false;
                         this.notice = Some(Notice::info("Proposal discarded"))
                     }),
                 ));
+            if p.movie.is_some() {
+                actions = actions.child(button("Replay").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, _| s.play_proposal()),
+                ));
+            }
             if p.image.is_some() {
                 actions = actions.child(
                     button(if self.compare { "Video" } else { "Compare" }).on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.compare = !this.compare),
+                        cx.listener(|this, _, _, _| {
+                            this.audition = None;
+                            this.compare = !this.compare
+                        }),
                     ),
                 );
             }
@@ -1212,7 +1313,12 @@ impl Render for Studio {
                             )
                         }),
                 );
-        let playing = self.player.as_ref().is_some_and(|p| p.playing);
+        let playing = self
+            .audition
+            .as_ref()
+            .map(|(p, _)| p)
+            .or(self.player.as_ref())
+            .is_some_and(|p| p.playing);
         div()
             .size_full()
             .relative()
@@ -1330,7 +1436,9 @@ impl Render for Studio {
                             .rounded_md()
                             .bg(rgb(t.tint))
                             .text_color(rgb(t.accent))
-                            .child(if self.direct {
+                            .child(if self.audition.is_some() {
+                                "PROPOSED"
+                            } else if self.direct {
                                 "● LIVE"
                             } else if self.partial.is_some() {
                                 "0–2s · BUILDING"
@@ -1527,6 +1635,7 @@ fn main() -> anyhow::Result<()> {
                     })
                     .detach();
                     Studio {
+                        audition: None,
                         notice: None,
                         theme: theme::DARK,
                         mode: Default::default(),

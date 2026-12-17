@@ -1,0 +1,78 @@
+# DukCut Studio · Milestone 1
+
+Native macOS editor using Rust, GPUI, AVFoundation and Metal. The nested
+Cargo workspace keeps graphical dependencies out of the CLI build. Install
+Rust, Command Line Tools, ffmpeg and ffprobe. Follow [the build guide](../docs/building.md)
+for FFmpeg headers. From the repository root run
+
+```sh
+cargo build --bin dukcut
+sh studio/demo.sh
+DUKCUT_AGENT=claude sh studio/demo.sh
+cargo run --locked --manifest-path studio/Cargo.toml -- /path/to/project.json
+```
+
+Studio uses DUKCUT_BIN if set, then the local target/debug/dukcut binary,
+then dukcut on PATH. The CLI must support edit --if-revision. The demo
+creates six seconds of 1080p footage with a tone and deletes the temporary
+project, including notes, on exit. Use your own project to keep work.
+
+## Review a cut
+
+1. Play or pause with Space, drag the timeline to seek and step with arrows.
+   Use + and - to zoom. Drag the dividers to adjust the layout.
+2. Press M to write a timed note, or draw a rectangle and click its entry in
+   Notes. Enter saves, Esc cancels text entry. Click a time to revisit a
+   note. Resolve or reopen it independently of an edit. Outside the composer,
+   Backspace deletes the most recent note. Notes are saved atomically in
+   .dukcut/studio/<project filename>.notes.json at absolute timeline times.
+   They do not follow ripple edits. Avoid concurrent note editors.
+3. Select Codex or Claude Code's conversation tab. Enter focuses the composer.
+   Type or paste with Cmd+V. Enter sends and Esc leaves the composer.
+   Try “Trim one second from the end of clip end” in the demo. The basic
+   composer does not support IME or cursor editing.
+4. Review shows the CLI dry-run diff, resulting duration, operations and
+   a before/after still when available. Video switches back to the current
+   cut. Apply saves the entire validated batch with a revision guard.
+   Discard leaves the project unchanged. Undo and Redo use DukCut history.
+   Reload reads an externally edited project. Request a fresh proposal after
+   a revision conflict. Only cooperating CLI writers use the project lock.
+5. Rendering runs in the background. The first preview builds the entire
+   movie. Later renders reuse unchanged H.264 pieces from DukCut's cache,
+   remux the movie and rebuild thumbnails and waveform. Studio shows the
+   frame counts and restores the playhead. The timeline displays top-level
+   clips. Long timelines and complex projects have not been benchmarked.
+
+## Agent access
+
+Sign in to the selected CLI before use. Codex is the default. Claude Code
+streams partial text and Codex streams events and completed messages.
+Sending shares the question, session conversation, clip and track IDs,
+times and notes including normalized rectangles with the selected CLI.
+No video frames are attached. Both run in a temporary directory with the
+user's CLI configuration. Codex uses read-only mode and Claude has built-in
+tools disabled. Studio accepts trim, cut, split, remove_clip, punch_in and
+numeric clip gain_db, opacity or grade.temperature changes. Other requests
+can receive advice. No agent output is automatically applied.
+
+## Verification
+
+From studio/ run the following local checks.
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked review_commit -- --ignored --nocapture
+cargo run --locked --features review-smoke -- --review-smoke
+DUKCUT_SMOKE=1 sh demo.sh
+```
+
+The review diagnostic opens a synthetic project, saves a note, validates a
+fixed proposal, displays the comparison, applies, undoes and redoes it.
+The playback diagnostic prints requested and decoded timestamps, frame
+count, thumbnails and peaks. Seek latency measures time to receive a matching
+buffer before presentation. CPU and resident memory cover Studio only.
+GPU utilization is system-wide.
+
+The opt-in command cargo test --locked live_ -- --ignored uses signed-in
+provider accounts and sends synthetic requests to both CLIs.

@@ -1,0 +1,127 @@
+//! Main-thread AVFoundation bridge. AVPlayer owns the audio clock and decoder.
+use core_foundation::base::TCFType;
+use core_video::pixel_buffer::{
+    CVPixelBuffer, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange as FORMAT,
+};
+use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+use std::{ffi::CString, path::Path};
+type Id = *mut Object;
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {}
+#[link(name = "CoreVideo", kind = "framework")]
+unsafe extern "C" {
+    static kCVPixelBufferPixelFormatTypeKey: Id;
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Time {
+    value: i64,
+    scale: i32,
+    flags: u32,
+    epoch: i64,
+}
+fn time(seconds: f64) -> Time {
+    Time {
+        value: (seconds * 60000.).round() as i64,
+        scale: 60000,
+        flags: 1,
+        epoch: 0,
+    }
+}
+
+pub struct Player {
+    player: Id,
+    output: Id,
+    pub displayed: f64,
+    pub frame: Option<CVPixelBuffer>,
+    pub position: f64,
+    pub playing: bool,
+}
+impl Player {
+    pub fn new(path: &Path) -> Self {
+        // SAFETY: Cocoa objects are created on the app thread. init returns +1;
+        // the player retains the item and the item retains its output.
+        unsafe {
+            let name = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+            let string: Id = msg_send![class!(NSString),stringWithUTF8String:name.as_ptr()];
+            let url: Id = msg_send![class!(NSURL),fileURLWithPath:string];
+            let item: Id = msg_send![class!(AVPlayerItem),playerItemWithURL:url];
+            let fmt: Id = msg_send![class!(NSNumber),numberWithUnsignedInt:FORMAT];
+            let attrs: Id = msg_send![class!(NSDictionary),dictionaryWithObject:fmt forKey:kCVPixelBufferPixelFormatTypeKey];
+            let output: Id = msg_send![class!(AVPlayerItemVideoOutput), alloc];
+            let output: Id = msg_send![output,initWithPixelBufferAttributes:attrs];
+            let _: () = msg_send![item,addOutput:output];
+            let player: Id = msg_send![class!(AVPlayer), alloc];
+            let player: Id = msg_send![player,initWithPlayerItem:item];
+            Self {
+                player,
+                output,
+                displayed: 0.,
+                frame: None,
+                position: 0.,
+                playing: false,
+            }
+        }
+    }
+    pub fn play(&mut self, on: bool) {
+        self.playing = on;
+        unsafe {
+            let _: () = msg_send![self.player,setRate:if on{1f32}else{0f32}];
+        }
+    }
+    pub fn seek(&mut self, t: f64) {
+        self.play(false);
+        self.position = t;
+        unsafe {
+            let _: () = msg_send![self.player,seekToTime:time(t) toleranceBefore:time(0.) toleranceAfter:time(0.)];
+        }
+    }
+    pub fn poll(&mut self) -> Result<bool, &'static str> {
+        unsafe {
+            let item: Id = msg_send![self.player, currentItem];
+            let status: isize = msg_send![item, status];
+            if status == 2 {
+                return Err("AVPlayer could not decode the preview");
+            }
+            if status != 1 {
+                return Ok(false);
+            }
+            let now: Time = msg_send![self.player, currentTime];
+            if now.scale <= 0 {
+                return Ok(false);
+            }
+            if self.playing {
+                self.position = now.value as f64 / now.scale as f64;
+                let rate: f32 = msg_send![self.player, rate];
+                self.playing = rate > 0.;
+            }
+            let fresh: objc::runtime::BOOL =
+                msg_send![self.output,hasNewPixelBufferForItemTime:now];
+            if fresh == objc::runtime::NO {
+                return Ok(false);
+            }
+            let mut display = time(0.);
+            let raw: Id = msg_send![self.output,copyPixelBufferForItemTime:now itemTimeForDisplay:&mut display as *mut Time];
+            if raw.is_null() {
+                return Ok(false);
+            }
+            // copyPixelBuffer transfers ownership. GPUI Metal requires full-range NV12.
+            let frame = CVPixelBuffer::wrap_under_create_rule(raw.cast());
+            if frame.get_pixel_format() != FORMAT {
+                return Err("Unexpected pixel format");
+            }
+            self.displayed = display.value as f64 / display.scale as f64;
+            self.frame = Some(frame);
+            Ok(true)
+        }
+    }
+}
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.play(false);
+        unsafe {
+            let _: () = msg_send![self.player, release];
+            let _: () = msg_send![self.output, release];
+        }
+    }
+}

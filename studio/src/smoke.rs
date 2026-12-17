@@ -59,12 +59,12 @@ impl Fixture {
             }
             1 if ready && s.pending.is_none() => {
                 let l = super::Layout::new(1200., 780., 366., 216., 16. / 9.);
-                s.begin_timeline(l, 450., 600., true);
-                s.move_pointer(l, 150., 600.);
+                s.begin_timeline(l, l.split * 3. / 8., 600., true);
+                s.move_pointer(l, l.split / 8., 600.);
                 s.finish_drag();
                 assert_eq!(s.manual.range, Some([1., 3.]));
-                s.begin_timeline(l, 1197., 700., false);
-                s.move_pointer(l, 1047., 700.);
+                s.begin_timeline(l, l.split - 3., 700., false);
+                s.move_pointer(l, l.split * 7. / 8. - 3., 700.);
                 assert_eq!(s.ghost(), Some((0, 4., 3.)));
                 assert_eq!(s.manual.selected, Some((0, 1)));
                 self.stage = 10;
@@ -90,8 +90,8 @@ impl Fixture {
             }
             6 if ready && s.duration == 7. && s.pending.is_none() => {
                 let l = super::Layout::new(1200., 780., 366., 216., 16. / 9.);
-                s.begin_timeline(l, 840., 700., false);
-                s.move_pointer(l, 840., 734.);
+                s.begin_timeline(l, l.split * 0.7, 700., false);
+                s.move_pointer(l, l.split * 0.7, 734.);
                 assert_eq!(s.ghost(), Some((1, 4., 3.)));
                 s.finish_drag();
                 self.stage = 7;

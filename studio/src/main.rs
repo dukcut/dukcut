@@ -169,7 +169,7 @@ impl Studio {
             Some(Drag::Side) => self.side = l.width - x,
             Some(Drag::Bottom) => self.bottom = l.height - y,
             Some(Drag::Seek) => self
-                .seek(self.offset + self.duration / self.zoom * (x / l.width).clamp(0., 1.) as f64),
+                .seek(self.offset + self.duration / self.zoom * (x / l.split).clamp(0., 1.) as f64),
             Some(Drag::Box([a, b])) => {
                 let [c, d] = l.normalized(x, y);
                 if let Some(v) = self.annotations.last_mut() {
@@ -651,7 +651,7 @@ impl Studio {
 impl Studio {
     fn timeline(&self, l: Layout) -> Div {
         let t = self.theme;
-        let w = l.width;
+        let w = l.split;
         if self.duration == 0. {
             return rect(0., l.top, w, l.height - l.top)
                 .bg(rgb(t.panel))
@@ -1078,7 +1078,7 @@ impl Render for Studio {
             }
         }
         let panel =
-            rect(l.split + 6., 42., side, l.top - 42.)
+            rect(l.split + 6., 0., side, l.height)
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -1223,11 +1223,13 @@ impl Render for Studio {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                let hover = (e.position.y >= px(l.top) && this.duration > 0.).then(|| {
-                    this.offset
-                        + this.duration / this.zoom * f32::from(e.position.x) as f64
-                            / l.width as f64
-                });
+                let hover =
+                    (e.position.y >= px(l.top) && e.position.x < px(l.split) && this.duration > 0.)
+                        .then(|| {
+                            this.offset
+                                + this.duration / this.zoom * f32::from(e.position.x) as f64
+                                    / l.split as f64
+                        });
                 if this.hover_time != hover {
                     this.hover_time = hover;
                     cx.notify();
@@ -1360,7 +1362,7 @@ impl Render for Studio {
             )
             .child(panel)
             .child(
-                rect(l.split, 42., 6., l.top - 42.)
+                rect(l.split, 0., 6., l.height)
                     .bg(rgb(t.line))
                     .cursor_col_resize()
                     .on_mouse_down(
@@ -1369,7 +1371,7 @@ impl Render for Studio {
                     ),
             )
             .child(
-                rect(0., l.top - 6., l.width, 6.)
+                rect(0., l.top - 6., l.split, 6.)
                     .bg(rgb(t.line))
                     .cursor_row_resize()
                     .on_mouse_down(

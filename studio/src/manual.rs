@@ -67,7 +67,7 @@ impl Studio {
     }
     fn pointer_time(&self, l: Layout, x: f32) -> f64 {
         snap(
-            self.offset + self.duration / self.zoom * (x / l.width).clamp(0., 1.) as f64,
+            self.offset + self.duration / self.zoom * (x / l.split).clamp(0., 1.) as f64,
             self.project.output.fps.as_f64(),
         )
         .min(self.duration)
@@ -89,7 +89,7 @@ impl Studio {
         }
         let top = l.top + 122.;
         let row = ((y - top) / row_height(l, self.project.tracks.len())) as usize;
-        let scale = l.width as f64 * self.zoom / self.duration;
+        let scale = l.split as f64 * self.zoom / self.duration;
         let raw = self.offset + x as f64 / scale;
         if y >= top
             && let Some(track) = self.project.tracks.get(row)
@@ -137,7 +137,7 @@ impl Studio {
                     0.
                 } else {
                     snap(
-                        (x - g.anchor) as f64 * self.duration / self.zoom / l.width as f64,
+                        (x - g.anchor) as f64 * self.duration / self.zoom / l.split as f64,
                         fps,
                     )
                 };

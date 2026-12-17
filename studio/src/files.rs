@@ -338,7 +338,7 @@ impl Studio {
             }
         });
     }
-    pub fn toolbar(&self, l: Layout, cx: &mut Context<Self>) -> Div {
+    pub fn toolbar(&self, l: Layout, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let control = |label: &str| t.control(label);
         let switch = control(self.mode.label()).on_mouse_down(
@@ -348,7 +348,11 @@ impl Studio {
                 cx.notify()
             }),
         );
-        let mut bar = rect(0., 0., l.width, 42.)
+        let width = if self.welcome { l.width } else { l.split };
+        let mut bar = rect(0., 0., width, 42.)
+            .id("toolbar")
+            .overflow_x_scroll()
+            .whitespace_nowrap()
             .flex()
             .items_center()
             .gap_2()
@@ -356,7 +360,7 @@ impl Studio {
             .bg(rgb(t.panel))
             .border_b_1()
             .border_color(rgb(t.line))
-            .child(t.logo(26., l.width < 970.))
+            .child(t.logo(26., width < 870.))
             .child(
                 div()
                     .text_xs()
@@ -398,7 +402,7 @@ impl Studio {
                     .text_center()
                     .child(self.name.clone()),
             );
-        if l.width > 1160. {
+        if width > 1060. {
             bar = bar.child(div().text_xs().text_color(rgb(t.muted)).child(format!(
                 "{} × {}    {} fps",
                 self.project.output.width, self.project.output.height, self.project.output.fps

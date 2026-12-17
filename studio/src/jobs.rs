@@ -6,6 +6,7 @@ use std::{
     sync::mpsc::Sender,
 };
 pub enum Event {
+    Exported(PathBuf),
     Ready(PathBuf),
     Review(crate::review::Proposal),
     Info(String),

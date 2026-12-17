@@ -1,4 +1,4 @@
-# DukCut Studio · Milestone 2
+# DukCut Studio · Milestone 3
 
 Native macOS editor using Rust, GPUI, AVFoundation and Metal. The nested
 Cargo workspace keeps graphical dependencies out of the CLI build. Install
@@ -7,6 +7,7 @@ for FFmpeg headers. From the repository root run
 
 ```sh
 cargo build --bin dukcut
+cargo run --locked --manifest-path studio/Cargo.toml
 sh studio/demo.sh
 DUKCUT_AGENT=claude sh studio/demo.sh
 cargo run --locked --manifest-path studio/Cargo.toml -- /path/to/project.json
@@ -16,6 +17,26 @@ Studio uses DUKCUT_BIN if set, then the local target/debug/dukcut binary,
 then dukcut on PATH. The CLI must support edit --if-revision. The demo
 creates six seconds of 1080p footage with a tone and deletes the temporary
 project, including notes, on exit. Use your own project to keep work.
+
+## Projects and media
+
+Launch without an argument to start in the project chooser.
+
+- Cmd+N creates a 1920 × 1080, 30 fps JSON project with V1 and A1. Cmd+O opens
+  an existing project. Save an open note before switching projects. Chat is
+  session-only. Studio never replaces an existing project via New.
+- Cmd+I selects one or more local files. Review the batch and click Apply.
+  Video and four-second stills append to the first video track. Audio-only
+  files append independently to the first audio track. Missing lanes are
+  created. Files inside the project folder get relative paths. Other files
+  use absolute paths. Keep the originals in place.
+- Media opens the library. Inspect thumbnails, duration and usage, reveal
+  sources in Finder or append another instance. Esc returns to the viewer.
+  Local files support these actions. Remote and sequence assets may be unavailable.
+- Cmd+E exports the saved timeline as H.264 MP4 at project resolution. Use
+  a new filename. Reveal opens the result in Finder. Rendering runs in the
+  background and publishes the file only after a successful revision check.
+  Finish the current proposal before starting a file action.
 
 ## Manual editing
 
@@ -81,6 +102,7 @@ From studio/ run the following local checks.
 ```sh
 cargo test --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked media_roundtrip -- --ignored
 cargo test --locked review_commit -- --ignored --nocapture
 cargo run --locked --features review-smoke -- --review-smoke
 DUKCUT_SMOKE=1 sh demo.sh
@@ -88,7 +110,9 @@ DUKCUT_SMOKE=1 sh demo.sh
 
 The review diagnostic opens a synthetic project, saves a note, selects a range,
 drags a trim handle, reviews the change, applies, undoes and redoes it,
-then moves a clip to another track and adjusts its opacity.
+then moves a clip to another track and adjusts its opacity. It exports the cut,
+creates a project, imports the movie, loads a thumbnail and reopens the original.
+The diagnostic supplies paths directly without interacting with native dialogs.
 The playback diagnostic prints requested and decoded timestamps, frame
 count, thumbnails and peaks. Seek latency measures time to receive a matching
 buffer before presentation. CPU and resident memory cover Studio only.

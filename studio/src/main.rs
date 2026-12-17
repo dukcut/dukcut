@@ -1,4 +1,5 @@
 #![allow(unexpected_cfgs)]
+mod files;
 mod jobs;
 mod manual;
 mod review;
@@ -63,7 +64,13 @@ enum Drag {
     Range(f64),
     Box([f32; 2]),
 }
+type Card = (String, Option<PathBuf>);
 struct Studio {
+    cards: std::collections::HashMap<String, Card>,
+    catalog: Option<Receiver<(String, Card)>>,
+    welcome: bool,
+    library: bool,
+    exported: Option<PathBuf>,
     manual: manual::Manual,
     project: Project,
     name: String,
@@ -158,7 +165,11 @@ impl Studio {
             self.typing = false;
             return;
         }
-        if self.busy || self.proposal.is_some() || self.draft.trim().is_empty() {
+        if self.duration == 0.
+            || self.busy
+            || self.proposal.is_some()
+            || self.draft.trim().is_empty()
+        {
             return;
         }
         self.manual.inspect = false;
@@ -302,6 +313,9 @@ impl Studio {
         self.revision = dukcut_core::sha256::hex(text.as_bytes());
         self.status = "Updating preview…".into();
         self.preview_rx = start_preview(self.path.clone(), dir.clone(), duration);
+        self.catalog = None;
+        self.cards.clear();
+        self.library = false;
         self.preview_dir = dir;
         Ok(())
     }
@@ -309,6 +323,28 @@ impl Studio {
         let k = &e.keystroke;
         if k.modifiers.platform && k.key == "q" {
             cx.quit();
+            return;
+        }
+        if k.modifiers.platform {
+            use files::Action;
+            let action = match k.key.as_str() {
+                "n" => Some(Action::New),
+                "o" => Some(Action::Open),
+                "i" => Some(Action::Import),
+                "e" => Some(Action::Export),
+                _ => None,
+            };
+            if let Some(action) = action {
+                self.choose(action, cx);
+                return;
+            }
+        }
+        if self.welcome {
+            return;
+        }
+        if self.library && k.key == "escape" {
+            self.library = false;
+            cx.notify();
             return;
         }
         if self.typing {
@@ -359,9 +395,17 @@ impl Studio {
         cx.notify()
     }
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if let Some(rx) = &self.catalog {
+            self.cards.extend(rx.try_iter());
+        }
         while let Ok(e) = self.rx.try_recv().or_else(|_| self.preview_rx.try_recv()) {
             match e {
+                Event::Exported(path) => {
+                    self.messages.push(format!("Exported {}", path.display()));
+                    self.exported = Some(path);
+                }
                 Event::Review(p) => {
+                    self.library = false;
                     self.compare = p.image.is_some();
                     self.proposal = Some(p);
                     self.manual.inspect = false;
@@ -497,6 +541,15 @@ impl Studio {
 impl Studio {
     fn timeline(&self, l: Layout) -> Div {
         let w = l.width;
+        if self.duration == 0. {
+            return rect(0., l.top, w, l.height - l.top)
+                .bg(rgb(PANEL))
+                .flex()
+                .justify_center()
+                .items_center()
+                .text_color(rgb(0x95a4bc))
+                .child("TIMELINE    /    Import media to begin");
+        }
         let scale = (self.zoom / self.duration) as f32 * w;
         let x = |t: f64| (t - self.offset) as f32 * scale;
         let mut bar = rect(0., l.top, w, l.height - l.top)
@@ -600,6 +653,18 @@ impl Render for Studio {
             self.bottom,
             self.project.output.width as f32 / self.project.output.height as f32,
         );
+        if self.welcome {
+            return div()
+                .size_full()
+                .relative()
+                .bg(rgb(PANEL))
+                .text_sm()
+                .text_color(rgb(0xe3e8f0))
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::key))
+                .child(self.toolbar(l, cx))
+                .child(self.media_view(l, cx));
+        }
         let [x, y, w, h] = l.video;
         let mut screen = rect(x, y, w, h)
             .bg(rgb(0x08090b))
@@ -830,6 +895,12 @@ impl Render for Studio {
                     ),
             )
             .child(log)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x95a4bc))
+                    .child(format!("{} {}", self.latency, self.stats)),
+            )
             .child(actions)
             .child(
                 div()
@@ -892,37 +963,34 @@ impl Render for Studio {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.finish_drag()),
             )
-            .child(
-                rect(0., 0., l.width, 42.)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .bg(rgb(PANEL))
-                    .child(
-                        div()
-                            .text_color(rgb(MINT))
-                            .child(format!("DUKCUT    /    {}", self.name)),
-                    )
-                    .child(format!("{}     {}", self.latency, self.stats)),
+            .child(self.toolbar(l, cx))
+            .child(if self.library || (self.duration == 0. && !self.compare) {
+                self.media_view(l, cx)
+            } else {
+                div()
+            })
+            .when(
+                !self.library && (self.duration > 0. || self.compare),
+                |root| {
+                    root.child(screen.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                            if this.compare {
+                                return;
+                            }
+                            this.blur();
+                            if let Some(p) = &mut this.player {
+                                p.play(false)
+                            } else {
+                                return;
+                            }
+                            let [a, b] = l.normalized(e.position.x.into(), e.position.y.into());
+                            this.annotations.push(Note::new(this.pos(), [a, b, a, b]));
+                            this.drag = Some(Drag::Box([a, b]));
+                        }),
+                    ))
+                },
             )
-            .child(screen.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, _, _| {
-                    if this.compare {
-                        return;
-                    }
-                    this.blur();
-                    if let Some(p) = &mut this.player {
-                        p.play(false)
-                    } else {
-                        return;
-                    }
-                    let [a, b] = l.normalized(e.position.x.into(), e.position.y.into());
-                    this.annotations.push(Note::new(this.pos(), [a, b, a, b]));
-                    this.drag = Some(Drag::Box([a, b]));
-                }),
-            ))
             .child(
                 rect(0., l.top - 48., l.split, 42.)
                     .flex()
@@ -985,6 +1053,10 @@ impl Render for Studio {
             .child(self.timeline(l).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                    if this.duration == 0. {
+                        return;
+                    }
+                    this.library = false;
                     this.begin_timeline(
                         l,
                         e.position.x.into(),
@@ -1012,7 +1084,7 @@ fn duration_of(project: &Project) -> anyhow::Result<f64> {
         .fold(0., f64::max);
     anyhow::ensure!(
         duration.is_finite()
-            && duration > 0.
+            && duration >= 0.
             && project.output.width > 0
             && project.output.height > 0,
         "Invalid timeline"
@@ -1025,6 +1097,9 @@ fn start_preview(
     duration: f64,
 ) -> Receiver<Event> {
     let (worker, rx) = channel();
+    if duration == 0. {
+        return rx;
+    }
     std::thread::spawn(move || {
         if let Err(e) = jobs::preview(&path, dir.path(), duration, &worker) {
             let _ = worker.send(Event::PreviewError(format!("Preview: {e}")));
@@ -1040,11 +1115,12 @@ fn main() -> anyhow::Result<()> {
         } else {
             None
         };
-    let path = PathBuf::from(
-        std::env::args_os()
-            .nth(1)
-            .ok_or_else(|| anyhow::anyhow!("Usage: dukcut-studio project.json"))?,
-    );
+    let cache = tempfile::tempdir()?;
+    let welcome = std::env::args_os().nth(1).is_none();
+    let path = match std::env::args_os().nth(1) {
+        Some(p) => PathBuf::from(p),
+        None => files::create(cache.path().join("Untitled.json"))?,
+    };
     #[cfg(feature = "review-smoke")]
     let path = fixture.as_ref().map(smoke::Fixture::path).unwrap_or(path);
     let path = path.canonicalize()?;
@@ -1059,7 +1135,7 @@ fn main() -> anyhow::Result<()> {
     let project = Project::parse(&text)?;
     let annotations = review::load(&path)?;
     let duration = duration_of(&project)?;
-    let cache = tempfile::tempdir()?;
+
     let preview_dir = std::sync::Arc::new(tempfile::tempdir()?);
     let (tx, rx) = channel();
     let preview_rx = start_preview(path.clone(), preview_dir.clone(), duration);
@@ -1087,6 +1163,11 @@ fn main() -> anyhow::Result<()> {
                     })
                     .detach();
                     Studio {
+                        cards: Default::default(),
+                        catalog: None,
+                        welcome,
+                        library: false,
+                        exported: None,
                         manual: Default::default(),
                         project,
                         name,

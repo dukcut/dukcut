@@ -24,7 +24,11 @@ impl Fixture {
         self.dir.path().join("sample.json")
     }
     pub fn tick(&mut self, s: &mut Studio, cx: &mut Context<Studio>) {
-        assert_eq!(s.path, self.path().canonicalize().unwrap());
+        assert_eq!(
+            s.path.parent().unwrap(),
+            self.dir.path().canonicalize().unwrap()
+        );
+        use super::files::Action;
         if self.started.elapsed().as_secs() > 30 {
             eprintln!("Review failed at stage {}: {:?}", self.stage, s.messages);
             std::process::exit(1);
@@ -32,6 +36,11 @@ impl Fixture {
         let ready = s.player.as_ref().is_some_and(|p| p.frame.is_some()) && !s.busy;
         match self.stage {
             0 if ready => {
+                s.welcome = true;
+                self.stage = 18;
+            }
+            18 => {
+                s.welcome = false;
                 s.annotations
                     .push(super::Note::new(1., [0.2, 0.2, 0.6, 0.7]));
                 s.edit_note(0);
@@ -102,9 +111,45 @@ impl Fixture {
                     dukcut_core::project::Animated::Fixed(0.75)
                 ) =>
             {
+                s.picked(
+                    Action::Export,
+                    vec![self.dir.path().join("source.mp4")],
+                    None,
+                )
+                .unwrap();
+                self.stage = 12;
+            }
+            12 if s.exported.is_some() && !s.busy => {
+                s.picked(Action::New, vec![self.dir.path().join("fresh.json")], None)
+                    .unwrap();
+                self.stage = 13;
+            }
+            13 => {
+                assert_eq!(s.duration, 0.);
+                s.picked(
+                    Action::Import,
+                    vec![self.dir.path().join("source.mp4")],
+                    None,
+                )
+                .unwrap();
+                self.stage = 14;
+            }
+            14 if !s.busy && s.proposal.is_some() => {
+                s.change("apply");
+                self.stage = 15;
+            }
+            15 if ready => {
+                s.show_library();
+                self.stage = 16;
+            }
+            16 if s.cards.values().any(|(_, image)| image.is_some()) => {
+                self.stage = 17;
+            }
+            17 => {
+                s.picked(Action::Open, vec![self.path()], None).unwrap();
+                assert_eq!(s.annotations.len(), 1);
                 eprintln!(
-                    "Review OK: move, opacity, range, trim, note, comparison, apply, undo, redo. {:?}",
-                    s.messages
+                    "Studio OK: edits, export, new, import, library thumbnail, reopen, notes"
                 );
                 cx.quit();
             }

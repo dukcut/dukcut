@@ -1,0 +1,647 @@
+use super::{Event, Layout, MINT, PANEL, Studio, rect, review};
+use anyhow::{Context as _, Result, ensure};
+use dukcut_core::{Project, TrackKind, sha256};
+use gpui::{prelude::*, *};
+use serde_json::json;
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Action {
+    New,
+    Open,
+    Import,
+    Export,
+}
+
+fn extension(mut path: PathBuf, ext: &str) -> Result<PathBuf> {
+    if path.extension().is_none() {
+        path.set_extension(ext);
+    }
+    ensure!(
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext)),
+        "Choose a .{ext} file"
+    );
+    ensure!(
+        !path.try_exists()?,
+        "Choose a new filename. Existing files are protected."
+    );
+    Ok(path)
+}
+pub fn create(path: PathBuf) -> Result<PathBuf> {
+    let path = extension(path, "json")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    tmp.write_all(br#"{"version":1,"output":{"width":1920,"height":1080,"fps":30},"assets":{},"tracks":[{"id":"V1","kind":"video","clips":[]},{"id":"A1","kind":"audio","clips":[]}]}"#)?;
+    tmp.persist_noclobber(&path)?;
+    Ok(path)
+}
+fn check(path: &Path, rev: &str) -> Result<String> {
+    let text = fs::read_to_string(path)?;
+    ensure!(
+        sha256::hex(text.as_bytes()) == rev,
+        "Project changed. Reload before continuing."
+    );
+    Ok(text)
+}
+fn export(path: &Path, rev: &str, out: PathBuf) -> Result<PathBuf> {
+    let out = extension(out, "mp4")?;
+    check(path, rev)?;
+    let tmp = tempfile::Builder::new()
+        .suffix(".mp4")
+        .tempfile_in(out.parent().unwrap())?;
+    review::run(
+        review::cli()
+            .arg("render")
+            .arg(path)
+            .args(["--codec", "h264", "-o"])
+            .arg(tmp.path()),
+    )?;
+    check(path, rev)?;
+    tmp.persist_noclobber(&out)?;
+    Ok(out)
+}
+fn import(
+    path: &Path,
+    rev: &str,
+    files: Vec<PathBuf>,
+    reuse: Option<String>,
+    image: PathBuf,
+) -> Result<review::Proposal> {
+    let p = Project::parse(&check(path, rev)?)?;
+    let base = path.parent().unwrap();
+    let mut ops = vec![];
+    let mut lanes = [None, None];
+    let mut next = 1;
+    for file in files {
+        let info = review::run(review::cli().arg("probe").arg(&file))
+            .with_context(|| format!("Cannot import {}", file.display()))?;
+        let audio = info["video"].is_null();
+        ensure!(!audio || !info["audio"].is_null(), "No playable streams");
+        let duration = if info["still"] == true {
+            4.
+        } else {
+            info["duration"]
+                .as_f64()
+                .filter(|d| *d > 0.)
+                .context("Unknown media duration")?
+        };
+        let (track, start) = lanes[audio as usize].get_or_insert_with(|| {
+            if let Some(t) = p
+                .tracks
+                .iter()
+                .find(|t| matches!(t.kind, TrackKind::Audio) == audio)
+            {
+                (
+                    t.id.clone(),
+                    t.clips
+                        .iter()
+                        .map(|c| c.start + c.duration)
+                        .fold(0., f64::max),
+                )
+            } else {
+                let prefix = if audio { "A" } else { "V" };
+                let id = (1..)
+                    .map(|n| format!("{prefix}{n}"))
+                    .find(|id| !p.tracks.iter().any(|t| t.id == *id))
+                    .unwrap();
+                ops.push(json!({"op":"add_track","id":id,"kind":if audio{"audio"}else{"video"}}));
+                (id, 0.)
+            }
+        });
+        let id = if let Some(id) = &reuse {
+            id.clone()
+        } else {
+            let id = loop {
+                let id = format!("media{next}");
+                next += 1;
+                if !p.assets.contains_key(&id) {
+                    break id;
+                }
+            };
+            let source = file
+                .strip_prefix(base)
+                .unwrap_or(&file)
+                .to_str()
+                .context("Invalid file name")?;
+            ops.push(json!({"op":"add_asset","id":id,"path":source}));
+            id
+        };
+        ops.push(json!({"op":"add_clip","track":track,"clip":{"asset":id,"start":*start,"duration":duration}}));
+        *start += duration;
+    }
+    review::validate(path, rev.into(), serde_json::to_string(&ops)?, image)
+}
+impl Studio {
+    fn open_file(&mut self, path: PathBuf) -> Result<()> {
+        let path = path.canonicalize()?;
+        let notes = review::load(&path)?;
+        let previous = std::mem::replace(&mut self.path, path);
+        if let Err(e) = self.reload() {
+            self.path = previous;
+            return Err(e);
+        }
+        self.notes_open = false;
+        self.name = self.path.file_name().unwrap().to_string_lossy().into();
+        self.annotations = notes;
+        self.history.clear();
+        self.messages.clear();
+        self.draft.clear();
+        self.note = None;
+        self.resume = 0.;
+        self.welcome = false;
+        self.library = false;
+        self.exported = None;
+        Ok(())
+    }
+    fn report(&mut self, msg: String) {
+        self.library = false;
+        self.notes_open = false;
+        self.manual.inspect = false;
+        self.messages.push(msg);
+    }
+    pub(super) fn picked(
+        &mut self,
+        action: Action,
+        mut files: Vec<PathBuf>,
+        reuse: Option<String>,
+    ) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            !self.busy && self.proposal.is_none(),
+            "Complete the current review first"
+        );
+        self.blur();
+        match action {
+            Action::New => return self.open_file(create(files.remove(0))?),
+            Action::Open => return self.open_file(files.remove(0)),
+            _ => {}
+        }
+        self.busy = true;
+        self.exported = None;
+        self.report(
+            if action == Action::Export {
+                "Exporting H.264 · full resolution…"
+            } else {
+                "Checking media… "
+            }
+            .into(),
+        );
+        let path = self.path.clone();
+        let revision = self.revision.clone();
+        let tx = self.tx.clone();
+        self.serial += 1;
+        let image = self
+            ._cache
+            .path()
+            .join(format!("import-{}.png", self.serial));
+        std::thread::spawn(move || {
+            let result = if action == Action::Export {
+                export(&path, &revision, files.remove(0)).map(Event::Exported)
+            } else {
+                import(&path, &revision, files, reuse, image).map(Event::Review)
+            };
+            let _ = tx.send(result.unwrap_or_else(|e| Event::Info(format!("{e:#}"))));
+            let _ = tx.send(Event::Done);
+        });
+        Ok(())
+    }
+    pub(super) fn choose(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.busy || self.proposal.is_some() {
+            self.report("Finish the current operation first.".into());
+            return;
+        }
+        if action == Action::Import && self.welcome {
+            self.report("Create or open a project first.".into());
+            return;
+        }
+        if action == Action::Export && self.duration == 0. {
+            self.report("Add media before exporting.".into());
+            return;
+        }
+        if let Some(p) = &mut self.player {
+            p.play(false)
+        }
+        let dir = if self.welcome {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+        } else {
+            self.path.parent().unwrap().to_owned()
+        };
+        cx.spawn(async move |this, cx| {
+            let result: Result<Vec<PathBuf>> = async {
+                if matches!(action, Action::Open | Action::Import) {
+                    Ok(cx
+                        .update(|app| {
+                            app.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: action == Action::Import,
+                                prompt: Some(
+                                    if action == Action::Import {
+                                        "Import"
+                                    } else {
+                                        "Open project"
+                                    }
+                                    .into(),
+                                ),
+                            })
+                        })?
+                        .await??
+                        .unwrap_or_default())
+                } else {
+                    Ok(cx
+                        .update(|app| {
+                            app.prompt_for_new_path(
+                                &dir,
+                                Some(if action == Action::New {
+                                    "project.json"
+                                } else {
+                                    "movie.mp4"
+                                }),
+                            )
+                        })?
+                        .await??
+                        .into_iter()
+                        .collect())
+                }
+            }
+            .await;
+            let _ = this.update(cx, |s, cx| {
+                if let Err(e) = result.and_then(|files| s.picked(action, files, None)) {
+                    s.report(format!("{e:#}"))
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    pub(super) fn show_library(&mut self) {
+        self.library = true;
+        self.compare = false;
+        if let Some(player) = self.player.as_mut() {
+            player.play(false)
+        }
+        if self.catalog.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.catalog = Some(rx);
+        let dir = self.preview_dir.clone();
+        let assets: Vec<_> = self
+            .project
+            .assets
+            .iter()
+            .map(|(id, a)| (id.clone(), self.path.parent().unwrap().join(&a.path)))
+            .collect();
+        std::thread::spawn(move || {
+            for (i, (id, file)) in assets.into_iter().enumerate() {
+                if !file.is_file() {
+                    continue;
+                }
+                let thumb = dir.path().join(format!("asset-{i}.jpg"));
+                let Ok(info) = review::run(review::cli().arg("probe").arg(&file)) else {
+                    continue;
+                };
+                let label = if info["still"] == true {
+                    "STILL".into()
+                } else {
+                    format!(
+                        "{}  ·  {:.2}s",
+                        if info["video"].is_null() {
+                            "AUDIO"
+                        } else {
+                            "VIDEO"
+                        },
+                        info["duration"].as_f64().unwrap_or_default()
+                    )
+                };
+                let ok = !info["video"].is_null()
+                    && std::process::Command::new("ffmpeg")
+                        .args(["-nostdin", "-v", "error", "-i"])
+                        .arg(file)
+                        .args([
+                            "-frames:v",
+                            "1",
+                            "-vf",
+                            "scale=160:90:force_original_aspect_ratio=decrease",
+                        ])
+                        .arg(&thumb)
+                        .output()
+                        .is_ok_and(|o| o.status.success())
+                    && thumb.is_file();
+                if tx.send((id, (label, ok.then_some(thumb)))).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    pub fn toolbar(&self, l: Layout, cx: &mut Context<Self>) -> Div {
+        let mut bar = rect(0., 0., l.width, 42.)
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .bg(rgb(0x11151d))
+            .border_b_1()
+            .border_color(rgb(0x303644))
+            .child(
+                div()
+                    .text_color(rgb(MINT))
+                    .font_weight(FontWeight::BOLD)
+                    .child(if l.width > 900. {
+                        "◩  DUKCUT   STUDIO"
+                    } else {
+                        "◩"
+                    }),
+            );
+        if self.welcome {
+            return bar.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x95a4bc))
+                    .child("  /   WORKSPACE"),
+            );
+        }
+        for (label, action) in [
+            ("New", Action::New),
+            ("Open", Action::Open),
+            ("+ Import", Action::Import),
+        ] {
+            bar = bar.child(control(label).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, cx| s.choose(action, cx)),
+            ));
+        }
+        bar = bar
+            .child(
+                control(&format!("Media  {}", self.project.assets.len())).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, _| {
+                        if s.library {
+                            s.library = false
+                        } else {
+                            s.show_library()
+                        }
+                    }),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_center()
+                    .child(self.name.clone()),
+            );
+        if l.width > 1050. {
+            bar = bar.child(div().text_xs().text_color(rgb(0x99a9c0)).child(format!(
+                "{} × {}    {} fps",
+                self.project.output.width, self.project.output.height, self.project.output.fps
+            )));
+        }
+        if let Some(out) = self.exported.clone() {
+            bar = bar.child(control("Reveal").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, _, _, cx| cx.reveal_path(&out)),
+            ));
+        }
+        bar.child(
+            control("Export  ↗")
+                .bg(rgb(MINT))
+                .text_color(rgb(PANEL))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| s.choose(Action::Export, cx)),
+                ),
+        )
+    }
+    pub fn media_view(&self, l: Layout, cx: &mut Context<Self>) -> Div {
+        let mut view = rect(0., 42., l.split, l.top - 94.)
+            .bg(rgb(0x10141c))
+            .flex()
+            .flex_col()
+            .p_6()
+            .gap_3();
+        if self.welcome {
+            view = rect(0., 42., l.width, l.height - 42.)
+                .bg(rgb(0x10141c))
+                .flex()
+                .flex_col()
+                .gap_4()
+                .p_6();
+            if let Some(msg) = self.messages.last() {
+                view = view.child(div().text_color(rgb(0xffac91)).child(msg.clone()));
+            }
+        }
+        if self.welcome || self.project.assets.is_empty() {
+            return view
+                .justify_center()
+                .items_center()
+                .child(
+                    div()
+                        .text_color(rgb(MINT))
+                        .text_xs()
+                        .child("DUKCUT   /   STUDIO"),
+                )
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(FontWeight::BOLD)
+                        .child(if self.welcome {
+                            "Start a new cut"
+                        } else {
+                            "Add your first source"
+                        }),
+                )
+                .child(div().text_color(rgb(0xa4afc3)).child(if self.welcome {
+                    "Create a 1080p project or open an existing JSON file."
+                } else {
+                    "Video, audio and still images · linked in place"
+                }))
+                .child(if self.welcome {
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            control("New project   ⌘N")
+                                .bg(rgb(MINT))
+                                .text_color(rgb(PANEL))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, _, cx| s.choose(Action::New, cx)),
+                                ),
+                        )
+                        .child(control("Open project   ⌘O").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| s.choose(Action::Open, cx)),
+                        ))
+                } else {
+                    control("+ Import files").on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| s.choose(Action::Import, cx)),
+                    )
+                });
+        }
+        let mut list = div().id("assets").flex_1().min_h_0().overflow_y_scroll();
+        for (id, asset) in &self.project.assets {
+            let file = self.path.parent().unwrap().join(&asset.path);
+            let count = self
+                .project
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .filter(|c| c.asset.as_ref() == Some(id))
+                .count();
+            let mut preview = div()
+                .w(px(86.))
+                .h(px(48.))
+                .rounded_md()
+                .overflow_hidden()
+                .bg(rgb(0x10141c))
+                .flex()
+                .items_center()
+                .justify_center();
+            let mut detail = id.to_string();
+            if let Some((label, thumb)) = self.cards.get(id) {
+                detail = format!("{id}   /   {label}");
+                if let Some(path) = thumb {
+                    preview =
+                        preview.child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
+                } else {
+                    preview = preview.child("♫")
+                }
+            }
+            let mut item = div()
+                .mb_2()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(0x1c2230))
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(preview)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(asset.path.clone()))
+                        .child(div().text_color(rgb(MINT)).text_xs().child(detail)),
+                )
+                .child(format!("{count} uses"));
+            if file.is_file() {
+                let source = file.clone();
+                let id = id.clone();
+                item = item
+                    .child(control("Reveal").on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_, _, _, cx| cx.reveal_path(&source)),
+                    ))
+                    .child(control("+ Append").on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, _| {
+                            if let Err(e) =
+                                s.picked(Action::Import, vec![file.clone()], Some(id.clone()))
+                            {
+                                s.report(e.to_string())
+                            }
+                        }),
+                    ));
+            } else {
+                item = item.child("Unavailable")
+            }
+            list = list.child(item);
+        }
+        view = view.child(
+            div()
+                .flex()
+                .justify_between()
+                .child(div().text_xl().child("Media library"))
+                .child(control("Back to video").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, _| s.library = false),
+                )),
+        );
+        view.child(list)
+    }
+}
+fn control(label: &str) -> Div {
+    div()
+        .rounded_md()
+        .bg(rgb(0x252d3c))
+        .px_3()
+        .py_1()
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(0x536783)))
+        .child(label.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Project, create, export, import, review, sha256};
+    use std::{fs, process::Command};
+    #[test]
+    fn new_project_is_empty_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = create(dir.path().join("new")).unwrap();
+        assert_eq!(p.extension().unwrap(), "json");
+        let project = Project::parse(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(project.tracks.len(), 2);
+        fs::write(&p, "keep").unwrap();
+        assert!(create(p.clone()).is_err());
+        assert_eq!(fs::read_to_string(p).unwrap(), "keep");
+    }
+    #[test]
+    #[ignore = "Uses ffmpeg, ffprobe and the local DukCut CLI"]
+    fn media_roundtrip() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = dir.path();
+        let path = create(d.join("cut.json"))?;
+        let mut files = vec![];
+        for (name, input) in [
+            ("test video.mp4", "testsrc2=size=320x180:rate=30"),
+            ("sound.wav", "sine=frequency=400"),
+            ("still.png", "color=blue:size=320x180"),
+        ] {
+            let file = d.join(name);
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-v", "error", "-f", "lavfi", "-i", input, "-t", "1"]);
+            if name.ends_with("png") {
+                cmd.args(["-frames:v", "1"]);
+            }
+            assert!(cmd.arg(&file).status()?.success());
+            files.push(file);
+        }
+        let rev = || sha256::hex(&fs::read(&path).unwrap());
+        let before = rev();
+        let proposal = import(&path, &before, files.clone(), None, d.join("first.png"))?;
+        assert_eq!(rev(), before);
+        review::apply(&path, &proposal)?;
+        let p = Project::parse(&fs::read_to_string(&path)?)?;
+        assert_eq!(p.assets.len(), 3);
+        assert_eq!(p.tracks[0].clips.len(), 2);
+        assert_eq!(p.tracks[1].clips.len(), 1);
+        let second = import(
+            &path,
+            &rev(),
+            vec![files[0].clone()],
+            Some("media1".into()),
+            d.join("again.png"),
+        )?;
+        review::apply(&path, &second)?;
+        let out = export(&path, &rev(), d.join("result"))?;
+        let info = review::run(review::cli().arg("probe").arg(&out))?;
+        assert_eq!(info["video"]["width"], 1920);
+        assert_eq!(info["video"]["codec"], "h264");
+        assert!(info["audio"].is_object());
+        assert_eq!(info["duration"], 6.);
+        assert!(export(&path, &rev(), out).is_err());
+        assert!(export(&path, &before, d.join("stale.mp4")).is_err());
+        Ok(())
+    }
+}

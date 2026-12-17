@@ -144,6 +144,30 @@ fn render_logo(index: usize) -> Arc<RenderImage> {
     let frame = image::Frame::new(image::RgbaImage::from_raw(w, h, bytes).unwrap());
     Arc::new(RenderImage::new([frame]))
 }
+/// A soft highlight sweeps across the glyphs without moving the text.
+pub fn shine(label: &'static str, seconds: f32, t: Palette) -> Div {
+    let center = (seconds / 1.65).fract() * (label.chars().count() as f32 + 7.) - 3.5;
+    let spans = label.char_indices().enumerate().map(|(i, (byte, ch))| {
+        let distance = ((i as f32 - center) / 2.8).abs().min(1.);
+        let mut light = rgb(t.fg);
+        light.a = 0.5 + 0.5 * (std::f32::consts::PI * distance).cos();
+        let color = rgb(t.muted).blend(light);
+        (
+            byte..byte + ch.len_utf8(),
+            HighlightStyle {
+                color: Some(color.into()),
+                ..Default::default()
+            },
+        )
+    });
+    div()
+        .px_2()
+        .py_1()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .child(StyledText::new(label).with_highlights(spans))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DARK, LIGHT, Mode};

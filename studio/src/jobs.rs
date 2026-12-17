@@ -6,6 +6,7 @@ use std::{
     sync::mpsc::Sender,
 };
 pub enum Event {
+    AgentProgress(&'static str),
     Exported(PathBuf),
     Direct(Vec<crate::live::Cut>),
     First(PathBuf, f64),
@@ -149,6 +150,15 @@ pub fn strips(
     Ok(())
 }
 pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String> {
+    with_images(claude, None, prompt, tx, &[])
+}
+pub fn with_images(
+    claude: bool,
+    model: Option<&str>,
+    mut prompt: String,
+    tx: &Sender<Event>,
+    images: &[PathBuf],
+) -> Result<String> {
     let mut answer = String::new();
     let dir = tempfile::tempdir()?;
     let mut command = if claude {
@@ -156,7 +166,21 @@ pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String>
     } else {
         crate::review::tool("codex")
     };
+    if !claude {
+        command.arg("exec");
+    }
+    if let Some(id) = model {
+        command.arg("--model").arg(id);
+    }
     if claude {
+        if !images.is_empty() {
+            command.args(["--input-format", "stream-json"]);
+            let pngs = images
+                .iter()
+                .map(std::fs::read)
+                .collect::<std::io::Result<Vec<_>>>()?;
+            prompt = claude_message(&prompt, &pngs);
+        }
         command.args([
             "-p",
             "--verbose",
@@ -169,7 +193,6 @@ pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String>
         ]);
     } else {
         command.args([
-            "exec",
             // Studio supplies its own editing context. Skip unrelated user MCP
             // servers and plugins while retaining the signed-in Codex session.
             "--ignore-user-config",
@@ -177,9 +200,11 @@ pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String>
             "--skip-git-repo-check",
             "--sandbox",
             "read-only",
-            "--json",
-            "-",
         ]);
+        for file in images {
+            command.arg("--image").arg(file);
+        }
+        command.args(["--json", "-"]);
     }
     // Keep non-interactive CLI diagnostics out of the editor terminal.
     // A file avoids blocking the child when stderr fills a pipe.
@@ -214,10 +239,6 @@ pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String>
                 continue;
             }
             let msg = match v["type"].as_str() {
-                Some("turn.started") => {
-                    let _ = tx.send(Event::Notice(crate::Notice::progress("Thinking…")));
-                    None
-                }
                 Some("item.completed") if v["item"]["type"] == "agent_message" => {
                     answer = v["item"]["text"].as_str().unwrap_or_default().to_owned();
                     Some(answer.as_str())
@@ -313,4 +334,22 @@ fn live_claude() {
         })
         .collect();
     assert!(text.contains("READY"));
+}
+
+fn claude_message(prompt: &str, pngs: &[Vec<u8>]) -> String {
+    use base64::Engine;
+    let mut content:Vec<_>=pngs.iter().map(|png|serde_json::json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":base64::engine::general_purpose::STANDARD.encode(png)}})).collect();
+    content.push(serde_json::json!({"type":"text","text":prompt}));
+    serde_json::json!({"type":"user","message":{"role":"user","content":content}}).to_string()
+        + "\n"
+}
+
+#[test]
+fn image_message_preserves_prompt() {
+    let input = claude_message("Aquí\n**zoom**", &[b"abc".to_vec(), b"def".to_vec()]);
+    assert_eq!(input.lines().count(), 1);
+    let parsed: serde_json::Value = serde_json::from_str(&input).unwrap();
+    assert_eq!(parsed["message"]["content"][0]["source"]["data"], "YWJj");
+    assert_eq!(parsed["message"]["content"][1]["source"]["data"], "ZGVm");
+    assert_eq!(parsed["message"]["content"][2]["text"], "Aquí\n**zoom**");
 }

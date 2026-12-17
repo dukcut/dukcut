@@ -57,7 +57,8 @@ impl Studio {
         let revision = self.revision.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let event = match review::validate(&path, revision, json!([op]).to_string(), image) {
+            let batch = if op.is_array() { op } else { json!([op]) };
+            let event = match review::validate(&path, revision, batch.to_string(), image) {
                 Ok(p) => Event::Review(p),
                 Err(e) => Event::Notice(super::Notice::error("Edit rejected", format!("{e:#}"))),
             };
@@ -191,6 +192,13 @@ impl Studio {
             )
         };
         let mut panel = div().flex().flex_col().gap_2();
+        let empty = crate::titles::empty(&self.project);
+        if !empty.is_empty() && self.duration > 0. {
+            panel = panel.child(button(
+                &format!("Remove empty tracks ({})", empty.len()),
+                Value::Array(empty),
+            ));
+        }
         if let Some([a, b]) = self.manual.range {
             panel = panel
                 .child(

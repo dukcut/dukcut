@@ -61,10 +61,17 @@ and /usr/local/bin for them.
 
 ## Projects and media
 
-Launch without an argument to start in the project chooser.
+Launch without an argument to see the project chooser and up to ten recent
+projects, most recently opened first. Click a project to reopen it.
+Remove only forgets its entry. Studio records successfully created or opened
+project paths in `~/Library/Application Support/DukCut Studio/recent.json`.
+The list starts empty. Opening a project by path skips the chooser.
+If you move a project, use Open project to locate it again.
 
-- Cmd+N creates a 1920 × 1080, 30 fps JSON project with V1 and A1. Cmd+O opens
-  an existing project. Save an open note before switching projects. Chat is
+- Cmd+N runs `dukcut init` in a new folder and starts setup in chat.
+  Choose quick, guided or in-depth setup and send your preferences. Apply
+  saves output settings, STYLE.md and videos/main/NOTES.md. The first
+  import replaces the untouched example clip. Cmd+O opens a folder or JSON. Save an open note before switching projects. Chat is
   session-only. Studio never replaces an existing project via New.
 - Cmd+I selects one or more local files. Review the batch and click Apply.
   Video and four-second stills append to the first video track. Audio-only
@@ -102,16 +109,23 @@ to step the playhead inside a selected clip.
 
 1. Play or pause with Space, drag the timeline to seek and step with arrows.
    Use + and - to zoom. Drag the dividers to adjust the layout.
-2. Press M to write a timed note, or draw a rectangle and click its entry in
-   Notes. Enter saves, Esc cancels text entry. Click a time to revisit a
+2. Press M to write a timed note, or draw freely on the video. Click **Citar**
+   beside the stroke or in Notes to attach one region to the next message.
+   A new citation replaces the previous one. × detaches without resolving.
+   Resolved notes disappear from the video and timeline. Use **Ocultar
+   resueltas** to hide them in Notes and **Mostrar resueltas** to find them.
+   Click its entry in Notes to add a comment. Enter saves, Esc cancels text entry. Click a time to revisit a
    note. Resolve or reopen it independently of an edit. Outside the composer,
    Backspace deletes the most recent note. Notes are saved atomically in
    .dukcut/studio/<project filename>.notes.json at absolute timeline times.
    They do not follow ripple edits. Avoid concurrent note editors.
-3. Select Codex or Claude Code's conversation tab. Enter focuses the composer.
-   Type or paste with Cmd+V. Enter sends and Esc leaves the composer.
-   Try “Trim one second from the end of clip end” in the demo. The basic
-   composer does not support IME or cursor editing.
+3. Switch between Codex and Claude Code above the composer. Enter focuses the composer.
+   The macOS text view wraps and scrolls long drafts. Click to place the
+   caret, drag to select or use Cmd+A. Cmd+Z and Shift+Cmd+Z edit the
+   draft history independently of the timeline. Shift+Enter adds a line,
+   Enter sends and Esc returns focus to Studio. Notes have a separate
+   editor so the chat draft stays intact while editing a note.
+   Drafts are in memory and clear when you switch projects or quit.
 4. Review shows the CLI dry-run diff, resulting duration, operations and
    a before/after still when available. Video switches back to the current
    cut. Apply saves the entire validated batch with a revision guard.
@@ -130,17 +144,46 @@ of the affected range and plays it automatically. Replay repeats the proposed
 zoom. Apply commits it and Discard leaves the original unchanged. Other edits
 use the still comparison. Copy technical details includes the operations.
 
+For original illustrations, cite a region and describe the subject in chat.
+The illustrate operation builds up to 32 filled SVG paths in one transparent
+composition. Layers can rotate independently using local keyframes. The
+timeline shows one clip for the drawing. Review the still before Apply and
+play the result to check motion. No external image generator is required.
+
+Title edits use the text, clip ID, position and time on each top-level track,
+including the initial placeholder. Studio checks named removals against the
+resulting layers and lists remaining text in the affected ranges. Moving a
+title updates its position in place. New labels share a Studio label track
+when their times do not overlap. Inspector → Remove empty tracks previews
+cleanup before Apply. Tracks with notes, language, audio processing, ducking
+or matte dependencies are protected. Text embedded in footage is outside
+this layer-based check.
+
 Studio starts Codex with --ignore-user-config to skip unrelated MCP startup.
 This retains the local login but skips custom config.toml settings, including
 model and provider overrides. Use a Codex CLI supporting that option.
 
+Use the model menu beside the agent buttons to query the installed CLI.
+Studio gets Codex models from app-server model/list and Claude Code models
+from its stream-json initialization response. Duplicate aliases are collapsed.
+Default leaves the choice to the CLI. A specific choice passes --model on
+every following turn. Each agent remembers its selection while Studio runs.
+Changing agents keeps the draft, citation and conversation. The next send
+shares the existing conversation with the newly selected provider. The
+change separators are display-only. No T3 Code settings are read or changed.
+
 Sign in to the selected CLI before use. Codex is the default. Claude Code
 streams partial text and Codex streams events and completed messages.
 Sending shares the question, session conversation, clip and track IDs,
-times and notes including normalized rectangles with the selected CLI.
-No video frames are attached. Both run in a temporary directory with the
+title text and positions, times, unresolved comments, cited coordinates, STYLE.md and the current
+video’s NOTES.md with the selected CLI. A citation sends the corresponding
+frame with the selected stroke in red and a clean crop for an area selection.
+Studio renders the saved composition at up to 1024 pixels on the long edge.
+Without a citation no image is sent. Images are temporary and never baked
+into exports. Chat runs oldest to newest and displays Markdown locally.
+Both agents run in a temporary directory with the
 user's CLI configuration. Codex uses read-only mode and Claude has built-in
-tools disabled. Studio accepts trim, cut, split, remove_clip, punch_in and
+tools disabled. Studio accepts trim, cut, split, remove_clip, punch_in, text overlays and
 numeric clip gain_db, opacity or grade.temperature changes. Other requests
 can receive advice. No agent output is automatically applied.
 
@@ -155,13 +198,24 @@ cargo test --locked trimmed_sources -- --ignored
 cargo test --locked media_roundtrip -- --ignored
 cargo test --locked review_commit -- --ignored --nocapture
 cargo run --locked --features review-smoke -- --review-smoke
+# Isolate native drag, overlay alignment, saved stroke and citation.
+DUKCUT_LASER_TEST=1 cargo run --locked --features review-smoke -- --review-smoke
+# Paused video, 250 keystrokes, wheel scrolling and a long insertion.
+# Set DUKCUT_TYPING_BURST=1 for 12 ms intervals instead of 60 ms.
+DUKCUT_COMPOSER_TEST=1 cargo run --locked --features review-smoke -- --review-smoke
 DUKCUT_SMOKE=1 sh demo.sh
+# Create and then reopen a recent project with isolated history.
+d=$(mktemp -d)
+DUKCUT_RECENT_TEST="$d" cargo run --locked --features review-smoke
+DUKCUT_RECENT_TEST="$d" cargo run --locked --features review-smoke
 ```
 
 The review diagnostic opens a synthetic project, saves a note, selects a range,
 drags a trim handle, reviews the change, applies, undoes and redoes it,
 then moves a clip to another track and adjusts its opacity. It exports the cut,
 creates a project, imports the movie, loads a thumbnail and reopens the original.
+It also switches agents and clicks a model from the other CLI's catalog.
+That CLI must be available. The diagnostic sends no chat prompts.
 The diagnostic supplies paths directly without interacting with native dialogs.
 The playback diagnostic prints requested and decoded timestamps, frame
 count, thumbnails and peaks. Seek latency measures time to receive a matching

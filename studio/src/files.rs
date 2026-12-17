@@ -72,9 +72,18 @@ fn import(
     reuse: Option<String>,
     image: PathBuf,
 ) -> Result<review::Proposal> {
-    let p = Project::parse(&check(path, rev)?)?;
+    let raw = check(path, rev)?;
+    let p = Project::parse(&raw)?;
+    let data: serde_json::Value = serde_json::from_str(&raw)?;
+    let first = &data["tracks"][0]["clips"][0];
+    let placeholder = first["id"] == "placeholder"
+        && first["note"] == "placeholder: remove it when the first real clip is added"
+        && first["text"]["content"] == "main";
     let base = path.parent().unwrap();
     let mut ops = vec![];
+    if placeholder {
+        ops.push(json!({"op":"remove_clip","clip":"placeholder"}));
+    }
     let mut lanes = [None, None];
     let mut next = 1;
     for file in files {
@@ -91,15 +100,15 @@ fn import(
                 .context("Unknown media duration")?
         };
         let (track, start) = lanes[audio as usize].get_or_insert_with(|| {
-            if let Some(t) = p
-                .tracks
-                .iter()
-                .find(|t| matches!(t.kind, TrackKind::Audio) == audio)
-            {
+            if let Some(t) = p.tracks.iter().find(|t| {
+                matches!(t.kind, TrackKind::Audio) == audio
+                    && (audio || !crate::titles::label_track(&t.id))
+            }) {
                 (
                     t.id.clone(),
                     t.clips
                         .iter()
+                        .filter(|c| !placeholder || c.id != "placeholder")
                         .map(|c| c.start + c.duration)
                         .fold(0., f64::max),
                 )
@@ -109,7 +118,12 @@ fn import(
                     .map(|n| format!("{prefix}{n}"))
                     .find(|id| !p.tracks.iter().any(|t| t.id == *id))
                     .unwrap();
-                ops.push(json!({"op":"add_track","id":id,"kind":if audio{"audio"}else{"video"}}));
+                let mut lane =
+                    json!({"op":"add_track","id":id,"kind":if audio{"audio"}else{"video"}});
+                if !audio {
+                    lane["index"] = json!(0);
+                }
+                ops.push(lane);
                 (id, 0.)
             }
         });
@@ -146,17 +160,25 @@ impl Studio {
             return Err(e);
         }
         self.notes_open = false;
-        self.name = self.path.file_name().unwrap().to_string_lossy().into();
+        (self.name, self.messages) = crate::session::start(&self.path);
+        self.models.changes.clear();
+        self.models.open = false;
+        self.history = self.messages.clone();
+        self.focus_composer = !self.messages.is_empty();
         self.annotations = notes;
-        self.history.clear();
         self.notice = None;
-        self.messages.clear();
-        self.draft.clear();
+        self.chat.set("");
         self.note = None;
         self.resume = 0.;
         self.welcome = false;
         self.library = false;
         self.exported = None;
+        if let Err(err) = self.recents.update(&self.path, true) {
+            self.notice = Some(Notice::error(
+                "Couldn’t update recent projects",
+                err.to_string(),
+            ));
+        }
         Ok(())
     }
     fn report(&mut self, msg: String) {
@@ -177,8 +199,15 @@ impl Studio {
         );
         self.blur();
         match action {
-            Action::New => return self.open_file(create(files.remove(0))?),
-            Action::Open => return self.open_file(files.remove(0)),
+            Action::New => return self.open_file(crate::session::init(&files.remove(0))?),
+            Action::Open => {
+                let path = files.remove(0);
+                return self.open_file(if path.is_dir() {
+                    path.join("videos/main/project.json")
+                } else {
+                    path
+                });
+            }
             _ => {}
         }
         self.busy = true;
@@ -223,7 +252,12 @@ impl Studio {
         if let Some(p) = &mut self.player {
             p.play(false)
         }
-        let dir = if self.welcome {
+        let dir = if action == Action::Export
+            && let Some(dest) = crate::session::export_dir(&self.path)
+            && dest.is_dir()
+        {
+            dest
+        } else if self.welcome {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_default()
@@ -237,7 +271,7 @@ impl Studio {
                         .update(|app| {
                             app.prompt_for_paths(PathPromptOptions {
                                 files: true,
-                                directories: false,
+                                directories: action == Action::Open,
                                 multiple: action == Action::Import,
                                 prompt: Some(
                                     if action == Action::Import {
@@ -257,7 +291,7 @@ impl Studio {
                             app.prompt_for_new_path(
                                 &dir,
                                 Some(if action == Action::New {
-                                    "project.json"
+                                    "Untitled"
                                 } else {
                                     "movie.mp4"
                                 }),
@@ -487,7 +521,7 @@ impl Studio {
                         .font_weight(FontWeight::BOLD)
                         .child("S T U D I O"),
                 )
-                .when(l.height > 490., |d| d.child(strip))
+                .when(self.recents.empty() && l.height > 490., |d| d.child(strip))
                 .child(
                     div()
                         .flex()
@@ -517,8 +551,15 @@ impl Studio {
                     div()
                         .text_sm()
                         .text_color(rgb(t.muted))
-                        .child("New projects start at 1920 × 1080, 30 fps"),
+                        .child("Choose a new folder and set up your project in chat"),
                 );
+            if !self.recents.empty() {
+                home = home.child(self.recent_view(
+                    (l.width - 70.).clamp(260., 580.),
+                    (l.height - 380.).clamp(70., 330.),
+                    cx,
+                ));
+            }
             if self.notice.is_some() {
                 home = home.child(self.notice_view(cx).w(px(width)));
             }

@@ -71,6 +71,9 @@ impl Notice {
             match title {
                 "Import failed" => "Check that the files are playable and try again.",
                 "Export failed" => "Check the destination folder and available space.",
+                "Project not found" => {
+                    "Use Open project to locate it, or remove it from this list."
+                }
                 "Couldn’t open project" => "Choose a valid DukCut JSON project.",
                 "Edit rejected" => "Check the clip boundaries and track overlaps.",
                 "Preview unavailable" => "Check the source files, then reload the project.",

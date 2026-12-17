@@ -1,5 +1,6 @@
 #![allow(unexpected_cfgs)]
 mod jobs;
+mod manual;
 mod review;
 #[cfg(feature = "review-smoke")]
 mod smoke;
@@ -58,9 +59,12 @@ enum Drag {
     Side,
     Bottom,
     Seek,
+    Clip(manual::Gesture),
+    Range(f64),
     Box([f32; 2]),
 }
 struct Studio {
+    manual: manual::Manual,
     project: Project,
     name: String,
     duration: f64,
@@ -107,6 +111,7 @@ impl Studio {
         self.player.as_ref().map_or(0., |p| p.position)
     }
     fn seek(&mut self, t: f64) {
+        self.manual.stop_at = None;
         self.compare = false;
         if let Some(p) = &mut self.player {
             p.seek(t.clamp(
@@ -117,6 +122,7 @@ impl Studio {
         }
     }
     fn toggle(&mut self) {
+        self.manual.stop_at = None;
         self.compare = false;
         if self.pos() >= self.duration - 0.001 {
             self.seek(0.)
@@ -131,6 +137,7 @@ impl Studio {
     }
     fn move_pointer(&mut self, l: Layout, x: f32, y: f32) {
         match self.drag {
+            Some(Drag::Clip(_) | Drag::Range(_)) => self.update_manual(l, x, y),
             Some(Drag::Side) => self.side = l.width - x,
             Some(Drag::Bottom) => self.bottom = l.height - y,
             Some(Drag::Seek) => self
@@ -154,6 +161,7 @@ impl Studio {
         if self.busy || self.proposal.is_some() || self.draft.trim().is_empty() {
             return;
         }
+        self.manual.inspect = false;
         self.notes_open = false;
         self.busy = true;
         let clips: Vec<_> = self
@@ -171,7 +179,7 @@ impl Studio {
         let prompt = format!(
             "{}\n{}\nRequest: {}",
             review::INSTRUCTIONS,
-            json!({"playhead":self.pos(),"clips_track_id_start_duration":clips,"annotations":self.annotations,"history":self.history}),
+            json!({"selected_clip":self.manual.selected.map(|(r,i)|&self.project.tracks[r].clips[i].id),"range":self.manual.range,"playhead":self.pos(),"clips_track_id_start_duration":clips,"annotations":self.annotations,"history":self.history}),
             question
         );
         self.history.push(format!("You   {question}"));
@@ -204,12 +212,20 @@ impl Studio {
     }
     fn persist(&mut self) {
         if let Err(e) = review::save(&self.path, &self.annotations) {
+            self.manual.inspect = false;
             self.notes_open = false;
             self.messages.push(format!("Could not save notes: {e}"))
         }
     }
     fn finish_drag(&mut self) {
-        if matches!(self.drag.take(), Some(Drag::Box(_))) {
+        let drag = self.drag.take();
+        if let Some(Drag::Clip(g)) = drag {
+            self.drop_clip(g)
+        }
+        if matches!(drag, Some(Drag::Range(_))) && self.manual.range.is_some_and(|[a, b]| a >= b) {
+            self.manual.range = None;
+        }
+        if matches!(drag, Some(Drag::Box(_))) {
             self.notes_open = true;
             self.persist();
         }
@@ -236,6 +252,7 @@ impl Studio {
             return;
         }
         self.blur();
+        self.manual.inspect = false;
         self.notes_open = false;
         let path = self.path.clone();
         let revision = self.revision.clone();
@@ -279,6 +296,8 @@ impl Studio {
         self.duration = duration;
         self.offset = 0.;
         self.zoom = 1.;
+        self.manual = Default::default();
+        self.drag = None;
         self.project = project;
         self.revision = dukcut_core::sha256::hex(text.as_bytes());
         self.status = "Updating preview…".into();
@@ -345,6 +364,7 @@ impl Studio {
                 Event::Review(p) => {
                     self.compare = p.image.is_some();
                     self.proposal = Some(p);
+                    self.manual.inspect = false;
                     self.notes_open = false;
                     if let Some(player) = &mut self.player {
                         player.play(false)
@@ -411,6 +431,11 @@ impl Studio {
                 Err(e) => self.status = e.into(),
                 _ => {}
             }
+        }
+        if let Some(end) = self.manual.stop_at
+            && self.pos() >= end
+        {
+            self.seek((end - 1. / self.project.output.fps.as_f64()).max(0.));
         }
         if self.drag.is_none()
             && (self.pos() < self.offset || self.pos() > self.offset + self.duration / self.zoom)
@@ -509,22 +534,44 @@ impl Studio {
                     bar.child(rect(i as f32 * 4., 100. - h / 2., 2., h.max(1.)).bg(rgb(0x5eb59f)));
             }
         }
-        let row =
-            ((l.height - l.top - 126.) / self.project.tracks.len().max(1) as f32).clamp(14., 34.);
+        let row = manual::row_height(l, self.project.tracks.len());
         for (i, track) in self.project.tracks.iter().enumerate() {
-            for c in &track.clips {
+            for (j, c) in track.clips.iter().enumerate() {
                 let a = x(c.start).max(0.);
                 let b = x(c.start + c.duration).min(w);
                 if b > a {
                     bar = bar.child(
                         rect(a, 122. + row * i as f32, b - a - 1., row - 2.)
-                            .bg(rgb([0x364779, 0x475569][i % 2]))
+                            .bg(rgb(if self.manual.selected == Some((i, j)) {
+                                0x24695e
+                            } else {
+                                [0x364779, 0x475569][i % 2]
+                            }))
+                            .border_x_2()
+                            .border_color(rgb(MINT))
                             .rounded_sm()
                             .pl_2()
                             .child(format!("{}   /   {}", track.id, c.id)),
                     );
                 }
             }
+        }
+        if let Some([a, b]) = self.manual.range {
+            bar = bar.child(
+                rect(x(a), 0., x(b) - x(a), l.height - l.top)
+                    .bg(rgba(0x73e4c033))
+                    .border_x_2()
+                    .border_color(rgb(MINT)),
+            );
+        }
+        if let Some((r, t, len)) = self.ghost() {
+            bar = bar.child(
+                rect(x(t), 122. + row * r as f32, len as f32 * scale, row - 2.)
+                    .bg(rgba(0x112c32dd))
+                    .border_1()
+                    .border_color(rgb(MINT))
+                    .child(format!("  {t:.3} → {:.3}", t + len)),
+            );
         }
         for (i, note) in self.annotations.iter().enumerate() {
             bar = bar.child(
@@ -602,7 +649,9 @@ impl Render for Studio {
                 .child(text.to_string())
         };
         let mut log = div()
-            .id(if self.notes_open {
+            .id(if self.manual.inspect && !self.notes_open {
+                "inspector"
+            } else if self.notes_open {
                 "notes"
             } else if self.proposal.is_some() {
                 "review"
@@ -612,7 +661,9 @@ impl Render for Studio {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        if self.notes_open {
+        if self.manual.inspect && !self.notes_open {
+            log = log.child(self.inspector(cx));
+        } else if self.notes_open {
             if self.annotations.is_empty() {
                 log = log.child("Press M or draw on the video to add a note.")
             }
@@ -739,14 +790,35 @@ impl Render for Studio {
                         } else {
                             "Codex"
                         })
-                        .text_color(rgb(if self.notes_open { 0xa2aabb } else { MINT }))
+                        .text_color(rgb(if self.notes_open || self.manual.inspect {
+                            0xa2aabb
+                        } else {
+                            MINT
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, _| {
                                 this.blur();
+                                this.manual.inspect = false;
                                 this.notes_open = false
                             }),
                         ),
+                    )
+                    .child(
+                        button("Inspector")
+                            .text_color(rgb(if self.manual.inspect && !self.notes_open {
+                                MINT
+                            } else {
+                                0xa2aabb
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| {
+                                    this.blur();
+                                    this.notes_open = false;
+                                    this.manual.inspect = true
+                                }),
+                            ),
                     )
                     .child(
                         button(&format!("Notes  {}", self.annotations.len()))
@@ -913,9 +985,12 @@ impl Render for Studio {
             .child(self.timeline(l).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, _| {
-                    this.blur();
-                    this.drag = Some(Drag::Seek);
-                    this.move_pointer(l, e.position.x.into(), e.position.y.into());
+                    this.begin_timeline(
+                        l,
+                        e.position.x.into(),
+                        e.position.y.into(),
+                        e.modifiers.shift,
+                    );
                 }),
             ))
     }
@@ -1012,6 +1087,7 @@ fn main() -> anyhow::Result<()> {
                     })
                     .detach();
                     Studio {
+                        manual: Default::default(),
                         project,
                         name,
                         duration,
@@ -1022,7 +1098,7 @@ fn main() -> anyhow::Result<()> {
                         player: None,
                         images: vec![],
                         peaks: vec![],
-                        side: 330.,
+                        side: 366.,
                         bottom: 216.,
                         drag: None,
                         zoom: 1.,

@@ -1,4 +1,4 @@
-# DukCut Studio · Milestone 1
+# DukCut Studio · Milestone 2
 
 Native macOS editor using Rust, GPUI, AVFoundation and Metal. The nested
 Cargo workspace keeps graphical dependencies out of the CLI build. Install
@@ -16,6 +16,25 @@ Studio uses DUKCUT_BIN if set, then the local target/debug/dukcut binary,
 then dukcut on PATH. The CLI must support edit --if-revision. The demo
 creates six seconds of 1080p footage with a tone and deletes the temporary
 project, including notes, on exit. Use your own project to keep work.
+
+## Manual editing
+
+Click a clip in a track row to open Inspector. The ruler, thumbnails and
+waveform still seek without changing the selected clip. Use the arrow keys
+to step the playhead inside a selected clip.
+
+- Drag the clip body horizontally to move it or vertically to change tracks.
+  Drag either edge to trim or extend it. The outlined block shows the proposed
+  position. Durations and movement snap to frames. Zoom in for short clips.
+- Use Split here at an interior frame or Remove to leave a gap. Adjust fixed
+  gain by 1 dB and opacity by 0.05. Animated properties are read-only.
+- Shift-drag anywhere on the timeline in either direction to select a range.
+  Range plays the interval. Cut all tracks removes it across the entire project
+  and closes the gap. Clear removes the selection.
+- Manual edits are local and enter Review on release or button press. Apply
+  saves the edit. Discard leaves the original intact. Overlaps and invalid
+  extensions are subject to DukCut validation. Reload clears selections.
+- The next agent request includes the selected clip ID and range in seconds.
 
 ## Review a cut
 
@@ -67,8 +86,9 @@ cargo run --locked --features review-smoke -- --review-smoke
 DUKCUT_SMOKE=1 sh demo.sh
 ```
 
-The review diagnostic opens a synthetic project, saves a note, validates a
-fixed proposal, displays the comparison, applies, undoes and redoes it.
+The review diagnostic opens a synthetic project, saves a note, selects a range,
+drags a trim handle, reviews the change, applies, undoes and redoes it,
+then moves a clip to another track and adjusts its opacity.
 The playback diagnostic prints requested and decoded timestamps, frame
 count, thumbnails and peaks. Seek latency measures time to receive a matching
 buffer before presentation. CPU and resident memory cover Studio only.

@@ -16,7 +16,7 @@ impl Fixture {
         };
         std::fs::write(
             test.path(),
-            r##"{"version":1,"output":{"width":640,"height":360,"fps":30},"tracks":[{"id":"V1","kind":"video","clips":[{"id":"intro","shape":{"size":[1,1],"color":"#114499"},"start":0,"duration":4},{"id":"outro","shape":{"size":[1,1],"color":"#00aaaa"},"start":4,"duration":4}]}]}"##,
+            r##"{"version":1,"output":{"width":640,"height":360,"fps":30},"tracks":[{"id":"V1","kind":"video","clips":[{"id":"intro","shape":{"size":[1,1],"color":"#114499"},"start":0,"duration":4},{"id":"outro","shape":{"size":[1,1],"color":"#00aaaa"},"start":4,"duration":4}]},{"id":"V2","kind":"video","clips":[]}]}"##,
         )?;
         Ok(test)
     }
@@ -44,14 +44,19 @@ impl Fixture {
                 self.stage = 1;
             }
             1 if ready && s.pending.is_none() => {
-                let p = super::review::validate(
-                    &s.path,
-                    s.revision.clone(),
-                    r#"[{"op":"trim","clip":"outro","tail":1}]"#.into(),
-                    self.dir.path().join("comparison.png"),
-                )
-                .unwrap();
-                s.tx.send(super::Event::Review(p)).unwrap();
+                let l = super::Layout::new(1200., 780., 366., 216., 16. / 9.);
+                s.begin_timeline(l, 450., 600., true);
+                s.move_pointer(l, 150., 600.);
+                s.finish_drag();
+                assert_eq!(s.manual.range, Some([1., 3.]));
+                s.begin_timeline(l, 1197., 700., false);
+                s.move_pointer(l, 1047., 700.);
+                assert_eq!(s.ghost(), Some((0, 4., 3.)));
+                assert_eq!(s.manual.selected, Some((0, 1)));
+                self.stage = 10;
+            }
+            10 => {
+                s.finish_drag();
                 self.stage = 2;
             }
             2 if s.compare => {
@@ -70,8 +75,35 @@ impl Fixture {
                 self.stage = 6;
             }
             6 if ready && s.duration == 7. && s.pending.is_none() => {
+                let l = super::Layout::new(1200., 780., 366., 216., 16. / 9.);
+                s.begin_timeline(l, 840., 700., false);
+                s.move_pointer(l, 840., 734.);
+                assert_eq!(s.ghost(), Some((1, 4., 3.)));
+                s.finish_drag();
+                self.stage = 7;
+            }
+            7 if ready && s.proposal.is_some() => {
+                s.change("apply");
+                self.stage = 8;
+            }
+            8 if ready && s.project.tracks[1].clips.len() == 1 => {
+                s.manual_review(
+                    serde_json::json!({"op":"set","clip":"outro","fields":{"opacity":0.75}}),
+                );
+                self.stage = 9;
+            }
+            9 if ready && s.proposal.is_some() => {
+                s.change("apply");
+                self.stage = 11;
+            }
+            11 if ready
+                && matches!(
+                    s.project.tracks[1].clips[0].opacity,
+                    dukcut_core::project::Animated::Fixed(0.75)
+                ) =>
+            {
                 eprintln!(
-                    "Review OK: note, comparison, apply, undo, redo. {:?}",
+                    "Review OK: move, opacity, range, trim, note, comparison, apply, undo, redo. {:?}",
                     s.messages
                 );
                 cx.quit();

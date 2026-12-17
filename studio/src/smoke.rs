@@ -661,7 +661,25 @@ impl RecentTest {
             s.picked(super::files::Action::New, vec![root.clone()], None)
                 .unwrap();
             assert!(self.dir.join("recent.json").is_file());
-            s.begin_form(crate::workspace::Form::Brief);
+            assert!(s.project_chat());
+            s.chat.set("Configura el tono");
+            s.send();
+            assert!(s.busy);
+            s.poll_updates();
+            assert!(!s.busy);
+            s.review_brief("Tono frío".into());
+            s.finish_form(false).unwrap();
+            assert!(!root.join(crate::workspace::BRIEF).exists());
+            s.chat.set("Borrador del proyecto");
+            let response = r#"{"project_brief":"Tono amable"}"#;
+            s.tx.send(super::Event::Log(response.into())).unwrap();
+            s.tx.send(super::Event::ProjectBrief(
+                crate::workspace::proposal(response).unwrap().unwrap(),
+            ))
+            .unwrap();
+            s.tx.send(super::Event::Done).unwrap();
+            s.poll_updates();
+            assert_eq!(s.project_input.text(), "Tono amable");
             s.project_input.set("Tono cercano");
             s.finish_form(true).unwrap();
             s.begin_form(crate::workspace::Form::Video);
@@ -703,6 +721,13 @@ impl RecentTest {
                 self.clicked = true;
             }
         } else if s.workspace.is_some() {
+            assert_eq!(s.chat.text(), "Borrador del proyecto");
+            assert!(
+                s.history
+                    .iter()
+                    .any(|msg| msg.contains("Configura el tono"))
+            );
+            assert!(!s.history.iter().any(|msg| msg.contains("Trailer draft")));
             if self.videos.borrow().len() == 2 {
                 let p = self.videos.borrow()[1].center();
                 self.videos.borrow_mut().clear();

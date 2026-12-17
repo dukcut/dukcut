@@ -246,7 +246,7 @@ impl Preview {
     }
     fn render(&self, s: &Studio, t: Palette, cx: &mut Context<Studio>) -> Div {
         let mut d = div().mt_2().flex().flex_col().gap_1();
-        let source: Option<ImageSource> = crate::research::image_path(&s.path, &self.id)
+        let source: Option<ImageSource> = crate::research::image_path(&s.chat_path(), &self.id)
             .filter(|p| p.is_file())
             .map(Into::into)
             .or_else(|| self.illustration().map(Into::into));

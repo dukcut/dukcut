@@ -94,9 +94,13 @@ fn excerpt(message: &str) -> String {
 impl Studio {
     pub fn restore_chat(&mut self) {
         self.conversation = Conversation::default();
-        let (name, greeting) = session::start(&self.path);
+        let (name, greeting) = if self.workspace.is_some() {
+            (String::new(), vec![crate::workspace::GREETING.to_owned()])
+        } else {
+            session::start(&self.path)
+        };
         self.name = name;
-        let saved = Saved::read(&self.path)
+        let saved = Saved::read(&self.chat_path())
             .unwrap_or_else(|e| {
                 self.conversation.blocked = true;
                 self.notice = Some(Notice::error(
@@ -132,7 +136,7 @@ impl Studio {
         self.chat_scroll.scroll_to_bottom();
     }
     pub fn save_chat(&mut self, force: bool) {
-        if self.welcome || self.conversation.blocked {
+        if (self.welcome && self.workspace.is_none()) || self.conversation.blocked {
             return;
         }
         if !force
@@ -164,7 +168,7 @@ impl Studio {
             reactions: self.conversation.reactions.clone(),
             reply: self.conversation.reply,
         };
-        if let Err(e) = saved.write(&self.path) {
+        if let Err(e) = saved.write(&self.chat_path()) {
             self.notice = Some(Notice::error("Couldn’t save chat", e.to_string()));
         } else {
             self.conversation.last_draft = saved.draft;
@@ -233,7 +237,7 @@ impl Studio {
     pub fn react(&mut self, index: usize, emoji: &str) {
         if self.busy
             || self.proposal.is_some()
-            || self.duration == 0.
+            || (self.duration == 0. && !self.project_chat())
             || index >= self.messages.len()
         {
             return;

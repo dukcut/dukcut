@@ -273,7 +273,7 @@ impl Studio {
         self.submit_turn(choice, None);
     }
     fn submit_turn(&mut self, choice: Option<String>, reaction: Option<usize>) {
-        if self.duration == 0.
+        if (self.duration == 0. && !self.project_chat())
             || self.busy
             || self.proposal.is_some()
             || (choice.is_none() && self.chat.text().trim().is_empty())
@@ -284,7 +284,7 @@ impl Studio {
         self.notes_open = false;
         self.notice = None;
         self.busy = true;
-        let timeline = titles::context(&self.project);
+        let project_chat = self.project_chat();
         // Only a typed request can trigger browsing, never model-supplied option labels.
         let mut site = None;
         let mut search = false;
@@ -302,7 +302,11 @@ impl Studio {
             self.chat.set("");
             draft
         });
-        let session = session::Session::read(&self.path);
+        let session = if self.project_chat() {
+            None
+        } else {
+            session::Session::read(&self.path)
+        };
         let reply = if reaction.is_some() {
             reaction
         } else {
@@ -330,7 +334,7 @@ impl Studio {
             .collect();
         let active = citation.map(|i| self.annotations[i].context(self.annotations[i].label(i)));
         let target = citation.map(|i| self.annotations[i].target());
-        let snapshot = self.project.clone();
+        let snapshot = (!project_chat).then(|| self.project.clone());
         let frame = citation.and_then(|i| {
             frame::Frame::select(
                 std::slice::from_ref(&self.annotations[i]),
@@ -342,16 +346,21 @@ impl Studio {
             * (1024. / self.project.output.width.max(self.project.output.height) as f64).min(1.))
         .round()
         .max(1.) as u32;
-        let mut prompt = format!(
-            "{}\n{}\nRequest: {}",
-            format_args!(
-                "{}\n{}",
-                review::INSTRUCTIONS,
-                session.as_ref().map(|s| s.prompt()).unwrap_or_default()
-            ),
-            json!({"imported_asset_count":self.project.assets.len(),"selected_clip":self.manual.selected.map(|(r,i)|&self.project.tracks[r].clips[i].id),"range":self.manual.range,"playhead":self.pos(),"timeline":timeline,"annotations":marks,"active_mark":active,"output":[self.project.output.width,self.project.output.height,self.project.output.fps.as_f64()],"history":self.history,"reply_to":reference}),
-            question
-        );
+        let mut prompt = if let Some(workspace) = &self.workspace {
+            workspace.prompt(&self.history, &question, &reference)
+        } else {
+            let timeline = titles::context(&self.project);
+            format!(
+                "{}\n{}\nRequest: {}",
+                format_args!(
+                    "{}\n{}",
+                    review::INSTRUCTIONS,
+                    session.as_ref().map(|s| s.prompt()).unwrap_or_default()
+                ),
+                json!({"imported_asset_count":self.project.assets.len(),"selected_clip":self.manual.selected.map(|(r,i)|&self.project.tracks[r].clips[i].id),"range":self.manual.range,"playhead":self.pos(),"timeline":timeline,"annotations":marks,"active_mark":active,"output":[self.project.output.width,self.project.output.height,self.project.output.fps.as_f64()],"history":self.history,"reply_to":reference}),
+                question
+            )
+        };
         let linked = reply
             .map(|i| {
                 format!(
@@ -395,7 +404,7 @@ impl Studio {
         let model = self.models.selected[claude as usize].clone();
         let effort = self.models.prefs.effort[claude as usize].clone();
         self.models.open = false;
-        let path = self.path.clone();
+        let path = self.chat_path();
         let revision = self.revision.clone();
         self.serial += 1;
         let image = self
@@ -432,6 +441,12 @@ impl Studio {
                     &images,
                     search,
                 )?;
+                if project_chat {
+                    if let Some(brief) = workspace::proposal(&answer)? {
+                        tx.send(Event::ProjectBrief(brief))?;
+                    }
+                    return Ok(());
+                }
                 if reaction.is_some() {
                     return Ok(());
                 }
@@ -447,7 +462,11 @@ impl Studio {
                         session.ok_or_else(|| anyhow::anyhow!("Open a DukCut project folder"))?;
                     tx.send(Event::Review(session.propose(&path, revision, &v, image)?))?;
                 } else if let Some((summary, ops)) = review::parse(&answer)? {
-                    let (ops, report) = titles::checked_plan(&ops, target, snapshot)?;
+                    let (ops, report) = titles::checked_plan(
+                        &ops,
+                        target,
+                        snapshot.ok_or_else(|| anyhow::anyhow!("Open a video to edit it"))?,
+                    )?;
                     tx.send(Event::AgentProgress("Validating edits…"))?;
                     let movie = image.with_extension("mp4");
                     let mut p = review::validate_at(
@@ -794,7 +813,7 @@ impl Studio {
     // changes outside the text view, not every time we check its command queue.
     fn poll_updates(&mut self) -> bool {
         self.save_chat(false);
-        let command = if self.welcome {
+        let command = if self.welcome && !self.project_chat() {
             let cmd = self.project_input.command();
             if cmd != 0 && self.project_form().is_some() {
                 if let Err(e) = self.finish_form(cmd == 1) {
@@ -945,6 +964,7 @@ impl Studio {
                         self.peaks = peaks
                     }
                 }
+                Event::ProjectBrief(brief) => self.review_brief(brief),
                 Event::Log(s) => {
                     self.agent_progress = None;
                     self.chat_scroll.scroll_to_bottom();
@@ -1272,6 +1292,410 @@ impl Studio {
             )
     }
 }
+impl Studio {
+    fn chat_panel(&mut self, l: Layout, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let side = l.width - l.split - 6.;
+        let button = |label: &str| t.control(label);
+        let mut log = div()
+            .id(if self.manual.inspect && !self.notes_open {
+                "inspector"
+            } else if self.notes_open {
+                "notes"
+            } else if self.proposal.is_some() {
+                "review"
+            } else {
+                "log"
+            })
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        if self.manual.inspect && !self.notes_open {
+            log = log.child(self.inspector(cx));
+        } else if self.notes_open {
+            if let Some((_, mark)) = &self.removed_mark {
+                log = log.child(
+                    button(&format!("Deshacer eliminación · #{}", mark.number))
+                        .mb_2()
+                        .text_color(rgb(t.accent))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| {
+                                s.restore_mark();
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+            if self.annotations.is_empty() {
+                log = log.child("Press M or draw on the video to add a note.")
+            }
+            let count = self.annotations.iter().filter(|n| n.resolved).count();
+            if count > 0 {
+                log = log.child(
+                    button(&format!(
+                        "{} resueltas ({count})",
+                        if self.hide_resolved {
+                            "Mostrar"
+                        } else {
+                            "Ocultar"
+                        }
+                    ))
+                    .mb_2()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            s.hide_resolved = !s.hide_resolved;
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            for (i, n) in self.annotations.iter().enumerate() {
+                if self.hide_resolved && n.resolved {
+                    continue;
+                }
+                let label = format!(
+                    "{}    {:.3}s   {}",
+                    n.label(i),
+                    n.time,
+                    if n.resolved { "✓" } else { "" }
+                );
+                log = log.child(
+                    div()
+                        .mb_3()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(t.raised))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .justify_between()
+                                .child(button(&label).text_color(rgb(t.accent)).on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, _| this.edit_note(i)),
+                                ))
+                                .when(!n.resolved, |d| {
+                                    d.child(button("Citar").on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |s, _, _, cx| {
+                                            s.cite(i);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
+                                .child(
+                                    button(if n.resolved { "Reopen" } else { "Resolve" })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, _| {
+                                                this.toggle_resolved(i)
+                                            }),
+                                        ),
+                                )
+                                .child(button("Eliminar").text_xs().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, _, _, cx| {
+                                        s.delete_mark(i);
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .cursor_text()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, _| this.edit_note(i)),
+                                )
+                                .child(if n.text.is_empty() {
+                                    "Add a comment…".into()
+                                } else {
+                                    n.text.clone()
+                                }),
+                        ),
+                );
+            }
+        } else {
+            log = log.track_scroll(&self.chat_scroll).overflow_x_hidden();
+            if self.workspace.is_none() && self.messages.is_empty() && self.proposal.is_none() {
+                log=log.child(div().mt_5().p_3().flex().flex_col().gap_2().child(t.logo(34.,true)).child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Direct the edit")).child(div().text_sm().text_color(rgb(t.muted)).child("Draw around a region, then press Citar to attach it to your next message. You can review changes before applying them.")));
+            }
+            let mut changes = self.models.changes.iter().peekable();
+            for index in 0..=self.messages.len() {
+                while let Some((_, change)) = changes.next_if(|(at, _)| *at == index) {
+                    let line = || div().flex_1().h(px(1.)).bg(rgb(t.line));
+                    log = log.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .my_2()
+                            .text_xs()
+                            .text_color(rgb(t.muted))
+                            .child(line())
+                            .child(change.clone())
+                            .child(line()),
+                    );
+                }
+                let Some(msg) = self.messages.get(index) else {
+                    break;
+                };
+                if let Some(b) = question::board(msg) {
+                    let active =
+                        index + 1 == self.messages.len() && !self.busy && self.proposal.is_none();
+                    log = log.child(b.card(active, self, cx).child(self.reaction_bar(index, cx)));
+                    continue;
+                }
+                if let Some(q) = question::parse(msg) {
+                    let active =
+                        index + 1 == self.messages.len() && !self.busy && self.proposal.is_none();
+                    log = log.child(q.card(active, t, cx).child(self.reaction_bar(index, cx)));
+                    continue;
+                }
+                let summary;
+                let msg = if let Ok(Some((text, _))) = review::parse(msg) {
+                    if self.proposal.as_ref().and_then(|p| p.summary.as_ref()) == Some(&text) {
+                        continue;
+                    }
+                    summary = text;
+                    &summary
+                } else if msg.trim_start().starts_with('{')
+                    || msg.trim_start().starts_with("```json")
+                {
+                    continue;
+                } else {
+                    msg
+                };
+                let user = msg.strip_prefix("You   ");
+                log = log.child(
+                    div()
+                        .mb_2()
+                        .rounded_lg()
+                        .p_3()
+                        .bg(rgb(if user.is_some() { t.tint } else { t.raised }))
+                        .when(user.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.accent))
+                                    .mb_1()
+                                    .child("YOU"),
+                            )
+                        })
+                        .child(markdown::render(user.unwrap_or(msg), t))
+                        .when(user.is_none(), |d| d.child(self.reaction_bar(index, cx))),
+                );
+            }
+            if let Some(p) = &self.proposal {
+                log = log.child(self.review_card(p, cx));
+            }
+            if let Some((label, since)) = self.agent_progress {
+                log = log.child(theme::shine(label, since.elapsed().as_secs_f32(), t));
+            }
+            // Include the gutter in the scroll extent, even on the last row.
+            log = log.child(div().h(px(10.)));
+        }
+        let mut actions = div().flex().gap_2();
+        if let Some(p) = &self.proposal {
+            actions = actions
+                .child(t.primary("Apply").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.change("apply")),
+                ))
+                .child(button("Discard").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| {
+                        this.audition = None;
+                        this.proposal = None;
+                        this.compare = false;
+                        this.notice = Some(Notice::info("Proposal discarded"))
+                    }),
+                ));
+            if p.movie.is_some() {
+                actions = actions.child(button("Replay").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, _| s.play_proposal()),
+                ));
+            }
+            if !p.preview.frames.is_empty() {
+                actions = actions.child(
+                    button(if self.compare { "Vídeo" } else { "Comparar" }).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            this.audition = None;
+                            this.library = false;
+                            if let Some(p) = &mut this.player {
+                                p.play(false);
+                            }
+                            this.compare = !this.compare
+                        }),
+                    ),
+                );
+            }
+        } else if self.workspace.is_none() {
+            for (name, action) in [("Undo", "undo"), ("Redo", "redo"), ("Reload", "reload")] {
+                actions = actions.child(button(name).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, _| this.change(action)),
+                ));
+            }
+        }
+        if self.note.is_some() {
+            self.chat.blur(true)
+        } else {
+            self.note_input.blur(true)
+        }
+        rect(l.split + 6., 0., side, l.height)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(rgb(t.panel))
+            .child(if self.workspace.is_some() {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(rgb(t.accent))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Project chat"),
+                    )
+                    .child(div().text_xs().text_color(rgb(t.muted)).child("All videos"))
+            } else {
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(
+                        button(if self.proposal.is_some() {
+                            "Review"
+                        } else {
+                            "Chat"
+                        })
+                        .bg(rgb(if self.notes_open || self.manual.inspect {
+                            t.panel
+                        } else {
+                            t.tint
+                        }))
+                        .text_color(rgb(if self.notes_open || self.manual.inspect {
+                            t.muted
+                        } else {
+                            t.accent
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                this.blur();
+                                this.manual.inspect = false;
+                                this.notes_open = false
+                            }),
+                        ),
+                    )
+                    .child(
+                        button("Inspector")
+                            .bg(rgb(if self.manual.inspect && !self.notes_open {
+                                t.tint
+                            } else {
+                                t.panel
+                            }))
+                            .text_color(rgb(if self.manual.inspect && !self.notes_open {
+                                t.accent
+                            } else {
+                                t.muted
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| {
+                                    this.blur();
+                                    this.notes_open = false;
+                                    this.manual.inspect = true
+                                }),
+                            ),
+                    )
+                    .child(
+                        button(&format!("Notes  {}", self.visible_marks().count()))
+                            .bg(rgb(if self.notes_open { t.tint } else { t.panel }))
+                            .text_color(rgb(if self.notes_open { t.accent } else { t.muted }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| this.notes_open = true),
+                            ),
+                    )
+            })
+            .child(div().h(px(1.)).bg(rgb(t.line)))
+            .when(self.notice.is_some(), |p| p.child(self.notice_view(cx)))
+            .child(log)
+            .when(!self.notes_open && !self.manual.inspect, |p| {
+                p.child(self.model_picker(cx).when_some(self.citation, |p, i| {
+                    p.child(
+                        button(&format!(
+                            "Cita #{} · {:.2}s ×",
+                            self.annotations[i].label(i),
+                            self.annotations[i].time
+                        ))
+                        .text_xs()
+                        .bg(rgb(t.tint))
+                        .text_color(rgb(t.accent))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| {
+                                s.citation = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                }))
+            })
+            .child(actions)
+            .when_some(
+                self.conversation
+                    .reply
+                    .filter(|_| self.note.is_none() && !self.manual.inspect && !self.notes_open),
+                |d, i| d.child(self.reply_banner(i, cx)),
+            )
+            .child(self.editor().clone().element(
+                std::mem::take(&mut self.focus_composer),
+                t,
+                (l.height * 0.17).clamp(74., 176.),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(t.muted))
+                            .child(if self.note.is_some() {
+                                "Esc to cancel"
+                            } else if self.proposal.is_some() {
+                                "Review pending"
+                            } else {
+                                "⇧↵   New line"
+                            }),
+                    )
+                    .when(self.note.is_some() || self.proposal.is_none(), |d| {
+                        d.child(
+                            t.primary(if self.note.is_some() {
+                                "Save note  ↵"
+                            } else {
+                                "Send  ↵"
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| this.send()),
+                            ),
+                        )
+                    }),
+            )
+    }
+}
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.poll_updates();
@@ -1297,6 +1721,27 @@ impl Render for Studio {
             self.project.output.width as f32 / self.project.output.height as f32,
         );
         if self.welcome {
+            if self.project_chat() {
+                return div()
+                    .size_full()
+                    .relative()
+                    .bg(rgb(t.bg))
+                    .text_sm()
+                    .text_color(rgb(t.fg))
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::key))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.notify()))
+                    .child(self.toolbar(l, cx))
+                    .child(self.project_view(
+                        Layout {
+                            width: l.split,
+                            ..l
+                        },
+                        cx,
+                    ))
+                    .child(self.chat_panel(l, cx))
+                    .when(self.models.open, |root| root.child(self.model_menu(l, cx)));
+            }
             self.chat.blur(true);
             self.note_input.blur(true);
             return div()
@@ -1499,7 +1944,7 @@ impl Render for Studio {
                     ),
             );
         }
-        let side = l.width - l.split - 6.;
+
         if self.compare
             && let Some(pair) = self
                 .proposal
@@ -1508,390 +1953,7 @@ impl Render for Studio {
         {
             screen = self.comparison_screen(l, pair, cx);
         }
-        let button = |label: &str| t.control(label);
-        let mut log = div()
-            .id(if self.manual.inspect && !self.notes_open {
-                "inspector"
-            } else if self.notes_open {
-                "notes"
-            } else if self.proposal.is_some() {
-                "review"
-            } else {
-                "log"
-            })
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
-        if self.manual.inspect && !self.notes_open {
-            log = log.child(self.inspector(cx));
-        } else if self.notes_open {
-            if let Some((_, mark)) = &self.removed_mark {
-                log = log.child(
-                    button(&format!("Deshacer eliminación · #{}", mark.number))
-                        .mb_2()
-                        .text_color(rgb(t.accent))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, _, cx| {
-                                s.restore_mark();
-                                cx.notify();
-                            }),
-                        ),
-                );
-            }
-            if self.annotations.is_empty() {
-                log = log.child("Press M or draw on the video to add a note.")
-            }
-            let count = self.annotations.iter().filter(|n| n.resolved).count();
-            if count > 0 {
-                log = log.child(
-                    button(&format!(
-                        "{} resueltas ({count})",
-                        if self.hide_resolved {
-                            "Mostrar"
-                        } else {
-                            "Ocultar"
-                        }
-                    ))
-                    .mb_2()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, cx| {
-                            s.hide_resolved = !s.hide_resolved;
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            for (i, n) in self.annotations.iter().enumerate() {
-                if self.hide_resolved && n.resolved {
-                    continue;
-                }
-                let label = format!(
-                    "{}    {:.3}s   {}",
-                    n.label(i),
-                    n.time,
-                    if n.resolved { "✓" } else { "" }
-                );
-                log = log.child(
-                    div()
-                        .mb_3()
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(t.raised))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_1()
-                                .justify_between()
-                                .child(button(&label).text_color(rgb(t.accent)).on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, _| this.edit_note(i)),
-                                ))
-                                .when(!n.resolved, |d| {
-                                    d.child(button("Citar").on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, _, _, cx| {
-                                            s.cite(i);
-                                            cx.notify();
-                                        }),
-                                    ))
-                                })
-                                .child(
-                                    button(if n.resolved { "Reopen" } else { "Resolve" })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, _| {
-                                                this.toggle_resolved(i)
-                                            }),
-                                        ),
-                                )
-                                .child(button("Eliminar").text_xs().on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, _, cx| {
-                                        s.delete_mark(i);
-                                        cx.notify();
-                                    }),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .cursor_text()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, _| this.edit_note(i)),
-                                )
-                                .child(if n.text.is_empty() {
-                                    "Add a comment…".into()
-                                } else {
-                                    n.text.clone()
-                                }),
-                        ),
-                );
-            }
-        } else {
-            log = log.track_scroll(&self.chat_scroll).overflow_x_hidden();
-            if self.messages.is_empty() && self.proposal.is_none() {
-                log=log.child(div().mt_5().p_3().flex().flex_col().gap_2().child(t.logo(34.,true)).child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Direct the edit")).child(div().text_sm().text_color(rgb(t.muted)).child("Draw around a region, then press Citar to attach it to your next message. You can review changes before applying them.")));
-            }
-            let mut changes = self.models.changes.iter().peekable();
-            for index in 0..=self.messages.len() {
-                while let Some((_, change)) = changes.next_if(|(at, _)| *at == index) {
-                    let line = || div().flex_1().h(px(1.)).bg(rgb(t.line));
-                    log = log.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .my_2()
-                            .text_xs()
-                            .text_color(rgb(t.muted))
-                            .child(line())
-                            .child(change.clone())
-                            .child(line()),
-                    );
-                }
-                let Some(msg) = self.messages.get(index) else {
-                    break;
-                };
-                if let Some(b) = question::board(msg) {
-                    let active =
-                        index + 1 == self.messages.len() && !self.busy && self.proposal.is_none();
-                    log = log.child(b.card(active, self, cx).child(self.reaction_bar(index, cx)));
-                    continue;
-                }
-                if let Some(q) = question::parse(msg) {
-                    let active =
-                        index + 1 == self.messages.len() && !self.busy && self.proposal.is_none();
-                    log = log.child(q.card(active, t, cx).child(self.reaction_bar(index, cx)));
-                    continue;
-                }
-                let summary;
-                let msg = if let Ok(Some((text, _))) = review::parse(msg) {
-                    if self.proposal.as_ref().and_then(|p| p.summary.as_ref()) == Some(&text) {
-                        continue;
-                    }
-                    summary = text;
-                    &summary
-                } else if msg.trim_start().starts_with('{')
-                    || msg.trim_start().starts_with("```json")
-                {
-                    continue;
-                } else {
-                    msg
-                };
-                let user = msg.strip_prefix("You   ");
-                log = log.child(
-                    div()
-                        .mb_2()
-                        .rounded_lg()
-                        .p_3()
-                        .bg(rgb(if user.is_some() { t.tint } else { t.raised }))
-                        .when(user.is_some(), |d| {
-                            d.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(t.accent))
-                                    .mb_1()
-                                    .child("YOU"),
-                            )
-                        })
-                        .child(markdown::render(user.unwrap_or(msg), t))
-                        .when(user.is_none(), |d| d.child(self.reaction_bar(index, cx))),
-                );
-            }
-            if let Some(p) = &self.proposal {
-                log = log.child(self.review_card(p, cx));
-            }
-            if let Some((label, since)) = self.agent_progress {
-                log = log.child(theme::shine(label, since.elapsed().as_secs_f32(), t));
-            }
-            // Include the gutter in the scroll extent, even on the last row.
-            log = log.child(div().h(px(10.)));
-        }
-        let mut actions = div().flex().gap_2();
-        if let Some(p) = &self.proposal {
-            actions = actions
-                .child(t.primary("Apply").on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| this.change("apply")),
-                ))
-                .child(button("Discard").on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| {
-                        this.audition = None;
-                        this.proposal = None;
-                        this.compare = false;
-                        this.notice = Some(Notice::info("Proposal discarded"))
-                    }),
-                ));
-            if p.movie.is_some() {
-                actions = actions.child(button("Replay").on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, _| s.play_proposal()),
-                ));
-            }
-            if !p.preview.frames.is_empty() {
-                actions = actions.child(
-                    button(if self.compare { "Vídeo" } else { "Comparar" }).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| {
-                            this.audition = None;
-                            this.library = false;
-                            if let Some(p) = &mut this.player {
-                                p.play(false);
-                            }
-                            this.compare = !this.compare
-                        }),
-                    ),
-                );
-            }
-        } else {
-            for (name, action) in [("Undo", "undo"), ("Redo", "redo"), ("Reload", "reload")] {
-                actions = actions.child(button(name).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, _| this.change(action)),
-                ));
-            }
-        }
-        if self.note.is_some() {
-            self.chat.blur(true)
-        } else {
-            self.note_input.blur(true)
-        }
-        let panel =
-            rect(l.split + 6., 0., side, l.height)
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .bg(rgb(t.panel))
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .child(
-                            button(if self.proposal.is_some() {
-                                "Review"
-                            } else {
-                                "Chat"
-                            })
-                            .bg(rgb(if self.notes_open || self.manual.inspect {
-                                t.panel
-                            } else {
-                                t.tint
-                            }))
-                            .text_color(rgb(if self.notes_open || self.manual.inspect {
-                                t.muted
-                            } else {
-                                t.accent
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, _| {
-                                    this.blur();
-                                    this.manual.inspect = false;
-                                    this.notes_open = false
-                                }),
-                            ),
-                        )
-                        .child(
-                            button("Inspector")
-                                .bg(rgb(if self.manual.inspect && !self.notes_open {
-                                    t.tint
-                                } else {
-                                    t.panel
-                                }))
-                                .text_color(rgb(if self.manual.inspect && !self.notes_open {
-                                    t.accent
-                                } else {
-                                    t.muted
-                                }))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, _| {
-                                        this.blur();
-                                        this.notes_open = false;
-                                        this.manual.inspect = true
-                                    }),
-                                ),
-                        )
-                        .child(
-                            button(&format!("Notes  {}", self.visible_marks().count()))
-                                .bg(rgb(if self.notes_open { t.tint } else { t.panel }))
-                                .text_color(rgb(if self.notes_open { t.accent } else { t.muted }))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, _| this.notes_open = true),
-                                ),
-                        ),
-                )
-                .child(div().h(px(1.)).bg(rgb(t.line)))
-                .when(self.notice.is_some(), |p| p.child(self.notice_view(cx)))
-                .child(log)
-                .when(!self.notes_open && !self.manual.inspect, |p| {
-                    p.child(self.model_picker(cx).when_some(self.citation, |p, i| {
-                        p.child(
-                            button(&format!(
-                                "Cita #{} · {:.2}s ×",
-                                self.annotations[i].label(i),
-                                self.annotations[i].time
-                            ))
-                            .text_xs()
-                            .bg(rgb(t.tint))
-                            .text_color(rgb(t.accent))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, _, cx| {
-                                    s.citation = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    }))
-                })
-                .child(actions)
-                .when_some(
-                    self.conversation.reply.filter(|_| {
-                        self.note.is_none() && !self.manual.inspect && !self.notes_open
-                    }),
-                    |d, i| d.child(self.reply_banner(i, cx)),
-                )
-                .child(self.editor().clone().element(
-                    std::mem::take(&mut self.focus_composer),
-                    t,
-                    (l.height * 0.17).clamp(74., 176.),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_xs().text_color(rgb(t.muted)).child(
-                            if self.note.is_some() {
-                                "Esc to cancel"
-                            } else if self.proposal.is_some() {
-                                "Review pending"
-                            } else {
-                                "⇧↵   New line"
-                            },
-                        ))
-                        .when(self.note.is_some() || self.proposal.is_none(), |d| {
-                            d.child(
-                                t.primary(if self.note.is_some() {
-                                    "Save note  ↵"
-                                } else {
-                                    "Send  ↵"
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, _| this.send()),
-                                ),
-                            )
-                        }),
-                );
+        let panel = self.chat_panel(l, cx);
         let playing = self
             .audition
             .as_ref()
@@ -2347,7 +2409,7 @@ fn main() -> anyhow::Result<()> {
                         smoke: std::env::var_os("DUKCUT_SMOKE").map(|_| Instant::now()),
                         frames: 0,
                     };
-                    if !welcome {
+                    if !welcome || studio.workspace.is_some() {
                         studio.restore_chat();
                     }
                     studio

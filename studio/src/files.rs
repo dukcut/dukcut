@@ -152,6 +152,7 @@ fn import(
 }
 impl Studio {
     pub(super) fn open_file(&mut self, path: PathBuf) -> Result<()> {
+        ensure!(!self.busy, "Wait for the agent to finish");
         let path = path.canonicalize()?;
         let notes = review::load(&path)?;
         self.save_chat(true);
@@ -164,11 +165,11 @@ impl Studio {
         self.removed_mark = None;
         self.annotations = notes;
         self.notice = None;
+        self.workspace = None;
         self.restore_chat();
         self.note = None;
         self.resume = 0.;
         self.project_input.blur(true);
-        self.workspace = None;
         self.welcome = false;
         self.library = false;
         self.exported = None;
@@ -388,7 +389,11 @@ impl Studio {
                 cx.notify()
             }),
         );
-        let width = if self.welcome { l.width } else { l.split };
+        let width = if self.welcome && !self.project_chat() {
+            l.width
+        } else {
+            l.split
+        };
         let mut bar = rect(0., 0., width, 42.)
             .id("toolbar")
             .overflow_x_scroll()

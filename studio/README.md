@@ -77,6 +77,12 @@ If you move a project, use Open project to locate it again.
   Click a video to edit it, then Project to return to the list. Each video
   keeps its own draft, chat, marks and edits. Opening a JSON directly
   skips the list. Refresh picks up videos added outside Studio.
+- Project chat has its own agent, model, conversation and draft in
+  `.dukcut/studio/STUDIO-BRIEF.md.chat.json` under the project root.
+  It uses the shared brief, style and video inventory. Review and edit a
+  proposed brief before saving it, or cancel to keep the existing brief.
+  Videos receive saved instructions on their next agent turn. Timeline
+  edits and actual output changes stay in the individual video editor.
 - Open the first video to start setup in chat.
   Choose quick, guided or in-depth setup and send your preferences. Apply
   saves output settings, STYLE.md and videos/<name>/NOTES.md. The first

@@ -6,6 +6,7 @@ use std::{
     sync::mpsc::Sender,
 };
 pub enum Event {
+    ProjectBrief(String),
     AgentProgress(&'static str),
     Exported(PathBuf),
     Direct(Vec<crate::live::Cut>),

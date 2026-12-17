@@ -95,6 +95,12 @@ impl Composer {
         }
         unsafe { duk_pointer(self.0, x.into(), y.into(), kind) }
     }
+    pub fn filter_test(&self) {
+        unsafe extern "C" {
+            fn duk_filter_test(view: View);
+        }
+        unsafe { duk_filter_test(self.0) }
+    }
     pub fn typing_test(&self) {
         unsafe extern "C" {
             fn duk_typing_test(view: View);

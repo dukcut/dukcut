@@ -9,7 +9,8 @@ pub enum Event {
     AgentProgress(&'static str),
     Exported(PathBuf),
     Direct(Vec<crate::live::Cut>),
-    First(PathBuf, f64),
+    Poster(PathBuf, f64),
+    First(PathBuf, f64, f64),
     Ready(PathBuf),
     Review(crate::review::Proposal),
     Notice(crate::Notice),
@@ -33,28 +34,51 @@ fn run(cmd: &mut Command) -> Result<Vec<u8>> {
     );
     Ok(out.stdout)
 }
-pub fn preview(project: &Path, dir: &Path, duration: f64, tx: &Sender<Event>) -> Result<()> {
+pub fn preview(
+    project: &Path,
+    dir: &Path,
+    duration: f64,
+    tx: &Sender<Event>,
+    scale: f64,
+    active: std::sync::Weak<()>,
+) -> Result<()> {
     let movie = dir.join("preview.mp4");
-    let report = crate::review::run(
-        crate::review::cli()
-            .arg("render")
-            .arg(project)
-            .args([
-                "--codec",
-                "h264",
-                "--preset",
-                "ultrafast",
-                "--keyint",
-                "15",
-                "-o",
-            ])
-            .arg(&movie),
-    )?;
+    // Avoid a stale, minutes-long render competing with the next edit or project.
+    let log = dir.join("preview.log");
+    let file = std::fs::File::create(&log)?;
+    let mut child = crate::review::cli()
+        .arg("render")
+        .arg(project)
+        .args([
+            "--codec",
+            "h264",
+            "--scale",
+            &scale.to_string(),
+            "--preset",
+            "ultrafast",
+            "--keyint",
+            "15",
+            "--json",
+            "-o",
+        ])
+        .arg(&movie)
+        .stdout(file.try_clone()?)
+        .stderr(file)
+        .spawn()?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if active.strong_count() == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    ensure!(status.success(), "{}", std::fs::read_to_string(&log)?);
     if std::env::var_os("DUKCUT_SMOKE").is_some() {
-        eprintln!(
-            "Preview: {} frames rendered, {} reused",
-            report["encoded_frames"], report["cached_frames"]
-        );
+        eprintln!("{}", std::fs::read_to_string(log)?);
     }
     tx.send(Event::Ready(movie.clone()))?;
     strips(
@@ -150,14 +174,16 @@ pub fn strips(
     Ok(())
 }
 pub fn agent(claude: bool, prompt: String, tx: &Sender<Event>) -> Result<String> {
-    with_images(claude, None, prompt, tx, &[])
+    with_images(claude, None, None, prompt, tx, &[], false)
 }
 pub fn with_images(
     claude: bool,
     model: Option<&str>,
+    effort: Option<&str>,
     mut prompt: String,
     tx: &Sender<Event>,
     images: &[PathBuf],
+    research: bool,
 ) -> Result<String> {
     let mut answer = String::new();
     let dir = tempfile::tempdir()?;
@@ -167,10 +193,23 @@ pub fn with_images(
         crate::review::tool("codex")
     };
     if !claude {
+        if research {
+            command.arg("--search");
+        }
         command.arg("exec");
     }
     if let Some(id) = model {
         command.arg("--model").arg(id);
+        if let Some(value) = effort {
+            if claude {
+                command.arg("--effort").arg(value);
+            } else {
+                command.arg("-c").arg(format!(
+                    "model_reasoning_effort={}",
+                    serde_json::to_string(value)?
+                ));
+            }
+        }
     }
     if claude {
         if !images.is_empty() {
@@ -189,7 +228,7 @@ pub fn with_images(
             "--include-partial-messages",
             "--no-session-persistence",
             "--tools",
-            "",
+            if research { "WebSearch" } else { "" },
         ]);
     } else {
         command.args([
@@ -205,6 +244,9 @@ pub fn with_images(
             command.arg("--image").arg(file);
         }
         command.args(["--json", "-"]);
+    }
+    if claude && research {
+        command.args(["--allowedTools", "WebSearch"]);
     }
     // Keep non-interactive CLI diagnostics out of the editor terminal.
     // A file avoids blocking the child when stderr fills a pipe.
@@ -223,7 +265,10 @@ pub fn with_images(
     {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
             if claude {
-                if let Some(text) = v.pointer("/event/delta/text").and_then(|v| v.as_str()) {
+                // Web search may yield multiple intermediate text blocks. Use only the final result.
+                if !research
+                    && let Some(text) = v.pointer("/event/delta/text").and_then(|v| v.as_str())
+                {
                     if !streamed {
                         let _ = tx.send(Event::Log(String::new()));
                     }

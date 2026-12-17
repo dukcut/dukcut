@@ -52,9 +52,11 @@ and /usr/local/bin for them.
   The display uses source timing and color handling. Use the DukCut export
   to check final output. Seeking depends on source keyframe spacing.
 - COMPOSITE uses the DukCut renderer for other projects and as a decoder
-  fallback. For timelines longer than five seconds Studio first requests a
-  two-second preview. Playback may stop at its end while the full movie is
-  rendering. Shorter composites wait for the complete render.
+  fallback. Studio requests the current frame first. For timelines longer
+  than five seconds, it also prepares a two-second segment around the playhead.
+  Playback may stop at the end of that segment until the full preview is ready.
+  Composite playback uses up to 1280 pixels on the long edge. Export keeps
+  the project resolution.
 - F toggles a video-only view. Esc returns to the editor. Space toggles
   playback. Home and End jump to the first and last frames. Moving over
   the timeline shows the time without moving the playhead.
@@ -71,8 +73,10 @@ If you move a project, use Open project to locate it again.
 - Cmd+N runs `dukcut init` in a new folder and starts setup in chat.
   Choose quick, guided or in-depth setup and send your preferences. Apply
   saves output settings, STYLE.md and videos/main/NOTES.md. The first
-  import replaces the untouched example clip. Cmd+O opens a folder or JSON. Save an open note before switching projects. Chat is
-  session-only. Studio never replaces an existing project via New.
+  import replaces the untouched example clip. Cmd+O opens a folder or JSON. Save an open note before switching projects. Studio saves chat locally in
+  `.dukcut/studio/<project filename>.chat.json` alongside the notes. The
+  file contains plain text, including the draft and previous messages.
+  Pending proposals require a fresh review after restarting. Studio never replaces an existing project via New.
 - Cmd+I selects one or more local files. Review the batch and click Apply.
   Video and four-second stills append to the first video track. Audio-only
   files append independently to the first audio track. Missing lanes are
@@ -116,7 +120,9 @@ to step the playhead inside a selected clip.
    resueltas** to hide them in Notes and **Mostrar resueltas** to find them.
    Click its entry in Notes to add a comment. Enter saves, Esc cancels text entry. Click a time to revisit a
    note. Resolve or reopen it independently of an edit. Outside the composer,
-   Backspace deletes the most recent note. Notes are saved atomically in
+   Backspace deletes the most recent note. Use Eliminar beside a new stroke
+   or on an individual Notes entry. Deshacer eliminación in Notes restores
+   the last deletion until another deletion or a project switch. Notes are saved atomically in
    .dukcut/studio/<project filename>.notes.json at absolute timeline times.
    They do not follow ripple edits. Avoid concurrent note editors.
 3. Switch between Codex and Claude Code above the composer. Enter focuses the composer.
@@ -125,10 +131,11 @@ to step the playhead inside a selected clip.
    draft history independently of the timeline. Shift+Enter adds a line,
    Enter sends and Esc returns focus to Studio. Notes have a separate
    editor so the chat draft stays intact while editing a note.
-   Drafts are in memory and clear when you switch projects or quit.
-4. Review shows the CLI dry-run diff, resulting duration, operations and
-   a before/after still when available. Video switches back to the current
-   cut. Apply saves the entire validated batch with a revision guard.
+   Drafts are stored separately for each project.
+4. Review opens the proposed frame when available. Choose Antes or Después
+   to switch versions, or Dividir and drag the divider. The arrows step
+   through up to four sampled times. Vídeo or Escape returns to the current
+   cut. Expand the details to inspect the operation list and dry-run diff. Apply saves the entire validated batch with a revision guard.
    Discard leaves the project unchanged. Undo and Redo use DukCut history.
    Reload reads an externally edited project. Request a fresh proposal after
    a revision conflict. Only cooperating CLI writers use the project lock.
@@ -142,7 +149,7 @@ to step the playhead inside a selected clip.
 For a single numeric punch-in proposal, Studio renders a temporary video
 of the affected range and plays it automatically. Replay repeats the proposed
 zoom. Apply commits it and Discard leaves the original unchanged. Other edits
-use the still comparison. Copy technical details includes the operations.
+use the still comparison. Copiar detalles includes the operations.
 
 For original illustrations, cite a region and describe the subject in chat.
 The illustrate operation builds up to 32 filled SVG paths in one transparent
@@ -163,27 +170,51 @@ Studio starts Codex with --ignore-user-config to skip unrelated MCP startup.
 This retains the local login but skips custom config.toml settings, including
 model and provider overrides. Use a Codex CLI supporting that option.
 
-Use the model menu beside the agent buttons to query the installed CLI.
+Open the model button above the composer to query both installed CLIs.
+Choose a provider, type to filter models and mark favorites with the star.
+Select a reasoning level supported by the highlighted model. Auto delegates
+reasoning to the CLI. Confirm with Usar modelo or press Esc to cancel.
+Favorites, model and reasoning choices are saved per project.
 Studio gets Codex models from app-server model/list and Claude Code models
 from its stream-json initialization response. Duplicate aliases are collapsed.
 Default leaves the choice to the CLI. A specific choice passes --model on
-every following turn. Each agent remembers its selection while Studio runs.
+every following turn. Each project remembers both model selections.
 Changing agents keeps the draft, citation and conversation. The next send
 shares the existing conversation with the newly selected provider. The
 change separators are display-only. No T3 Code settings are read or changed.
 
 Sign in to the selected CLI before use. Codex is the default. Claude Code
 streams partial text and Codex streams events and completed messages.
-Sending shares the question, session conversation, clip and track IDs,
+Clicking an emoji sends feedback immediately to the selected agent,
+including the referenced message and conversation. It preserves the draft
+and citation. Use Responder to quote a specific turn with a typed reply.
+Sending shares the question, saved conversation, clip and track IDs,
 title text and positions, times, unresolved comments, cited coordinates, STYLE.md and the current
 video’s NOTES.md with the selected CLI. A citation sends the corresponding
 frame with the selected stroke in red and a clean crop for an area selection.
 Studio renders the saved composition at up to 1024 pixels on the long edge.
-Without a citation no image is sent. Images are temporary and never baked
-into exports. Chat runs oldest to newest and displays Markdown locally.
+Frame citations are temporary and never baked into exports.
+Chat runs oldest to newest and displays Markdown locally.
+
+A public HTTPS link typed in chat starts research on the first eligible
+URL. Studio uses Node.js and Google Chrome in a fresh profile to capture
+the page and up to one related page on the same origin. It drops query
+strings and fragments for capture. External assets may be missing.
+The selected provider receives screenshots, visible text, public code
+examples, metadata and computed styles alongside the original prompt.
+Avoid pasting private links or credentials. The original prompt is sent
+unchanged. Include “no navegues” to skip the research step.
+Screenshots stay under `.dukcut/studio/<filename>.references/`.
+Research enables Codex web search or Claude WebSearch. Explicit requests
+such as “busca en la web” also enable search without a link.
+
+Agent replies can include captured pages, vector sketches, color swatches
+and local type specimens. Select one choice in each group and send them
+together, or type a custom response to supplement the selected choices.
+Visual examples in chat do not alter the video.
 Both agents run in a temporary directory with the
 user's CLI configuration. Codex uses read-only mode and Claude has built-in
-tools disabled. Studio accepts trim, cut, split, remove_clip, punch_in, text overlays and
+tools disabled except for search during research. Studio accepts trim, cut, split, remove_clip, punch_in, text overlays and
 numeric clip gain_db, opacity or grade.temperature changes. Other requests
 can receive advice. No agent output is automatically applied.
 

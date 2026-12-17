@@ -46,6 +46,7 @@ fn url(path: &Path) -> Id {
 pub struct Player {
     player: Id,
     output: Id,
+    pub origin: f64,
     pub displayed: f64,
     pub frame: Option<CVPixelBuffer>,
     pub position: f64,
@@ -91,6 +92,7 @@ impl Player {
             Self {
                 player,
                 output,
+                origin: 0.,
                 displayed: 0.,
                 frame: None,
                 position: 0.,
@@ -108,7 +110,7 @@ impl Player {
         self.play(false);
         self.position = t;
         unsafe {
-            let _: () = msg_send![self.player,seekToTime:time(t) toleranceBefore:time(0.) toleranceAfter:time(0.)];
+            let _: () = msg_send![self.player,seekToTime:time((t-self.origin).max(0.)) toleranceBefore:time(0.) toleranceAfter:time(0.)];
         }
     }
     pub fn poll(&mut self) -> Result<bool, &'static str> {
@@ -126,7 +128,7 @@ impl Player {
                 return Ok(false);
             }
             if self.playing {
-                self.position = now.value as f64 / now.scale as f64;
+                self.position = self.origin + now.value as f64 / now.scale as f64;
                 let rate: f32 = msg_send![self.player, rate];
                 self.playing = rate > 0.;
             }
@@ -145,7 +147,7 @@ impl Player {
             if frame.get_pixel_format() != FORMAT {
                 return Err("Unexpected pixel format");
             }
-            self.displayed = display.value as f64 / display.scale as f64;
+            self.displayed = self.origin + display.value as f64 / display.scale as f64;
             self.frame = Some(frame);
             Ok(true)
         }

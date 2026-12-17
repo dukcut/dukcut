@@ -6,9 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const WELCOME: &str = "Vamos a configurar tu proyecto. ¿Qué quieres crear y para quién? Elige una modalidad o cuéntame tu idea.\n\nRápida · plataforma, formato y entrega\nGuiada · también ritmo, texto, color y sonido\nA fondo · referencias y decisiones visuales";
+pub const WELCOME: &str = r#"{"question":"¿Cómo quieres configurar tu proyecto? También puedes contarme tu idea directamente.","options":["Rápida · plataforma, formato y entrega","Guiada · también ritmo, texto, color y sonido","A fondo · referencias y decisiones visuales"]}"#;
 const PENDING: &str = "Status: not set up";
-const GUIDE: &str = r#"This is the first DukCut session. Continue the setup dialogue in the user's language, a few questions at a time. Quick: audience, platform, dimensions, fps, render destination (per video out/ or shared renders/) and review checkpoints. State defaults. Guided: also cover Style headings. In depth: discuss references and alternatives, never pretend to have viewed media or run tools. Skip answered questions. When agreed return ONLY {"summary":"describe choices","setup":{"width":1920,"height":1080,"fps":30,"destination":"out","style":"shared decisions in English","brief":"video-specific brief in English"}}. Destination is out or renders. Ordinary editing requests can still use ops."#;
+pub(crate) const GUIDE: &str = r#"This is the first DukCut session. Continue the setup dialogue in the user's language, group related decisions in one interactive JSON questions array with visual examples. Quick: audience, platform, dimensions, fps, render destination (per video out/ or shared renders/) and review checkpoints. State defaults. Guided: also cover Style headings. In depth: discuss references and alternatives, never pretend to have viewed media or run tools. Skip answered questions. When agreed return ONLY {"summary":"describe choices","setup":{"width":1920,"height":1080,"fps":30,"destination":"out","style":"shared decisions in English","brief":"video-specific brief in English"}}. Destination is out or renders. Ordinary editing requests can still use ops."#;
 
 pub fn init(dir: &Path) -> Result<PathBuf> {
     ensure!(!dir.try_exists()?, "Choose a new project folder");
@@ -119,7 +119,7 @@ impl Session {
                 revision,
                 ops: "[]".into(),
                 diff: String::new(),
-                image: None,
+                preview: Default::default(),
                 movie: None,
                 summary: None,
                 setup: None,

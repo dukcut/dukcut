@@ -176,6 +176,16 @@ void duk_set(DukComposer *view,const char *bytes,size_t len) {
 }
 
 #if STUDIO_TEST
+void duk_filter_test(DukComposer *view) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (int i=0;i<2;i++) {
+            [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                windowNumber:view.window.windowNumber context:nil characters:@"z"
+                charactersIgnoringModifiers:@"z" isARepeat:NO keyCode:6]];
+        }
+    });
+}
 void duk_pointer(DukComposer *view, double x, double y, int kind) {
     if (kind < 0 || kind > 2) return;
     dispatch_async(dispatch_get_main_queue(), ^{

@@ -154,20 +154,17 @@ impl Studio {
     fn open_file(&mut self, path: PathBuf) -> Result<()> {
         let path = path.canonicalize()?;
         let notes = review::load(&path)?;
+        self.save_chat(true);
         let previous = std::mem::replace(&mut self.path, path);
-        if let Err(e) = self.reload() {
+        if let Err(e) = self.reload(true) {
             self.path = previous;
             return Err(e);
         }
         self.notes_open = false;
-        (self.name, self.messages) = crate::session::start(&self.path);
-        self.models.changes.clear();
-        self.models.open = false;
-        self.history = self.messages.clone();
-        self.focus_composer = !self.messages.is_empty();
+        self.removed_mark = None;
         self.annotations = notes;
         self.notice = None;
-        self.chat.set("");
+        self.restore_chat();
         self.note = None;
         self.resume = 0.;
         self.welcome = false;

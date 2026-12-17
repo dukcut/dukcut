@@ -5,6 +5,8 @@ use std::time::Instant;
 pub struct Fixture {
     dir: tempfile::TempDir,
     stage: u8,
+    pub comparison: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
+    pub board: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     pub painted: std::rc::Rc<std::cell::Cell<bool>>,
     started: Instant,
 }
@@ -13,6 +15,8 @@ impl Fixture {
         let test = Self {
             dir: tempfile::tempdir()?,
             stage: 0,
+            comparison: Default::default(),
+            board: Default::default(),
             painted: Default::default(),
             started: Instant::now(),
         };
@@ -41,6 +45,174 @@ impl Fixture {
         }
         let ready = s.player.as_ref().is_some_and(|p| p.frame.is_some()) && !s.busy;
         match self.stage {
+            0 if ready && s.complete && std::env::var_os("DUKCUT_DELETE_TEST").is_some() => {
+                s.seek(6.);
+                s.reload(false).unwrap();
+                self.started = Instant::now();
+                self.stage = 70;
+            }
+            70 if s.poster.is_some() || ready => {
+                eprintln!(
+                    "First visual after reload {:?} at {:.2}",
+                    self.started.elapsed(),
+                    s.pos()
+                );
+                assert!((s.pos() - 6.).abs() < 0.04);
+                self.stage = 71;
+            }
+            71 if ready && (s.player.as_ref().unwrap().displayed - 6.).abs() < 0.04 => {
+                eprintln!(
+                    "Playable after reload {:?}, decoded {:.2}",
+                    self.started.elapsed(),
+                    s.player.as_ref().unwrap().displayed
+                );
+                self.stage = 17;
+            }
+            72 if s.annotations.is_empty() => {
+                assert!(
+                    s.pending_mark.is_none() && super::review::load(&s.path).unwrap().is_empty()
+                );
+                s.notes_open = true;
+                self.stage = 73;
+            }
+            73 => {
+                s.chat.click(950., 73.);
+                self.stage = 74;
+            }
+            74 if s.annotations.len() == 1 => {
+                assert_eq!(super::review::load(&s.path).unwrap().len(), 1);
+                s.add_mark(super::Note::new(6., [0., 0., 0.1, 0.1]));
+                s.citation = Some(1);
+                s.toggle_resolved(0);
+                s.hide_resolved = false;
+                self.stage = 75;
+            }
+            75 => {
+                s.chat.click(1140., 116.);
+                self.stage = 76;
+            }
+            76 if s.annotations.len() == 1 => {
+                assert_eq!(s.annotations[0].number, 2);
+                assert_eq!(s.citation, Some(0));
+                assert_eq!(super::review::load(&s.path).unwrap()[0].number, 2);
+                s.delete_mark(0);
+                assert_eq!(s.citation, None);
+                assert_eq!(s.chat.text(), "Haz zoom aquí");
+                eprintln!(
+                    "Delete stroke, restore, delete resolved note, preserve remaining citation and draft OK"
+                );
+                cx.quit();
+            }
+            0 if ready && std::env::var_os("DUKCUT_COMPARE_TEST").is_some() => {
+                s.manual_review(
+                    serde_json::json!({"op":"set","clip":"intro","fields":{"opacity":0.3}}),
+                );
+                self.stage = 60;
+            }
+            60..=62 if self.comparison.borrow().len() >= 6 => {
+                use super::comparison::Mode;
+                let index = match self.stage {
+                    60 => {
+                        assert!(matches!(s.viewer.mode, Mode::After));
+                        0
+                    }
+                    61 => {
+                        assert!(matches!(s.viewer.mode, Mode::Before));
+                        5
+                    }
+                    _ => {
+                        assert_eq!(s.viewer.index, 1);
+                        1
+                    }
+                };
+                let point = self.comparison.borrow()[index].center();
+                s.chat.click(point.x.into(), point.y.into());
+                self.stage += 1;
+            }
+            63 if matches!(s.viewer.mode, super::comparison::Mode::Split) => {
+                s.chat.pointer(417., 260., 0);
+                s.chat.pointer(640., 260., 1);
+                s.chat.pointer(640., 260., 2);
+                self.stage = 64;
+            }
+            64 if s.viewer.fraction > 0.7 => {
+                assert!(s.annotations.is_empty());
+                assert!(s.drag.is_none());
+                assert_eq!(
+                    s.revision,
+                    dukcut_core::sha256::hex(&std::fs::read(&s.path).unwrap())
+                );
+                eprintln!("Before, after, step, draggable split and revision OK");
+                cx.quit();
+            }
+            0 if ready && std::env::var_os("DUKCUT_BOARD_TEST").is_some() => {
+                s.chat.set("Borrador");
+                s.tx.send(super::Event::Log(r##"{"questions":[{"question":"Tipo","options":["Serif","Mono"],"previews":[{"font":"Georgia","sample":"Shipcode"},{"font":"Menlo","sample":"Shipcode"}]},{"question":"Color","options":["Verde","Azul"],"previews":[{"colors":["#116622","#eeeeee"]},{"colors":["#123388"]}]}]}"##.into())).unwrap();
+                self.stage = 50;
+            }
+            50 if !self.board.borrow().is_empty() => {
+                s.chat_scroll.set_offset(Default::default());
+                self.stage = 51;
+            }
+            51..=53 if self.board.borrow().len() >= 9 => {
+                let i = match self.stage {
+                    51 => 2,
+                    52 => 7,
+                    _ => 8,
+                };
+                let item = self.board.borrow()[i];
+                let y: f32 = item.center().y.into();
+                let x: f32 = item.left().into();
+                if self.stage == 52 && s.answers.first() != Some(&Some(0)) {
+                    return;
+                }
+                if self.stage == 53 && s.answers.get(1) != Some(&Some(1)) {
+                    return;
+                }
+                eprintln!(
+                    "stage {} item {item:?} offset {:?}",
+                    self.stage,
+                    s.chat_scroll.offset()
+                );
+                if self.stage == 52 && s.chat_scroll.offset().y == gpui::px(0.) {
+                    s.chat_scroll.scroll_to_bottom();
+                    return;
+                }
+                s.chat.click(x + 45., y);
+                self.stage += 1;
+            }
+            54 if !s.busy && s.messages.len() == 2 => {
+                assert_eq!(s.chat.text(), "Borrador");
+                assert_eq!(s.messages[1], "You   Tipo — Serif\nColor — Azul");
+                eprintln!("Visual questions, combined reply and draft OK");
+                self.board.borrow_mut().clear();
+                s.tx.send(super::Event::Log(r##"{"images":[{"layers":[{"color":"#ffeebb","path":"M0 0H160V90H0Z"}],"caption":"Concepto"}]}"##.into())).unwrap();
+                self.stage = 55;
+            }
+            55 if !self.board.borrow().is_empty() => {
+                let center = self.board.borrow()[0].center();
+                s.chat.click(center.x.into(), center.y.into());
+                self.stage = 56;
+            }
+            56 if s.reference.is_some() => {
+                s.chat.click(220., 250.);
+                self.stage = 57;
+            }
+            57 if s.reference.is_none() => {
+                assert!(s.annotations.is_empty());
+                eprintln!("Expanded and closed graphic without marking the video");
+                cx.quit();
+            }
+            0 if ready && std::env::var_os("DUKCUT_QUESTION_TEST").is_some() => {
+                s.messages = vec![
+                    "Prior message".repeat(140),
+                    "You   Hola".into(),
+                    "Ready".into(),
+                ];
+                s.chat_scroll.scroll_to_bottom();
+                s.history = s.messages.clone();
+                self.stage = 32;
+            }
             0 if ready && std::env::var_os("DUKCUT_COMPOSER_TEST").is_some() => {
                 s.focus_composer = true;
                 self.stage = 40;
@@ -53,7 +225,10 @@ impl Fixture {
                 assert_eq!(s.chat.text().len(), 251);
                 cx.quit();
             }
-            0 if ready && std::env::var_os("DUKCUT_LASER_TEST").is_some() => {
+            0 if ready
+                && (std::env::var_os("DUKCUT_LASER_TEST").is_some()
+                    || std::env::var_os("DUKCUT_MODEL_TEST").is_some()) =>
+            {
                 self.stage = 17;
             }
             0 if ready => {
@@ -152,6 +327,9 @@ impl Fixture {
             }
             13 if s.chat.focused() => {
                 assert_eq!(s.duration, 3.);
+                assert!(s.chat.text().is_empty());
+                assert!(s.models.changes.is_empty());
+                assert_eq!(s.messages, [super::session::WELCOME]);
                 assert!(s.chat.focused());
                 let file = self.dir.path().join("incident-report.md");
                 std::fs::write(&file, "# A document, not media").unwrap();
@@ -212,9 +390,15 @@ impl Fixture {
                 assert_eq!(s.pending_mark, Some(0));
                 assert!(s.citation.is_none());
                 s.chat.set("Haz zoom aquí");
+                if std::env::var_os("DUKCUT_DELETE_TEST").is_some() {
+                    s.chat.click(x + w * 0.7 + 67., y + h * 0.3 - 25.);
+                    self.stage = 72;
+                    return;
+                }
                 s.chat.click(x + w * 0.7, y + h * 0.3 - 25.);
                 s.messages.push("You   **Zoom** aquí".into());
                 s.messages.push("## Propuesta\n- *Inicio* en `0.57s`\n- Zoom al **115%**\n\n> Vista previa\n\n```text\nV1\n```".into());
+                s.history = s.messages.clone();
                 s.chat_scroll.scroll_to_bottom();
                 self.stage = 24;
             }
@@ -227,28 +411,65 @@ impl Fixture {
                     cx.quit();
                     return;
                 }
-                let point = s.models.controls.borrow()[usize::from(!s.claude)].center();
+                let point = s.models.controls.borrow()[0].center();
                 s.chat.click(point.x.into(), point.y.into());
                 self.stage = 28;
             }
-            28 if s.models.changes.len() == 1 => {
-                let point = s.models.controls.borrow()[2].center();
-                s.chat.click(point.x.into(), point.y.into());
+            28 if s.models.open => {
+                s.chat.click(670., if s.claude { 175. } else { 210. });
                 self.stage = 29;
             }
-            29 if s.models.rows.borrow().len() > 1 => {
-                let point = s.models.rows.borrow()[1].center();
-                s.chat.click(point.x.into(), point.y.into());
+            29 if s.models.rows.borrow().len() > 2 => {
+                s.chat.filter_test();
+                self.stage = 48;
+            }
+            48 if s.models.rows.borrow().len() == 1 => {
+                assert_eq!(s.chat.text(), "Haz zoom aquí");
+                s.chat.click(1020., 175.);
+                self.stage = 49;
+            }
+            49 if s.models.rows.borrow().len() > 2 => {
+                eprintln!("Model search and clear OK");
+                let row = s.models.rows.borrow()[1];
+                s.chat
+                    .click(f32::from(row.right()) - 17., row.center().y.into());
+                self.stage = 46;
+            }
+            46 => {
+                s.chat.click(665., 250.);
+                self.stage = 47;
+            }
+            47 if s.models.rows.borrow().len() == 1 => {
+                let row = s.models.rows.borrow()[0];
+                s.chat
+                    .click(f32::from(row.left()) + 45., row.center().y.into());
+                self.stage = 44;
+            }
+            44 => {
+                s.chat.click(1090., 249.);
+                self.stage = 45;
+            }
+            45 => {
+                s.chat.click(1125., 497.);
                 self.stage = 30;
             }
-            30 if s.models.changes.len() == 2 => {
+            30 if !s.models.open => {
+                assert_eq!(s.models.changes.len(), 1);
+                assert_eq!(
+                    s.models.prefs.effort[s.claude as usize].as_deref(),
+                    Some("low")
+                );
                 assert!(s.models.selected[s.claude as usize].is_some());
                 assert!(!s.models.open);
-                assert_eq!(s.history.len(), 1);
+                assert_eq!(s.history, s.messages);
                 assert_eq!(s.models.changes[0].0, s.messages.len());
                 assert_eq!(s.chat.text(), "Haz zoom aquí");
                 assert_eq!(s.citation, Some(0));
                 eprintln!("Agent & model clicks OK: {:?}", s.models.changes);
+                if std::env::var_os("DUKCUT_MODEL_TEST").is_some() {
+                    cx.quit();
+                    return;
+                }
                 let target = s.annotations[s.citation.unwrap()].target();
                 s.toggle_resolved(0);
                 assert!(s.citation.is_none() && s.visible_marks().next().is_none());
@@ -315,9 +536,11 @@ impl Fixture {
                 s.manual.inspect = false;
                 s.chat.set("");
                 s.messages = vec!["Prior message".repeat(140)];
+                s.history = s.messages.clone();
                 s.busy = true;
                 s.notice = None;
                 s.show_request(format!("You   {}", "Haz un zoom aquí. ".repeat(14)), false);
+                s.history = s.messages.clone();
                 self.stage = 31;
             }
             31 if s
@@ -347,6 +570,52 @@ impl Fixture {
             32 if !s.busy => {
                 assert!(s.agent_progress.is_none());
                 assert_eq!(s.messages.last().unwrap(), "Ready");
+                s.chat.set("Borrador intacto");
+                s.tx.send(super::Event::Log(String::new())).unwrap();
+                s.tx.send(super::Event::Delta(r#"{"question":"¿Formato?","#.into()))
+                    .unwrap();
+                s.tx.send(super::Event::Delta(
+                    r#""options":["Vertical","Horizontal"]}"#.into(),
+                ))
+                .unwrap();
+                s.tx.send(super::Event::Done).unwrap();
+                self.stage = 36;
+            }
+            36 | 37 if s.chat_scroll.bounds_for_item(4).is_some() => {
+                let card = s.chat_scroll.bounds_for_item(3).unwrap();
+                let bottom: f32 = (card.bottom() + s.chat_scroll.offset().y).into();
+                let left: f32 = card.left().into();
+                if self.stage == 36 {
+                    eprintln!("card {card:?} bottom {bottom}");
+                    s.chat.click(left + 50., bottom - 68.);
+                    self.stage = 37;
+                } else if s.chat.focused() {
+                    s.chat.click(left + 50., bottom - 113.);
+                    self.stage = 38;
+                }
+            }
+            38 if s.messages.last().is_some_and(|m| m == "You   Horizontal") => {
+                assert_eq!(s.chat.text(), "Borrador intacto");
+                assert_eq!(s.history.last().unwrap(), "You   Horizontal");
+                eprintln!("Question card OK: streamed options, focus, reply, draft");
+                self.stage = 42;
+            }
+            42 if !s.busy && s.chat_scroll.bounds_for_item(5).is_some() => {
+                let card = s.chat_scroll.bounds_for_item(3).unwrap();
+                let bottom: f32 = (card.bottom() + s.chat_scroll.offset().y).into();
+                let left: f32 = card.left().into();
+                s.chat.click(left + 25., bottom - 26.);
+                self.stage = 43;
+            }
+            43 if !s.busy
+                && s.history
+                    .last()
+                    .is_some_and(|m| m == "You   Reaction to message #4: 👍") =>
+            {
+                assert_eq!(s.chat.text(), "Borrador intacto");
+                assert!(s.messages.last().unwrap().contains("¿Formato?"));
+                eprintln!("Reaction click OK");
+
                 eprintln!(
                     "Studio OK: edits, export, new, import, library thumbnail, reopen, notes, composer"
                 );
@@ -387,6 +656,15 @@ impl RecentTest {
             s.picked(super::files::Action::New, vec![root.clone()], None)
                 .unwrap();
             assert!(self.dir.join("recent.json").is_file());
+            s.chat.set("Borrador privado 🎬");
+            s.select_agent(true, Some("test-model".into()));
+            s.react(0, "👍");
+            assert_eq!(s.chat.text(), "Borrador privado 🎬");
+            assert_eq!(
+                s.history.last().unwrap(),
+                "You   Reaction to message #1: 👍"
+            );
+            s.chat.set("Último borrador 🎬");
             eprintln!("Created and recorded {}", s.path.display());
             cx.quit();
         } else if !self.clicked {
@@ -400,6 +678,13 @@ impl RecentTest {
             assert_eq!(s.path, root.join("videos/main/project.json"));
             assert_eq!(s.name, "Studio demo");
             assert_eq!(s.duration, 3.);
+            assert_eq!(s.chat.text(), "Último borrador 🎬");
+            assert_eq!(s.models.label(true), "test-model");
+            assert!(s.claude);
+            assert_eq!(s.models.changes.len(), 1);
+            assert!(s.messages[1].ends_with("👍"));
+            assert_eq!(s.history[1], "You   Reaction to message #1: 👍");
+            eprintln!("Restored chat, reaction, model and draft");
             eprintln!(
                 "Reopened from Recent Projects by click and displayed a frame: {}",
                 s.path.display()

@@ -22,6 +22,7 @@ impl Recents {
             && let Ok(paths) = serde_json::from_slice::<Vec<PathBuf>>(&data)
         {
             for path in paths {
+                let path = crate::workspace::recent_path(&path).to_owned();
                 if path.is_absolute() && !entries.contains(&path) {
                     entries.push(path)
                 }
@@ -61,6 +62,7 @@ impl Recents {
         let Some(file) = &self.file else {
             return Ok(());
         };
+        let path = crate::workspace::recent_path(path);
         let dir = file.parent().unwrap();
         fs::create_dir_all(dir)?;
         let mut entries = self.entries.clone();
@@ -108,7 +110,13 @@ impl Studio {
             .children(self.recents.entries.iter().map(|path| {
                 let open = path.clone();
                 let forget = path.clone();
-                let location = path.parent().unwrap_or(path).to_string_lossy().into_owned();
+                let location = if path.is_dir() {
+                    path
+                } else {
+                    path.parent().unwrap_or(path)
+                }
+                .to_string_lossy()
+                .into_owned();
                 div()
                     .flex()
                     .items_center()
@@ -160,7 +168,7 @@ impl Studio {
                                 cx.listener(move |s, _, _, cx| {
                                     if let Err(e) = s.picked(Action::Open, vec![open.clone()], None)
                                     {
-                                        s.notice = Some(if !open.is_file() {
+                                        s.notice = Some(if !open.exists() {
                                             Notice::error(
                                                 "Project not found",
                                                 open.display().to_string(),

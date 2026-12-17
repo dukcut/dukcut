@@ -15,7 +15,7 @@ pub fn init(dir: &Path) -> Result<PathBuf> {
     review::run(review::cli().arg("init").arg(dir))?;
     Ok(dir.join("videos/main/project.json"))
 }
-fn root(path: &Path) -> Option<&Path> {
+pub fn root(path: &Path) -> Option<&Path> {
     let videos = path.parent()?.parent()?;
     (videos.file_name()? == "videos")
         .then(|| videos.parent())
@@ -54,6 +54,7 @@ pub fn export_dir(path: &Path) -> Option<PathBuf> {
 }
 #[derive(Debug)]
 pub struct Session {
+    brief: String,
     style: String,
     notes: String,
 }
@@ -61,6 +62,7 @@ impl Session {
     pub fn read(path: &Path) -> Option<Self> {
         let root = root(path)?;
         Some(Self {
+            brief: fs::read_to_string(root.join(crate::workspace::BRIEF)).unwrap_or_default(),
             style: fs::read_to_string(root.join("STYLE.md")).ok()?,
             notes: fs::read_to_string(path.with_file_name("NOTES.md")).ok()?,
         })
@@ -72,7 +74,7 @@ impl Session {
         format!(
             "{}\nProject data: {}",
             if self.pending() { GUIDE } else { "" },
-            json!({"style":self.style,"video":self.notes})
+            json!({"shared_project_brief":self.brief,"style":self.style,"video":self.notes})
         )
     }
     pub fn propose(

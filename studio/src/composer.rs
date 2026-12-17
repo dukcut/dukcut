@@ -7,7 +7,7 @@ use std::{
 };
 type View = *mut c_void;
 unsafe extern "C" {
-    fn duk_new(host: View, note: bool) -> View;
+    fn duk_new(host: View, kind: u32) -> View;
     fn duk_drop(v: View);
     fn duk_layout(v: View, x: f64, y: f64, w: f64, h: f64, focus: bool, color: u32);
     fn duk_focused(v: View) -> bool;
@@ -23,13 +23,13 @@ impl Drop for Composer {
     }
 }
 impl Composer {
-    pub fn new(window: &Window, note: bool) -> Rc<Self> {
+    pub fn new(window: &Window, kind: u32) -> Rc<Self> {
         let RawWindowHandle::AppKit(host) =
             HasWindowHandle::window_handle(window).unwrap().as_raw()
         else {
             unreachable!()
         };
-        Rc::new(Self(unsafe { duk_new(host.ns_view.as_ptr(), note) }))
+        Rc::new(Self(unsafe { duk_new(host.ns_view.as_ptr(), kind) }))
     }
     pub fn text(&self) -> String {
         unsafe { CStr::from_ptr(duk_get(self.0)) }

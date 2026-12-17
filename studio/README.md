@@ -70,9 +70,16 @@ project paths in `~/Library/Application Support/DukCut Studio/recent.json`.
 The list starts empty. Opening a project by path skips the chooser.
 If you move a project, use Open project to locate it again.
 
-- Cmd+N runs `dukcut init` in a new folder and starts setup in chat.
+- Cmd+N runs `dukcut init` in a new folder. The project screen lists every
+  video in `videos/<name>/project.json`. Edit brief saves shared instructions
+  in `STUDIO-BRIEF.md` at the project root for the agent to read on each turn.
+  New video runs `dukcut init --video <name>` and opens the new timeline.
+  Click a video to edit it, then Project to return to the list. Each video
+  keeps its own draft, chat, marks and edits. Opening a JSON directly
+  skips the list. Refresh picks up videos added outside Studio.
+- Open the first video to start setup in chat.
   Choose quick, guided or in-depth setup and send your preferences. Apply
-  saves output settings, STYLE.md and videos/main/NOTES.md. The first
+  saves output settings, STYLE.md and videos/<name>/NOTES.md. The first
   import replaces the untouched example clip. Cmd+O opens a folder or JSON. Save an open note before switching projects. Studio saves chat locally in
   `.dukcut/studio/<project filename>.chat.json` alongside the notes. The
   file contains plain text, including the draft and previous messages.

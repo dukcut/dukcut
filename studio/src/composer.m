@@ -115,8 +115,8 @@
 }
 @end
 
-void *duk_new(NSView *host, bool note) {
-    DukComposer *view = [[DukComposer alloc] initWithPlaceholder:note ? @"Write a note…" : @"Describe an edit…"];
+void *duk_new(NSView *host, unsigned kind) {
+    DukComposer *view = [[DukComposer alloc] initWithPlaceholder:kind == 2 ? @"" : kind == 1 ? @"Write a note…" : @"Describe an edit…"];
     [host addSubview:view];
     return (__bridge_retained void *)view;
 }

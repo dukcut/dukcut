@@ -78,7 +78,7 @@ fn import(
     let first = &data["tracks"][0]["clips"][0];
     let placeholder = first["id"] == "placeholder"
         && first["note"] == "placeholder: remove it when the first real clip is added"
-        && first["text"]["content"] == "main";
+        && first["text"]["content"] == crate::workspace::video_name(path);
     let base = path.parent().unwrap();
     let mut ops = vec![];
     if placeholder {
@@ -151,7 +151,7 @@ fn import(
     review::validate(path, rev.into(), serde_json::to_string(&ops)?, image)
 }
 impl Studio {
-    fn open_file(&mut self, path: PathBuf) -> Result<()> {
+    pub(super) fn open_file(&mut self, path: PathBuf) -> Result<()> {
         let path = path.canonicalize()?;
         let notes = review::load(&path)?;
         self.save_chat(true);
@@ -167,6 +167,8 @@ impl Studio {
         self.restore_chat();
         self.note = None;
         self.resume = 0.;
+        self.project_input.blur(true);
+        self.workspace = None;
         self.welcome = false;
         self.library = false;
         self.exported = None;
@@ -196,14 +198,18 @@ impl Studio {
         );
         self.blur();
         match action {
-            Action::New => return self.open_file(crate::session::init(&files.remove(0))?),
+            Action::New => {
+                let root = files.remove(0);
+                crate::session::init(&root)?;
+                return self.show_project(&root);
+            }
             Action::Open => {
                 let path = files.remove(0);
-                return self.open_file(if path.is_dir() {
-                    path.join("videos/main/project.json")
+                return if path.is_dir() {
+                    self.show_project(&path)
                 } else {
-                    path
-                });
+                    self.open_file(path)
+                };
             }
             _ => {}
         }
@@ -238,7 +244,10 @@ impl Studio {
             self.report("Finish the current operation first.".into());
             return;
         }
-        if action == Action::Import && self.welcome {
+        if self.project_form().is_some() {
+            return;
+        }
+        if matches!(action, Action::Import | Action::Export) && self.welcome {
             self.report("Create or open a project first.".into());
             return;
         }
@@ -403,11 +412,28 @@ impl Studio {
         if self.welcome {
             return bar.child(div().flex_1()).child(switch);
         }
+        let root = crate::workspace::recent_path(&self.path);
+        let grouped = root != self.path;
+        if grouped {
+            let root = root.to_owned();
+            bar = bar.child(control("‹  Project").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, cx| {
+                    if let Err(e) = s.show_project(&root) {
+                        s.project_error(e)
+                    }
+                    cx.notify()
+                }),
+            ));
+        }
         for (label, action) in [
             ("New", Action::New),
             ("Open", Action::Open),
             ("+ Import", Action::Import),
         ] {
+            if grouped && action != Action::Import {
+                continue;
+            }
             bar = bar.child(control(label).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _, _, cx| s.choose(action, cx)),
@@ -426,13 +452,15 @@ impl Studio {
                     }),
                 ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_center()
-                    .child(self.name.clone()),
-            );
+            .child(div().flex_1().truncate().text_center().child(if grouped {
+                format!(
+                    "{}   /   {}",
+                    self.name,
+                    crate::workspace::video_name(&self.path)
+                )
+            } else {
+                self.name.clone()
+            }));
         if width > 1060. {
             bar = bar.child(div().text_xs().text_color(rgb(t.muted)).child(format!(
                 "{} × {}    {} fps",

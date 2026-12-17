@@ -323,6 +323,9 @@ impl Fixture {
             12 if s.exported.is_some() && !s.busy => {
                 s.picked(Action::New, vec![self.dir.path().join("fresh")], None)
                     .unwrap();
+                assert!(s.workspace.is_some());
+                s.open_file(self.dir.path().join("fresh/videos/main/project.json"))
+                    .unwrap();
                 self.stage = 13;
             }
             13 if s.chat.focused() => {
@@ -629,6 +632,7 @@ impl Fixture {
 /// Run twice with the same empty temporary directory to test across launches.
 pub struct RecentTest {
     dir: std::path::PathBuf,
+    pub videos: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     pub rows: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     started: Instant,
     clicked: bool,
@@ -639,6 +643,7 @@ impl RecentTest {
         let create = !dir.join("recent.json").exists();
         Self {
             dir,
+            videos: Default::default(),
             rows: Default::default(),
             started: Instant::now(),
             clicked: false,
@@ -656,6 +661,29 @@ impl RecentTest {
             s.picked(super::files::Action::New, vec![root.clone()], None)
                 .unwrap();
             assert!(self.dir.join("recent.json").is_file());
+            s.begin_form(crate::workspace::Form::Brief);
+            s.project_input.set("Tono cercano");
+            s.finish_form(true).unwrap();
+            s.begin_form(crate::workspace::Form::Video);
+            s.project_input.set("Trailer");
+            s.finish_form(true).unwrap();
+            assert!(s.path.ends_with("videos/Trailer/project.json"));
+            s.chat.set("Trailer draft");
+            s.show_project(&root).unwrap();
+            s.open_file(root.join("videos/main/project.json")).unwrap();
+            assert!(s.chat.text().is_empty());
+            s.show_project(&root).unwrap();
+            s.open_file(root.join("videos/Trailer/project.json"))
+                .unwrap();
+            assert_eq!(s.chat.text(), "Trailer draft");
+            s.show_project(&root).unwrap();
+            s.open_file(root.join("videos/main/project.json")).unwrap();
+            assert!(
+                crate::session::Session::read(&s.path)
+                    .unwrap()
+                    .prompt()
+                    .contains("Tono cercano")
+            );
             s.chat.set("Borrador privado 🎬");
             s.select_agent(true, Some("test-model".into()));
             s.react(0, "👍");
@@ -673,6 +701,12 @@ impl RecentTest {
                 let p = row.center();
                 s.chat.click(p.x.into(), p.y.into());
                 self.clicked = true;
+            }
+        } else if s.workspace.is_some() {
+            if self.videos.borrow().len() == 2 {
+                let p = self.videos.borrow()[1].center();
+                self.videos.borrow_mut().clear();
+                s.chat.click(p.x.into(), p.y.into());
             }
         } else if !s.welcome && s.player.as_ref().is_some_and(|p| p.frame.is_some()) {
             assert_eq!(s.path, root.join("videos/main/project.json"));

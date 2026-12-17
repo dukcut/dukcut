@@ -11,6 +11,7 @@ mod markdown;
 mod models;
 mod notice;
 mod session;
+mod workspace;
 use notice::Notice;
 mod question;
 mod recent;
@@ -93,6 +94,8 @@ struct Studio {
     partial: Option<f64>,
     cards: std::collections::HashMap<String, Card>,
     catalog: Option<Receiver<(String, Card)>>,
+    workspace: Option<workspace::Workspace>,
+    project_input: std::rc::Rc<composer::Composer>,
     welcome: bool,
     recents: recent::Recents,
     library: bool,
@@ -791,7 +794,18 @@ impl Studio {
     // changes outside the text view, not every time we check its command queue.
     fn poll_updates(&mut self) -> bool {
         self.save_chat(false);
-        let command = self.editor().command();
+        let command = if self.welcome {
+            let cmd = self.project_input.command();
+            if cmd != 0 && self.project_form().is_some() {
+                if let Err(e) = self.finish_form(cmd == 1) {
+                    self.project_error(e)
+                }
+                return true;
+            }
+            0
+        } else {
+            self.editor().command()
+        };
         match command {
             1 => self.send(),
             2 => {
@@ -1295,7 +1309,11 @@ impl Render for Studio {
                 .on_key_down(cx.listener(Self::key))
                 .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.notify()))
                 .child(self.toolbar(l, cx))
-                .child(self.media_view(l, cx));
+                .child(if self.workspace.is_some() {
+                    self.project_view(l, cx)
+                } else {
+                    self.media_view(l, cx)
+                });
         }
         if self.cinema
             && let Some(frame) = self
@@ -2140,15 +2158,20 @@ fn main() -> anyhow::Result<()> {
             None
         };
     let cache = tempfile::tempdir()?;
-    let welcome = std::env::args_os().nth(1).is_none();
+    let mut welcome = std::env::args_os().nth(1).is_none();
     let path = match std::env::args_os().nth(1) {
         Some(p) => PathBuf::from(p),
         None => files::create(cache.path().join("Untitled.json"))?,
     };
     #[cfg(feature = "review-smoke")]
     let path = fixture.as_ref().map(smoke::Fixture::path).unwrap_or(path);
-    let path = if path.is_dir() {
-        path.join("videos/main/project.json")
+    let workspace = path
+        .is_dir()
+        .then(|| workspace::Workspace::load(&path))
+        .transpose()?;
+    let path = if workspace.is_some() {
+        welcome = true;
+        files::create(cache.path().join("Untitled.json"))?
     } else {
         path
     }
@@ -2165,7 +2188,9 @@ fn main() -> anyhow::Result<()> {
     let duration = duration_of(&project)?;
 
     let mut recents = recent::Recents::start();
-    let recent_error = if !welcome {
+    let recent_error = if let Some(w) = &workspace {
+        recents.update(&w.root, true).err()
+    } else if !welcome {
         recents.update(&path, true).err()
     } else {
         None
@@ -2264,6 +2289,8 @@ fn main() -> anyhow::Result<()> {
                         partial: None,
                         cards: Default::default(),
                         catalog: None,
+                        workspace,
+                        project_input: composer::Composer::new(window, 2),
                         welcome,
                         library: false,
                         exported: None,
@@ -2301,8 +2328,8 @@ fn main() -> anyhow::Result<()> {
                         viewer: Default::default(),
                         resume: 0.,
                         serial: 0,
-                        chat: composer::Composer::new(window, false),
-                        note_input: composer::Composer::new(window, true),
+                        chat: composer::Composer::new(window, 0),
+                        note_input: composer::Composer::new(window, 1),
                         focus_composer: false,
                         chat_scroll: ScrollHandle::new(),
                         agent_progress: None,
